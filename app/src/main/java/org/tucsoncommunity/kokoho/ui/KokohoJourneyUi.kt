@@ -746,25 +746,24 @@ object KokohoJourneyUi {
             onToggleEye = { KokohoSignatures.setMapLocationsVisible(activity, !KokohoSignatures.isMapLocationsVisible(activity)) }
         )
 
-        filtersHeader.setOnClickListener {
-            val expand = filtersSubmenu.visibility != View.VISIBLE
-            filtersSubmenu.visibility = if (expand) View.VISIBLE else View.GONE
-            filtersChevron.text = if (expand) "▾" else "▸"
-        }
-        body.addView(filtersHeader)
-        body.addView(filtersSubmenu)
-
-        // ---- Entry 1b: AIRCRAFT ALERT DISTANCE SLIDER (1-25 mi, default 3 mi) ----
+        // ---- Aircraft Alert Distance Slider (inside Filters expandable, at bottom: 1-25 mi, default 3 mi) ----
+        filtersSubmenu.addView(View(activity).apply {
+            setBackgroundColor(0x33FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(activity, 1)
+            ).apply {
+                topMargin = dp(activity, 8)
+                bottomMargin = dp(activity, 10)
+            }
+        })
         val airAlertCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardDrawable(activity, 0xFF131D2E.toInt(), BORDER_SUBTLE, 12)
-            setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 10))
+            setPadding(dp(activity, 4), dp(activity, 2), dp(activity, 4), dp(activity, 4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(activity, 10)
-            }
+            )
         }
         val useMetric = org.tucsoncommunity.kokoho.posture.KokohoLocale.isMetric(activity)
         fun formatAirAlertMiles(miles: Int): String = if (useMetric) {
@@ -785,7 +784,7 @@ object KokohoJourneyUi {
         }
         val airIcon = ImageView(activity).apply {
             setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = HIGHLIGHT_AMBER))
-            layoutParams = LinearLayout.LayoutParams(dp(activity, 20), dp(activity, 20)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 18), dp(activity, 18)).apply {
                 marginEnd = dp(activity, 8)
             }
         }
@@ -795,7 +794,7 @@ object KokohoJourneyUi {
                 "Aircraft Alert Distance",
                 "Distancia de Alerta Aerea"
             )
-            textSize = 14f
+            textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(INK_PRIMARY)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -861,7 +860,15 @@ object KokohoJourneyUi {
             gravity = Gravity.END
         })
         airAlertCard.addView(airScaleRow)
-        body.addView(airAlertCard)
+        filtersSubmenu.addView(airAlertCard)
+
+        filtersHeader.setOnClickListener {
+            val expand = filtersSubmenu.visibility != View.VISIBLE
+            filtersSubmenu.visibility = if (expand) View.VISIBLE else View.GONE
+            filtersChevron.text = if (expand) "▾" else "▸"
+        }
+        body.addView(filtersHeader)
+        body.addView(filtersSubmenu)
 
         // ---- Entry 2: UTILITIES (Default Collapsed Submenu) ----
         val utilsChevron = TextView(activity).apply {
