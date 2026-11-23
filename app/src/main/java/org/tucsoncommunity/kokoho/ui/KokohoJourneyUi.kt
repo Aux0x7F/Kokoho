@@ -272,6 +272,37 @@ object KokohoJourneyUi {
         }
     }
 
+    /**
+     * Ensures any [ScrollView] inside a modal dialog adds extra bottom scroll padding equal to
+     * the live soft-keyboard (IME) height so lower inputs & buttons remain reachable when typing.
+     */
+    fun attachKeyboardScrollPadding(dialog: Dialog, root: View) {
+        val density = root.resources.displayMetrics.density
+        val baseExtraPx = (24f * density).toInt()
+        fun findScrollViews(v: View, out: MutableList<ScrollView>) {
+            if (v is ScrollView) out += v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) findScrollViews(v.getChildAt(i), out)
+            }
+        }
+        val scrolls = mutableListOf<ScrollView>()
+        findScrollViews(root, scrolls)
+        scrolls.forEach { sv ->
+            sv.clipToPadding = false
+            sv.isSmoothScrollingEnabled = true
+        }
+        val decor = dialog.window?.decorView ?: root
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
+            val imeBottom = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+            val padBottom = if (imeBottom > 0) imeBottom + baseExtraPx else baseExtraPx
+            scrolls.forEach { sv ->
+                sv.setPadding(sv.paddingLeft, sv.paddingTop, sv.paddingRight, padBottom)
+            }
+            androidx.core.view.ViewCompat.onApplyWindowInsets(view, insets)
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(decor)
+    }
+
     fun showActionSheetModal(
         activity: AppCompatActivity,
         title: String,

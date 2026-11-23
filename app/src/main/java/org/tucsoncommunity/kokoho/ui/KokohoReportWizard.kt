@@ -1167,6 +1167,7 @@ object KokohoReportWizard {
         dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
         dialog.show()
         dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        KokohoJourneyUi.attachKeyboardScrollPadding(dialog, outer)
     }
 
     private val BUG_CATEGORIES = listOf(
