@@ -384,6 +384,19 @@ object KokohoSignatures {
                 putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
             }
         }
+        if (!prefs.getBoolean("taxonomy_v140_alert_migrated", false)) {
+            if (KokohoAgency.DHS_INTEROP in parsed || parsed.any { it.isDhs }) {
+                parsed.addAll(listOf(KokohoAgency.FBI, KokohoAgency.DEA, KokohoAgency.USMS, KokohoAgency.DOJ, KokohoAgency.FEDERAL))
+            }
+            if (KokohoAgency.POLICE in parsed) {
+                parsed.add(KokohoAgency.AZDPS)
+            }
+            parsed.add(KokohoAgency.SUSPICIOUS)
+            prefs.edit {
+                putBoolean("taxonomy_v140_alert_migrated", true)
+                putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
+            }
+        }
         return parsed
     }
 
@@ -579,9 +592,16 @@ object KokohoSignatures {
         KokohoAgency.DHS_CBP,
         KokohoAgency.DHS_HSI,
         KokohoAgency.DHS_INTEROP,
+        KokohoAgency.FBI,
+        KokohoAgency.DEA,
+        KokohoAgency.USMS,
+        KokohoAgency.DOJ,
+        KokohoAgency.FEDERAL,
+        KokohoAgency.AZDPS,
         KokohoAgency.POLICE,
         KokohoAgency.SHERIFF,
-        KokohoAgency.DRONE
+        KokohoAgency.DRONE,
+        KokohoAgency.SUSPICIOUS
     )
 
     fun getMapVisibleAgencies(context: Context): Set<KokohoAgency> {
@@ -599,6 +619,19 @@ object KokohoSignatures {
             prefs.edit {
                 putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet())
                 putBoolean("police_default_map_v1318_migrated", true)
+            }
+        }
+        if (!prefs.getBoolean("taxonomy_v140_map_migrated", false)) {
+            if (KokohoAgency.DHS_INTEROP in parsed || parsed.any { it.isDhs }) {
+                parsed.addAll(listOf(KokohoAgency.FBI, KokohoAgency.DEA, KokohoAgency.USMS, KokohoAgency.DOJ, KokohoAgency.FEDERAL))
+            }
+            if (KokohoAgency.POLICE in parsed) {
+                parsed.add(KokohoAgency.AZDPS)
+            }
+            parsed.add(KokohoAgency.SUSPICIOUS)
+            prefs.edit {
+                putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet())
+                putBoolean("taxonomy_v140_map_migrated", true)
             }
         }
         return parsed
@@ -1448,7 +1481,19 @@ object KokohoSignatures {
             if (!prefs.getBoolean("police_default_air_v1318_migrated", false)) {
                 prefs.edit { putBoolean("police_default_air_v1318_migrated", true) }
             }
-            return setOf(KokohoAgency.DHS_AMO, KokohoAgency.DHS_CBP, KokohoAgency.DHS_ICE, KokohoAgency.POLICE)
+            return setOf(
+                KokohoAgency.DHS_AMO,
+                KokohoAgency.DHS_CBP,
+                KokohoAgency.DHS_ICE,
+                KokohoAgency.FBI,
+                KokohoAgency.DEA,
+                KokohoAgency.USMS,
+                KokohoAgency.DOJ,
+                KokohoAgency.FEDERAL,
+                KokohoAgency.AZDPS,
+                KokohoAgency.POLICE,
+                KokohoAgency.SUSPICIOUS
+            )
         }
         val parsed = saved.mapNotNull { KokohoAgency.fromCode(it) }.toMutableSet()
         if (!prefs.getBoolean("police_default_air_v1318_migrated", false)) {
@@ -1456,6 +1501,19 @@ object KokohoSignatures {
             prefs.edit {
                 putStringSet(KEY_ENABLED_AIRCRAFT_AGENCIES, parsed.map { it.id }.toSet())
                 putBoolean("police_default_air_v1318_migrated", true)
+            }
+        }
+        if (!prefs.getBoolean("taxonomy_v140_air_migrated", false)) {
+            if (KokohoAgency.DHS_INTEROP in parsed || parsed.any { it.isDhs }) {
+                parsed.addAll(listOf(KokohoAgency.FBI, KokohoAgency.DEA, KokohoAgency.USMS, KokohoAgency.DOJ, KokohoAgency.FEDERAL))
+            }
+            if (KokohoAgency.POLICE in parsed) {
+                parsed.add(KokohoAgency.AZDPS)
+            }
+            parsed.add(KokohoAgency.SUSPICIOUS)
+            prefs.edit {
+                putStringSet(KEY_ENABLED_AIRCRAFT_AGENCIES, parsed.map { it.id }.toSet())
+                putBoolean("taxonomy_v140_air_migrated", true)
             }
         }
         return parsed
