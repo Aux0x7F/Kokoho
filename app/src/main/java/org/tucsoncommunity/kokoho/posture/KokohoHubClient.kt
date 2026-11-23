@@ -367,10 +367,43 @@ object KokohoHubClient {
     fun cachedFlightTracks(): List<RemoteFlightTrack> = latestTrendsTracks
     fun cachedHeatmapCells(): List<RemoteHeatmapCell> = latestHeatmapCells
 
+    data class RemotePanicAlert(
+        @SerializedName("panic_id") val panicId: String = "",
+        val lat: Double = 0.0,
+        val lon: Double = 0.0,
+        @SerializedName("hex_id") val hexId: String = "",
+        val flags: List<String> = emptyList(),
+        val status: String = "ACTIVE",
+        @SerializedName("all_clear_count") val allClearCount: Int = 0,
+        @SerializedName("all_clear_required") val allClearRequired: Int = 3,
+        @SerializedName("upgraded_agency") val upgradedAgency: String = "",
+        @SerializedName("upgraded_entity_type") val upgradedEntityType: String = "",
+        @SerializedName("upgraded_summary") val upgradedSummary: String = "",
+        @SerializedName("upgraded_details") val upgradedDetails: String = "",
+        @SerializedName("created_at_ms") val createdAtMs: Long = 0L,
+        @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("expires_at_ms") val expiresAtMs: Long = 0L
+    )
+
+    private data class PanicSingleResponse(
+        val ok: Boolean = false,
+        val panic: RemotePanicAlert? = null
+    )
+
+    private data class PanicListResponse(
+        val ok: Boolean = false,
+        val panics: List<RemotePanicAlert> = emptyList()
+    )
+
+    @Volatile private var latestActivePanics: List<RemotePanicAlert> = emptyList()
+
+    fun cachedActivePanics(): List<RemotePanicAlert> = latestActivePanics
+
     data class StateSnapshot(
         val seq: Long = 0L,
         @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
-        @SerializedName("active_objects") val activeObjects: List<RemoteThreatObject> = emptyList()
+        @SerializedName("active_objects") val activeObjects: List<RemoteThreatObject> = emptyList(),
+        @SerializedName("active_panics") val activePanics: List<RemotePanicAlert> = emptyList()
     )
 
     private val gson = Gson()
@@ -624,6 +657,7 @@ object KokohoHubClient {
                         for (o in snap.activeObjects) {
                             if (o.uuid.isNotBlank()) objects[o.uuid] = o
                         }
+                        latestActivePanics = snap.activePanics
                         lastCheckinMs = System.currentTimeMillis()
                         statusLabel = "live (seq ${snap.seq})"
                     }
@@ -650,6 +684,7 @@ object KokohoHubClient {
                         for (o in snap.activeObjects) {
                             if (o.uuid.isNotBlank()) objects[o.uuid] = o
                         }
+                        latestActivePanics = snap.activePanics
                     }
                 } else null
             }.getOrNull()
@@ -1570,5 +1605,107 @@ object KokohoHubClient {
         val am = app.getSystemService(AlarmManager::class.java) ?: return
         val pi = cachedCheckinPi ?: return
         runCatching { am.cancel(pi) }
+    }
+
+    fun triggerPanicAlert(
+        context: Context,
+        panicId: String,
+        lat: Double,
+        lon: Double,
+        hexId: String,
+        flags: List<String>,
+        originatorToken: String
+    ): RemotePanicAlert? = runCatching {
+        val body = gson.toJson(
+            mapOf(
+                "panic_id" to panicId,
+                "lat" to lat,
+                "lon" to lon,
+                "hex_id" to hexId,
+                "flags" to flags,
+                "originator_token" to originatorToken
+            )
+        )
+        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/trigger", body)
+        if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+            gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
+                val next = latestActivePanics.filterNot { it.panicId == p.panicId } + p
+                latestActivePanics = next
+            }
+        } else null
+    }.getOrNull()
+
+    fun upgradePanicAlert(
+        context: Context,
+        panicId: String,
+        agency: String,
+        entityType: String,
+        summary: String,
+        details: String
+    ): RemotePanicAlert? = runCatching {
+        val body = gson.toJson(
+            mapOf(
+                "agency" to agency,
+                "entity_type" to entityType,
+                "summary" to summary,
+                "details" to details
+            )
+        )
+        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/upgrade", body)
+        if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+            gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
+                latestActivePanics = latestActivePanics.filterNot { it.panicId == p.panicId } + p
+            }
+        } else null
+    }.getOrNull()
+
+    fun votePanicAllClear(
+        context: Context,
+        panicId: String,
+        voterId: String
+    ): RemotePanicAlert? = runCatching {
+        val body = gson.toJson(mapOf("voter_id" to voterId))
+        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/all-clear", body)
+        if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+            gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
+                latestActivePanics = if (p.status == "ACTIVE") {
+                    latestActivePanics.filterNot { it.panicId == p.panicId } + p
+                } else {
+                    latestActivePanics.filterNot { it.panicId == p.panicId }
+                }
+            }
+        } else null
+    }.getOrNull()
+
+    fun retractPanicFalseAlarm(
+        context: Context,
+        panicId: String,
+        originatorToken: String
+    ): RemotePanicAlert? = runCatching {
+        val body = gson.toJson(mapOf("originator_token" to originatorToken))
+        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/false-alarm", body)
+        if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+            gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
+                latestActivePanics = latestActivePanics.filterNot { it.panicId == p.panicId } + p
+            }
+        } else null
+    }.getOrNull()
+
+    fun refreshActivePanicsAsync(context: Context, onUpdated: (() -> Unit)? = null) {
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val res = runCatching {
+                val resp = DeviceTrustManager.executeEnvelopedGet(app, "/v1/panic/active")
+                if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+                    gson.fromJson(resp.body, PanicListResponse::class.java)?.panics
+                } else null
+            }.getOrNull()
+            if (res != null) {
+                latestActivePanics = res
+                if (onUpdated != null) {
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onUpdated() }
+                }
+            }
+        }
     }
 }

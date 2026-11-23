@@ -1166,7 +1166,40 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 isDroneDome = true
             )
         }
-        val allShownPins = shown + droneDomePins + aircraftDomePins
+        val panicNowMs = System.currentTimeMillis()
+        val panicPins = org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedActivePanics()
+            .filter { it.status.equals("ACTIVE", ignoreCase = true) && it.expiresAtMs > panicNowMs }
+            .map { p ->
+                val summary = p.upgradedSummary.ifBlank {
+                    org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "PANIC ALARM", "ALARMA DE PANICO")
+                }
+                MapPin(
+                    mac = "panic:${p.panicId}",
+                    lat = p.lat,
+                    lon = p.lon,
+                    label = "$summary (${p.allClearCount}/${p.allClearRequired.coerceAtLeast(3)})",
+                    flagged = true,
+                    color = 0xFFFF1744.toInt(),
+                    details = p.upgradedDetails.ifBlank {
+                        org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                            activity,
+                            "Tap to upgrade panic alert with sighting details.",
+                            "Toca para actualizar la alerta de panico con detalles."
+                        )
+                    },
+                    radiusM = org.tucsoncommunity.kokoho.posture.PanicAlertManager.PANIC_RADIUS_METERS,
+                    whereNote = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                        activity,
+                        "Active Panic Alert area (~150 ft radius).",
+                        "Zona de Alerta de Panico activa (~150 pies)."
+                    ),
+                    showDot = true,
+                    opacity = 1.0,
+                    iconKind = MapIcons.BadgeIconKind.RADIO,
+                    agencyId = "PANIC"
+                )
+            }
+        val allShownPins = shown + droneDomePins + aircraftDomePins + panicPins
         drawPins(allShownPins)
 
         wazeShown = emptyMap()
@@ -2033,6 +2066,20 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
         // Check direct puck dots BEFORE facility locations, facility locations BEFORE flight tracks, and flight tracks BEFORE wide precision bubbles!
         val dotPins = dots.distinct().mapNotNull { pins[it] }
+        dotPins.firstOrNull { it.mac.startsWith("panic:") }?.let { panicPin ->
+            val pid = panicPin.mac.removePrefix("panic:")
+            val actCompat = activity as? androidx.appcompat.app.AppCompatActivity
+            if (actCompat != null) {
+                KokohoReportWizard.open(
+                    activity = actCompat,
+                    mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                    droppedLat = panicPin.lat,
+                    droppedLon = panicPin.lon,
+                    panicId = pid
+                ) {}
+            }
+            return
+        }
         if (dotPins.isNotEmpty()) {
             val allFacilities = dotPins.flatMap { it.groupFacilities }.distinctBy { it.id }
             val allMembers = dotPins.flatMap { it.groupMembers }.distinctBy { it.uuid }

@@ -44,7 +44,7 @@ enum class KokohoAgency(
 
     SHERIFF("SHERIFF", "Sheriff", "Sheriff", "Sheriff (County)", isDhs = false, defaultEnabled = false, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
     POLICE("POLICE", "Police", "Police", "Police (Municipal / State)", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
-    DRONE("DRONE", "Drone", "Tactical Drone", "Pro / Enterprise / Military Drones", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF06B6D4.toInt(), mapColorHex = "#06B6D4"),
+    DRONE("DRONE", "Drone", "Tactical Drone", "Agency Tactical Drone Accessory", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF06B6D4.toInt(), mapColorHex = "#06B6D4"),
     FIRE("FIRE", "Fire", "Fire", "Fire (TFD / Wildland)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
     SAR("SAR", "SAR", "SAR", "SAR (Search & Rescue)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981");
 

@@ -353,28 +353,91 @@ class SettingsActivity : AppCompatActivity() {
 
         // ---- SECTION 3: Units, Alerts & Diagnostics ----
         val secDisplay = createSection(
-            "Units, Alerts & Diagnostics",
-            "Distance formatting, alert sound/vibration, live updates, and diagnostic export."
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Localization, Units & Alerts", "Idioma, Unidades y Alertas"),
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "Language preference, distance formatting, alert sound/vibration, and diagnostics.",
+                "Preferencia de idioma, formato de distancia, sonido/vibracion de alertas y diagnosticos."
+            )
         )
+
+        val locRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val locLabelCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@SettingsActivity).apply {
+                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this@SettingsActivity, "Localization", "Idioma")
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+            })
+            addView(TextView(this@SettingsActivity).apply {
+                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    this@SettingsActivity,
+                    "Auto-detects system language; tap a flag to override.",
+                    "Detecta el idioma del sistema; toca una bandera para cambiar."
+                )
+                textSize = 12f
+                setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            })
+        }
+        val locRadioGroup = android.widget.RadioGroup(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val rbUs = android.widget.RadioButton(this@SettingsActivity).apply {
+                id = View.generateViewId()
+                text = "\uD83C\uDDFA\uD83C\uDDF8"
+                textSize = 18f
+                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setPadding(dp(4), 0, dp(10), 0)
+            }
+            val rbMx = android.widget.RadioButton(this@SettingsActivity).apply {
+                id = View.generateViewId()
+                text = "\uD83C\uDDF2\uD83C\uDDFD"
+                textSize = 18f
+                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setPadding(dp(4), 0, dp(4), 0)
+            }
+            addView(rbUs)
+            addView(rbMx)
+            val isEs = org.tucsoncommunity.kokoho.posture.KokohoLocale.isSpanish(this@SettingsActivity)
+            check(if (isEs) rbMx.id else rbUs.id)
+            setOnCheckedChangeListener { _, checkedId ->
+                val next = if (checkedId == rbMx.id) "es" else "en"
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.setLocaleOverride(this@SettingsActivity, next)
+                recreate()
+            }
+        }
+        locRow.addView(locLabelCol)
+        locRow.addView(locRadioGroup)
+        secDisplay.container.addView(locRow)
+        secDisplay.rows += SearchableRow(locRow, "localization idioma language spanish english")
 
         addActionRow(
             section = secDisplay,
-            titleText = "Distance Units",
-            subtitleText = if (KokohoSignatures.isImperialUnits(this)) "Imperial (ft / mi), Default" else "Metric (m / km)",
-            buttonLabel = "Change",
-            keywords = "units imperial metric miles feet kilometers meters distance"
+            titleText = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Distance Units", "Unidades de Distancia"),
+            subtitleText = if (KokohoSignatures.isImperialUnits(this)) {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")
+            } else {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Metric (m / km)", "Metrico (m / km)")
+            },
+            buttonLabel = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Change", "Cambiar"),
+            keywords = "units imperial metric miles feet kilometers meters distance localization language spanish"
         ) { subTv ->
             KokohoJourneyUi.showActionSheetModal(
                 this,
-                "Distance Units",
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Distance Units", "Unidades de Distancia"),
                 listOf(
-                    KokohoJourneyUi.SubjourneyMenuItem("Imperial (ft / mi), Default") {
+                    KokohoJourneyUi.SubjourneyMenuItem(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")) {
                         KokohoSignatures.setImperialUnits(this, true)
-                        subTv.text = "Imperial (ft / mi), Default"
+                        subTv.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")
                     },
-                    KokohoJourneyUi.SubjourneyMenuItem("Metric (m / km)") {
+                    KokohoJourneyUi.SubjourneyMenuItem(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Metric (m / km)", "Metrico (m / km)")) {
                         KokohoSignatures.setImperialUnits(this, false)
-                        subTv.text = "Metric (m / km)"
+                        subTv.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Metric (m / km)", "Metrico (m / km)")
                     }
                 )
             )

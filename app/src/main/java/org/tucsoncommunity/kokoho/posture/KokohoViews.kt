@@ -185,6 +185,17 @@ class KokohoViews(
     val postureDistance: TextView
     private val agencyStackContainer: LinearLayout
     val bottomConfidenceBar: TextView
+    private val panicKyrButton: MaterialButton
+    private val panicHintBubble: TextView
+    private val panicHoldButton: MaterialButton
+    private val panicActionRow: LinearLayout
+    private val panicAllClearButton: MaterialButton
+    private val panicFalseAlarmButton: MaterialButton
+    private var panicPulseAnimator: ValueAnimator? = null
+    private var panicHoldHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var panicHoldRunnable: Runnable? = null
+    private var panicHoldStartMs: Long = 0L
+    private var activePanicState: PanicAlertManager.ActivePanicUiState? = null
 
     private var latestSnapshot: PostureSnapshot? = null
     private var runningState: Boolean = ScanForegroundService.isRunning
@@ -418,6 +429,26 @@ class KokohoViews(
             visibility = View.GONE
         }
 
+        panicKyrButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
+            isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(Color.WHITE)
+            setTextColor(0xFFB71C1C.toInt())
+            strokeColor = ColorStateList.valueOf(0xFFB71C1C.toInt())
+            strokeWidth = dp(2)
+            visibility = View.GONE
+            setOnClickListener {
+                AlertDialog.Builder(activity)
+                    .setTitle(KokohoLocale.kyrTitle(activity))
+                    .setMessage(KokohoLocale.kyrBody(activity))
+                    .setPositiveButton(KokohoLocale.t(activity, "Close", "Cerrar"), null)
+                    .show()
+            }
+        }
+
         val heroInner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -431,6 +462,10 @@ class KokohoViews(
             })
             addView(postureHeadline)
             addView(postureDistance)
+            addView(panicKyrButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(6)
+            })
             addView(agencyStackContainer)
         }
 
@@ -480,18 +515,158 @@ class KokohoViews(
             }
         }
 
-        val bottomFooterWrapper = FrameLayout(activity).apply {
+        panicHintBubble = TextView(activity).apply {
+            text = KokohoLocale.t(
+                activity,
+                "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
+                "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
+            )
+            textSize = 12.5f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xDD111827.toInt())
+                setStroke(dp(1), 0xAAEF4444.toInt())
+            }
+            visibility = View.GONE
+        }
+
+        panicHoldButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "PANIC", "PANICO")
+            isAllCaps = true
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(0xFFC62828.toInt())
+            setTextColor(Color.WHITE)
+            strokeColor = ColorStateList.valueOf(0xAAFFFFFF.toInt())
+            strokeWidth = dp(1)
+            setOnTouchListener { v, ev ->
+                when (ev.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        panicHoldStartMs = System.currentTimeMillis()
+                        panicHintBubble.visibility = View.VISIBLE
+                        panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                        val tick = object : Runnable {
+                            override fun run() {
+                                val elapsed = System.currentTimeMillis() - panicHoldStartMs
+                                val remSec = ((5000L - elapsed + 999L) / 1000L).coerceAtLeast(0L)
+                                if (elapsed >= 5000L) {
+                                    panicHintBubble.visibility = View.GONE
+                                    text = KokohoLocale.t(activity, "PANIC", "PANICO")
+                                    triggerPanicFromMonitor()
+                                } else {
+                                    text = KokohoLocale.t(activity, "HOLD ${remSec}s...", "MANTEN ${remSec}s...")
+                                    panicHoldHandler.postDelayed(this, 200L)
+                                }
+                            }
+                        }
+                        panicHoldRunnable = tick
+                        panicHoldHandler.post(tick)
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                        panicHoldRunnable = null
+                        text = KokohoLocale.t(activity, "PANIC", "PANICO")
+                        val elapsed = System.currentTimeMillis() - panicHoldStartMs
+                        if (elapsed < 5000L) {
+                            panicHintBubble.visibility = View.VISIBLE
+                            panicHoldHandler.postDelayed({ panicHintBubble.visibility = View.GONE }, 4500L)
+                        }
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        panicAllClearButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "All Clear", "Todo Despejado")
+            isAllCaps = false
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(0xFF15803D.toInt())
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                val st = activePanicState ?: return@setOnClickListener
+                PanicAlertManager.sendAllClear(activity, st.panic.panicId) {
+                    activity.runOnUiThread { updatePosture() }
+                }
+                Toast.makeText(
+                    activity,
+                    KokohoLocale.t(activity, "All Clear reported (3 people needed to clear).", "Despejado reportado (se necesitan 3 personas)."),
+                    Toast.LENGTH_SHORT
+                ).show()
+                updatePosture()
+            }
+        }
+
+        panicFalseAlarmButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "False Alarm", "Falsa Alarma")
+            isAllCaps = false
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(0xFF334155.toInt())
+            setTextColor(Color.WHITE)
+            visibility = View.GONE
+            setOnClickListener {
+                val st = activePanicState ?: return@setOnClickListener
+                PanicAlertManager.sendFalseAlarm(activity, st.panic.panicId) {
+                    activity.runOnUiThread { updatePosture() }
+                }
+            }
+        }
+
+        panicActionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            addView(panicAllClearButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            })
+            addView(panicFalseAlarmButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        val bottomFooterWrapper = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            setPadding(dp(16), dp(6), dp(16), dp(22))
+            setPadding(dp(16), dp(6), dp(16), dp(18))
             addView(
                 bottomConfidenceBar,
-                FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            )
+            addView(
+                panicHintBubble,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            )
+            addView(
+                panicHoldButton,
+                LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                panicActionRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
         }
@@ -592,6 +767,8 @@ class KokohoViews(
         }
         lifecycleObserver = null
         stopSharePulse()
+        stopPanicPulse()
+        panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
         searchView?.destroy()
         searchView = null
     }
@@ -863,15 +1040,61 @@ class KokohoViews(
 
         // While the Map or Search tab is active, skip hidden Monitor view inflation/layout churn.
         if (currentTab == Tab.MAP || currentTab == Tab.SEARCH) {
+            stopPanicPulse()
             applySurfaceThemeColors()
             return
+        }
+
+        val myLatLon = PanicAlertManager.currentDeviceLatLon(activity)
+        val panicState = PanicAlertManager.evaluateProximity(activity, myLatLon?.first, myLatLon?.second)
+        activePanicState = panicState
+        if (panicState != null && !panicState.isFalseAlarmNotice) {
+            startPanicPulse()
+            val distText = KokohoLocale.formatAway(activity, panicState.distanceMeters)
+            postureBadge.text = KokohoLocale.t(activity, "PANIC ALARM", "ALARMA DE PANICO")
+            postureBadge.visibility = View.VISIBLE
+            postureHeadline.text = panicState.panic.upgradedSummary.ifBlank {
+                KokohoLocale.t(activity, "PANIC ALARM", "ALARMA DE PANICO")
+            }
+            postureHeadline.visibility = View.VISIBLE
+            postureHeadline.setOnClickListener(null)
+            postureDistance.text = "$distText · ${KokohoLocale.t(activity, "Seek safety if applicable.", "Busca resguardo si aplica.")}"
+            postureDistance.visibility = View.VISIBLE
+            postureDistance.setOnClickListener(null)
+            panicKyrButton.text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
+            panicKyrButton.visibility = View.VISIBLE
+            agencyStackContainer.removeAllViews()
+            agencyStackContainer.visibility = View.GONE
+            bottomConfidenceBar.visibility = View.GONE
+            panicHoldButton.visibility = View.GONE
+            panicActionRow.visibility = View.VISIBLE
+            val acCount = panicState.panic.allClearCount
+            val acReq = panicState.panic.allClearRequired.coerceAtLeast(3)
+            panicAllClearButton.text = KokohoLocale.t(
+                activity,
+                if (panicState.hasVotedAllClear) "All Clear Sent ($acCount/$acReq)" else "All Clear ($acCount/$acReq)",
+                if (panicState.hasVotedAllClear) "Despejado ($acCount/$acReq)" else "Todo Despejado ($acCount/$acReq)"
+            )
+            panicAllClearButton.isEnabled = !panicState.hasVotedAllClear
+            panicFalseAlarmButton.visibility = if (panicState.isOriginator) View.VISIBLE else View.GONE
+            return
+        } else {
+            stopPanicPulse()
+            panicKyrButton.visibility = View.GONE
+            panicActionRow.visibility = View.GONE
+            panicHoldButton.visibility = View.VISIBLE
+            panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
         }
 
         postureHeadline.text = snap.headline
         val groups = snap.monitorGroups
 
         if (groups.isNotEmpty() && snap.primaryThreat != null) {
-            postureBadge.text = snap.color.badgeLabel
+            postureBadge.text = if (panicState?.isFalseAlarmNotice == true) {
+                KokohoLocale.t(activity, "Area panic alert was a false alarm.", "La alerta de panico en la zona fue falsa alarma.")
+            } else {
+                snap.color.badgeLabel
+            }
             postureBadge.visibility = View.VISIBLE
 
             // Keep postureHeadline / postureDistance populated for the lead agency and render
@@ -927,9 +1150,18 @@ class KokohoViews(
             bottomConfidenceBar.text = snap.bottomConfidenceText
             bottomConfidenceBar.visibility = View.VISIBLE
         } else {
-            postureBadge.text = ""
-            postureBadge.visibility = View.GONE
-            postureHeadline.text = "No threats detected"
+            if (panicState?.isFalseAlarmNotice == true) {
+                postureBadge.text = KokohoLocale.t(
+                    activity,
+                    "Area panic alert was a false alarm.",
+                    "La alerta de panico en la zona fue falsa alarma."
+                )
+                postureBadge.visibility = View.VISIBLE
+            } else {
+                postureBadge.text = ""
+                postureBadge.visibility = View.GONE
+            }
+            postureHeadline.text = KokohoLocale.t(activity, "No threats detected", "Sin alertas activas")
             postureHeadline.visibility = View.VISIBLE
             postureHeadline.setOnClickListener(null)
             postureDistance.text = ""
@@ -941,6 +1173,53 @@ class KokohoViews(
         }
 
         applySurfaceThemeColors()
+    }
+
+    private fun triggerPanicFromMonitor() {
+        val loc = PanicAlertManager.currentDeviceLatLon(activity) ?: (32.2226 to -110.9747)
+        PanicAlertManager.triggerPanic(activity, loc.first, loc.second) { panic ->
+            activity.runOnUiThread {
+                updatePosture()
+                org.tucsoncommunity.kokoho.ui.KokohoReportWizard.open(
+                    activity = activity,
+                    mode = org.tucsoncommunity.kokoho.ui.KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                    droppedLat = panic.lat,
+                    droppedLon = panic.lon,
+                    panicId = panic.panicId
+                ) {
+                    updatePosture()
+                }
+            }
+        }
+    }
+
+    private fun startPanicPulse() {
+        if (panicPulseAnimator?.isStarted == true) return
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 650L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            addUpdateListener { va ->
+                val f = va.animatedValue as Float
+                val r = (0xD5 + ((0xFF - 0xD5) * f)).toInt()
+                val g = (0x00 + (0xEB * f)).toInt()
+                val b = (0x00 + (0xEE * f)).toInt()
+                val bg = Color.rgb(r, g, b)
+                monitorContainer.setBackgroundColor(bg)
+                val ink = if (f > 0.55f) 0xFF991B1B.toInt() else Color.WHITE
+                postureHeadline.setTextColor(ink)
+                postureDistance.setTextColor(ink)
+            }
+        }
+        panicPulseAnimator = anim
+        anim.start()
+    }
+
+    private fun stopPanicPulse() {
+        panicPulseAnimator?.cancel()
+        panicPulseAnimator = null
+        postureHeadline.setTextColor(Color.WHITE)
+        postureDistance.setTextColor(0xEEFFFFFF.toInt())
     }
 
     /**
