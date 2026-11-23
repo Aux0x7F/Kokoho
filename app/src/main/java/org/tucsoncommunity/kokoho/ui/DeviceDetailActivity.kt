@@ -529,64 +529,106 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(submitReportBtn)
 
-        // Constituent Devices Section (Every device informing this entity opens its own Device Details page!)
+        // Constituent Devices Section — sectioned by Evidence Weight / Tier (Primary Anchor vs Secondary Co-Occurring)
         val devicesCard = buildCard()
-        addCardHeader(devicesCard, "CONSTITUENT DEVICES & SIGNALS")
+        addCardHeader(
+            devicesCard,
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "EVIDENCE BY WEIGHT / TIER",
+                "EVIDENCIA POR PESO / NIVEL"
+            )
+        )
         val badges = threat?.evidenceSources.orEmpty()
         if (badges.isEmpty()) {
             devicesCard.addView(
                 TextView(this).apply {
-                    text = "Point report (no passive RF/BLE/Wi-Fi constituent devices attached)."
+                    text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                        this@DeviceDetailActivity,
+                        "Point report (no passive RF/BLE/Wi-Fi constituent devices attached).",
+                        "Reporte puntual (sin sensores RF/BLE/Wi-Fi secundarios adjuntos)."
+                    )
                     textSize = 13.5f
                     setTextColor(KokohoJourneyUi.INK_SECONDARY)
                 }
             )
         } else {
-            for (badge in badges) {
-                val devRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, KokohoJourneyUi.SURFACE_ELEVATED, 0x55FFFFFF, 10)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(6) }
-                    setOnClickListener {
-                        pushNode(DetailNode.ConstituentDevice(badge.facetKey, badge))
-                    }
-                }
-                val col = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                val dTitle = TextView(this).apply {
-                    text = badge.detail.ifBlank { badge.facetKey }
-                    textSize = 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
-                }
-                val dSub = TextView(this).apply {
-                    val age = KokohoPostureEngine.formatStalenessAge(nowMs - badge.lastSeenMs)
-                    text = "${badge.kind} · ${badge.facetKey} · $age"
-                    textSize = 12.5f
-                    typeface = Typeface.MONOSPACE
-                    setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
-                    setPadding(0, dp(2), 0, 0)
-                }
-                val chev = TextView(this).apply {
-                    text = "▸"
-                    textSize = 18f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
-                    setPadding(dp(8), 0, 0, 0)
-                }
-                col.addView(dTitle)
-                col.addView(dSub)
-                devRow.addView(col)
-                devRow.addView(chev)
-                devicesCard.addView(devRow)
+            val isSecondary = { b: EvidenceBadge ->
+                val fk = b.facetKey.lowercase()
+                val k = b.kind.lowercase()
+                fk.contains("tpms") || k.contains("tpms") || fk.contains("tisb_handoff") || fk.contains("tier_b")
             }
+            val primaryBadges = badges.filterNot(isSecondary)
+            val secondaryBadges = badges.filter(isSecondary)
+
+            fun addTierGroup(tierTitle: String, items: List<EvidenceBadge>, accentColor: Int) {
+                if (items.isEmpty()) return
+                devicesCard.addView(
+                    TextView(this).apply {
+                        text = tierTitle
+                        textSize = 11.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(accentColor)
+                        setPadding(0, dp(8), 0, dp(2))
+                    }
+                )
+                for (badge in items) {
+                    val devRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, KokohoJourneyUi.SURFACE_ELEVATED, 0x55FFFFFF, 10)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(6) }
+                        setOnClickListener {
+                            pushNode(DetailNode.ConstituentDevice(badge.facetKey, badge))
+                        }
+                    }
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    val dTitle = TextView(this).apply {
+                        text = badge.detail.ifBlank { badge.facetKey }
+                        textSize = 14f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                    }
+                    val dSub = TextView(this).apply {
+                        val age = KokohoPostureEngine.formatStalenessAge(nowMs - badge.lastSeenMs)
+                        text = "${badge.kind} · ${badge.facetKey} · $age"
+                        textSize = 12.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(accentColor)
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                    val chev = TextView(this).apply {
+                        text = "▸"
+                        textSize = 18f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(accentColor)
+                        setPadding(dp(8), 0, 0, 0)
+                    }
+                    col.addView(dTitle)
+                    col.addView(dSub)
+                    devRow.addView(col)
+                    devRow.addView(chev)
+                    devicesCard.addView(devRow)
+                }
+            }
+
+            addTierGroup(
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "TIER 1 · PRIMARY / ATTRIBUTION ANCHORS", "NIVEL 1 · EVIDENCIA PRINCIPAL / ATRIBUCION"),
+                primaryBadges,
+                KokohoJourneyUi.HIGHLIGHT_AMBER
+            )
+            addTierGroup(
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "TIER 2 · SECONDARY / CO-OCCURRING SENSORS (TPMS / AUX)", "NIVEL 2 · SENSORES SECUNDARIOS / CO-OCURRENTES (TPMS / AUX)"),
+                secondaryBadges,
+                0xFF93C5FD.toInt()
+            )
         }
         bodyContent.addView(devicesCard)
     }
