@@ -4023,7 +4023,11 @@ object KokohoPostureEngine {
 
             val bestByFacet = linkedMapOf<String, RawSensorReportCandidate>()
             for (cand in localRawObservations) {
-                if (cand.modality.equals("WIFI_PASSIVE_INFRA", ignoreCase = true) ||
+                if (!cand.isFlagged ||
+                    cand.modality.equals("WIFI_PASSIVE_INFRA", ignoreCase = true) ||
+                    cand.modality.equals("WIFI_BLE_TIER_B", ignoreCase = true) ||
+                    cand.modality.equals("RF_TIER_B", ignoreCase = true) ||
+                    cand.modality.equals("TPMS_CANDIDATE", ignoreCase = true) ||
                     cand.label.startsWith("Suppressed Stationary", ignoreCase = true)
                 ) {
                     continue
@@ -4031,8 +4035,8 @@ object KokohoPostureEngine {
                 val isTpmsCand = KokohoSignatures.canonicalTpmsFacetKey(cand.facetKey) != null
                 val allowedToShare = when {
                     isTpmsCand && KokohoSignatures.isOwnVehicleTpms(context, cand.facetKey) -> false
-                    cand.isFlagged && cand.tier == KokohoSignatures.WatchlistTier.TIER_A -> true
-                    continuousDebugShare && cand.isFlagged -> true
+                    cand.tier == KokohoSignatures.WatchlistTier.TIER_A -> true
+                    continuousDebugShare -> true
                     isTpmsCand -> collectNonOwnTpms
                     cand.tier == KokohoSignatures.WatchlistTier.TIER_B -> shareNonTpmsTierB
                     else -> false

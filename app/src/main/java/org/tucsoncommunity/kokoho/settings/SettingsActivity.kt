@@ -100,16 +100,17 @@ class SettingsActivity : AppCompatActivity() {
         }
         root.applySystemBarInsets()
 
+        val T = { en: String, es: String -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, en, es) }
         val header = KokohoJourneyUi.createSubjourneyHeader(
             activity = this,
-            initialTitle = "Settings",
+            initialTitle = T("Settings", "Ajustes"),
             showCloseAll = false,
             menuItemsProvider = {
                 listOf(
-                    KokohoJourneyUi.SubjourneyMenuItem("Check for App Updates") {
+                    KokohoJourneyUi.SubjourneyMenuItem(T("Check for App Updates", "Buscar Actualizaciones")) {
                         UpdateChecker.check(this, silent = false)
                     },
-                    KokohoJourneyUi.SubjourneyMenuItem("Export Diagnostic Logs") {
+                    KokohoJourneyUi.SubjourneyMenuItem(T("Export Diagnostic Logs", "Exportar Registros de Diagnostico")) {
                         exportCrashAndDebugLogs()
                     }
                 )
@@ -118,7 +119,10 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(header.root)
 
         val searchBox = EditText(this).apply {
-            hint = "Search settings (e.g. background, battery, privacy, units, logs)…"
+            hint = T(
+                "Search settings (e.g. background, battery, privacy, units, logs)…",
+                "Buscar ajustes (ej. idioma, bateria, privacidad, unidades, registros)…"
+            )
             setSingleLine(true)
             textSize = 14.5f
             setTextColor(primaryInk)
@@ -322,31 +326,41 @@ class SettingsActivity : AppCompatActivity() {
 
         // ---- SECTION 2: Privacy ----
         val secPrivacy = createSection(
-            "Privacy",
-            "Sharing defaults to OFF on every startup. Use the top-bar Share / Stop button when you choose to contribute."
+            T("Privacy", "Privacidad"),
+            T(
+                "Sharing defaults to OFF on every startup. Use the top-bar Share / Stop button when you choose to contribute.",
+                "Compartir inicia APAGADO cada vez. Usa el boton Compartir / Pausar arriba cuando decidas colaborar."
+            )
         )
 
         addSwitchRow(
             section = secPrivacy,
-            titleText = "Allow Observation Sharing (Share Button)",
-            subtitleText = "Master switch for the top-bar Share / Stop button. Turning this off purges contributed observations immediately.",
+            titleText = T("Allow Observation Sharing (Share Button)", "Permitir Compartir Observaciones (Boton Compartir)"),
+            subtitleText = T(
+                "Master switch for the top-bar Share / Stop button. Turning this off purges contributed observations immediately.",
+                "Interruptor principal del boton Compartir. Apagarlo borra de inmediato las observaciones aportadas."
+            ),
             checked = KokohoSignatures.isContributionAllowedInSettings(this),
-            keywords = "privacy contribute observations share stop server purge"
+            keywords = "privacy privacidad contribute observations share compartir stop server purge"
         ) { isOn ->
             KokohoSignatures.setContributionAllowedInSettings(this, isOn)
             Toast.makeText(
                 this,
-                if (isOn) "Sharing capability enabled (currently stopped until you tap Share)" else "Sharing disabled & observations purged",
+                if (isOn) T("Sharing capability enabled (currently stopped until you tap Share)", "Compartir habilitado (pausado hasta que toques Compartir)")
+                else T("Sharing disabled & observations purged", "Compartir desactivado y observaciones borradas"),
                 Toast.LENGTH_SHORT
             ).show()
         }
 
         addSwitchRow(
             section = secPrivacy,
-            titleText = "Self-Hosted Push Alerts",
-            subtitleText = "Uses zero Google Play Services. Receives real-time Auxnet sector updates.",
+            titleText = T("Self-Hosted Push Alerts", "Alertas Comunitarias Directas"),
+            subtitleText = T(
+                "Uses zero Google Play Services. Receives real-time Auxnet sector updates.",
+                "Sin servicios de Google. Recibe avisos en tiempo real de tu sector."
+            ),
             checked = KokohoSignatures.isPushNotificationsEnabled(this),
-            keywords = "privacy push notifications alerts self hosted"
+            keywords = "privacy push notifications alerts alertas self hosted"
         ) { isOn ->
             KokohoSignatures.setPushNotificationsEnabled(this, isOn)
         }

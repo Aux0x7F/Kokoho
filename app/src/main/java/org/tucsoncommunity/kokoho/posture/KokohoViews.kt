@@ -68,10 +68,10 @@ class KokohoViews(
     private val onFilterChanged: () -> Unit
 ) {
 
-    enum class Tab(val title: String) {
-        MONITOR("Monitor"),
-        MAP("Map"),
-        SEARCH("Search")
+    enum class Tab(val title: String, val esTitle: String) {
+        MONITOR("Monitor", "Monitor"),
+        MAP("Map", "Mapa"),
+        SEARCH("Search", "Buscar")
     }
 
     var currentTab: Tab = Tab.MONITOR
@@ -194,6 +194,7 @@ class KokohoViews(
     private var panicPulseAnimator: ValueAnimator? = null
     private var panicHoldHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var panicHoldRunnable: Runnable? = null
+    private var panicTipDismissRunnable: Runnable? = null
     private var panicHoldStartMs: Long = 0L
     private var activePanicState: PanicAlertManager.ActivePanicUiState? = null
 
@@ -237,7 +238,7 @@ class KokohoViews(
         }
 
         headerSubtitle = TextView(activity).apply {
-            text = "Standby · Tap Scan to monitor"
+            text = KokohoLocale.t(activity, "Standby · Tap Scan to monitor", "En espera · Toca Escanear para vigilar")
             textSize = 11.5f
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
@@ -521,14 +522,15 @@ class KokohoViews(
                 "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
                 "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
             )
-            textSize = 12.5f
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(18), dp(14), dp(18), dp(14))
             background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(0xDD111827.toInt())
-                setStroke(dp(1), 0xAAEF4444.toInt())
+                cornerRadius = dp(14).toFloat()
+                setColor(0xEE111827.toInt())
+                setStroke(dp(2), 0xCCEF4444.toInt())
             }
             visibility = View.GONE
         }
@@ -536,17 +538,27 @@ class KokohoViews(
         panicHoldButton = MaterialButton(activity).apply {
             text = KokohoLocale.t(activity, "PANIC", "PANICO")
             isAllCaps = true
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 19f
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            minHeight = dp(68)
+            minimumHeight = dp(68)
+            minWidth = dp(200)
+            setPadding(dp(36), dp(14), dp(36), dp(14))
             cornerRadius = dp(999)
             backgroundTintList = ColorStateList.valueOf(0xFFC62828.toInt())
             setTextColor(Color.WHITE)
-            strokeColor = ColorStateList.valueOf(0xAAFFFFFF.toInt())
-            strokeWidth = dp(1)
+            strokeColor = ColorStateList.valueOf(0xCCFFFFFF.toInt())
+            strokeWidth = dp(2)
             setOnTouchListener { v, ev ->
                 when (ev.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         panicHoldStartMs = System.currentTimeMillis()
+                        panicTipDismissRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                        panicHintBubble.text = KokohoLocale.t(
+                            activity,
+                            "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
+                            "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
+                        )
                         panicHintBubble.visibility = View.VISIBLE
                         panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
                         val tick = object : Runnable {
@@ -574,7 +586,10 @@ class KokohoViews(
                         val elapsed = System.currentTimeMillis() - panicHoldStartMs
                         if (elapsed < 5000L) {
                             panicHintBubble.visibility = View.VISIBLE
-                            panicHoldHandler.postDelayed({ panicHintBubble.visibility = View.GONE }, 4500L)
+                            panicTipDismissRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                            val hideTask = Runnable { panicHintBubble.visibility = View.GONE }
+                            panicTipDismissRunnable = hideTask
+                            panicHoldHandler.postDelayed(hideTask, 10_000L)
                         }
                         v.performClick()
                         true
@@ -653,7 +668,11 @@ class KokohoViews(
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) }
+                ).apply {
+                    marginStart = dp(8)
+                    marginEnd = dp(8)
+                    bottomMargin = dp(44)
+                }
             )
             addView(
                 panicHoldButton,
@@ -672,7 +691,7 @@ class KokohoViews(
         }
 
         bluetoothNoticePill = MaterialButton(activity).apply {
-            text = "Turn On Bluetooth for Bodycam & Cruiser BLE"
+            text = KokohoLocale.t(activity, "Turn On Bluetooth for Bodycam & Cruiser BLE", "Enciende Bluetooth para camaras y patrullas")
             isAllCaps = false
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -804,7 +823,7 @@ class KokohoViews(
             tabRow.removeAllViews()
             for (tab in visibleTabs) {
                 val tv = TextView(activity).apply {
-                    text = tab.title
+                    text = KokohoLocale.t(activity, tab.title, tab.esTitle)
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -858,7 +877,7 @@ class KokohoViews(
                 shareToggleButton.icon = null
                 shareToggleButton.iconPadding = 0
                 shareToggleButton.setPadding(dp(15), 0, dp(15), 0)
-                shareToggleButton.text = "Share"
+                shareToggleButton.text = KokohoLocale.t(activity, "Share", "Compartir")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0x33455A64)
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0x55FFFFFF)
                 shareToggleButton.strokeWidth = dp(1)
@@ -895,7 +914,7 @@ class KokohoViews(
                 shareToggleButton.icon = null
                 shareToggleButton.iconPadding = 0
                 shareToggleButton.setPadding(dp(15), 0, dp(15), 0)
-                shareToggleButton.text = "Share"
+                shareToggleButton.text = KokohoLocale.t(activity, "Share", "Compartir")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0x7712161F)
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0x99FFFFFF.toInt())
                 shareToggleButton.strokeWidth = dp(1)

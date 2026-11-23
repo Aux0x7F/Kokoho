@@ -47,12 +47,79 @@ object KokohoReportWizard {
 
     enum class SubjectKind(val id: String, val label: String, val esLabel: String) {
         VEHICLE("VEHICLE", "Vehicle", "Vehiculo"),
-        TACTICAL_DRONE("TACTICAL_DRONE", "Tactical Drone", "Dron Tactico"),
         AIRCRAFT("AIRCRAFT", "Aircraft", "Aeronave"),
         AGENT("AGENT", "Agent", "Agente"),
         FACILITY("FACILITY", "Facility", "Instalacion"),
-        ACCESSORY("ACCESSORY", "Router / Kit", "Router / Equipo")
+        ACCESSORY("ACCESSORY", "Accessory", "Equipo")
     }
+
+    private data class CraftSpec(val make: String, val model: String, val bodyOrAirframe: String)
+
+    private val WHEELED_CATALOG = listOf(
+        CraftSpec("Chevrolet", "Tahoe", "SUV"),
+        CraftSpec("Chevrolet", "Suburban", "SUV"),
+        CraftSpec("Chevrolet", "Silverado", "Pickup"),
+        CraftSpec("Chevrolet", "Colorado", "Pickup"),
+        CraftSpec("Chevrolet", "Express", "Van"),
+        CraftSpec("Chevrolet", "Malibu", "Sedan"),
+        CraftSpec("Ford", "Explorer", "SUV"),
+        CraftSpec("Ford", "Expedition", "SUV"),
+        CraftSpec("Ford", "F-150", "Pickup"),
+        CraftSpec("Ford", "F-250", "Pickup"),
+        CraftSpec("Ford", "Transit", "Van"),
+        CraftSpec("Ford", "Taurus", "Sedan"),
+        CraftSpec("Dodge", "Charger", "Sedan"),
+        CraftSpec("Dodge", "Durango", "SUV"),
+        CraftSpec("Ram", "1500", "Pickup"),
+        CraftSpec("Ram", "2500", "Pickup"),
+        CraftSpec("Ram", "ProMaster", "Van"),
+        CraftSpec("GMC", "Yukon", "SUV"),
+        CraftSpec("GMC", "Sierra", "Pickup"),
+        CraftSpec("Toyota", "Tacoma", "Pickup"),
+        CraftSpec("Toyota", "4Runner", "SUV"),
+        CraftSpec("Toyota", "Tundra", "Pickup"),
+        CraftSpec("Jeep", "Grand Cherokee", "SUV"),
+        CraftSpec("Nissan", "Frontier", "Pickup"),
+        CraftSpec("Nissan", "Pathfinder", "SUV")
+    )
+
+    private val FLOWN_CATALOG = listOf(
+        CraftSpec("Airbus", "AS350 / H125", "Helicopter"),
+        CraftSpec("Airbus", "H145", "Helicopter"),
+        CraftSpec("Bell", "407", "Helicopter"),
+        CraftSpec("Bell", "412", "Helicopter"),
+        CraftSpec("Bell", "206", "Helicopter"),
+        CraftSpec("Sikorsky", "UH-60 Black Hawk", "Helicopter"),
+        CraftSpec("MD Helicopters", "MD500", "Helicopter"),
+        CraftSpec("Robinson", "R44", "Helicopter"),
+        CraftSpec("Cessna", "182 Skylane", "Fixed-Wing Single"),
+        CraftSpec("Cessna", "206 Stationair", "Fixed-Wing Single"),
+        CraftSpec("Cessna", "208 Caravan", "Turboprop"),
+        CraftSpec("Beechcraft", "King Air 350", "Turboprop"),
+        CraftSpec("Pilatus", "PC-12", "Turboprop"),
+        CraftSpec("De Havilland", "Dash 8", "Turboprop"),
+        CraftSpec("Cessna", "Citation", "Jet"),
+        CraftSpec("Gulfstream", "G550", "Jet")
+    )
+
+    private val LE_ACCESSORY_TYPES = listOf(
+        "Fleet Router",
+        "Tactical Drone",
+        "Bodycam",
+        "Pole Cam / Pelican Battery",
+        "Citation Printer",
+        "Portable Radio",
+        "Other Tactical Kit"
+    )
+
+    private val CIVILIAN_ACCESSORY_TYPES = listOf(
+        "Router",
+        "Consumer Drone",
+        "Personal Device",
+        "Other"
+    )
+
+    private val ACCESSORY_TYPES = LE_ACCESSORY_TYPES
 
     private val AGENCY_HIERARCHY: LinkedHashMap<String, List<String>> = linkedMapOf(
         "Occupying Force" to listOf("Federal", "State", "Local"),
@@ -88,18 +155,6 @@ object KokohoReportWizard {
             else -> cleaned.replace(" ", "").take(3)
         }
     }
-
-    private val ACCESSORY_TYPES = listOf(
-        "Tactical Drone",
-        "type:router?pref:vehicle",
-        "type:router?pref:infrastructure",
-        "Bodycam",
-        "Pole Cam / Pelican Battery",
-        "Fleet Router",
-        "Citation Printer",
-        "Portable Radio",
-        "Other Tactical Kit"
-    )
 
     private fun dp(act: AppCompatActivity, v: Int): Int =
         (v * act.resources.displayMetrics.density).toInt()
@@ -534,6 +589,7 @@ object KokohoReportWizard {
 
         val agentSection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val vehicleSection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val aircraftSection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val facilitySection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val accessorySection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
@@ -550,9 +606,10 @@ object KokohoReportWizard {
                 tv.setTextColor(if (active) KokohoJourneyUi.SURFACE_DARK else KokohoJourneyUi.INK_PRIMARY)
             }
             agentSection.visibility = if (selectedSubject == SubjectKind.AGENT) View.VISIBLE else View.GONE
-            vehicleSection.visibility = if (selectedSubject == SubjectKind.VEHICLE || selectedSubject == SubjectKind.AIRCRAFT) View.VISIBLE else View.GONE
+            vehicleSection.visibility = if (selectedSubject == SubjectKind.VEHICLE) View.VISIBLE else View.GONE
+            aircraftSection.visibility = if (selectedSubject == SubjectKind.AIRCRAFT) View.VISIBLE else View.GONE
             facilitySection.visibility = if (selectedSubject == SubjectKind.FACILITY) View.VISIBLE else View.GONE
-            accessorySection.visibility = if (selectedSubject == SubjectKind.ACCESSORY || selectedSubject == SubjectKind.TACTICAL_DRONE) View.VISIBLE else View.GONE
+            accessorySection.visibility = if (selectedSubject == SubjectKind.ACCESSORY) View.VISIBLE else View.GONE
         }
 
         for (kind in SubjectKind.entries) {
@@ -567,7 +624,6 @@ object KokohoReportWizard {
                 }
                 setOnClickListener {
                     selectedSubject = kind
-                    if (kind == SubjectKind.TACTICAL_DRONE) selectedAccessoryType = "Tactical Drone"
                     syncSubjectTabs()
                 }
             }
@@ -741,39 +797,120 @@ object KokohoReportWizard {
                 addView(right)
             }
 
-        val vehiclePlateInput = styledInput("License Plate #", existing?.plateNumber.orEmpty())
-        val vehicleStateInput = styledInput("State (AZ, SO, Fed)", normalizePlateState(existing?.plateState.orEmpty()))
+        val T = { en: String, es: String -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, en, es) }
+
+        fun attachMutuallyFilteringPills(
+            parentLayout: LinearLayout,
+            catalog: List<CraftSpec>,
+            makeInput: EditText,
+            modelInput: EditText,
+            bodyInput: EditText
+        ) {
+            val sugWrap = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(activity, 4), 0, dp(activity, 4))
+            }
+            val sugScroll = HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(sugWrap)
+            }
+            parentLayout.addView(sugScroll)
+            var suppress = false
+            fun refreshSuggestions() {
+                if (suppress) return
+                val mkQ = makeInput.text?.toString()?.trim().orEmpty()
+                val mdQ = modelInput.text?.toString()?.trim().orEmpty()
+                val bdQ = bodyInput.text?.toString()?.trim().orEmpty()
+                val matches = catalog.filter { s ->
+                    (mkQ.isEmpty() || s.make.contains(mkQ, ignoreCase = true)) &&
+                        (mdQ.isEmpty() || s.model.contains(mdQ, ignoreCase = true)) &&
+                        (bdQ.isEmpty() || s.bodyOrAirframe.contains(bdQ, ignoreCase = true))
+                }
+                sugWrap.removeAllViews()
+                for (spec in matches.take(8)) {
+                    val pill = TextView(activity).apply {
+                        text = "${spec.make} ${spec.model} (${spec.bodyOrAirframe})"
+                        textSize = 11.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                        setPadding(dp(activity, 9), dp(activity, 5), dp(activity, 9), dp(activity, 5))
+                        background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_CARD, KokohoJourneyUi.BORDER_SUBTLE, radiusDp = 999)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(activity, 6)
+                        }
+                        setOnClickListener {
+                            suppress = true
+                            makeInput.setText(spec.make)
+                            modelInput.setText(spec.model)
+                            bodyInput.setText(spec.bodyOrAirframe)
+                            suppress = false
+                            refreshSuggestions()
+                        }
+                    }
+                    sugWrap.addView(pill)
+                }
+            }
+            makeInput.doAfterTextChanged { refreshSuggestions() }
+            modelInput.doAfterTextChanged { refreshSuggestions() }
+            bodyInput.doAfterTextChanged { refreshSuggestions() }
+            refreshSuggestions()
+        }
+
+        // -- B1. Vehicle Fields (Wheeled) --
+        val vehiclePlateInput = styledInput(T("License Plate #", "Placa #"), existing?.plateNumber.orEmpty())
+        val vehicleStateInput = styledInput(T("State (AZ, SO, Fed)", "Estado (AZ, SO, Fed)"), normalizePlateState(existing?.plateState.orEmpty()))
+        val vehicleNumInput = styledInput(T("Fleet / Unit # (optional)", "Unidad / Flotilla # (opcional)"), existing?.vehicleNumber.orEmpty())
         val partialPlateCheck = CheckBox(activity).apply {
-            text = "Partial plate"
+            text = T("Partial plate", "Placa parcial")
             textSize = 13.5f
             setTextColor(KokohoJourneyUi.INK_SECONDARY)
             buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
             isChecked = existing?.partialPlate == true
             setPadding(dp(activity, 4), dp(activity, 4), 0, dp(activity, 2))
         }
-        val vehicleColorInput = styledInput("Color (e.g. White)", existing?.vehicleColor.orEmpty())
-        val vehicleBodyInput = styledInput("Body Type (e.g. SUV)", existing?.vehicleBodyType.orEmpty())
-        val vehicleMakeInput = styledInput("Make (e.g. Chevrolet)", existing?.vehicleMake.orEmpty())
-        val vehicleModelInput = styledInput("Model (e.g. Tahoe)", existing?.vehicleModel.orEmpty())
-        val vehicleNumInput = styledInput("Fleet / Bumper / Tail # (optional)", existing?.vehicleNumber.orEmpty())
+        val vehicleYearInput = styledInput(T("Year (e.g. 2023)", "Ano (ej. 2023)"), "")
+        val vehicleColorInput = styledInput(T("Color (e.g. White)", "Color (ej. Blanco)"), existing?.vehicleColor.orEmpty())
+        val vehicleMakeInput = styledInput(T("Make (e.g. Chevrolet)", "Marca (ej. Chevrolet)"), existing?.vehicleMake.orEmpty())
+        val vehicleModelInput = styledInput(T("Model (e.g. Tahoe)", "Modelo (ej. Tahoe)"), existing?.vehicleModel.orEmpty())
+        val vehicleBodyInput = styledInput(T("Body Type (SUV, Pickup, Van)", "Carroceria (SUV, Pickup, Van)"), existing?.vehicleBodyType.orEmpty())
 
         vehicleSection.addView(sideBySideRow(vehiclePlateInput, vehicleStateInput, 2.2f, 1f))
-        vehicleSection.addView(partialPlateCheck)
-        vehicleSection.addView(sideBySideRow(vehicleColorInput, vehicleBodyInput))
-        vehicleSection.addView(sideBySideRow(vehicleMakeInput, vehicleModelInput))
         vehicleSection.addView(vehicleNumInput)
+        vehicleSection.addView(partialPlateCheck)
+        vehicleSection.addView(sideBySideRow(vehicleYearInput, vehicleColorInput, 1f, 1.4f))
+        vehicleSection.addView(sideBySideRow(vehicleMakeInput, vehicleModelInput))
+        vehicleSection.addView(vehicleBodyInput)
+        attachMutuallyFilteringPills(vehicleSection, WHEELED_CATALOG, vehicleMakeInput, vehicleModelInput, vehicleBodyInput)
         form.addView(vehicleSection)
 
-        // -- C. Accessory Fields --
-        val accessoryPickerBtn = KokohoJourneyUi.secondaryActionButton(activity, "Type: $selectedAccessoryType  ▾") {}
+        // -- B2. Aircraft Fields (Flown) --
+        val aircraftTailInput = styledInput(T("Tail / N-Number (e.g. N12345)", "Matricula / Cola (ej. N12345)"), existing?.vehicleNumber.orEmpty())
+        val aircraftCallsignInput = styledInput(T("Callsign (optional)", "Indicativo (opcional)"), "")
+        val aircraftYearInput = styledInput(T("Year (optional)", "Ano (opcional)"), "")
+        val aircraftColorInput = styledInput(T("Color / Livery", "Color / Pintura"), existing?.vehicleColor.orEmpty())
+        val aircraftMakeInput = styledInput(T("Manufacturer (Bell, Airbus, Cessna)", "Fabricante (Bell, Airbus, Cessna)"), existing?.vehicleMake.orEmpty())
+        val aircraftModelInput = styledInput(T("Aircraft Model (407, H125, C208)", "Modelo (407, H125, C208)"), existing?.vehicleModel.orEmpty())
+        val aircraftAirframeInput = styledInput(T("Airframe (Helicopter, Turboprop)", "Tipo (Helicoptero, Turboprop)"), existing?.vehicleBodyType.orEmpty())
+
+        aircraftSection.addView(sideBySideRow(aircraftTailInput, aircraftCallsignInput, 1.3f, 1f))
+        aircraftSection.addView(sideBySideRow(aircraftYearInput, aircraftColorInput, 1f, 1.4f))
+        aircraftSection.addView(sideBySideRow(aircraftMakeInput, aircraftModelInput))
+        aircraftSection.addView(aircraftAirframeInput)
+        attachMutuallyFilteringPills(aircraftSection, FLOWN_CATALOG, aircraftMakeInput, aircraftModelInput, aircraftAirframeInput)
+        form.addView(aircraftSection)
+
+        // -- C. Accessory Fields (LE: Fleet Router, Tactical Drone, etc. | Civilian/Commercial: Router, etc.) --
+        val accessoryPickerBtn = KokohoJourneyUi.secondaryActionButton(activity, "${T("Accessory", "Equipo")}: $selectedAccessoryType  ▾") {}
         accessoryPickerBtn.setOnClickListener {
+            val isCivOrComm = selectedAgencyPills.any { it == "Civilian" || it == "Commercial" }
+            val choices = if (isCivOrComm) CIVILIAN_ACCESSORY_TYPES else LE_ACCESSORY_TYPES
             KokohoJourneyUi.showActionSheetModal(
                 activity,
-                "Select Accessory / Kit Type",
-                ACCESSORY_TYPES.map { kind ->
+                T("Select Accessory / Kit Type", "Seleccionar Tipo de Equipo"),
+                choices.map { kind ->
                     KokohoJourneyUi.SubjourneyMenuItem(kind) {
                         selectedAccessoryType = kind
-                        accessoryPickerBtn.text = "Type: $selectedAccessoryType  ▾"
+                        accessoryPickerBtn.text = "${T("Accessory", "Equipo")}: $selectedAccessoryType  ▾"
                     }
                 }
             )
@@ -894,20 +1031,44 @@ object KokohoReportWizard {
             }
             val mgrVal = if (selectedSubject == SubjectKind.AGENT) extraManagedByInput.text?.toString()?.trim().orEmpty() else ""
 
-            val vehVal = if (selectedSubject == SubjectKind.VEHICLE || selectedSubject == SubjectKind.AIRCRAFT) vehicleNumInput.text?.toString()?.trim().orEmpty() else ""
+            val vehVal = when (selectedSubject) {
+                SubjectKind.VEHICLE -> vehicleNumInput.text?.toString()?.trim().orEmpty()
+                SubjectKind.AIRCRAFT -> listOf(
+                    aircraftTailInput.text?.toString()?.trim()?.uppercase().orEmpty(),
+                    aircraftCallsignInput.text?.toString()?.trim()?.uppercase().orEmpty()
+                ).filter { it.isNotEmpty() }.joinToString(" / ")
+                else -> ""
+            }
             val plateVal = if (selectedSubject == SubjectKind.VEHICLE) vehiclePlateInput.text?.toString()?.trim()?.uppercase().orEmpty() else ""
             val plateStateVal = if (selectedSubject == SubjectKind.VEHICLE) normalizePlateState(vehicleStateInput.text?.toString().orEmpty()) else "AZ"
             val partialVal = selectedSubject == SubjectKind.VEHICLE && partialPlateCheck.isChecked
-            val colorVal = if (selectedSubject == SubjectKind.VEHICLE) vehicleColorInput.text?.toString()?.trim().orEmpty() else ""
-            val bodyVal = if (selectedSubject == SubjectKind.VEHICLE) vehicleBodyInput.text?.toString()?.trim().orEmpty() else ""
-            val makeVal = if (selectedSubject == SubjectKind.VEHICLE) vehicleMakeInput.text?.toString()?.trim().orEmpty() else ""
-            val modelVal = if (selectedSubject == SubjectKind.VEHICLE) vehicleModelInput.text?.toString()?.trim().orEmpty() else ""
-            val vehDescVal = listOf(colorVal, makeVal, modelVal, bodyVal).filter { it.isNotEmpty() }.joinToString(" ")
-            val accVal = when (selectedSubject) {
-                SubjectKind.TACTICAL_DRONE -> "Tactical Drone"
-                SubjectKind.ACCESSORY -> selectedAccessoryType
+            val yearVal = when (selectedSubject) {
+                SubjectKind.VEHICLE -> vehicleYearInput.text?.toString()?.trim().orEmpty()
+                SubjectKind.AIRCRAFT -> aircraftYearInput.text?.toString()?.trim().orEmpty()
                 else -> ""
             }
+            val colorVal = when (selectedSubject) {
+                SubjectKind.VEHICLE -> vehicleColorInput.text?.toString()?.trim().orEmpty()
+                SubjectKind.AIRCRAFT -> aircraftColorInput.text?.toString()?.trim().orEmpty()
+                else -> ""
+            }
+            val bodyVal = when (selectedSubject) {
+                SubjectKind.VEHICLE -> vehicleBodyInput.text?.toString()?.trim().orEmpty()
+                SubjectKind.AIRCRAFT -> aircraftAirframeInput.text?.toString()?.trim().orEmpty()
+                else -> ""
+            }
+            val makeVal = when (selectedSubject) {
+                SubjectKind.VEHICLE -> vehicleMakeInput.text?.toString()?.trim().orEmpty()
+                SubjectKind.AIRCRAFT -> aircraftMakeInput.text?.toString()?.trim().orEmpty()
+                else -> ""
+            }
+            val modelVal = when (selectedSubject) {
+                SubjectKind.VEHICLE -> vehicleModelInput.text?.toString()?.trim().orEmpty()
+                SubjectKind.AIRCRAFT -> aircraftModelInput.text?.toString()?.trim().orEmpty()
+                else -> ""
+            }
+            val vehDescVal = listOf(yearVal, colorVal, makeVal, modelVal, bodyVal).filter { it.isNotEmpty() }.joinToString(" ")
+            val accVal = if (selectedSubject == SubjectKind.ACCESSORY) selectedAccessoryType else ""
             val notesVal = notesInput.text?.toString()?.trim().orEmpty()
             val isFpSubmission = selectedAgencyPills.any { it in FP_AGENCIES }
             val agencySummary = selectedAgencyPills.joinToString(" / ").ifBlank { selectedAgency.friendlyLabel }
