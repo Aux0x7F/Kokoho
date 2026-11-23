@@ -1116,7 +1116,7 @@ class MainActivity : AppCompatActivity() {
         val me = (if (demoMode) org.tucsoncommunity.kokoho.ui.DemoData.fakeLocation else ScanForegroundService.lastFix)?.let { it.latitude to it.longitude }
         val color = org.tucsoncommunity.kokoho.ui.ThemeManager.ink(this, Category.AIRCRAFT.colorArgb)
         val air = org.tucsoncommunity.kokoho.ui.AircraftActivity
-        val alertM = Prefs.aircraftAlertKm(this) * 1000.0
+        val alertM = Prefs.aircraftAlertDistanceMeters(this)
         return currentAircraft(now)
             .filter { all || it.hit != null }
             .filter { s -> query.isBlank() || listOfNotNull(air.name(s.plane), s.plane.type, s.plane.owner, s.plane.registration, s.hit?.label)

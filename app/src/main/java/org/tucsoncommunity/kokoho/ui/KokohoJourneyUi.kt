@@ -29,6 +29,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.RecyclerView
@@ -752,6 +753,115 @@ object KokohoJourneyUi {
         }
         body.addView(filtersHeader)
         body.addView(filtersSubmenu)
+
+        // ---- Entry 1b: AIRCRAFT ALERT DISTANCE SLIDER (1-25 mi, default 3 mi) ----
+        val airAlertCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable(activity, 0xFF131D2E.toInt(), BORDER_SUBTLE, 12)
+            setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 10)
+            }
+        }
+        val useMetric = org.tucsoncommunity.kokoho.posture.KokohoLocale.isMetric(activity)
+        fun formatAirAlertMiles(miles: Int): String = if (useMetric) {
+            val km = miles * 1.609344
+            if (km < 10.0) String.format(java.util.Locale.US, "%.1f km", km)
+            else "${kotlin.math.round(km).toInt()} km"
+        } else {
+            "$miles mi"
+        }
+        val currentAirMiles = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertMiles(activity)
+        val airHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val airIcon = ImageView(activity).apply {
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = HIGHLIGHT_AMBER))
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 20), dp(activity, 20)).apply {
+                marginEnd = dp(activity, 8)
+            }
+        }
+        val airTitle = TextView(activity).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Aircraft Alert Distance",
+                "Distancia de Alerta Aerea"
+            )
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val airValueBadge = TextView(activity).apply {
+            text = formatAirAlertMiles(currentAirMiles)
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(HIGHLIGHT_AMBER)
+        }
+        airHeaderRow.addView(airIcon)
+        airHeaderRow.addView(airTitle)
+        airHeaderRow.addView(airValueBadge)
+        airAlertCard.addView(airHeaderRow)
+
+        val airSeek = SeekBar(activity).apply {
+            max = org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI -
+                org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI
+            progress = (currentAirMiles - org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI)
+                .coerceIn(0, max)
+            progressTintList = ColorStateList.valueOf(HIGHLIGHT_AMBER)
+            thumbTintList = ColorStateList.valueOf(HIGHLIGHT_AMBER)
+            progressBackgroundTintList = ColorStateList.valueOf(BORDER_SUBTLE)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 6)
+            }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val miles = p + org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI
+                    airValueBadge.text = formatAirAlertMiles(miles)
+                    if (fromUser) {
+                        org.tucsoncommunity.kokoho.util.Prefs.setAircraftAlertMiles(activity, miles)
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    onFiltersChanged()
+                }
+            })
+        }
+        airAlertCard.addView(airSeek)
+
+        val airScaleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        airScaleRow.addView(TextView(activity).apply {
+            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI)
+            textSize = 11f
+            setTextColor(INK_MUTED)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        airScaleRow.addView(TextView(activity).apply {
+            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI)
+            textSize = 11f
+            setTextColor(INK_MUTED)
+            gravity = Gravity.END
+        })
+        airAlertCard.addView(airScaleRow)
+        body.addView(airAlertCard)
 
         // ---- Entry 2: UTILITIES (Default Collapsed Submenu) ----
         val utilsChevron = TextView(activity).apply {

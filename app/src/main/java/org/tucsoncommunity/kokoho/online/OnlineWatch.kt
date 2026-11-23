@@ -95,7 +95,7 @@ class OnlineWatch(
                 val skip = PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)
                 val circling = if (skip) false else loiter.update(p, now)
                 val distanceM = PoliceAircraft.distance(p, me.latitude, me.longitude)
-                val effectiveAlertM = minOf(Prefs.aircraftAlertKm(context) * 1000.0, if (circling) 4_828.0 else 1_609.0)
+                val effectiveAlertM = Prefs.aircraftAlertDistanceMeters(context)
                 val hit = if (skip) null else PoliceAircraft.classify(p, registry, circling, distanceM, alertM = effectiveAlertM)
                 seen += PoliceAircraft.Seen(p, hit)
                 if (hit == null) continue
@@ -136,7 +136,7 @@ class OnlineWatch(
                 val skip = PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)
                 val circling = if (skip) false else loiter.update(p, now)
                 val distanceM = me?.let { PoliceAircraft.distance(p, it.latitude, it.longitude) }
-                val effectiveAlertM = minOf(Prefs.aircraftAlertKm(context) * 1000.0, if (circling) 4_828.0 else 1_609.0)
+                val effectiveAlertM = Prefs.aircraftAlertDistanceMeters(context)
                 val hit = if (skip) null else PoliceAircraft.classify(p, registry, circling, distanceM, PoliceAircraft.VIA_LOCAL, effectiveAlertM)
                 seen += PoliceAircraft.Seen(p, hit)
                 if (hit == null) continue
@@ -189,7 +189,7 @@ class OnlineWatch(
         val now = System.currentTimeMillis()
         val registry = PoliceAircraft.load(context)
         val me = location()
-        val alertM = Prefs.aircraftAlertKm(context) * 1000.0
+        val alertM = Prefs.aircraftAlertDistanceMeters(context)
         var best: Hit? = null
         synchronized(loiter) {
             for (rawP in planes) {
@@ -197,7 +197,7 @@ class OnlineWatch(
                 val skip = PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)
                 val circling = if (skip) false else loiter.update(p, now)
                 val distanceM = me?.let { PoliceAircraft.distance(p, it.latitude, it.longitude) }
-                val effectiveAlertM = minOf(alertM, if (circling) 4_828.0 else 1_609.0)
+                val effectiveAlertM = alertM
                 val hit = if (skip) null else PoliceAircraft.classify(p, registry, circling, distanceM, "ADS-B shared by $via", effectiveAlertM)
                 PoliceAircraft.shared[p.hex] = now to PoliceAircraft.Seen(p, hit)
                 if (hit == null) continue

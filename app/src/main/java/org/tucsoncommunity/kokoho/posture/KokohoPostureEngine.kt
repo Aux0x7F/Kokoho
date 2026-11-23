@@ -1115,16 +1115,20 @@ object KokohoPostureEngine {
         return maxPerp
     }
 
-    /** Direct/transiting aircraft only count as Monitor ("nearby") within 1 mile (1,609 m). */
-    const val AIRCRAFT_NEARBY_DIRECT_MAX_M = 1_609
+    /** Unified default aircraft alert distance: 3 miles (4,828 m). */
+    const val AIRCRAFT_NEARBY_DIRECT_MAX_M = 4_828
 
-    /** Circling/orbiting aircraft count as Monitor ("nearby") within 3 miles (4,828 m). */
+    /** Unified default aircraft alert distance: 3 miles (4,828 m) (flattened with direct/entering airspace). */
     const val AIRCRAFT_NEARBY_CIRCLING_MAX_M = 4_828
 
-    fun isAircraftNearbyForMonitor(distM: Int, isCircling: Boolean, hasUserLoc: Boolean): Boolean {
+    fun isAircraftNearbyForMonitor(
+        distM: Int,
+        isCircling: Boolean,
+        hasUserLoc: Boolean,
+        maxAlertM: Int = AIRCRAFT_NEARBY_CIRCLING_MAX_M
+    ): Boolean {
         if (!hasUserLoc) return false
-        return distM <= AIRCRAFT_NEARBY_DIRECT_MAX_M ||
-            (isCircling && distM <= AIRCRAFT_NEARBY_CIRCLING_MAX_M)
+        return distM <= maxAlertM.coerceAtLeast(1_609)
     }
 
     /** Ground and drone detections alert Monitor within ~0.75 mi (1,200 m) when fresh (<= 15m), and <= 450 m (~0.28 mi) once > 15m old. */
@@ -2355,11 +2359,13 @@ object KokohoPostureEngine {
                     }
                 )
 
+            val airAlertMaxM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context).toInt()
+            val airRedM = minOf(1_609, (airAlertMaxM / 2).coerceAtLeast(805))
             val posture = if (isAir) {
                 when {
                     !hasUserLoc -> PostureColor.YELLOW
-                    centerDistM <= 805 || (remoteIsCircling && centerDistM <= AIRCRAFT_NEARBY_DIRECT_MAX_M) -> PostureColor.RED
-                    centerDistM <= AIRCRAFT_NEARBY_DIRECT_MAX_M || (remoteIsCircling && centerDistM <= 3_219) -> PostureColor.ORANGE
+                    centerDistM <= airRedM -> PostureColor.RED
+                    centerDistM <= airAlertMaxM -> PostureColor.ORANGE
                     else -> PostureColor.YELLOW
                 }
             } else {
@@ -3198,14 +3204,12 @@ object KokohoPostureEngine {
             val uncertM = if (hasExactGps) 25 else 2_400
             val velMps = p.speedKt?.let { it * 0.514444 }
             val isUnattributedCircling = isCircling && hit?.label == PoliceAircraft.CIRCLING
+            val airAlertMaxM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context).toInt()
+            val airRedM = minOf(1_609, (airAlertMaxM / 2).coerceAtLeast(805))
             val posture = when {
                 !hasExactGps || userLoc == null -> PostureColor.YELLOW
-                isUnattributedCircling && distM <= AIRCRAFT_NEARBY_DIRECT_MAX_M -> PostureColor.RED
-                isUnattributedCircling && distM <= 3_219 -> PostureColor.ORANGE
-                isUnattributedCircling -> PostureColor.YELLOW
-                isCircling && distM <= AIRCRAFT_NEARBY_DIRECT_MAX_M -> PostureColor.RED
-                distM <= 805 -> PostureColor.RED
-                (isCircling && distM <= 3_219) || distM <= AIRCRAFT_NEARBY_DIRECT_MAX_M -> PostureColor.ORANGE
+                distM <= airRedM -> PostureColor.RED
+                distM <= airAlertMaxM -> PostureColor.ORANGE
                 else -> PostureColor.YELLOW
             }
             val classConf = if (isUnattributedCircling) {
@@ -3976,10 +3980,12 @@ object KokohoPostureEngine {
                 if (t.isAircraft) {
                     val airAlarmAllowed = KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, airEnabled) &&
                         KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, alarmEnabled)
+                    val airAlertMaxM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context).toInt()
                     airAlarmAllowed && isAircraftNearbyForMonitor(
                         distM = t.estimatedDistanceM,
                         isCircling = t.isCircling,
-                        hasUserLoc = userLoc != null
+                        hasUserLoc = userLoc != null,
+                        maxAlertM = airAlertMaxM
                     )
                 } else {
                     val heardLocallyLive = (lastHeardByLocalHardwareAtMs[t.uuid] ?: 0L).let {

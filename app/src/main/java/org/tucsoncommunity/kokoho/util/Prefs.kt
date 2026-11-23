@@ -376,8 +376,29 @@ object Prefs {
     const val AIRCRAFT_POLL_MIN = 10
     const val AIRCRAFT_POLL_MAX = 120
 
-    fun aircraftAlertKm(context: Context): Int = int(context, "aircraft_alert_km", 5).coerceIn(1, 20)
-    fun setAircraftAlertKm(context: Context, km: Int) = setInt(context, "aircraft_alert_km", km.coerceIn(1, 20))
+    const val AIRCRAFT_ALERT_MIN_MI = 1
+    const val AIRCRAFT_ALERT_MAX_MI = 25
+    const val AIRCRAFT_ALERT_DEFAULT_MI = 3
+    const val METERS_PER_MILE = 1609.344
+
+    /** Unified aircraft alert distance in miles (default 3 mi, range 1..25 mi). */
+    fun aircraftAlertMiles(context: Context): Int =
+        int(context, "aircraft_alert_miles", AIRCRAFT_ALERT_DEFAULT_MI)
+            .coerceIn(AIRCRAFT_ALERT_MIN_MI, AIRCRAFT_ALERT_MAX_MI)
+
+    fun setAircraftAlertMiles(context: Context, miles: Int) {
+        val clamped = miles.coerceIn(AIRCRAFT_ALERT_MIN_MI, AIRCRAFT_ALERT_MAX_MI)
+        setInt(context, "aircraft_alert_miles", clamped)
+        setInt(context, "aircraft_alert_km", kotlin.math.round(clamped * 1.609344).toInt().coerceIn(1, 41))
+    }
+
+    fun aircraftAlertDistanceMeters(context: Context): Double =
+        aircraftAlertMiles(context) * METERS_PER_MILE
+
+    fun aircraftAlertKm(context: Context): Int =
+        kotlin.math.round(aircraftAlertMiles(context) * 1.609344).toInt().coerceIn(1, 41)
+    fun setAircraftAlertKm(context: Context, km: Int) =
+        setAircraftAlertMiles(context, kotlin.math.round(km / 1.609344).toInt())
 
     fun aircraftRadiusKm(context: Context): Int = int(context, "aircraft_radius_km", 30).coerceIn(10, 50)
     fun setAircraftRadiusKm(context: Context, km: Int) = setInt(context, "aircraft_radius_km", km.coerceIn(10, 50))
