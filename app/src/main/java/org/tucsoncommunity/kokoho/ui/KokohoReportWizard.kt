@@ -470,9 +470,10 @@ object KokohoReportWizard {
                 "CBP" in joined || "USBP" in joined -> KokohoAgency.DHS_CBP
                 "HSI" in joined -> KokohoAgency.DHS_HSI
                 "AMO" in joined -> KokohoAgency.DHS_AMO
-                "TPD" in joined || "AZDPS" in joined || "OVPD" in joined || "MPD" in joined -> KokohoAgency.POLICE
+                "FEDERAL" in joined || "OCCUPYING FORCE" in joined || "DHS" in joined || "DOJ" in joined || "FBI" in joined || "DEA" in joined || "ATF" in joined || "USMS" in joined -> KokohoAgency.DHS_INTEROP
                 "PCSD" in joined || "SHERIFF" in joined -> KokohoAgency.SHERIFF
-                "DHS" in joined -> KokohoAgency.DHS_ICE
+                "TPD" in joined || "AZDPS" in joined || "OVPD" in joined || "MPD" in joined || "LOCAL" in joined -> KokohoAgency.POLICE
+                "FIRE" in joined || "EMS" in joined -> KokohoAgency.FIRE
                 else -> selectedAgency
             }
         }
