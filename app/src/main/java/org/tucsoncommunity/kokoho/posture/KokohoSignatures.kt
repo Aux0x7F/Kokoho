@@ -1635,7 +1635,10 @@ object KokohoSignatures {
     private val SURVEILLANCE_AIRFRAME_MODEL_REGEX = Regex(
         "\\b(PC-?12|PILATUS|C182|C206|C208|C210|SKYLANE|STATIONAIR|CARAVAN|B350|BE20|BE30|KING ?AIR|DASH-?8|DHC-?8|P68|DA42|DA62|P-?3|ORION|MQ-?9)\\b"
     )
-    private val SHERIFF_AIR_TOKEN_REGEX = Regex("\\b(SHERIFF|PCSO|COCHISE|MARICOPA|PINAL)\\b|PIMA COUNTY")
+    private val FLIGHT_SCHOOL_OR_COLLEGE_REGEX = Regex(
+        "\\b(COCHISE COLLEGE|COMMUNITY COLLEGE|COLLEGE|UNIVERSITY|FLIGHT SCHOOL|EMBRY[- ]?RIDDLE|UND AEROSPACE|AEROGUARD|CAE OXFORD|ATP FLIGHT|AVIATION PERFORMANCE SOLUTIONS|WIN WIN AVIATION)\\b"
+    )
+    private val SHERIFF_AIR_TOKEN_REGEX = Regex("\\b(SHERIFF|PCSO|PCSD|MCSO)\\b|(?:PIMA|COCHISE|MARICOPA|PINAL|SANTA CRUZ) COUNTY")
     private val SAR_AIR_TOKEN_REGEX = Regex("\\b(RESCUE|SAR)\\b|SEARCH AND RESCUE")
     private val FIRE_AIR_TOKEN_REGEX = Regex("\\b(FIRE|USFS|FORESTRY|BLM|AT-?802|TANKER)\\b|FOREST SERVICE|AIR TRACTOR")
     private val POLICE_AIR_TOKEN_REGEX =
@@ -1669,6 +1672,11 @@ object KokohoSignatures {
             ref?.icaoType?.takeIf { type.isNullOrBlank() }
         ).joinToString(" ").uppercase()
         if (combined.isBlank() && ref == null) return null
+        if (FLIGHT_SCHOOL_OR_COLLEGE_REGEX.containsMatchIn(combined) &&
+            !combined.contains("POLICE") && !combined.contains("SHERIFF")
+        ) {
+            return null
+        }
         val explicitPolice = POLICE_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitSheriff = SHERIFF_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitSar = SAR_AIR_TOKEN_REGEX.containsMatchIn(combined)
