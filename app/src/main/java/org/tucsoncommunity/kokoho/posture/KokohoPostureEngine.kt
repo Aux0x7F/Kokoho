@@ -204,6 +204,170 @@ object KokohoPostureEngine {
             .replace(Regex("""\s*\+\s*Operators?\b""", RegexOption.IGNORE_CASE), "")
             .trim()
 
+    /**
+     * Compact FAA UAS Declaration of Compliance (uasdoc.faa.gov) CTA-2063-A Remote ID prefix table.
+     * Mirrors Hub `drone_rid.rs` so Android displays specific make/model labels offline and online.
+     */
+    private val DRONE_RID_PREFIX_LABELS: List<Pair<String, String>> = listOf(
+        // Longer prefixes first for deterministic longest-prefix matching
+        "1588E040505" to "Parrot Anafi USA",
+        "1588E040452" to "Parrot Anafi Ai",
+        "1588E040465" to "Parrot Anafi UKR",
+        "1748FEV3HMA" to "Autel EVO Max",
+        "1748FEV3HMB" to "Autel EVO Max",
+        "1748FEV3HMP" to "Autel MDX-1",
+        "1748FEV5LTE" to "Autel EVO Lite",
+        "1748FEC3NAC" to "Autel EVO Nano",
+        "1748FEC4NAC" to "Autel EVO Nano+",
+        "1748FEV4AL" to "Autel Alpha",
+        "1748FEV2H" to "Autel EVO II V3",
+        // DJI Enterprise / Matrice / Mavic 3 Enterprise
+        "1581FBEX" to "DJI Mavic 3TA",
+        "1581F1ZN" to "DJI Matrice 300 RTK",
+        "1581F6GK" to "DJI Matrice 350 RTK",
+        "1581F8DB" to "DJI Matrice 400",
+        "1581F4BN" to "DJI Matrice 30",
+        "1581F5BK" to "DJI Matrice 30T",
+        "1581F62H" to "DJI Matrice 30T",
+        "1581F5BL" to "DJI Matrice 30 Dock",
+        "1581F5BM" to "DJI Matrice 30T Dock",
+        "1581F6QA" to "DJI Matrice 3D",
+        "1581F6Q8" to "DJI Matrice 3TD",
+        "1581F7FV" to "DJI Matrice 4E",
+        "1581F7K3" to "DJI Matrice 4T",
+        "1581F8HH" to "DJI Matrice 4D",
+        "1581F8HG" to "DJI Matrice 4TD",
+        "1581F5FH" to "DJI Mavic 3E",
+        "1581F5FJ" to "DJI Mavic 3T",
+        "1581F5FK" to "DJI Mavic 3M",
+        "1581F4GC" to "DJI Mavic 2 Enterprise Advanced",
+        "1581F4Z4" to "DJI Inspire 3",
+        "1581F0UY" to "DJI Phantom 4 RTK",
+        "1581F7C6" to "DJI FlyCart 30",
+        "1581FAN4" to "DJI FlyCart 100",
+        "1581F446" to "DJI Agras T30",
+        "1581F574" to "DJI Agras T40",
+        "1581F6BU" to "DJI Agras T50",
+        "1581F836" to "DJI Agras T25P",
+        "1581F8ZX" to "DJI Agras T70P",
+        "1581F8ZL" to "DJI Agras T100",
+        // DJI Prosumer / Consumer
+        "1581F45T" to "DJI Mavic 3",
+        "1581F4QZ" to "DJI Mavic 3 Cine",
+        "1581F67P" to "DJI Mavic 3 Classic",
+        "1581F67Q" to "DJI Mavic 3 Pro",
+        "1581F6MK" to "DJI Mavic 3 Pro Cine",
+        "1581F8LQ" to "DJI Mavic 4 Pro",
+        "1581F986" to "DJI Mavic 4 Pro",
+        "1581F163" to "DJI Mavic 2 Pro",
+        "1581F0M6" to "DJI Mavic 2 Zoom",
+        "1581F4XF" to "DJI Mini 3 Pro",
+        "1581F5YH" to "DJI Mini 3",
+        "1581F6Z9" to "DJI Mini 4 Pro",
+        "1581F9DE" to "DJI Mini 5 Pro",
+        "1581F3YT" to "DJI Air 2S",
+        "1581F1WN" to "DJI Mavic Air 2",
+        "1581F3N3" to "DJI Mavic Air 2",
+        "1581F6N8" to "DJI Air 3",
+        "1581F895" to "DJI Air 3S",
+        "1581F4QW" to "DJI Avata",
+        "1581F6W8" to "DJI Avata 2",
+        "1581FBLK" to "DJI Avata 360",
+        "1581FA8J" to "DJI Avata 360",
+        "1581F37Q" to "DJI FPV",
+        "1581F11V" to "DJI Phantom 4 Pro V2.0",
+        // Skydio
+        "1668BE10" to "Skydio X2E",
+        "1668BR40" to "Skydio X10",
+        "1668BR70" to "Skydio R10",
+        "1668BS20" to "Skydio 2+",
+        "1668F000" to "Skydio 2",
+        // Autel Robotics
+        "1748CJD1" to "Autel Dragonfish Standard",
+        "1748CJD2" to "Autel Dragonfish Lite",
+        "1748CJD3" to "Autel Dragonfish Pro",
+        "1748CLTC" to "Autel EVO Lite",
+        "1748CLTG" to "Autel EVO Lite",
+        "1748CLT0" to "Autel EVO Lite",
+        "1748CHL" to "Autel EVO II",
+        "1748CHN" to "Autel EVO II",
+        "1748CNA" to "Autel EVO Nano",
+        // BRINC
+        "1914CL2D" to "BRINC Lemur 2",
+        "1914CL1" to "BRINC Lemur",
+        "1914CR1D" to "BRINC Responder",
+        // Freefly
+        "18179131" to "Freefly Astro",
+        "18179132" to "Freefly Alta X Gen2",
+        "181792" to "Freefly Alta X",
+        "181793" to "Freefly Alta X",
+        // Teal / Red Cat
+        "1839FTD5" to "Teal 2",
+        // Inspired Flight
+        "1791580" to "Inspired Flight IF800",
+        "1791581" to "Inspired Flight IF800",
+        "1791554" to "Inspired Flight IF1200A",
+        "1791555" to "Inspired Flight IF1200A",
+        "1791556" to "Inspired Flight IF1200A",
+        "1791557" to "Inspired Flight IF1200A",
+        "1791558" to "Inspired Flight IF1200A",
+        "1791559" to "Inspired Flight IF1200A",
+        "1791560" to "Inspired Flight IF1200A"
+    )
+
+    private val DRONE_RID_MFR_LABELS: Map<String, String> = mapOf(
+        "1581" to "DJI Drone",
+        "1668" to "Skydio Drone",
+        "1748" to "Autel Drone",
+        "1914" to "BRINC Drone",
+        "1817" to "Freefly Drone",
+        "1588" to "Parrot Drone",
+        "1839" to "Teal Drone",
+        "1791" to "Inspired Flight Drone"
+    )
+
+    fun isGenericDroneLabel(label: String?): Boolean {
+        val norm = label?.trim()?.lowercase(Locale.US).orEmpty()
+        return norm.isEmpty() ||
+            norm == "tactical drone" ||
+            norm == "drone" ||
+            norm == "tactical suas" ||
+            norm == "remote id drone" ||
+            norm == "unknown drone" ||
+            norm == "uas" ||
+            norm == "suas"
+    }
+
+    fun extractUasRidFromFacets(facets: Iterable<String>): String? {
+        for (raw in facets) {
+            val fk = raw.trim()
+            val rest = when {
+                fk.startsWith("uas:id:", ignoreCase = true) -> fk.substring(7)
+                fk.startsWith("uas:rid:", ignoreCase = true) -> fk.substring(8)
+                fk.startsWith("uas:sn:", ignoreCase = true) -> fk.substring(7)
+                else -> null
+            }?.trim()
+            if (!rest.isNullOrEmpty() && rest.length >= 6) return rest
+        }
+        return null
+    }
+
+    fun resolveDroneRidLabel(rid: String?): String? {
+        if (rid.isNullOrBlank()) return null
+        val norm = rid.trim().filter { it.isLetterOrDigit() }.uppercase(Locale.US)
+        if (norm.length < 6) return null
+        var bestPrefixLen = 0
+        var bestLabel: String? = null
+        for ((prefix, label) in DRONE_RID_PREFIX_LABELS) {
+            if (norm.startsWith(prefix) && prefix.length > bestPrefixLen) {
+                bestPrefixLen = prefix.length
+                bestLabel = label
+            }
+        }
+        if (bestLabel != null) return bestLabel
+        return DRONE_RID_MFR_LABELS[norm.take(4)]
+    }
+
     data class ExtractedDroneTelemetry(
         val operatorLat: Double?,
         val operatorLon: Double?,
@@ -612,7 +776,14 @@ object KokohoPostureEngine {
         val combinedConf = ((classConf + spatConf) / 2.0).roundToInt().coerceIn(1, 99)
         val fused = incoming.copy(
             agency = chosenAgency,
-            label = existing.label.ifBlank { incoming.label },
+            label = when {
+                existing.isDrone || incoming.isDrone -> when {
+                    !isGenericDroneLabel(existing.label) -> existing.label
+                    !isGenericDroneLabel(incoming.label) -> incoming.label
+                    else -> existing.label.ifBlank { incoming.label }
+                }
+                else -> existing.label.ifBlank { incoming.label }
+            },
             posture = if (incoming.posture.ordinal >= existing.posture.ordinal) incoming.posture else existing.posture,
             overallConfidence = combinedConf,
             classificationConfidence = classConf,
@@ -2435,6 +2606,13 @@ object KokohoPostureEngine {
             } else {
                 remote.classification.label
             }
+            val resolvedRemoteDroneLabel = if (remoteIsDrone && !isStandaloneOp) {
+                val hubLabel = cleanedRemoteLabel.takeIf { !isGenericDroneLabel(it) }
+                val ridFromBadges = extractUasRidFromFacets(badges.map { it.facetKey })
+                hubLabel ?: resolveDroneRidLabel(ridFromBadges) ?: agency.friendlyLabel
+            } else {
+                agency.friendlyLabel
+            }
 
             val classConf = (remote.confidence.classification * 100).roundToInt().coerceIn(1, 99)
             val spatConf = (remote.confidence.spatial * 100).roundToInt().coerceIn(1, 99)
@@ -2458,7 +2636,7 @@ object KokohoPostureEngine {
                 uuid = remote.uuid,
                 trackUuid = remote.trackUuid,
                 agency = agency,
-                label = agency.friendlyLabel,
+                label = resolvedRemoteDroneLabel,
                 posture = posture,
                 overallConfidence = combinedConf,
                 classificationConfidence = classConf,
@@ -2494,7 +2672,7 @@ object KokohoPostureEngine {
                 org.tucsoncommunity.kokoho.online.PoliceAircraft.recordPinpointDroneFix(
                     entityUuid = remote.uuid,
                     agencyId = agency.id,
-                    label = cleanedRemoteLabel.ifBlank { agency.friendlyLabel },
+                    label = resolvedRemoteDroneLabel,
                     lat = remote.location.lat,
                     lon = remote.location.lon,
                     nowMs = remote.updatedAtMs
@@ -2553,8 +2731,9 @@ object KokohoPostureEngine {
                 else -> PostureColor.YELLOW
             }
 
+            val resolvedDroneLabel = resolveDroneRidLabel(rid?.uasId)
             val uasDetail = buildString {
-                append(snap.vendor ?: "Tactical sUAS")
+                append(resolvedDroneLabel ?: snap.vendor ?: "Tactical sUAS")
                 if (!rid?.uasId.isNullOrBlank()) append(" · ID ${rid?.uasId}")
                 if (altFtAgl != null) append(" · $altFtAgl ft AGL")
                 append(" (${snap.rssi} dBm)")
@@ -2585,7 +2764,7 @@ object KokohoPostureEngine {
                 uuid = uuid,
                 trackUuid = uuid,
                 agency = KokohoAgency.DRONE,
-                label = KokohoAgency.DRONE.friendlyLabel,
+                label = resolvedDroneLabel ?: KokohoAgency.DRONE.friendlyLabel,
                 posture = posture,
                 overallConfidence = 94,
                 classificationConfidence = 95,
@@ -2620,6 +2799,7 @@ object KokohoPostureEngine {
             }
             if (droneLat != null && droneLon != null) {
                 val droneAltFacets = buildList {
+                    rid?.uasId?.trim()?.takeIf { it.isNotBlank() }?.let { add("uas:id:$it") }
                     altFtAgl?.let { add("uas:alt_ft_agl:$it") }
                     altFtMsl?.let { add("air:alt_ft_msl:$it") }
                     rid?.directionDeg?.let { add("uas:hdg:$it") }
