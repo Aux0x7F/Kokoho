@@ -2301,7 +2301,7 @@ object KokohoPostureEngine {
                 if (nowMs - remote.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) continue
                 if (remoteHex != null && remoteHex in groundedHexes) continue
             }
-            val agency = KokohoAgency.fromCode(remote.classification.category) ?: continue
+            val agency = KokohoAgency.fromCode(remote.classification.category) ?: KokohoAgency.UNKNOWN
             if (isAir) {
                 if (!KokohoSignatures.isAdsbEnabled(context)) continue
                 val airEnabled = KokohoSignatures.getEnabledAircraftAgencies(context)
@@ -3791,7 +3791,7 @@ object KokohoPostureEngine {
             if (nowMs - wr.updatedAtMs > retentionWindowMs) continue
             val wrUuid = KokohoSignatures.normalizeEntityId(wr.entityUuid ?: wr.targetKey)
             if (wrUuid in evaluated) continue
-            val wrAgency = KokohoAgency.fromCode(wr.agencyCode) ?: KokohoAgency.DHS_ICE
+            val wrAgency = KokohoAgency.fromCode(wr.agencyCode) ?: KokohoAgency.UNKNOWN
             if (wrAgency !in enabled) continue
             val distM = if (userLoc != null) {
                 haversineMeters(userLoc.latitude, userLoc.longitude, wr.lat, wr.lon).roundToInt()
@@ -4204,7 +4204,7 @@ object KokohoPostureEngine {
                     remote.classification.evidenceSources.any { KokohoSignatures.isFlockCamera(it.facetKey, it.detail) }
                 ) continue
                 if (remote.location.propagationClass.equals("REPEATER_INFRASTRUCTURE", ignoreCase = true)) continue
-                val agency = KokohoAgency.fromCode(remote.classification.category) ?: continue
+                val agency = KokohoAgency.fromCode(remote.classification.category) ?: KokohoAgency.UNKNOWN
                 val uncertM = remote.location.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
                 val centerDistM = if (userLoc != null) {
                     haversineMeters(userLoc.latitude, userLoc.longitude, remote.location.lat, remote.location.lon).roundToInt()
@@ -4267,7 +4267,7 @@ object KokohoPostureEngine {
             if (wr.reportKind != "LE" || wr.lat == null || wr.lon == null) continue
             val wrUuid = KokohoSignatures.normalizeEntityId(wr.entityUuid ?: wr.targetKey)
             if (wrUuid in byUuid || KokohoSignatures.isEntityWhitelisted(context, wrUuid)) continue
-            val wrAgency = KokohoAgency.fromCode(wr.agencyCode) ?: KokohoAgency.DHS_ICE
+            val wrAgency = KokohoAgency.fromCode(wr.agencyCode) ?: KokohoAgency.UNKNOWN
             val pointEntity = EvaluatedThreat(
                 uuid = wrUuid,
                 trackUuid = wrUuid,

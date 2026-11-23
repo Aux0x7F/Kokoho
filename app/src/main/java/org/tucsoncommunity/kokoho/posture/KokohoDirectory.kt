@@ -38,7 +38,7 @@ object KokohoDirectory {
         val stateCode: String = "AZ"
     ) {
         val agency: KokohoAgency
-            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.DHS_INTEROP
+            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.UNKNOWN
     }
 
     data class PersonRecord(
@@ -59,7 +59,7 @@ object KokohoDirectory {
         val managedByNameOrId: String = ""
     ) {
         val agency: KokohoAgency
-            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.DHS_INTEROP
+            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.UNKNOWN
 
         val resolvedAgencyDisplay: String
             get() = agencyDisplay.ifBlank { agency.friendlyLabel }

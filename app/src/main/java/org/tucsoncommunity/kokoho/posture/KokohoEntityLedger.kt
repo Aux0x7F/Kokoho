@@ -207,7 +207,7 @@ object KokohoEntityLedger {
                         stalePoisonUuids += uuid
                         continue
                     }
-                    val rawAgency = KokohoAgency.fromCode(c.getString(1)) ?: KokohoAgency.DHS_INTEROP
+                    val rawAgency = KokohoAgency.fromCode(c.getString(1)) ?: KokohoAgency.UNKNOWN
                     val agency = when {
                         (hwClean.startsWith("00:30:44:74:") || hwClean.startsWith("06:30:44:74:")) -> KokohoAgency.SHERIFF
                         hwClean.startsWith("00:30:44:22:8") -> KokohoAgency.FIRE

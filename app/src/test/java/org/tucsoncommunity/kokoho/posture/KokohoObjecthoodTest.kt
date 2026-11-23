@@ -2,6 +2,8 @@ package org.tucsoncommunity.kokoho.posture
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,5 +135,30 @@ class KokohoObjecthoodTest {
         )
         assertEquals("agent-bwc-9", ag1.entityId)
         assertEquals(KokohoObjecthood.EntityNode.AGENT, ag1.entityType)
+    }
+
+    @Test
+    fun canonicalAgencyTaxonomyParityWithHub() {
+        // Every canonical Hub AgencyCategory code must round-trip 1:1 on Android
+        val canonical = listOf(
+            "DHS_CBP", "DHS_ICE", "DHS_HSI", "DHS_AMO", "DHS_FPS", "DHS_INTEROP",
+            "FBI", "DEA", "USMS", "DOJ", "FEDERAL",
+            "AZDPS", "SHERIFF", "POLICE",
+            "DRONE", "FIRE", "SAR",
+            "MILITARY", "SUSPICIOUS", "UNKNOWN"
+        )
+        for (code in canonical) {
+            val ag = KokohoAgency.fromCode(code)
+            assertNotNull("Canonical Hub code $code must resolve on Android", ag)
+            assertEquals(code, ag!!.id)
+        }
+        // US Navy / USMC / USAF / Army NG NEVER coerce to DHS_INTEROP ("Likely Federal")
+        for (mil in listOf("DOD_USN_USMC", "DOD_USAF", "DOD_ARMY_NG", "DOD_OTHER", "USMC", "US NAVY", "MILITARY")) {
+            val ag = KokohoAgency.fromCode(mil)
+            assertEquals(KokohoAgency.MILITARY, ag)
+            assertFalse("MILITARY must never be isDhs", ag!!.isDhs)
+        }
+        assertEquals(KokohoAgency.AZDPS, KokohoAgency.fromCode("ARIZONA DEPARTMENT OF PUBLIC SAFETY"))
+        assertNull("Unrecognized bogus code returns null (callers default to UNKNOWN, never DHS_INTEROP)", KokohoAgency.fromCode("BOGUS_XYZ"))
     }
 }

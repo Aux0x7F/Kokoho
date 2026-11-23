@@ -40,33 +40,56 @@ enum class KokohoAgency(
     DHS_CBP("DHS_CBP", "CBP", "CBP", "CBP (Border Patrol)", isDhs = true, defaultEnabled = true, priorityRank = 3, mapColorArgb = 0xFFF97316.toInt(), mapColorHex = "#F97316"),
     DHS_HSI("DHS_HSI", "HSI", "HSI", "HSI (Investigations)", isDhs = true, defaultEnabled = true, priorityRank = 4, mapColorArgb = 0xFFEAB308.toInt(), mapColorHex = "#EAB308"),
     DHS_FPS("DHS_FPS", "FPS", "FPS", "FPS (Federal Protective)", isDhs = true, defaultEnabled = false, priorityRank = 5, mapColorArgb = 0xFFA855F7.toInt(), mapColorHex = "#A855F7"),
+    FBI("FBI", "FBI", "FBI", "FBI (Federal Bureau of Investigation)", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFF43F5E.toInt(), mapColorHex = "#F43F5E"),
+    DEA("DEA", "DEA", "DEA", "DEA (Drug Enforcement)", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFFB923C.toInt(), mapColorHex = "#FB923C"),
+    USMS("USMS", "USMS", "U.S. Marshals", "U.S. Marshals Service", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFF59E0B.toInt(), mapColorHex = "#F59E0B"),
+    DOJ("DOJ", "DOJ", "DOJ", "DOJ / ATF", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFE879F9.toInt(), mapColorHex = "#E879F9"),
+    FEDERAL("FEDERAL", "Federal", "Federal", "Federal (Other)", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFFF7043.toInt(), mapColorHex = "#FF7043"),
     DHS_INTEROP("DHS_INTEROP", "Federal Interop", "Federal Interop", "Federal Interop", isDhs = true, defaultEnabled = true, priorityRank = 8, mapColorArgb = 0xFFFF7043.toInt(), mapColorHex = "#FF7043"),
 
+    AZDPS("AZDPS", "AZDPS", "AZDPS", "AZDPS (State Troopers)", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF60A5FA.toInt(), mapColorHex = "#60A5FA"),
     SHERIFF("SHERIFF", "Sheriff", "Sheriff", "Sheriff (County)", isDhs = false, defaultEnabled = false, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
-    POLICE("POLICE", "Police", "Police", "Police (Municipal / State)", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
+    POLICE("POLICE", "Police", "Police", "Police (Municipal)", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
     DRONE("DRONE", "Drone", "Tactical Drone", "Agency Tactical Drone Accessory", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF06B6D4.toInt(), mapColorHex = "#06B6D4"),
     FIRE("FIRE", "Fire", "Fire", "Fire (TFD / Wildland)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
-    SAR("SAR", "SAR", "SAR", "SAR (Search & Rescue)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981");
+    SAR("SAR", "SAR", "SAR", "SAR (Search & Rescue)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
+    MILITARY("MILITARY", "Military", "Military", "U.S. Military (DoD)", isDhs = false, defaultEnabled = false, priorityRank = 8, mapColorArgb = 0xFF94A3B8.toInt(), mapColorHex = "#94A3B8"),
+    SUSPICIOUS("SUSPICIOUS", "Suspicious", "Suspicious", "Suspicious / Unattributed Activity", isDhs = false, defaultEnabled = true, priorityRank = 9, mapColorArgb = 0xFFFACC15.toInt(), mapColorHex = "#FACC15"),
+    UNKNOWN("UNKNOWN", "Unknown", "Unknown", "Unknown / Unclassified", isDhs = false, defaultEnabled = false, priorityRank = 10, mapColorArgb = 0xFFCBD5E1.toInt(), mapColorHex = "#CBD5E1");
 
     companion object {
         val DHS_AGENCIES = entries.filter { it.isDhs }
         val OPTIONAL_AGENCIES = entries.filter { !it.isDhs }
 
+        /**
+         * Single canonical normalizer matching Hub `domain.rs::AgencyCategory::from_code` 1:1.
+         * Never coerces military or unrecognized codes into `DHS_INTEROP` or `POLICE`.
+         */
         fun fromCode(code: String?): KokohoAgency? {
             if (code.isNullOrBlank()) return null
             val norm = code.trim().uppercase()
             return when (norm) {
                 "ICE", "DHS_ICE", "ERO" -> DHS_ICE
-                "AMO", "DHS_AMO", "DHS AIR", "DHS_AIR", "SPY_PLANE" -> DHS_AMO
-                "CBP", "DHS_CBP", "BP" -> DHS_CBP
+                "AMO", "DHS_AMO", "DHS AIR", "DHS_AIR", "SPY_PLANE", "CONTRACTOR_ISR" -> DHS_AMO
+                "CBP", "DHS_CBP", "BP", "USBP" -> DHS_CBP
                 "HSI", "DHS_HSI" -> DHS_HSI
                 "FPS", "DHS_FPS" -> DHS_FPS
-                "DHS", "DHS_INTEROP", "FEDERAL", "FEDERAL INTEROP" -> DHS_INTEROP
-                "SHERIFF", "PCSO", "SHERRIF" -> SHERIFF
-                "POLICE", "TPD" -> POLICE
+                "FBI" -> FBI
+                "DEA" -> DEA
+                "USMS", "U.S. MARSHALS", "US MARSHALS" -> USMS
+                "DOJ", "ATF" -> DOJ
+                "FEDERAL", "OCCUPYING FORCE" -> FEDERAL
+                "DHS", "DHS_INTEROP", "FEDERAL INTEROP", "OTHER_GOV" -> DHS_INTEROP
+                "AZDPS", "ARIZONA DPS", "ARIZONA DEPT OF PUBLIC SAFETY", "ARIZONA DEPARTMENT OF PUBLIC SAFETY" -> AZDPS
+                "SHERIFF", "PCSO", "PCSD", "MCSO", "SHERRIF" -> SHERIFF
+                "POLICE", "TPD", "MUNICIPAL_POLICE" -> POLICE
                 "DRONE", "UAS", "TACTICAL_DRONE", "TACTICAL DRONE" -> DRONE
                 "FIRE", "TFD" -> FIRE
-                "SAR" -> SAR
+                "SAR", "CIVIL_AIR_PATROL" -> SAR
+                "MILITARY", "DOD_USAF", "DOD_ARMY_NG", "DOD_USN_USMC", "DOD_OTHER",
+                "USAF", "USN", "USMC", "US NAVY", "US MARINES", "US ARMY" -> MILITARY
+                "SUSPICIOUS", "OTHER_LE" -> SUSPICIOUS
+                "UNKNOWN" -> UNKNOWN
                 else -> entries.firstOrNull {
                     it.id == norm || it.shortName.uppercase() == norm || it.friendlyLabel.uppercase() == norm
                 }
@@ -183,7 +206,7 @@ object KokohoSignatures {
         val agency: String = "DHS_CBP",
         val role: String = "REPEATER"
     ) {
-        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.DHS_CBP
+        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.UNKNOWN
         val friendlyLabel: String get() = agencyEnum.friendlyLabel
         /** Solidly exclude Repeaters and Control Channels from proximity alerting. */
         val isAlertableDirectOrMobile: Boolean
@@ -196,7 +219,7 @@ object KokohoSignatures {
         val agency: String = "POLICE",
         val label: String = ""
     ) {
-        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.POLICE
+        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.UNKNOWN
         val friendlyLabel: String get() = agencyEnum.friendlyLabel
     }
 
@@ -206,7 +229,7 @@ object KokohoSignatures {
         val label: String = "",
         val confidence: Int = 75
     ) {
-        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.DHS_CBP
+        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.UNKNOWN
         val friendlyLabel: String get() = agencyEnum.friendlyLabel
     }
 
@@ -433,18 +456,19 @@ object KokohoSignatures {
                 OrgUnitNode(
                     id = "FED_DOJ",
                     genericLabel = "DOJ / Federal LE (FBI, DEA, USMS, ATF)",
-                    agencies = setOf(KokohoAgency.DHS_INTEROP)
+                    agencies = setOf(KokohoAgency.FBI, KokohoAgency.DEA, KokohoAgency.USMS, KokohoAgency.DOJ, KokohoAgency.FEDERAL, KokohoAgency.DHS_INTEROP)
                 ),
                 OrgUnitNode(
                     id = "FED_MIL",
                     genericLabel = "Military (Aircraft)",
+                    agencies = setOf(KokohoAgency.MILITARY),
                     isMilitaryBranch = true,
                     requiresIntelligence = false,
                     children = listOf(
-                        OrgUnitNode("DOD_NG", "National Guard", isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_ARMY", "Army", isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_USAF", "Air Force", isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_USN", "Navy / USMC", isMilitaryBranch = true, requiresIntelligence = false)
+                        OrgUnitNode("DOD_NG", "National Guard", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
+                        OrgUnitNode("DOD_ARMY", "Army", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
+                        OrgUnitNode("DOD_USAF", "Air Force", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
+                        OrgUnitNode("DOD_USN", "Navy / USMC", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false)
                     )
                 )
             )
@@ -458,7 +482,7 @@ object KokohoSignatures {
                     id = "STATE_DPS",
                     genericLabel = "State Troopers / DPS",
                     regionLabels = mapOf("AZ" to "AZDPS (State Troopers)"),
-                    agencies = setOf(KokohoAgency.POLICE)
+                    agencies = setOf(KokohoAgency.AZDPS)
                 )
             )
         ),
@@ -880,7 +904,7 @@ object KokohoSignatures {
         confirmedEvidenceFacets.addAll(
             canonicalConfirmableFacetKeys(facets + listOfNotNull(report.targetKey, report.entityUuid), hwId)
         )
-        val wrAgency = KokohoAgency.fromCode(report.agencyCode) ?: KokohoAgency.DHS_ICE
+        val wrAgency = KokohoAgency.fromCode(report.agencyCode) ?: KokohoAgency.UNKNOWN
         val entityId = normUuid ?: normKey
         promoteWitnessTpmsForReport(context, entityId, wrAgency, report)
         persistConfirmedEvidence(context)
@@ -2347,7 +2371,7 @@ object KokohoSignatures {
         val ssidHint: String = "",
         val updatedAtMs: Long = System.currentTimeMillis()
     ) {
-        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agencyId) ?: KokohoAgency.DHS_CBP
+        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agencyId) ?: KokohoAgency.UNKNOWN
     }
 
     data class LearnedMacBlock(
@@ -2361,7 +2385,7 @@ object KokohoSignatures {
         val confirmedCount: Int,
         val confidenceBoost: Double
     ) {
-        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agencyId) ?: KokohoAgency.DHS_CBP
+        val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agencyId) ?: KokohoAgency.UNKNOWN
     }
 
     private const val KEY_LEARNED_MACS_JSON = "learned_macs_v2"
@@ -2609,7 +2633,7 @@ object KokohoSignatures {
         val updatedAtMs: Long = 0L
     ) {
         val agencyEnum: KokohoAgency
-            get() = KokohoAgency.fromCode(agencyId) ?: KokohoAgency.DHS_CBP
+            get() = KokohoAgency.fromCode(agencyId) ?: KokohoAgency.UNKNOWN
     }
 
     private const val KEY_OWN_TPMS_JSON = "own_tpms_v1"
