@@ -958,6 +958,8 @@ class KokohoViews(
             headerSubtitle.text = nextSubtitle
         }
         applySurfaceThemeColors()
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
     }
 
     fun syncSdrTargets() {
@@ -1000,6 +1002,8 @@ class KokohoViews(
             }
         }
         applySurfaceThemeColors()
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
     }
 
     private var lastAppliedThemeKey = ""
@@ -1192,6 +1196,8 @@ class KokohoViews(
         }
 
         applySurfaceThemeColors()
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
     }
 
     private fun triggerPanicFromMonitor() {

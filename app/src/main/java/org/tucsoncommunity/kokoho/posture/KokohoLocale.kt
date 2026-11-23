@@ -96,4 +96,138 @@ object KokohoLocale {
         • Contact family or your community rapid-response line as soon as it is safe.
         """.trimIndent()
     }
+
+    private val ES_EXACT: Map<String, String> = mapOf(
+        "Monitor" to "Monitor",
+        "Map" to "Mapa",
+        "Search" to "Buscar",
+        "Share" to "Compartir",
+        "Stop" to "Pausar",
+        "Pause" to "Pausar",
+        "Filters" to "Filtros",
+        "Utilities" to "Utilidades",
+        "Settings" to "Ajustes",
+        "Monitoring" to "Vigilando",
+        "Local Private" to "Privado Local",
+        "Monitoring · Local Private" to "Vigilando · Privado Local",
+        "Scanning · Local Private" to "Escaneando · Privado Local",
+        "Standby · Tap Scan to monitor" to "En espera · Toca Escanear para vigilar",
+        "No threats detected" to "Sin alertas activas",
+        "+ Plate" to "+ Placa",
+        "+ Add Plate" to "+ Agregar Placa",
+        "Submit Report" to "Enviar Reporte",
+        "Report Sighting" to "Reportar Avistamiento",
+        "Confirm / Refine" to "Confirmar / Afinar",
+        "Confirm / Refine Detection" to "Confirmar / Afinar Deteccion",
+        "Report Law Enforcement Sighting" to "Reportar Avistamiento",
+        "Report False Positive" to "Reportar Falso Positivo",
+        "Submit Bug Report" to "Reportar Falla",
+        "False Positive" to "Falso Positivo",
+        "Bug Report" to "Reportar Falla",
+        "Law Enforcement" to "Agentes / Policia",
+        "Save Report" to "Guardar Reporte",
+        "Cancel" to "Cancelar",
+        "Close" to "Cerrar",
+        "Details" to "Detalles",
+        "License Plate:" to "Placa:",
+        "Open in Plate Ledger" to "Abrir en Registro de Placas",
+        "P25 Trunking" to "Radio P25",
+        "P25 Trunking Monitor" to "Monitor de Radio P25",
+        "Radio Waterfall" to "Espectro de Radio",
+        "Antenna Check" to "Prueba de Antena",
+        "Detection Logs" to "Registros de Deteccion",
+        "Logs" to "Registros",
+        "Update App" to "Actualizar App",
+        "Check for App Updates" to "Buscar Actualizaciones",
+        "Export Diagnostic Logs" to "Exportar Registros de Diagnostico",
+        "Crash & Debug Logs" to "Registros de Fallos y Diagnostico",
+        "Share / Export Diagnostic Bundle" to "Compartir / Exportar Diagnostico",
+        "Clear Crash Log" to "Borrar Registro de Fallos",
+        "Web Hub Login" to "Acceso al Tablero Web",
+        "Authenticate Web Hub (QR)" to "Autenticar Tablero Web (QR)",
+        "About" to "Acerca de",
+        "About Kokoho" to "Acerca de Kokoho",
+        "Permissions & Background" to "Permisos y Segundo Plano",
+        "Permissions & Background Scanning" to "Permisos y Escaneo en Segundo Plano",
+        "Background Location" to "Ubicacion en Segundo Plano",
+        "Unrestricted Battery Usage" to "Uso de Bateria Sin Restricciones",
+        "Granted" to "Concedido",
+        "Allow" to "Permitir",
+        "Active" to "Activo",
+        "Exempt" to "Eximir",
+        "Change" to "Cambiar",
+        "Alert Sound" to "Sonido de Alerta",
+        "Alert Vibration" to "Vibracion de Alerta",
+        "Vibrate on Alert" to "Vibrar al Alertar",
+        "Keep Screen Awake" to "Mantener Pantalla Encendida",
+        "Screen Awake" to "Pantalla Encendida",
+        "Confirmed" to "Confirmado",
+        "Unconfirmed" to "Sin Confirmar",
+        "Suspicious Aircraft" to "Aeronave Sospechosa",
+        "Unknown Fleet Router" to "Router de Flotilla Desconocido",
+        "Tactical Drone" to "Dron Tactico",
+        "Vehicle" to "Vehiculo",
+        "Aircraft" to "Aeronave",
+        "Agent" to "Agente",
+        "Facility" to "Instalacion",
+        "Accessory" to "Equipo",
+        "Police" to "Policia",
+        "Sheriff" to "Alguacil / Sheriff",
+        "Fire" to "Bomberos",
+        "SAR" to "Rescate (SAR)",
+        "Military" to "Militar",
+        "Civilian" to "Civil",
+        "Commercial" to "Comercial",
+        "Reset Filters" to "Restablecer Filtros",
+        "Show Military" to "Mostrar Militar"
+    )
+
+    private val ES_REPLACEMENTS: List<Pair<String, String>> = listOf(
+        "Monitoring · " to "Vigilando · ",
+        "Scanning · " to "Escaneando · ",
+        "Local Private" to "Privado Local",
+        "Sector Tempo" to "Ritmo del Sector",
+        "License Plate:" to "Placa:",
+        "Open in Plate Ledger" to "Abrir en Registro de Placas",
+        "Confidence:" to "Confianza:",
+        "Distance:" to "Distancia:",
+        "Accuracy:" to "Precision:",
+        "Play audible alert tone when an Alarm-enabled category is detected" to "Reproduce tono audible cuando se detecta una categoria con alarma",
+        "Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background" to "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano",
+        "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps" to "Recomendado: evita recortes de bateria para escaneos continuos de radio y BLE",
+        "Active: Android Doze will not throttle sensor sweeps" to "Activo: Android no pausara los escaneos en reposo",
+        "Granted: unthrottled background Wi-Fi & BLE scanning active" to "Concedido: escaneo Wi-Fi y BLE en segundo plano activo"
+    )
+
+    fun translateString(context: Context, raw: String): String {
+        if (!isSpanish(context) || raw.isBlank()) return raw
+        val trimmed = raw.trim()
+        ES_EXACT[trimmed]?.let { return raw.replace(trimmed, it) }
+        var out = raw
+        for ((en, es) in ES_REPLACEMENTS) {
+            if (out.contains(en)) out = out.replace(en, es)
+        }
+        return out
+    }
+
+    fun translateViewTree(context: Context, root: android.view.View?) {
+        if (root == null || !isSpanish(context)) return
+        if (root is android.widget.TextView) {
+            val cur = root.text?.toString()
+            if (!cur.isNullOrBlank()) {
+                val next = translateString(context, cur)
+                if (next != cur) root.text = next
+            }
+            val hint = root.hint?.toString()
+            if (!hint.isNullOrBlank()) {
+                val nextH = translateString(context, hint)
+                if (nextH != hint) root.hint = nextH
+            }
+        }
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                translateViewTree(context, root.getChildAt(i))
+            }
+        }
+    }
 }

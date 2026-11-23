@@ -1163,6 +1163,7 @@ object KokohoReportWizard {
 
         val modalW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
         outer.minimumWidth = modalW
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(activity, outer)
         dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
         dialog.show()
         dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)

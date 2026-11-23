@@ -515,6 +515,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(this, root)
         setContentView(root)
     }
 

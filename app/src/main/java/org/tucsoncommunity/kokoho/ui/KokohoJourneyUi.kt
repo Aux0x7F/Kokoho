@@ -323,6 +323,7 @@ object KokohoJourneyUi {
         }
         val modalWidthPx = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
         box.minimumWidth = modalWidthPx
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(activity, box)
         dialog.setContentView(box, ViewGroup.LayoutParams(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT))
         dialog.show()
         dialog.window?.setLayout(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -847,6 +848,7 @@ object KokohoJourneyUi {
         }
         body.addView(bugReportHeader)
 
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(activity, outer)
         dialog.setContentView(outer, ViewGroup.LayoutParams(menuWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT))
         dialog.show()
         dialog.window?.setLayout(menuWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
