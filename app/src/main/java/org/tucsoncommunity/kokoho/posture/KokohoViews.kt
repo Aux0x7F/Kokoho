@@ -943,16 +943,16 @@ class KokohoViews(
         syncVpnNoticeVisibility()
 
         val auxStatus = if (KokohoSignatures.isSharingActive(activity)) {
-            "Sharing live"
+            KokohoLocale.t(activity, "Sharing live", "Compartiendo en vivo")
         } else {
-            "Local private"
+            KokohoLocale.t(activity, "Local private", "Privado Local")
         }
 
         val nextSubtitle = if (running) {
             val tempoSuffix = latestSnapshot?.sectorTempoText?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-            "Monitoring · $auxStatus$tempoSuffix"
+            "${KokohoLocale.t(activity, "Monitoring", "Vigilando")} · $auxStatus$tempoSuffix"
         } else {
-            "Starting sensors · $auxStatus"
+            "${KokohoLocale.t(activity, "Starting sensors", "Iniciando sensores")} · $auxStatus"
         }
         if (headerSubtitle.text?.toString() != nextSubtitle) {
             headerSubtitle.text = nextSubtitle

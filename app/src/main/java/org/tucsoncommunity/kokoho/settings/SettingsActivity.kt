@@ -281,20 +281,23 @@ class SettingsActivity : AppCompatActivity() {
 
         // ---- SECTION 1: High-Rate Background Scanning & Permissions ----
         val secPermissions = createSection(
-            "Scan Rate & Background Permissions",
-            "Grant background location and unrestricted battery so BLE, Wi-Fi, and USB SDR never throttle while driving with the screen off."
+            T("Scan Rate & Background Permissions", "Velocidad de Escaneo y Permisos"),
+            T(
+                "Grant background location and unrestricted battery so BLE, Wi-Fi, and USB SDR never throttle while driving with the screen off.",
+                "Permite ubicacion en segundo plano y bateria sin restricciones para que BLE, Wi-Fi y radio SDR no se pausen al manejar con la pantalla apagada."
+            )
         )
 
         bgPermSubView = addActionRow(
             section = secPermissions,
-            titleText = "Background Location ('Allow all the time')",
+            titleText = T("Background Location ('Allow all the time')", "Ubicacion en Segundo Plano ('Permitir todo el tiempo')"),
             subtitleText = if (Permissions.hasBackgroundLocation(this)) {
-                "Granted: unthrottled background Wi-Fi & BLE scanning active"
+                T("Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
             } else {
-                "Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background"
+                T("Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background", "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano")
             },
-            buttonLabel = if (Permissions.hasBackgroundLocation(this)) "Granted" else "Allow",
-            keywords = "background location scan rate permissions wifi ble"
+            buttonLabel = if (Permissions.hasBackgroundLocation(this)) T("Granted", "Concedido") else T("Allow", "Permitir"),
+            keywords = "background location ubicacion scan rate permissions permisos wifi ble"
         ) { _ ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Permissions.hasBackgroundLocation(this)) {
                 bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
@@ -312,14 +315,14 @@ class SettingsActivity : AppCompatActivity() {
 
         batterySubView = addActionRow(
             section = secPermissions,
-            titleText = "Unrestricted Battery Usage",
+            titleText = T("Unrestricted Battery Usage", "Uso de Bateria Sin Restricciones"),
             subtitleText = if (Permissions.isIgnoringBatteryOptimizations(this)) {
-                "Active: Android Doze will not throttle sensor sweeps"
+                T("Active: Android Doze will not throttle sensor sweeps", "Activo: Android no pausara los barridos en reposo")
             } else {
-                "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps"
+                T("Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
             },
-            buttonLabel = if (Permissions.isIgnoringBatteryOptimizations(this)) "Active" else "Exempt",
-            keywords = "battery optimization unrestricted doze scan rate"
+            buttonLabel = if (Permissions.isIgnoringBatteryOptimizations(this)) T("Active", "Activo") else T("Exempt", "Eximir"),
+            keywords = "battery bateria optimization unrestricted doze scan rate"
         ) { _ ->
             runCatching { startActivity(Permissions.batteryOptimizationExemptionIntent(this)) }
         }
@@ -459,40 +462,52 @@ class SettingsActivity : AppCompatActivity() {
 
         addSwitchRow(
             section = secDisplay,
-            titleText = "Alert Sound",
-            subtitleText = "Play audible alert tone when an Alarm-enabled category is detected",
+            titleText = T("Alert Sound", "Sonido de Alerta"),
+            subtitleText = T(
+                "Play audible alert tone when an Alarm-enabled category is detected",
+                "Reproduce tono audible cuando se detecta una categoria con alarma"
+            ),
             checked = Prefs.soundEnabled(this),
-            keywords = "alert sound audio tone beep"
+            keywords = "alert sound sonido audio tone beep"
         ) { isOn ->
             Prefs.setSoundEnabled(this, isOn)
         }
 
         addSwitchRow(
             section = secDisplay,
-            titleText = "Alert Vibration",
-            subtitleText = "Vibrate when Monitor posture escalates",
+            titleText = T("Alert Vibration", "Vibracion de Alerta"),
+            subtitleText = T(
+                "Vibrate when Monitor posture escalates",
+                "Vibrar cuando sube el nivel de alerta en el Monitor"
+            ),
             checked = Prefs.vibrateEnabled(this),
-            keywords = "alert vibrate vibration haptic"
+            keywords = "alert vibrate vibration vibracion haptic"
         ) { isOn ->
             Prefs.setVibrateEnabled(this, isOn)
         }
 
         addActionRow(
             section = secDisplay,
-            titleText = "Live App Updates",
-            subtitleText = "Check Kokoho Hub (${KokohoHubClient.hubUrl(this)}) for newer releases on your channel (${org.tucsoncommunity.kokoho.BuildConfig.RELEASE_CHANNEL})",
-            buttonLabel = "Check Now",
-            keywords = "update live apk version upgrade"
+            titleText = T("Live App Updates", "Actualizaciones de la App"),
+            subtitleText = T(
+                "Check Kokoho Hub (${KokohoHubClient.hubUrl(this)}) for newer releases on your channel (${org.tucsoncommunity.kokoho.BuildConfig.RELEASE_CHANNEL})",
+                "Revisar en el servidor (${KokohoHubClient.hubUrl(this)}) si hay una version nueva en tu canal (${org.tucsoncommunity.kokoho.BuildConfig.RELEASE_CHANNEL})"
+            ),
+            buttonLabel = T("Check Now", "Revisar"),
+            keywords = "update actualizar live apk version upgrade"
         ) { _ ->
             UpdateChecker.check(this, silent = false)
         }
 
         addActionRow(
             section = secDisplay,
-            titleText = "Export Crash & Debug Logs",
-            subtitleText = "Share crash_log.txt, SDR telemetry, and process logcat for diagnostics",
-            buttonLabel = "Export",
-            keywords = "crash log debug export diagnostics share bug report"
+            titleText = T("Export Crash & Debug Logs", "Exportar Registros de Fallos"),
+            subtitleText = T(
+                "Share crash_log.txt, SDR telemetry, and process logcat for diagnostics",
+                "Comparte crash_log.txt, telemetria SDR y registros para diagnostico"
+            ),
+            buttonLabel = T("Export", "Exportar"),
+            keywords = "crash log debug export exportar diagnostics share bug report"
         ) { _ ->
             exportCrashAndDebugLogs()
         }
@@ -522,14 +537,14 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         bgPermSubView?.text = if (Permissions.hasBackgroundLocation(this)) {
-            "Granted: unthrottled background Wi-Fi & BLE scanning active"
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
         } else {
-            "Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background"
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background", "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano")
         }
         batterySubView?.text = if (Permissions.isIgnoringBatteryOptimizations(this)) {
-            "Active: Android Doze will not throttle sensor sweeps"
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Active: Android Doze will not throttle sensor sweeps", "Activo: Android no pausara los barridos en reposo")
         } else {
-            "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps"
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
         }
     }
 
