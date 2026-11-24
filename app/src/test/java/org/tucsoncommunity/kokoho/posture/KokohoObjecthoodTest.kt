@@ -161,4 +161,151 @@ class KokohoObjecthoodTest {
         assertEquals(KokohoAgency.AZDPS, KokohoAgency.fromCode("ARIZONA DEPARTMENT OF PUBLIC SAFETY"))
         assertNull("Unrecognized bogus code returns null (callers default to UNKNOWN, never DHS_INTEROP)", KokohoAgency.fromCode("BOGUS_XYZ"))
     }
+
+    @Test
+    fun holdingTrusteesAndGenericCorporateAircraftRequireExactAgencyMatch() {
+        // 1. Unattributed TVPX / BANK OF UTAH / WILMINGTON TRUST / WELLS FARGO / U S BANK / AIRCRAFT GUARANTY
+        //    and generic TRUST / TRUSTEE / LEASING / HOLDINGS aircraft (even King Air, PC-12, Cessna) MUST return null
+        val civilianTrusteeCases = listOf(
+            Triple("TVPX AIRCRAFT SOLUTIONS INC TRUSTEE", "N11898", "PC12" to "a04d9f"),
+            Triple("TVPX AIRCRAFT SOLUTIONS", "N106AN", "C208" to "a01b0b"),
+            Triple("TVPX AIRCRAFT SOLUTIONS", "N700TV", "King Air B350" to "a99001"),
+            Triple("BANK OF UTAH TRUSTEE", "N130BD", "B350" to "a07b4e"),
+            Triple("BANK OF UTAH TRUSTEE", "N175AC", "PC-12" to "a12bc3"),
+            Triple("BANK OF UTAH TRUSTEE", "N818BU", "C182" to "a99002"),
+            Triple("WILMINGTON TRUST CO TRUSTEE", "N550WT", "B350" to "a99003"),
+            Triple("WELLS FARGO BANK NORTHWEST NA TRUSTEE", "N650WF", "PC12" to "a99004"),
+            Triple("U S BANK NA TRUSTEE", "N750UB", "C206" to "a99005"),
+            Triple("AIRCRAFT GUARANTY CORP TRUSTEE", "N850AG", "BE20" to "a99006"),
+            Triple("DESERT SKY HOLDINGS LLC", "N901DS", "King Air" to "a99007"),
+            Triple("APEX AVIATION LEASING INC", "N902AP", "Cessna 208" to "a99008"),
+            Triple("PINNACLE AIRCRAFT TRUST", "N903PT", "PC12" to "a99009")
+        )
+        for ((owner, tail, modelAndHex) in civilianTrusteeCases) {
+            val (model, hex) = modelAndHex
+            assertNull(
+                "Unattributed $owner ($tail, $model) must return null (never standalone SUSPICIOUS/DHS_AMO)",
+                KokohoSignatures.classifyAircraftAgency(
+                    owner = owner,
+                    registration = tail,
+                    callsign = tail,
+                    hitLabel = null,
+                    type = model,
+                    hex = hex,
+                    speedKt = 145.0,
+                    isCircling = false
+                )
+            )
+        }
+
+        // 2. Exact-matched agency ICAO hex in KokohoReferenceTables STILL resolves to its agency even under a trustee name
+        assertEquals(
+            KokohoAgency.DHS_AMO,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "TVPX AIRCRAFT SOLUTIONS INC TRUSTEE",
+                registration = "N999TV",
+                callsign = null,
+                hitLabel = null,
+                type = "B350",
+                hex = "a022e9",
+                speedKt = 160.0,
+                isCircling = false
+            )
+        )
+        assertEquals(
+            KokohoAgency.POLICE,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "BANK OF UTAH TRUSTEE",
+                registration = "N888BU",
+                callsign = null,
+                hitLabel = null,
+                type = "B06",
+                hex = "a32f77",
+                speedKt = 95.0,
+                isCircling = false
+            )
+        )
+
+        // 3. Exact-matched agency tail/registration in KokohoReferenceTables STILL resolves to its agency
+        assertEquals(
+            KokohoAgency.DHS_AMO,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "TVPX AIRCRAFT SOLUTIONS",
+                registration = "N142CS",
+                callsign = "N142CS",
+                hitLabel = null,
+                type = "P3",
+                hex = "a99999",
+                speedKt = 190.0,
+                isCircling = false
+            )
+        )
+        assertEquals(
+            KokohoAgency.POLICE,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "BANK OF UTAH TRUSTEE",
+                registration = "N304PD",
+                callsign = null,
+                hitLabel = null,
+                type = "B06",
+                hex = null,
+                speedKt = 90.0,
+                isCircling = false
+            )
+        )
+        assertEquals(
+            KokohoAgency.AZDPS,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "BANK OF UTAH TRUSTEE",
+                registration = "N56AZ",
+                callsign = null,
+                hitLabel = null,
+                type = "B407",
+                hex = null,
+                speedKt = 105.0,
+                isCircling = false
+            )
+        )
+
+        // 4. Named tactical/ISR contractors still classify as DHS_AMO, and circling checks remain intact
+        for (contractor in listOf(
+            "OBRERO LEASING LLC",
+            "PXW SERVICES LLC",
+            "FVX RESEARCH INC",
+            "DYNAMIC AVIATION GROUP INC",
+            "SIERRA NEVADA CORP",
+            "LASAI AVIATION II LLC",
+            "TENAX AEROSPACE LLC",
+            "STRAIGHT FLIGHT INC"
+        )) {
+            assertEquals(
+                "Named tactical/ISR contractor $contractor must classify as DHS_AMO",
+                KokohoAgency.DHS_AMO,
+                KokohoSignatures.classifyAircraftAgency(
+                    owner = contractor,
+                    registration = "N404KR",
+                    callsign = "N404KR",
+                    hitLabel = null,
+                    type = "PC12",
+                    hex = "a4bc12",
+                    speedKt = 135.0,
+                    isCircling = false
+                )
+            )
+        }
+        assertEquals(
+            "True low-altitude 360-degree circling by an unattributed trustee airframe resolves to SUSPICIOUS (never DHS_AMO)",
+            KokohoAgency.SUSPICIOUS,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "BANK OF UTAH TRUSTEE",
+                registration = "N130BD",
+                callsign = "N130BD",
+                hitLabel = org.tucsoncommunity.kokoho.online.PoliceAircraft.CIRCLING,
+                type = "B350",
+                hex = "a07b4e",
+                speedKt = 125.0,
+                isCircling = true
+            )
+        )
+    }
 }

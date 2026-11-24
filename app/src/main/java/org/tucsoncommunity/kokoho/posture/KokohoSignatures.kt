@@ -1622,6 +1622,11 @@ object KokohoSignatures {
     }
 
     private val DHS_AIR_TOKEN_REGEX = Regex("\\b(CUSTOMS|BORDER|HOMELAND|CBP|OMAHA|ICE|HSI|AMO)\\b")
+    private val FBI_AIR_TOKEN_REGEX = Regex("\\bFBI\\b|FEDERAL BUREAU OF INVESTIGATION")
+    private val DEA_AIR_TOKEN_REGEX = Regex("\\bDEA\\b|DRUG ENFORCEMENT")
+    private val USMS_AIR_TOKEN_REGEX = Regex("\\b(USMS|MARSHALS)\\b")
+    private val DOJ_AIR_TOKEN_REGEX = Regex("\\bATF\\b|ALCOHOL,? TOBACCO")
+    private val AZDPS_AIR_TOKEN_REGEX = Regex("\\bAZDPS\\b|ARIZONA DEP(?:T|ARTMENT) OF PUBLIC SAFETY")
     private val CIRCLING_AIR_TOKEN_REGEX = Regex("\\bCIRCLING\\b|AIRCRAFT CIRCLING OVERHEAD")
     private val COMMERCIAL_AIRLINE_REGEX = Regex(
         "\\b(SOUTHWEST|AMERICAN|UNITED|DELTA|JETBLUE|ALASKA|FRONTIER|SPIRIT|ALLEGIANT|FEDEX|UPS|SKYWEST|ENVOY|MESA|REPUBLIC|AIRWAYS|AIRLINES|EXPRESSJET|HORIZON|SUN COUNTRY)\\b"
@@ -1629,8 +1634,17 @@ object KokohoSignatures {
     private val EXCLUDED_MILITARY_OR_GLIDER_AIR_REGEX = Regex(
         "(MOTOR)?GLIDER|\\b(GLID|SAILPLANE|ASK-?21|DG-?1000|TG-?1[0-9]|G-?10[23]|L-?13|L-?23|BLANIK|PA-?38|PA38|TOMAHAWK|PA-?44|PA44|SEMINOLE|PA-?24|PA24|COMANCHE|P28[A-Z]|PA-?28|PA28|CHEROKEE|ARCHER|WARRIOR|DAKOTA|C140|C150|C152|C170|C172|C177|CARDINAL|CESSNA 15[02]|CESSNA 17[027]|SKYHAWK|CUTLASS|DA20|DA40|SR20|AA-?5|CHEETAH|TIGER|M20[A-Z]?|MOONEY|RV-[0-9]{1,2}|UH-?72|LUH-?72|LAKOTA|UH-?60|MH-?60|HH-?60|S-?70|BLACK ?HAWK|CH-?47|AH-?64|EC-?145|BK-?117|T-?38|T-?6|KC-?135|KC-?46|C-?130|C-?20|C-?12|C-?17|C-?5|E-?3|B-?52|V-?22|A-?10|F-?35|F-?16|USAF|AIR FORCE|ARMY|NAVY|MARINES|NATIONAL GUARD)\\b"
     )
+    /**
+     * Named tactical/ISR aviation contractors and verified covert LE/DHS front companies ONLY.
+     * Huge FAA owner-trustees (`TVPX`, `BANK OF UTAH`, `WILMINGTON TRUST`, `WELLS FARGO`, `U S BANK`,
+     * `AIRCRAFT GUARANTY`) and generic corporate suffixes (`LLC`, `INC`, `CORP`, `TRUST`, `TRUSTEE`,
+     * `LEASING`, `HOLDINGS`, `SOLUTIONS`, `SERVICES`) are intentionally excluded.
+     */
     private val SHELL_OR_SURVEILLANCE_AIR_OWNER_REGEX = Regex(
-        "\\b(LLC|INC|CORP|CORPORATION|TRUST|TRUSTEE|LEASING|HOLDINGS|AVIATION|AERIAL|RESEARCH|SYSTEMS|SOLUTIONS|SERVICES|CONTRACTING|OBRERO|PXW|FVX|DYNAMIC|SIERRA NEVADA|LASAI|TENAX|STRAIGHT FLIGHT)\\b"
+        "\\b(OBRERO|PXW|FVX|DYNAMIC AVIATION|SIERRA NEVADA|LASAI|TENAX|STRAIGHT FLIGHT|KQM AVIATION|NBR AVIATION|PSL SURVEYS|LCB LEASING|NG RESEARCH|RKT PRODUCTIONS|OBR LEASING|OTV LEASING|NBY PRODUCTIONS|KLJ AVIATION|MVR AVIATION|FOS SERVICES|SLK AVIATION|TKR HELICOPTERS|AIRBORNE TACTICAL ADVANTAGE)\\b"
+    )
+    private val AIRCRAFT_HOLDING_TRUSTEE_REGEX = Regex(
+        "\\b(TVPX|BANK OF UTAH|WILMINGTON TRUST|WELLS FARGO|U\\.? ?S\\.? BANK|AIRCRAFT GUARANTY|TRUST|TRUSTEE|LEASING|HOLDINGS)\\b"
     )
     private val SURVEILLANCE_AIRFRAME_MODEL_REGEX = Regex(
         "\\b(PC-?12|PILATUS|C182|C206|C208|C210|SKYLANE|STATIONAIR|CARAVAN|B350|BE20|BE30|KING ?AIR|DASH-?8|DHC-?8|P68|DA42|DA62|P-?3|ORION|MQ-?9)\\b"
@@ -1642,12 +1656,23 @@ object KokohoSignatures {
     private val SAR_AIR_TOKEN_REGEX = Regex("\\b(RESCUE|SAR)\\b|SEARCH AND RESCUE")
     private val FIRE_AIR_TOKEN_REGEX = Regex("\\b(FIRE|USFS|FORESTRY|BLM|AT-?802|TANKER)\\b|FOREST SERVICE|AIR TRACTOR")
     private val POLICE_AIR_TOKEN_REGEX =
-        Regex("\\b(POLICE|TPD|TUCSON|TROOPER|DPS|FBI|DEA|MARSHALS|ATF)\\b|HIGHWAY PATROL|STATE POLICE|PUBLIC SAFETY")
+        Regex("\\b(POLICE|TPD|TROOPER|DPS)\\b|CITY OF TUCSON|HIGHWAY PATROL|STATE POLICE|PUBLIC SAFETY")
+
+    private fun refineAgencyFromOwnerText(ownerUp: String, fallback: KokohoAgency): KokohoAgency = when {
+        FBI_AIR_TOKEN_REGEX.containsMatchIn(ownerUp) -> KokohoAgency.FBI
+        DEA_AIR_TOKEN_REGEX.containsMatchIn(ownerUp) -> KokohoAgency.DEA
+        USMS_AIR_TOKEN_REGEX.containsMatchIn(ownerUp) -> KokohoAgency.USMS
+        DOJ_AIR_TOKEN_REGEX.containsMatchIn(ownerUp) -> KokohoAgency.DOJ
+        AZDPS_AIR_TOKEN_REGEX.containsMatchIn(ownerUp) -> KokohoAgency.AZDPS
+        else -> fallback
+    }
 
     /**
      * Classifies an ADS-B aircraft owner/callsign/registration/behavior into a [KokohoAgency].
-     * Ordinary commercial, civil, glider, and non-LE US military flights return null so only genuine
-     * LE/DHS/SAR/Fire or verified circling surveillance aircraft appear on the tactical radar.
+     * Ordinary commercial, civil, glider, holding-trustee (`TVPX`, `BANK OF UTAH`, `WILMINGTON TRUST`,
+     * `WELLS FARGO`, `U S BANK`, `AIRCRAFT GUARANTY`, generic `TRUST`/`TRUSTEE`/`LEASING`/`HOLDINGS`),
+     * and non-LE US military flights return null unless positively exact-matched to an agency tail/ICAO
+     * in [KokohoReferenceTables], explicit LE/DHS tokens, named ISR contractors, or verified circling.
      */
     fun classifyAircraftAgency(
         owner: String?,
@@ -1660,7 +1685,10 @@ object KokohoSignatures {
         isCircling: Boolean = false
     ): KokohoAgency? {
         if (speedKt != null && speedKt < 15.0) return null
-        val ref = KokohoReferenceTables.lookupAircraft(hex)
+        val hexRef = KokohoReferenceTables.lookupAircraft(hex)
+        val agencyTailRef = KokohoReferenceTables.lookupAgencyAircraftByRegistration(registration)
+            ?: KokohoReferenceTables.lookupAgencyAircraftByRegistration(callsign?.takeIf { registration.isNullOrBlank() })
+        val ref = if (hexRef != null && hexRef.isExplicitLeOrGov) hexRef else (agencyTailRef ?: hexRef)
         val combined = listOfNotNull(
             owner,
             ref?.owner?.takeIf { owner.isNullOrBlank() },
@@ -1677,25 +1705,42 @@ object KokohoSignatures {
         ) {
             return null
         }
+        val explicitFbi = FBI_AIR_TOKEN_REGEX.containsMatchIn(combined)
+        val explicitDea = DEA_AIR_TOKEN_REGEX.containsMatchIn(combined)
+        val explicitUsms = USMS_AIR_TOKEN_REGEX.containsMatchIn(combined)
+        val explicitDoj = DOJ_AIR_TOKEN_REGEX.containsMatchIn(combined)
+        val explicitAzdps = AZDPS_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitPolice = POLICE_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitSheriff = SHERIFF_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitSar = SAR_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitFire = FIRE_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitDhs = DHS_AIR_TOKEN_REGEX.containsMatchIn(combined)
-        val explicitLeOrCivic = explicitPolice || explicitSheriff || explicitSar || explicitFire || explicitDhs
+        val explicitLeOrCivic = explicitFbi || explicitDea || explicitUsms || explicitDoj ||
+            explicitAzdps || explicitPolice || explicitSheriff || explicitSar || explicitFire || explicitDhs
 
-        // Authoritative FAA + plane-alert-db reference lookup:
+        // Authoritative FAA + plane-alert-db reference lookup (exact ICAO hex or exact agency tail):
         //  - Immediately exclude Medevac (`MED`), Flight Schools / Primary Trainers (`TRN`), Airlines (`AIR`), & Non-LE Military (`MIL`)
-        //  - Immediately resolve verified LE / DHS / Covert FBI-DHS Shell / PIA aircraft (`LE`, `GOV`) even when offline!
+        //  - Immediately resolve verified LE / DHS / Covert FBI-DHS Shell / PIA aircraft (`LE`, `GOV`) even when offline or held in trust!
         if (!explicitLeOrCivic && ref != null) {
             if (ref.isExcludedNonThreat) return null
             if (ref.registrantKind == 'I' && ref.disposition == "CIV") return null
-            if (ref.isExplicitLeOrGov && ref.agencyHint != null) return ref.agencyHint
+            val refOwnerUp = ref.owner.uppercase()
+            if (FLIGHT_SCHOOL_OR_COLLEGE_REGEX.containsMatchIn(refOwnerUp) &&
+                !refOwnerUp.contains("POLICE") && !refOwnerUp.contains("SHERIFF")
+            ) {
+                return null
+            }
+            if (ref.isExplicitLeOrGov && ref.agencyHint != null) {
+                return refineAgencyFromOwnerText(refOwnerUp, ref.agencyHint)
+            }
         }
 
+        val ownerClean = (owner ?: ref?.owner).orEmpty().trim().uppercase()
+        val isNamedIsrContractor = SHELL_OR_SURVEILLANCE_AIR_OWNER_REGEX.containsMatchIn(ownerClean)
+
         // Exclude USAF pilot training gliders, Army/Guard Blackhawk & Lakota, commercial airliners,
-        // and uncorroborated military hexes (AE*) unless explicitly an LE/DHS/Fire/SAR airframe.
-        if (!explicitLeOrCivic) {
+        // and uncorroborated military hexes (AE*) unless explicitly an LE/DHS/Fire/SAR/ISR airframe.
+        if (!explicitLeOrCivic && !isNamedIsrContractor) {
             if (COMMERCIAL_AIRLINE_REGEX.containsMatchIn(combined)) return null
             if (EXCLUDED_MILITARY_OR_GLIDER_AIR_REGEX.containsMatchIn(combined)) return null
             if (!hex.isNullOrBlank() && hex.trim().uppercase().startsWith("AE")) return null
@@ -1704,14 +1749,20 @@ object KokohoSignatures {
 
         val circlingFlag = isCircling || (!hitLabel.isNullOrBlank() && CIRCLING_AIR_TOKEN_REGEX.containsMatchIn(combined))
         return when {
+            explicitFbi -> KokohoAgency.FBI
+            explicitDea -> KokohoAgency.DEA
+            explicitUsms -> KokohoAgency.USMS
+            explicitDoj -> KokohoAgency.DOJ
+            explicitAzdps -> KokohoAgency.AZDPS
             explicitSheriff -> KokohoAgency.SHERIFF
             explicitSar -> KokohoAgency.SAR
             explicitFire -> KokohoAgency.FIRE
             explicitDhs -> KokohoAgency.DHS_AMO
             explicitPolice -> KokohoAgency.POLICE
+            isNamedIsrContractor -> KokohoAgency.DHS_AMO
             combined.contains("GOVERNMENT") -> KokohoAgency.POLICE
             circlingFlag -> {
-                val ownerClean = (owner ?: ref?.owner).orEmpty().trim().uppercase()
+                val isHoldingTrustee = AIRCRAFT_HOLDING_TRUSTEE_REGEX.containsMatchIn(ownerClean)
                 val isMaskedOrShell = ownerClean.isEmpty() ||
                     (registration.isNullOrBlank() && ref?.registration.isNullOrBlank()) ||
                     ref?.registrantKind == 'P' ||
@@ -1719,11 +1770,12 @@ object KokohoSignatures {
                     ownerClean.contains("PRIV") ||
                     ownerClean.contains("LADD") ||
                     ownerClean.contains("PIA") ||
-                    SHELL_OR_SURVEILLANCE_AIR_OWNER_REGEX.containsMatchIn(ownerClean) ||
-                    SURVEILLANCE_AIRFRAME_MODEL_REGEX.containsMatchIn(combined) ||
-                    HELICOPTER_AIRFRAME_REGEX.containsMatchIn(combined) ||
-                    ref?.airframeKind == 'H'
-                if (isMaskedOrShell) KokohoAgency.DHS_AMO else KokohoAgency.POLICE
+                    (!isHoldingTrustee && (
+                        SURVEILLANCE_AIRFRAME_MODEL_REGEX.containsMatchIn(combined) ||
+                            HELICOPTER_AIRFRAME_REGEX.containsMatchIn(combined) ||
+                            ref?.airframeKind == 'H'
+                        ))
+                if (isMaskedOrShell) KokohoAgency.DHS_AMO else KokohoAgency.SUSPICIOUS
             }
             else -> null
         }

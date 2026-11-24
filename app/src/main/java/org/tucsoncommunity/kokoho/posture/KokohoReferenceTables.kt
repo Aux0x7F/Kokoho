@@ -97,9 +97,16 @@ object KokohoReferenceTables {
     @Volatile
     private var loaded = false
 
+    @Volatile
+    private var aircraftLoaded = false
+
+    @Volatile
+    private var jvmFallbackAttempted = false
+
     private var aircraftHexSorted = IntArray(0)
     private var aircraftPacked = IntArray(0)
     private var aircraftStrings = emptyArray<String>()
+    private var agencyAircraftByReg = emptyMap<String, Int>()
 
     private var airfieldsByGrid = emptyMap<Long, List<AirfieldRef>>()
     private var allAirfields = emptyList<AirfieldRef>()
@@ -148,7 +155,9 @@ object KokohoReferenceTables {
         runCatching { loadAzTalkgroups(app) }
         runCatching { loadIeeeSubblocks(app) }
         runCatching { loadAzCells(app) }
-        runCatching { loadAircraftMeta(app) }
+        if (!aircraftLoaded) {
+            runCatching { loadAircraftMeta(app) }
+        }
         loaded = true
     }
 
@@ -175,40 +184,78 @@ object KokohoReferenceTables {
     }
 
     private fun loadAircraftMeta(context: Context) {
+        openReferenceReader(context, "reference/aircraft_meta.tsv.gz", 65536).use { br ->
+            loadAircraftMetaFromReader(br)
+        }
+    }
+
+    private fun loadAircraftMetaFromReader(br: BufferedReader) {
         val hexList = IntArray(240_000)
         val packList = IntArray(240_000)
         val strList = arrayOfNulls<String>(240_000)
+        val regMap = HashMap<String, Int>(8192)
         var n = 0
-        openReferenceReader(context, "reference/aircraft_meta.tsv.gz", 65536).use { br ->
-            var line = br.readLine()
-            while (line != null) {
-                if (line.isNotEmpty() && line[0] != '#') {
-                    val t1 = line.indexOf('\t')
-                    if (t1 == 6) {
-                        val hxInt = line.substring(0, 6).toIntOrNull(16)
-                        if (hxInt != null && n < hexList.size) {
-                            val parts = line.split('\t')
-                            if (parts.size >= 8) {
-                                val kind = parts[3].firstOrNull() ?: 'F'
-                                val regKind = parts[4].firstOrNull() ?: 'I'
-                                val disp = parts[5]
-                                val agStr = parts[6]
-                                hexList[n] = hxInt
-                                packList[n] = packAircraftFlags(kind, regKind, disp, agStr)
-                                strList[n] = "${parts[1]}\t${parts[2]}\t${parts[7]}"
-                                n++
+        var line = br.readLine()
+        while (line != null) {
+            if (line.isNotEmpty() && line[0] != '#') {
+                val t1 = line.indexOf('\t')
+                if (t1 == 6) {
+                    val hxInt = line.substring(0, 6).toIntOrNull(16)
+                    if (hxInt != null && n < hexList.size) {
+                        val parts = line.split('\t')
+                        if (parts.size >= 8) {
+                            val kind = parts[3].firstOrNull() ?: 'F'
+                            val regKind = parts[4].firstOrNull() ?: 'I'
+                            val disp = parts[5]
+                            val agStr = parts[6]
+                            hexList[n] = hxInt
+                            packList[n] = packAircraftFlags(kind, regKind, disp, agStr)
+                            strList[n] = "${parts[1]}\t${parts[2]}\t${parts[7]}"
+                            if ((disp == "LE" || disp == "GOV") && agStr.isNotBlank()) {
+                                val regNorm = parts[1].trim().uppercase()
+                                if (regNorm.isNotEmpty() && regNorm != "PIA") {
+                                    if (regNorm !in regMap || disp == "LE") {
+                                        regMap[regNorm] = n
+                                        val compactReg = regNorm.replace("-", "")
+                                        if (compactReg != regNorm) regMap[compactReg] = n
+                                    }
+                                }
                             }
+                            n++
                         }
                     }
                 }
-                line = br.readLine()
             }
+            line = br.readLine()
         }
         // File is emitted sorted by hex string ("000001" .. "ffffff"), which matches unsigned 24-bit int order!
         aircraftHexSorted = hexList.copyOf(n)
         aircraftPacked = packList.copyOf(n)
         @Suppress("UNCHECKED_CAST")
         aircraftStrings = strList.copyOf(n) as Array<String>
+        agencyAircraftByReg = regMap
+        aircraftLoaded = true
+    }
+
+    @Synchronized
+    private fun ensureAircraftLoadedJvmFallback() {
+        if (aircraftLoaded || jvmFallbackAttempted) return
+        jvmFallbackAttempted = true
+        val file = arrayOf(
+            java.io.File("src/main/assets/reference/aircraft_meta.tsv.gz"),
+            java.io.File("app/src/main/assets/reference/aircraft_meta.tsv.gz")
+        ).firstOrNull { it.isFile } ?: return
+        runCatching {
+            val pb = BufferedInputStream(file.inputStream(), 8192)
+            pb.mark(4)
+            val b0 = pb.read()
+            val b1 = pb.read()
+            pb.reset()
+            val decoded: InputStream = if (b0 == 0x1f && b1 == 0x8b) GZIPInputStream(pb) else pb
+            BufferedReader(InputStreamReader(decoded, Charsets.UTF_8), 65536).use { br ->
+                loadAircraftMetaFromReader(br)
+            }
+        }
     }
 
     private fun gridKey(latBin: Int, lonBin: Int): Long =
@@ -397,14 +444,7 @@ object KokohoReferenceTables {
         totalTalkgroupRows = count
     }
 
-    /** O(log N) lookup of Mode-S 24-bit ICAO hex (e.g. `"a25082"` -> `N2483K`, `PA38`, `'F'`, `"TRN"`). */
-    fun lookupAircraft(hex: String?): AircraftRef? {
-        if (!loaded || hex.isNullOrBlank()) return null
-        val clean = hex.trim().removePrefix("~").lowercase()
-        if (clean.length != 6) return null
-        val hxInt = clean.toIntOrNull(16) ?: return null
-        val idx = Arrays.binarySearch(aircraftHexSorted, hxInt)
-        if (idx < 0) return null
+    private fun aircraftRefAt(idx: Int): AircraftRef {
         val pk = aircraftPacked[idx]
         val kind = KIND_CHARS[pk and 0x7]
         val regKind = REG_CHARS[(pk ushr 3) and 0x7]
@@ -412,7 +452,7 @@ object KokohoReferenceTables {
         val ag = AGENCY_TABLE[(pk ushr 10) and 0xF]
         val meta = aircraftStrings[idx].split('\t')
         return AircraftRef(
-            hex = clean,
+            hex = "%06x".format(java.util.Locale.US, aircraftHexSorted[idx]),
             registration = meta.getOrElse(0) { "" },
             icaoType = meta.getOrElse(1) { "" },
             airframeKind = kind,
@@ -421,6 +461,28 @@ object KokohoReferenceTables {
             agencyHint = ag,
             owner = meta.getOrElse(2) { "" }
         )
+    }
+
+    /** O(log N) lookup of Mode-S 24-bit ICAO hex (e.g. `"a25082"` -> `N2483K`, `PA38`, `'F'`, `"TRN"`). */
+    fun lookupAircraft(hex: String?): AircraftRef? {
+        if (!aircraftLoaded && !jvmFallbackAttempted) ensureAircraftLoadedJvmFallback()
+        if (!aircraftLoaded || hex.isNullOrBlank()) return null
+        val clean = hex.trim().removePrefix("~").lowercase()
+        if (clean.length != 6) return null
+        val hxInt = clean.toIntOrNull(16) ?: return null
+        val idx = Arrays.binarySearch(aircraftHexSorted, hxInt)
+        if (idx < 0) return null
+        return aircraftRefAt(idx)
+    }
+
+    /** O(1) exact tail/registration lookup against verified LE / GOV entries in `aircraft_meta.tsv.gz`. */
+    fun lookupAgencyAircraftByRegistration(registration: String?): AircraftRef? {
+        if (!aircraftLoaded && !jvmFallbackAttempted) ensureAircraftLoadedJvmFallback()
+        if (!aircraftLoaded || registration.isNullOrBlank()) return null
+        val clean = registration.trim().uppercase()
+        if (clean.isEmpty() || clean == "PIA") return null
+        val idx = agencyAircraftByReg[clean] ?: agencyAircraftByReg[clean.replace("-", "")] ?: return null
+        return aircraftRefAt(idx)
     }
 
     /** Nearest matching airfield / hospital helipad when orbiting within runway pattern or landing zone. */
