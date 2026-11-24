@@ -43,7 +43,7 @@
       "subAgencies": [
         {
           "id": "SHERIFF",
-          "label": "Sheriff (PCSO / County)",
+          "label": "Sheriff (PCSD / County)",
           "defaultEnabled": false
         },
         {
@@ -964,7 +964,7 @@
       "minTg": 18000,
       "maxTg": 18199,
       "agency": "SHERIFF",
-      "label": "Pima County Sheriff's Dept (PCSO)"
+      "label": "Pima County Sheriff's Dept (PCSD)"
     },
     {
       "minTg": 15000,

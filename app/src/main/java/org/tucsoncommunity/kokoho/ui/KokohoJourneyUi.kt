@@ -668,12 +668,12 @@ object KokohoJourneyUi {
                     isBold = depth == 0,
                     chevronView = chevron,
                     onLabelClick = toggleExpand,
-                    showAlarmAndEye = !node.isMilitaryBranch,
+                    showAlarmAndEye = true,
                     isAlarmOn = {
+                        val enabled = KokohoSignatures.getEnabledAgencies(activity)
                         if (node.isMilitaryBranch) {
-                            KokohoSignatures.isMapMilitaryEnabled(activity)
+                            KokohoAgency.MILITARY in enabled
                         } else {
-                            val enabled = KokohoSignatures.getEnabledAgencies(activity)
                             nodeAgencies.any { it in enabled }
                         }
                     },
@@ -697,7 +697,14 @@ object KokohoJourneyUi {
                     } else null,
                     onToggleAlarm = {
                         if (node.isMilitaryBranch) {
-                            toggleMilitaryFromFilters()
+                            val enabled = KokohoSignatures.getEnabledAgencies(activity)
+                            val turnOn = KokohoAgency.MILITARY !in enabled
+                            KokohoSignatures.setAgenciesEnabled(activity, setOf(KokohoAgency.MILITARY), turnOn)
+                            if (turnOn && !KokohoSignatures.isMapMilitaryEnabled(activity)) {
+                                toggleMilitaryFromFilters()
+                            } else {
+                                onFiltersChanged()
+                            }
                         } else {
                             val enabled = KokohoSignatures.getEnabledAgencies(activity)
                             val turnOn = !nodeAgencies.any { it in enabled }

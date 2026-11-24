@@ -190,20 +190,27 @@ object PriorityVault {
             val action = intent?.action ?: return
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    synchronized(vaultLock) {
-                        screenOff = true
+                    screenOff = true
+                    zeroVolatileCachesLockFree()
+                    if (!isRobolectricOrNonAndroidJvm()) {
+                        CoroutineScope(Dispatchers.Default).launch {
+                            synchronized(vaultLock) {
+                                if (screenOff) {
+                                    inMemoryPlates = null
+                                    inMemoryP2 = null
+                                    inMemoryP3 = null
+                                    inMemoryHydratedDir = null
+                                    inMemoryHydratedForIntel = false
+                                }
+                            }
+                        }
                     }
-                    clearInMemoryCaches(context)
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    synchronized(vaultLock) {
-                        screenOff = false
-                    }
+                    screenOff = false
                 }
                 Intent.ACTION_USER_PRESENT -> {
-                    synchronized(vaultLock) {
-                        screenOff = false
-                    }
+                    screenOff = false
                     if (context != null && syncDeferredWhileLocked && DeviceTrustManager.isEnrolled(context)) {
                         syncAllAsync(context)
                     }
@@ -583,11 +590,11 @@ object PriorityVault {
             if (isScreenOffOrLocked(app)) return null
             if (p2 == null && p3 == null) return null
             val hydrated = buildHydratedDirectory(p2, p3, allowPersonnel = allowPersonnelNow)
-            if (!suppressNow) {
+            if (!suppressNow && !isScreenOffOrLocked(app)) {
                 inMemoryHydratedDir = hydrated
                 inMemoryHydratedForIntel = allowIntelNow
             }
-            return hydrated
+            return if (isScreenOffOrLocked(app)) null else hydrated
         }
     }
 
@@ -1095,21 +1102,42 @@ object PriorityVault {
         KokohoDirectory.clearInMemoryVaultCache()
     }
 
+    private fun zeroVolatileCachesLockFree() {
+        inMemoryPlates = null
+        inMemoryP2 = null
+        inMemoryP3 = null
+        inMemoryHydratedDir = null
+        inMemoryHydratedForIntel = false
+        revisionCounter.incrementAndGet()
+        KokohoHubClient.clearInMemoryPlatesCache()
+        KokohoDirectory.clearInMemoryVaultCache()
+    }
+
     /**
      * Clears decrypted in-RAM caches (invoked automatically on `ACTION_SCREEN_OFF` and revocation).
      * Encrypted `.seal` files on disk remain untouched when screen turns off.
      */
     fun clearInMemoryCaches(context: Context? = null) {
-        synchronized(vaultLock) {
-            inMemoryPlates = null
-            inMemoryP2 = null
-            inMemoryP3 = null
-            inMemoryHydratedDir = null
-            inMemoryHydratedForIntel = false
+        zeroVolatileCachesLockFree()
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper() || isRobolectricOrNonAndroidJvm()) {
+            synchronized(vaultLock) {
+                inMemoryPlates = null
+                inMemoryP2 = null
+                inMemoryP3 = null
+                inMemoryHydratedDir = null
+                inMemoryHydratedForIntel = false
+            }
+        } else {
+            CoroutineScope(Dispatchers.Default).launch {
+                synchronized(vaultLock) {
+                    inMemoryPlates = null
+                    inMemoryP2 = null
+                    inMemoryP3 = null
+                    inMemoryHydratedDir = null
+                    inMemoryHydratedForIntel = false
+                }
+            }
         }
-        revisionCounter.incrementAndGet()
-        KokohoHubClient.clearInMemoryPlatesCache()
-        KokohoDirectory.clearInMemoryVaultCache()
     }
 
     /**

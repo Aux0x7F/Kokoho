@@ -364,18 +364,24 @@ class DeviceDetailActivity : AppCompatActivity() {
         val witness = KokohoSignatures.getWitnessReport(this, uuid, approvedOnly = false)
         val photos = witness?.allPhotos().orEmpty()
 
+        val localeCode = org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
+        val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(uuid, nowMs, localeCode)
         val agency = witness?.takeIf { it.reportKind == "LE" }?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: threat?.agency
+            ?: graphEntity?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: cachedTrack?.category?.let { KokohoAgency.fromCode(it) }
-            ?: KokohoAgency.DHS_CBP
+            ?: KokohoAgency.UNKNOWN
         val highestTitle = when {
             threat != null -> KokohoSignatures.formatHighestOrderTitle(threat, witness)
             witness != null && KokohoSignatures.hasConfirmingReport(witness) -> {
                 val sub = witness.agentName.ifBlank { witness.vehicleNumber.ifBlank { witness.accessoryKind.ifBlank { agency.friendlyLabel } } }
                 "Confirmed ${agency.friendlyLabel}: $sub"
             }
+            graphEntity != null && graphEntity.displayTitle.isNotBlank() -> graphEntity.displayTitle
             cachedTrack != null && cachedTrack.label.isNotBlank() -> cachedTrack.label
             cachedTrack != null -> "${agency.friendlyLabel} Aircraft"
+            agency == KokohoAgency.SUSPICIOUS -> "Suspicious Unknown Vehicle"
+            agency == KokohoAgency.UNKNOWN -> "Unattributed Detection"
             else -> "Suspected ${agency.friendlyLabel}"
         }
 
@@ -504,6 +510,92 @@ class DeviceDetailActivity : AppCompatActivity() {
             bodyContent.addView(repCard)
         }
 
+        // Derived Entity Resolution Card (ALWAYS rendered directly above Submit Report, even when witness == null)
+        val resolvedDerivedCard = threat?.derivedCard
+            ?: graphEntity?.derivedCard
+            ?: run {
+                val isUnattr = agency == KokohoAgency.UNKNOWN || agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.DRONE
+                val whatFallback = when {
+                    isDroneEntity -> "Tactical Drone"
+                    isAirOrTrack && mapTargetIconKind == MapIcons.BadgeIconKind.HELICOPTER -> "Helicopter"
+                    isAirOrTrack -> "Fixed-Wing Aircraft"
+                    witness?.subjectKind.equals("AGENT", ignoreCase = true) -> "Agent"
+                    witness?.subjectKind.equals("FACILITY", ignoreCase = true) -> "Facility"
+                    else -> "Equipped Vehicle"
+                }
+                val whoFallback = when {
+                    witness != null && witness.reportKind == "LE" && !isUnattr -> "${agency.shortName} (Clamped 100%)"
+                    isUnattr -> "Unattributed · Suspicious"
+                    else -> "${agency.shortName} (${confPct}%)"
+                }
+                val identFallback = witness?.plateNumber?.takeIf { it.isNotBlank() }?.let { pn ->
+                    if (witness.plateState.isNotBlank()) "${witness.plateState.uppercase()} ${pn.uppercase()}" else pn.uppercase()
+                } ?: witness?.vehicleNumber?.takeIf { it.isNotBlank() }
+                org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo(
+                    whatResolution = whatFallback,
+                    whoResolution = whoFallback,
+                    subjectKindHint = when {
+                        isAirOrTrack || isDroneEntity -> "AIRCRAFT"
+                        whatFallback == "Agent" -> "AGENT"
+                        whatFallback == "Facility" -> "FACILITY"
+                        else -> "VEHICLE"
+                    },
+                    agencyPillsHint = if (isUnattr) emptyList() else listOf(agency.id),
+                    derivedMake = witness?.vehicleMake?.takeIf { it.isNotBlank() },
+                    derivedModel = witness?.vehicleModel?.takeIf { it.isNotBlank() },
+                    derivedIdentifier = identFallback,
+                    kinematicState = if (cachedTrack != null) "Archived Track" else "Active",
+                    affirmingEmittersCount = (threat?.evidenceSources?.size ?: 1).coerceAtLeast(1),
+                    affirmingSummary = if (witness != null) "1 Witness Report" else "1 Signal",
+                    constituentEmitterKeys = threat?.evidenceSources?.map { it.facetKey }.orEmpty()
+                )
+            }
+        val derivedCardView = buildCard()
+        addCardHeader(
+            derivedCardView,
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "DERIVED ENTITY RESOLUTION",
+                "RESOLUCION DERIVADA DE ENTIDAD"
+            )
+        )
+        addKeyValueRow(derivedCardView, "Entity Type", resolvedDerivedCard.whatResolution.ifBlank { "Equipped Vehicle" })
+        addKeyValueRow(derivedCardView, "Affiliation", resolvedDerivedCard.whoResolution.ifBlank { agency.fullName })
+        val primaryIdent = threat?.activePlate?.takeIf { it.isNotBlank() }
+            ?: graphEntity?.activePlate?.takeIf { it.isNotBlank() }
+            ?: resolvedDerivedCard.derivedIdentifier?.takeIf { it.isNotBlank() }
+        if (!primaryIdent.isNullOrBlank()) {
+            addKeyValueRow(derivedCardView, "Identifier / Plate", primaryIdent)
+        }
+        val priorPlatesList = (threat?.priorPlates.orEmpty() + graphEntity?.priorPlates.orEmpty())
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(primaryIdent, ignoreCase = true) }
+            .distinct()
+        if (priorPlatesList.isNotEmpty()) {
+            addKeyValueRow(derivedCardView, "Prior Plates", priorPlatesList.joinToString(", "))
+        }
+        val makeModelJoined = listOfNotNull(resolvedDerivedCard.derivedMake, resolvedDerivedCard.derivedModel)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+        if (makeModelJoined.isNotBlank()) {
+            addKeyValueRow(derivedCardView, "Make / Model", makeModelJoined)
+        }
+        if (resolvedDerivedCard.kinematicState.isNotBlank()) {
+            addKeyValueRow(derivedCardView, "Kinematics", resolvedDerivedCard.kinematicState)
+        }
+        val submergedCount = resolvedDerivedCard.affirmingEmittersCount.coerceAtLeast(1)
+        val submergedLabel = "$submergedCount submerged ${if (submergedCount == 1) "signal" else "signals"}"
+        val affirmingDisplay = if (resolvedDerivedCard.affirmingSummary.isNotBlank() &&
+            !resolvedDerivedCard.affirmingSummary.contains("submerged", ignoreCase = true)
+        ) {
+            "${resolvedDerivedCard.affirmingSummary} ($submergedLabel)"
+        } else {
+            submergedLabel
+        }
+        addKeyValueRow(derivedCardView, "Affirming Signals", affirmingDisplay)
+        bodyContent.addView(derivedCardView)
+
         // Submit / Refine Report Action Button
         val submitReportBtn = KokohoJourneyUi.primaryActionButton(this, "Submit Report") {
             KokohoJourneyUi.showActionSheetModal(
@@ -529,8 +621,11 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(submitReportBtn)
 
-        // Constituent Devices Section — sectioned by Evidence Weight / Tier (Primary Anchor vs Secondary Co-Occurring)
+        // Constituent Devices Section - sectioned by Evidence Weight / Tier (Primary Anchor vs Secondary Co-Occurring)
         val devicesCard = buildCard()
+        derivedCardView.setOnClickListener {
+            devicesCard.parent?.requestChildFocus(devicesCard, devicesCard)
+        }
         addCardHeader(
             devicesCard,
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(

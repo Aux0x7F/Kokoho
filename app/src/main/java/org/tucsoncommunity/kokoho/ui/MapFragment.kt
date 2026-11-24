@@ -1151,7 +1151,7 @@ class MapFragment : Fragment() {
                     )
                 } else if (currentSelection is RfMap.MapSelection.DroppedPoint) {
                     val wit = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getWitnessReport(act, normUuid, approvedOnly = false)
-                    val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode) ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.DHS_ICE
+                    val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode) ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.UNKNOWN
                     val detailTail = wit?.agentName?.takeIf { it.isNotBlank() }
                         ?: wit?.vehicleNumber?.takeIf { it.isNotBlank() }
                         ?: wit?.accessoryKind?.takeIf { it.isNotBlank() }
@@ -1186,7 +1186,24 @@ class MapFragment : Fragment() {
         card.visibility = View.VISIBLE
 
         val (rootTitle, rootSub) = when (sel) {
-            is RfMap.MapSelection.Detection -> sel.title to sel.subtitle
+            is RfMap.MapSelection.Detection -> {
+                val hit = lastEvaluatedMapSnap?.activeThreats?.firstOrNull { it.uuid.equals(sel.entityUuid, ignoreCase = true) }
+                    ?: lastEvaluatedMapSnap?.mapThreats?.firstOrNull { it.uuid.equals(sel.entityUuid, ignoreCase = true) }
+                    ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.findThreatByUuid(act, sel.entityUuid)
+                val dc = hit?.derivedCard
+                val derivedPrefix = if (dc != null && dc.whatResolution.isNotBlank() && dc.whoResolution.isNotBlank()) {
+                    "${dc.whatResolution} · ${dc.whoResolution}"
+                } else {
+                    ""
+                }
+                val combinedSub = when {
+                    derivedPrefix.isNotEmpty() && sel.subtitle.isNotBlank() && !sel.subtitle.startsWith(derivedPrefix) ->
+                        "$derivedPrefix · ${sel.subtitle}"
+                    derivedPrefix.isNotEmpty() -> derivedPrefix
+                    else -> sel.subtitle
+                }
+                sel.title to combinedSub
+            }
             is RfMap.MapSelection.Facility -> sel.location.title to "Location · ${sel.location.address}"
             is RfMap.MapSelection.DroppedPoint -> "Dropped Point" to String.format(Locale.US, "%.5f, %.5f", sel.lat, sel.lon)
         }
@@ -1230,7 +1247,7 @@ class MapFragment : Fragment() {
             text = if (selectionSubmenuOpen) rootTitle else rootSub
             textSize = 12.5f
             setTextColor(KokohoJourneyUi.COLOR_TEXT_SECONDARY)
-            maxLines = 1
+            maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         headerRow.addView(titleCol)

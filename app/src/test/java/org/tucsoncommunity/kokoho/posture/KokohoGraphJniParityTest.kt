@@ -1,0 +1,499 @@
+package org.tucsoncommunity.kokoho.posture
+
+import android.content.Context
+import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import org.tucsoncommunity.kokoho.R
+import org.tucsoncommunity.kokoho.detect.Advert
+import org.tucsoncommunity.kokoho.detect.DeviceIntel
+import org.tucsoncommunity.kokoho.sdr.RadioLog
+import org.tucsoncommunity.kokoho.service.DeviceRegistry
+import org.tucsoncommunity.kokoho.ui.DeviceDetailActivity
+import org.tucsoncommunity.kokoho.ui.KokohoReportWizard
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-420dpi")
+class KokohoGraphJniParityTest {
+
+    private lateinit var ctx: Context
+
+    @Before
+    fun setUp() {
+        ctx = ApplicationProvider.getApplicationContext()
+        KokohoSignatures.ensureLoaded(ctx)
+        KokohoPostureEngine.clearLocalState()
+        KokohoEntityLedger.clearAll(ctx)
+        DeviceRegistry.clear()
+        RadioLog.clear()
+    }
+
+    @After
+    fun tearDown() {
+        KokohoPostureEngine.clearLocalState()
+        KokohoEntityLedger.clearAll(ctx)
+        DeviceRegistry.clear()
+        RadioLog.clear()
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun gate1_bareTpmsAndCommercialCoxWifiProduceZeroEntities() {
+        assertTrue(
+            "Compiled Rust kokoho_graph host DLL must load in JVM unit tests",
+            KokohoGraphBridge.isNativeAvailable
+        )
+        val ontology = KokohoGraphBridge.ontologyJson()
+        assertTrue(ontology.contains("EQUIPPED_VEHICLE"))
+        assertTrue(ontology.contains("PRIVATE_MILITARY_CONTRACTOR"))
+
+        KokohoGraphBridge.newSession().use { session ->
+            val nowMs = 1_700_000_000_000L
+            val delta = session.ingestBatch(
+                listOf(
+                    KokohoGraphBridge.Observation(
+                        timestampMs = nowMs,
+                        emitterKey = "hw:kit:tpms:schrader:aa11bb22",
+                        emitterKind = KokohoGraphBridge.EmitterKind.TPMS_SENSOR,
+                        lat = 32.2226,
+                        lon = -110.9747,
+                        rssiDbm = 22
+                    ),
+                    KokohoGraphBridge.Observation(
+                        timestampMs = nowMs,
+                        emitterKey = "hw:mac:00:30:44:CC:DD:EE",
+                        emitterKind = KokohoGraphBridge.EmitterKind.WIFI_AP,
+                        lat = 32.2228,
+                        lon = -110.9749,
+                        rssiDbm = -64,
+                        ssid = "CoxWiFi"
+                    )
+                ),
+                nowMs = nowMs
+            )
+            val snap = session.snapshot(nowMs, "en")
+            assertEquals("Bare TPMS + CoxWiFi AP must produce 0 surfaced entities", 0, snap.entities.size)
+            assertTrue("Submerged emitters are tracked internally without surfacing", snap.submergedEmitterCount >= 1)
+            assertTrue(delta.sealedEncounters.isEmpty())
+        }
+    }
+
+    @Test
+    fun gate2_cradlepointSurfacesInOneTickUpgradesInPlaceAndRetractsCleanly() {
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_700_000_100_000L
+            // 1. Mobile unattributed Cradlepoint surfaces in 1 tick as "Suspicious Unknown Vehicle"
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0,
+                    emitterKey = "hw:mac:00:30:44:AA:BB:CC",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.2217,
+                    lon = -110.9747,
+                    rssiDbm = -63
+                ),
+                nowMs = t0
+            )
+            val snap1 = session.snapshot(t0, "en")
+            assertEquals(1, snap1.entities.size)
+            val susp = snap1.entities.single()
+            assertEquals("Suspicious Unknown Vehicle", susp.displayTitle)
+            assertEquals("SUSPICIOUS", susp.agencyCode)
+            assertFalse("Unattributed single-router vehicle must not persist to ledger", susp.shouldPersistLedger)
+            assertTrue("agencyPillsHint must be empty when unattributed", susp.derivedCard.agencyPillsHint.isEmpty())
+            assertEquals("Equipped Vehicle", susp.derivedCard.whatResolution)
+            assertEquals("VEHICLE", susp.derivedCard.subjectKindHint)
+
+            // 2. Colocated 172.7625 MHz CBP P25 upgrades the SAME entity in-place to "CBP Equipped Vehicle"
+            val t1 = t0 + 4_000L
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t1,
+                    emitterKey = "rf:chan:172.7625:293",
+                    emitterKind = KokohoGraphBridge.EmitterKind.PORTABLE_RADIO,
+                    lat = 32.22175,
+                    lon = -110.97472,
+                    rssiDbm = 42,
+                    labelHint = "CBP 172.7625 MHz"
+                ),
+                nowMs = t1
+            )
+            val snap2 = session.snapshot(t1, "en")
+            assertEquals("Portable radio within 45m must embark onto vehicle rather than duplicating", 1, snap2.entities.size)
+            val upgraded = snap2.entities.single()
+            assertEquals("Entity UUID must upgrade in-place", susp.entityUuid, upgraded.entityUuid)
+            assertEquals("CBP Equipped Vehicle", upgraded.displayTitle)
+            assertEquals("DHS_CBP", upgraded.agencyCode)
+            assertTrue("Corroborated multi-signal CBP vehicle must persist to ledger", upgraded.shouldPersistLedger)
+            assertTrue("agencyPillsHint must populate once attributed", upgraded.derivedCard.agencyPillsHint.isNotEmpty())
+            assertEquals(2, upgraded.derivedCard.affirmingEmittersCount)
+        }
+
+        // 3a. Clean retraction on "CoxWiFi" SSID reveal
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_700_000_200_000L
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0,
+                    emitterKey = "hw:mac:00:30:44:DE:AD:01",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.2300,
+                    lon = -110.9600,
+                    rssiDbm = -68
+                ),
+                nowMs = t0
+            )
+            val initialUuid = session.snapshot(t0, "en").entities.single().entityUuid
+            val disconfirmDelta = session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 2_000L,
+                    emitterKey = "hw:mac:00:30:44:DE:AD:02",
+                    emitterKind = KokohoGraphBridge.EmitterKind.WIFI_AP,
+                    lat = 32.2300,
+                    lon = -110.9600,
+                    rssiDbm = -67,
+                    ssid = "CoxWiFi"
+                ),
+                nowMs = t0 + 2_000L
+            )
+            assertTrue(
+                "CoxWiFi sibling VAP must emit disconfirmed_entity_uuids",
+                initialUuid in disconfirmDelta.disconfirmedEntityUuids
+            )
+            assertEquals(0, session.snapshot(t0 + 2_000L, "en").entities.size)
+        }
+
+        // 3b. Clean retraction on explicit is_false_positive = true
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_700_000_300_000L
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0,
+                    emitterKey = "hw:mac:00:30:44:FE:ED:10",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.2400,
+                    lon = -110.9500,
+                    rssiDbm = -65
+                ),
+                nowMs = t0
+            )
+            val initialUuid = session.snapshot(t0, "en").entities.single().entityUuid
+            val fpDelta = session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 3_000L,
+                    emitterKey = "hw:mac:00:30:44:FE:ED:10",
+                    emitterKind = KokohoGraphBridge.EmitterKind.WITNESS_REPORT,
+                    lat = 32.2400,
+                    lon = -110.9500,
+                    isFalsePositive = true
+                ),
+                nowMs = t0 + 3_000L
+            )
+            assertTrue(initialUuid in fpDelta.disconfirmedEntityUuids)
+            assertEquals(0, session.snapshot(t0 + 3_000L, "en").entities.size)
+        }
+    }
+
+    @Test
+    fun gate3And4_coMovingTpmsMultiUnitOperationRollupAndPlateSwap() {
+        // Gate 3a: FleetRouter + 4x co-moving TPMS -> 1 EQUIPPED_VEHICLE with 5 submerged signals
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_700_000_400_000L
+            val batch = mutableListOf(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0,
+                    emitterKey = "hw:mac:00:30:44:55:66:70",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.2250,
+                    lon = -110.9700,
+                    rssiDbm = -61,
+                    exactAgencyCode = "DHS_ICE"
+                )
+            )
+            for (i in 1..4) {
+                batch += KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 500L,
+                    emitterKey = "hw:kit:tpms:schrader:wheel0$i",
+                    emitterKind = KokohoGraphBridge.EmitterKind.TPMS_SENSOR,
+                    lat = 32.22502,
+                    lon = -110.97002,
+                    rssiDbm = 25
+                )
+            }
+            session.ingestBatch(batch, t0 + 500L)
+            val snap = session.snapshot(t0 + 500L, "en")
+            assertEquals("Fleet router + 4x TPMS must fuse into 1 EQUIPPED_VEHICLE", 1, snap.entities.size)
+            val veh = snap.entities.single()
+            assertEquals("EQUIPPED_VEHICLE", veh.whatCode)
+            assertEquals("DHS_ICE", veh.agencyCode)
+            assertEquals(5, veh.derivedCard.affirmingEmittersCount)
+            assertTrue(veh.derivedCard.affirmingSummary.contains("1 Fleet Router"))
+            assertTrue(veh.derivedCard.affirmingSummary.contains("4 TPMS Sensors"))
+        }
+
+        // Gate 3b: Multi-unit Federal Operation rollup
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_700_000_500_000L
+            session.ingestBatch(
+                listOf(
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0,
+                        emitterKey = "hw:mac:00:30:44:11:22:10",
+                        emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                        lat = 32.2100,
+                        lon = -110.9800,
+                        rssiDbm = -62,
+                        exactAgencyCode = "DHS_ICE"
+                    ),
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0 + 1_000L,
+                        emitterKey = "hw:mac:00:30:44:33:44:20",
+                        emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                        lat = 32.2108,
+                        lon = -110.9806,
+                        rssiDbm = -65,
+                        exactAgencyCode = "DHS_CBP"
+                    ),
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0 + 2_000L,
+                        emitterKey = "adsb:icao:A022E9",
+                        emitterKind = KokohoGraphBridge.EmitterKind.AIRCRAFT_TRANSPONDER,
+                        lat = 32.2115,
+                        lon = -110.9810,
+                        altM = 450.0,
+                        isCircling = true,
+                        claimedWhat = "HELICOPTER",
+                        exactAgencyCode = "DHS_AMO",
+                        identifier = "N142CS"
+                    )
+                ),
+                nowMs = t0 + 2_000L
+            )
+            val snap = session.snapshot(t0 + 2_000L, "en")
+            assertEquals(3, snap.entities.size)
+            assertEquals("Multi-unit scene must synthesize 1 Operation rollup", 1, snap.activeOperations.size)
+            val op = snap.activeOperations.single()
+            assertTrue("Operation headline expected Federal Operation, got '${op.headline}'", op.headline.contains("Operation"))
+            assertTrue("Operation tally line expected Equipped Vehicles, got '${op.tallyLine}'", op.tallyLine.contains("Equipped Vehicles"))
+            assertEquals(3, op.entityUuids.size)
+        }
+
+        // Gate 4: Bidirectional LICENSE_PLATE swap (MintedPlateAsset + activePlate + priorPlates)
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_700_000_600_000L
+            // Vehicle 1: Chevrolet Tahoe at Spot A with plate AZ 777XYZ
+            session.ingestBatch(
+                listOf(
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0,
+                        emitterKey = "hw:mac:00:30:44:70:80:90",
+                        emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                        lat = 32.2000,
+                        lon = -110.9900,
+                        rssiDbm = -60,
+                        exactAgencyCode = "DHS_ICE",
+                        makeModel = "Chevrolet Tahoe"
+                    ),
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0 + 500L,
+                        emitterKey = "plate:AZ 777XYZ",
+                        emitterKind = KokohoGraphBridge.EmitterKind.LICENSE_PLATE,
+                        lat = 32.2000,
+                        lon = -110.9900,
+                        exactAgencyCode = "DHS_ICE",
+                        makeModel = "Chevrolet Tahoe"
+                    )
+                ),
+                nowMs = t0 + 500L
+            )
+            val snapA = session.snapshot(t0 + 500L, "en")
+            assertEquals(1, snapA.entities.size)
+            val tahoe = snapA.entities.single()
+            assertEquals("AZ 777XYZ", tahoe.activePlate)
+            assertEquals("Chevrolet", tahoe.derivedCard.derivedMake)
+            assertEquals("Tahoe", tahoe.derivedCard.derivedModel)
+
+            // Vehicle 2: Ford Explorer 3 km away at Spot B now wearing the swapped plate AZ 777XYZ
+            val t1 = t0 + 120_000L
+            val swapDelta = session.ingestBatch(
+                listOf(
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t1,
+                        emitterKey = "hw:mac:00:30:44:91:92:93",
+                        emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                        lat = 32.2300,
+                        lon = -110.9500,
+                        rssiDbm = -59,
+                        exactAgencyCode = "DHS_ICE",
+                        makeModel = "Ford Explorer"
+                    ),
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t1 + 500L,
+                        emitterKey = "plate:AZ 777XYZ",
+                        emitterKind = KokohoGraphBridge.EmitterKind.LICENSE_PLATE,
+                        lat = 32.2300,
+                        lon = -110.9500,
+                        exactAgencyCode = "DHS_ICE",
+                        makeModel = "Ford Explorer"
+                    )
+                ),
+                nowMs = t1 + 500L
+            )
+            assertTrue(
+                "Swapping plate across vehicles must emit plate_swapped event (got ${swapDelta.events.map { it.kind }})",
+                swapDelta.events.any { it.kind.equals("plate_swapped", ignoreCase = true) || it.kind.equals("PlateSwapped", ignoreCase = true) }
+            )
+            val snapB = session.snapshot(t1 + 500L, "en")
+            assertEquals(2, snapB.entities.size)
+            val tahoeAfter = snapB.entities.first { it.entityUuid == tahoe.entityUuid }
+            val explorerAfter = snapB.entities.first { it.entityUuid != tahoe.entityUuid }
+            assertNull("Prior vehicle must release activePlate after swap", tahoeAfter.activePlate)
+            assertTrue("Prior vehicle must retain swapped plate in priorPlates", "AZ 777XYZ" in tahoeAfter.priorPlates)
+            assertEquals("AZ 777XYZ", explorerAfter.activePlate)
+            assertEquals(1, snapB.plateAssets.size)
+            assertEquals(2, snapB.plateAssets.single().mountSpans.size)
+        }
+    }
+
+    @Test
+    fun androidEngineLedgerDetailCardReportWizardAndMilitaryPmcParity() {
+        val nowMs = System.currentTimeMillis()
+        val geo = DeviceRegistry.GeoSample(nowMs, 32.2217, -110.9747)
+        val idWifi = DeviceIntel.Identity("WiFi access point", emptyList())
+        DeviceRegistry.report(
+            Advert(
+                mac = "00:30:44:AA:BB:CC",
+                source = Advert.Source.WIFI,
+                rssi = -62,
+                name = null,
+                wifi = Advert.WifiInfo(5180, "[WPA2-PSK-CCMP][ESS]", null, emptyList(), client = false),
+                timestamp = nowMs
+            ),
+            emptyList(),
+            idWifi,
+            "Cradlepoint",
+            null,
+            geo,
+            nowMs,
+            here = geo
+        )
+
+        val snap = KokohoPostureEngine.evaluate(ctx, nowMs)
+        val susp = snap.mapThreats.firstOrNull { it.hardwareIdentifier?.startsWith("00:30:44:AA:BB") == true }
+        assertNotNull("Mobile unattributed 00:30:44 router must surface immediately in mapThreats", susp)
+        assertEquals(KokohoAgency.SUSPICIOUS, susp!!.agency)
+        assertEquals("Suspicious Unknown Vehicle", susp.label)
+        assertFalse("Unattributed Suspicious Unknown Vehicle must NOT write to SQLite ledger", susp.shouldPersistLedger)
+        assertNull("SQLite ledger must remain empty for shouldPersistLedger == false", KokohoEntityLedger.findByUuid(ctx, susp.uuid))
+        assertNotNull("DerivedEntityCardInfo must be attached to EvaluatedThreat", susp.derivedCard)
+        assertEquals("Equipped Vehicle", susp.derivedCard!!.whatResolution)
+        assertTrue(susp.derivedCard!!.agencyPillsHint.isEmpty())
+
+        // Verify DeviceDetailActivity renders DERIVED ENTITY RESOLUTION directly above Submit Report (even with witness == null)
+        val detailIntent = Intent(ctx, DeviceDetailActivity::class.java)
+            .putExtra(DeviceDetailActivity.EXTRA_MAC, "kokoho:${susp.uuid}")
+        val detailCtrl = Robolectric.buildActivity(DeviceDetailActivity::class.java, detailIntent).setup()
+        try {
+            val detailAct = detailCtrl.get()
+            val allText = collectAllTexts(detailAct.window.decorView)
+            val derivedIdx = allText.indexOfFirst { it.contains("DERIVED ENTITY RESOLUTION", ignoreCase = true) }
+            val submitIdx = allText.indexOfFirst { it.equals("Submit Report", ignoreCase = true) }
+            assertTrue("DERIVED ENTITY RESOLUTION card must be rendered", derivedIdx >= 0)
+            assertTrue("Submit Report button must be rendered", submitIdx > derivedIdx)
+            assertTrue(allText.any { it.contains("Equipped Vehicle") })
+            assertTrue(allText.any { it.contains("submerged signal") })
+        } finally {
+            detailCtrl.pause().stop().destroy()
+        }
+
+        // Verify KokohoReportWizard does NOT pre-select DHS/ICE/CBP pills for unattributed/suspicious entities
+        val hostCtrl = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
+        try {
+            val hostAct = hostCtrl.get()
+            hostAct.setTheme(R.style.Theme_Kokoho)
+            KokohoReportWizard.open(
+                activity = hostAct,
+                mode = KokohoReportWizard.Mode.CONFIRM_REFINE,
+                existingEntityUuid = susp.uuid,
+                initialAgency = susp.agency,
+                droppedLat = 32.2217,
+                droppedLon = -110.9747
+            ) {}
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            val dialogDecor = ShadowDialog.getLatestDialog().window!!.decorView
+            val dialogTexts = collectAllTexts(dialogDecor)
+            assertFalse("Unattributed wizard must NEVER pre-select 'DHS  ×' pill", dialogTexts.any { it == "DHS  ×" })
+            assertFalse("Unattributed wizard must NEVER pre-select 'ICE  ×' pill", dialogTexts.any { it == "ICE  ×" })
+            assertFalse("Unattributed wizard must NEVER pre-select 'CBP  ×' pill", dialogTexts.any { it == "CBP  ×" })
+            ShadowDialog.getLatestDialog().dismiss()
+        } finally {
+            hostCtrl.pause().stop().destroy()
+        }
+
+        // Verify ATAC / adversary-air contractor classifies as MILITARY (never DHS_AMO) and PCSD display naming
+        assertEquals(
+            KokohoAgency.MILITARY,
+            KokohoSignatures.classifyAircraftAgency(
+                owner = "AIRBORNE TACTICAL ADVANTAGE COMPANY",
+                registration = "N404AX",
+                callsign = "MRF1",
+                hitLabel = null,
+                type = "KFIR",
+                hex = "a4bc99",
+                speedKt = 310.0,
+                isCircling = false
+            )
+        )
+        assertEquals(KokohoAgency.MILITARY, KokohoAgency.fromCode("PRIVATE_MILITARY_CONTRACTOR"))
+        val countyNode = KokohoSignatures.ORG_UNIT_TREE.first { it.id == "COUNTY" }
+        val sheriffNode = countyNode.children.first { it.id == "COUNTY_SHERIFF" }
+        assertEquals("Sheriff (PCSD)", sheriffNode.displayLabel("AZ"))
+
+        // Verify DeviceRegistry O(1) sibling-AP name lookup
+        DeviceRegistry.report(
+            Advert(mac = "00:30:44:74:AB:83", source = Advert.Source.WIFI, rssi = -64, name = "PCSD-Vehicle", timestamp = nowMs),
+            emptyList(),
+            idWifi,
+            "Cradlepoint",
+            null,
+            geo,
+            nowMs
+        )
+        assertEquals("PCSD-Vehicle", DeviceRegistry.knownNameOf("06:30:44:74:AB:84"))
+    }
+
+    private fun collectAllTexts(root: View): List<String> {
+        val out = ArrayList<String>()
+        fun walk(v: View) {
+            if (v.visibility != View.VISIBLE) return
+            if (v is TextView) {
+                val t = v.text?.toString()?.trim().orEmpty()
+                if (t.isNotEmpty()) out += t
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+        return out
+    }
+}

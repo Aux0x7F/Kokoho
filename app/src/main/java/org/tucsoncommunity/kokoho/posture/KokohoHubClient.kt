@@ -297,7 +297,13 @@ object KokohoHubClient {
         val classification: RemoteClassification = RemoteClassification(),
         val sightingCount: Int = 1,
         val corroborationCount: Int = 1,
-        @SerializedName("collect_investigative_context") val collectInvestigativeContext: Boolean = false
+        @SerializedName("collect_investigative_context") val collectInvestigativeContext: Boolean = false,
+        @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
+        @SerializedName("active_plate") val activePlate: String? = null,
+        @SerializedName("prior_plates") val priorPlates: List<String> = emptyList(),
+        @SerializedName("should_persist_ledger") val shouldPersistLedger: Boolean = true,
+        @SerializedName("what_code") val whatCode: String? = null,
+        @SerializedName("operation_id") val operationId: String? = null
     )
 
     private data class RemoteTrendEntity(
@@ -396,15 +402,42 @@ object KokohoHubClient {
     )
 
     @Volatile private var latestActivePanics: List<RemotePanicAlert> = emptyList()
+    @Volatile private var latestActiveOperations: List<SurfacedOperationInfo> = emptyList()
 
     fun cachedActivePanics(): List<RemotePanicAlert> = latestActivePanics
+    fun cachedActiveOperations(): List<SurfacedOperationInfo> = latestActiveOperations
 
     data class StateSnapshot(
         val seq: Long = 0L,
         @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
         @SerializedName("active_objects") val activeObjects: List<RemoteThreatObject> = emptyList(),
-        @SerializedName("active_panics") val activePanics: List<RemotePanicAlert> = emptyList()
+        @SerializedName("active_panics") val activePanics: List<RemotePanicAlert> = emptyList(),
+        @SerializedName("active_operations") val activeOperations: List<SurfacedOperationInfo> = emptyList(),
+        @SerializedName("disconfirmed_entity_uuids") val disconfirmedEntityUuids: List<String> = emptyList()
     )
+
+    private fun applyStateSnapshot(context: Context?, snap: StateSnapshot) {
+        if (snap.seq > lastSeq) lastSeq = snap.seq
+        val disconfirmed = snap.disconfirmedEntityUuids.orEmpty()
+        if (disconfirmed.isNotEmpty()) {
+            for (uid in disconfirmed) {
+                objects.remove(KokohoSignatures.normalizeEntityId(uid))
+                objects.remove(uid)
+            }
+            KokohoPostureEngine.evictDisconfirmedUuids(context, disconfirmed)
+        }
+        for (o in snap.activeObjects.orEmpty()) {
+            if (o.uuid.isNotBlank()) objects[o.uuid] = o
+        }
+        latestActivePanics = snap.activePanics.orEmpty()
+        latestActiveOperations = snap.activeOperations.orEmpty().map { it.normalized() }
+    }
+
+    fun ingestStateSnapshotJson(context: Context?, json: String): StateSnapshot? {
+        val snap = gson.fromJson(json, StateSnapshot::class.java) ?: return null
+        applyStateSnapshot(context, snap)
+        return snap
+    }
 
     private val gson = Gson()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -516,6 +549,7 @@ object KokohoHubClient {
 
     fun clearCachedObjects() {
         objects.clear()
+        latestActiveOperations = emptyList()
         lastSeq = 0L
     }
 
@@ -524,6 +558,7 @@ object KokohoHubClient {
         lastSeq = 0L
         latestTrendsTracks = emptyList()
         latestHeatmapCells = emptyList()
+        latestActiveOperations = emptyList()
         RecentSignalRingBuffer.clear()
         CoMovingTpmsTracker.clear()
         KinematicPrivacyGate.reset()
@@ -653,11 +688,7 @@ object KokohoHubClient {
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     val snap = gson.fromJson(resp.body, StateSnapshot::class.java)
                     if (snap != null) {
-                        if (snap.seq > lastSeq) lastSeq = snap.seq
-                        for (o in snap.activeObjects) {
-                            if (o.uuid.isNotBlank()) objects[o.uuid] = o
-                        }
-                        latestActivePanics = snap.activePanics
+                        applyStateSnapshot(app, snap)
                         lastCheckinMs = System.currentTimeMillis()
                         statusLabel = "live (seq ${snap.seq})"
                     }
@@ -680,11 +711,7 @@ object KokohoHubClient {
                 val resp = DeviceTrustManager.executeEnvelopedGet(app, statePath)
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     gson.fromJson(resp.body, StateSnapshot::class.java)?.also { snap ->
-                        if (snap.seq > lastSeq) lastSeq = snap.seq
-                        for (o in snap.activeObjects) {
-                            if (o.uuid.isNotBlank()) objects[o.uuid] = o
-                        }
-                        latestActivePanics = snap.activePanics
+                        applyStateSnapshot(app, snap)
                     }
                 } else null
             }.getOrNull()

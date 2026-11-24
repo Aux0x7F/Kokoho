@@ -1111,33 +1111,94 @@ class KokohoViews(
 
         postureHeadline.text = snap.headline
         val groups = snap.monitorGroups
+        val operations = snap.activeOperations
 
-        if (groups.isNotEmpty() && snap.primaryThreat != null) {
+        fun appendOperationHeroCards() {
+            for (op in operations) {
+                val heroCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(14).toFloat()
+                        setColor(0x44000000)
+                        setStroke(dp(2), 0xCCFDE68A.toInt())
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        setMargins(dp(12), dp(4), dp(12), dp(8))
+                    }
+                    setOnClickListener {
+                        showOperationUnitsDialog(op, snap, nowMs)
+                    }
+                }
+                val line1Tv = TextView(activity).apply {
+                    text = op.headline
+                    textSize = 20f
+                    typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                }
+                val line2Tv = TextView(activity).apply {
+                    text = op.tallyLine
+                    textSize = 14.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(0xFFFDE68A.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(4), 0, 0)
+                }
+                heroCard.addView(line1Tv)
+                if (op.tallyLine.isNotBlank()) {
+                    heroCard.addView(line2Tv)
+                }
+                agencyStackContainer.addView(heroCard)
+            }
+        }
+
+        if ((groups.isNotEmpty() && snap.primaryThreat != null) || operations.isNotEmpty()) {
             postureBadge.text = if (panicState?.isFalseAlarmNotice == true) {
                 KokohoLocale.t(activity, "Area panic alert was a false alarm.", "La alerta de panico en la zona fue falsa alarma.")
-            } else {
+            } else if (groups.isNotEmpty()) {
                 snap.color.badgeLabel
+            } else {
+                KokohoLocale.t(activity, "ACTIVE OPERATION", "OPERACION ACTIVA")
             }
             postureBadge.visibility = View.VISIBLE
 
-            // Keep postureHeadline / postureDistance populated for the lead agency and render
-            // all active agencies in strict priority rank order (ICE, DHS Air, CBP, HSI, Other Fed, Sheriff/TPD/Drone).
-            val leadGroup = groups.first()
-            postureHeadline.text = leadGroup.agency.friendlyLabel
-            postureHeadline.visibility = View.VISIBLE
-            postureHeadline.setOnClickListener {
-                showDistinctAgentsDialog(leadGroup, nowMs)
-            }
+            if (groups.isNotEmpty()) {
+                // Keep postureHeadline / postureDistance populated for the lead agency and render
+                // all active agencies in strict priority rank order (ICE, DHS Air, CBP, HSI, Other Fed, Sheriff/TPD/Drone).
+                val leadGroup = groups.first()
+                postureHeadline.text = leadGroup.agency.friendlyLabel
+                postureHeadline.visibility = View.VISIBLE
+                postureHeadline.setOnClickListener {
+                    showDistinctAgentsDialog(leadGroup, nowMs)
+                }
 
-            postureDistance.text = leadGroup.formatMonitorSubtext(activity, nowMs)
-            postureDistance.visibility = View.VISIBLE
-            postureDistance.setOnClickListener {
-                showDistinctAgentsDialog(leadGroup, nowMs)
+                postureDistance.text = leadGroup.formatMonitorSubtext(activity, nowMs)
+                postureDistance.visibility = View.VISIBLE
+                postureDistance.setOnClickListener {
+                    showDistinctAgentsDialog(leadGroup, nowMs)
+                }
+            } else {
+                val leadOp = operations.first()
+                postureHeadline.text = leadOp.headline
+                postureHeadline.visibility = View.VISIBLE
+                postureHeadline.setOnClickListener {
+                    showOperationUnitsDialog(leadOp, snap, nowMs)
+                }
+                postureDistance.text = leadOp.tallyLine
+                postureDistance.visibility = if (leadOp.tallyLine.isNotBlank()) View.VISIBLE else View.GONE
+                postureDistance.setOnClickListener {
+                    showOperationUnitsDialog(leadOp, snap, nowMs)
+                }
             }
 
             agencyStackContainer.removeAllViews()
+            appendOperationHeroCards()
             if (groups.size > 1) {
-                agencyStackContainer.visibility = View.VISIBLE
                 for (g in groups.drop(1)) {
                     val block = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
@@ -1166,12 +1227,11 @@ class KokohoViews(
                     block.addView(subTv)
                     agencyStackContainer.addView(block)
                 }
-            } else {
-                agencyStackContainer.visibility = View.GONE
             }
+            agencyStackContainer.visibility = if (agencyStackContainer.childCount > 0) View.VISIBLE else View.GONE
 
             bottomConfidenceBar.text = snap.bottomConfidenceText
-            bottomConfidenceBar.visibility = View.VISIBLE
+            bottomConfidenceBar.visibility = if (snap.bottomConfidenceText.isNotBlank()) View.VISIBLE else View.GONE
         } else {
             if (panicState?.isFalseAlarmNotice == true) {
                 postureBadge.text = KokohoLocale.t(
@@ -1390,6 +1450,165 @@ class KokohoViews(
             container.addView(row)
         }
 
+        dialog.setContentView(outer)
+        dialog.show()
+    }
+
+    /**
+     * Opens the constituent units modal for a multi-unit [SurfacedOperationInfo] rollup card.
+     */
+    fun showOperationUnitsDialog(
+        op: SurfacedOperationInfo,
+        snap: PostureSnapshot,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val idSet = op.entityUuids.map { KokohoSignatures.normalizeEntityId(it).lowercase() }.toSet()
+        val allUnits = (snap.activeThreats + snap.mapThreats).distinctBy { it.uuid }
+        val members = allUnits.filter { t ->
+            t.operationId == op.operationId || t.uuid.lowercase() in idSet
+        }
+        val leadAgency = op.agencyCodes.mapNotNull { KokohoAgency.fromCode(it) }.firstOrNull()
+            ?: members.firstOrNull()?.agency
+            ?: KokohoAgency.FEDERAL
+        if (members.size == 1) {
+            activity.startActivity(
+                Intent(activity, DeviceDetailActivity::class.java)
+                    .putExtra(DeviceDetailActivity.EXTRA_MAC, "kokoho:${members.first().uuid}")
+            )
+            return
+        }
+        val dialog = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.createCustomModal(activity)
+        val outer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
+                activity,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_DARK,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_STRONG,
+                18
+            )
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, 0, dp(8))
+        }
+        val headerCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val headerTv = TextView(activity).apply {
+            text = op.headline
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        }
+        val tallyTv = TextView(activity).apply {
+            text = op.tallyLine
+            textSize = 13f
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setPadding(0, dp(2), 0, 0)
+        }
+        headerCol.addView(headerTv)
+        if (op.tallyLine.isNotBlank()) headerCol.addView(tallyTv)
+        val closeBtn = android.widget.ImageButton(activity).apply {
+            contentDescription = "Close"
+            background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
+                activity,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_ELEVATED,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_SUBTLE
+            )
+            setImageDrawable(
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
+                    activity,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X
+                )
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            setOnClickListener { dialog.dismiss() }
+        }
+        headerRow.addView(headerCol)
+        headerRow.addView(closeBtn)
+        outer.addView(headerRow)
+
+        val scroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        }
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(container)
+        outer.addView(scroll)
+
+        val unitsToRender = if (members.isNotEmpty()) members else snap.activeThreats.filter { it.agency == leadAgency }
+        for (unit in unitsToRender) {
+            val witness = KokohoSignatures.getWitnessReport(activity, unit.uuid, approvedOnly = false)
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
+                    activity,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_CARD,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_SUBTLE,
+                    12
+                )
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    dialog.dismiss()
+                    activity.startActivity(
+                        Intent(activity, DeviceDetailActivity::class.java)
+                            .putExtra(DeviceDetailActivity.EXTRA_MAC, "kokoho:${unit.uuid}")
+                    )
+                }
+            }
+            val avatarView = ImageView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(renderAgentAvatarBitmap(activity, unit.uuid, witness?.photoDataUrl, dp(44)))
+            }
+            val textCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val dc = unit.derivedCard
+            val primaryTitle = KokohoSignatures.formatHighestOrderTitle(unit, witness)
+            val subLine = if (dc != null && dc.whatResolution.isNotBlank()) {
+                "${dc.whatResolution} · ${dc.whoResolution}"
+            } else {
+                unit.hardwareIdentifier ?: unit.evidenceSources.firstOrNull()?.facetKey ?: unit.uuid.take(8)
+            }
+            val accStr = KokohoPostureEngine.formatAccuracyOrEdge(activity, unit)
+            val ageStr = KokohoPostureEngine.formatStalenessAge(nowMs - unit.updatedAtMs)
+            textCol.addView(TextView(activity).apply {
+                text = primaryTitle
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            textCol.addView(TextView(activity).apply {
+                text = subLine
+                textSize = 13f
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setPadding(0, dp(2), 0, 0)
+            })
+            textCol.addView(TextView(activity).apply {
+                text = "$accStr · $ageStr · ${unit.combinedConfidence}% conf"
+                textSize = 13f
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.INK_SECONDARY)
+                setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(avatarView)
+            row.addView(textCol)
+            container.addView(row)
+        }
         dialog.setContentView(outer)
         dialog.show()
     }

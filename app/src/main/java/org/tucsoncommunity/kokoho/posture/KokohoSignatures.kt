@@ -86,7 +86,8 @@ enum class KokohoAgency(
                 "DRONE", "UAS", "TACTICAL_DRONE", "TACTICAL DRONE" -> DRONE
                 "FIRE", "TFD" -> FIRE
                 "SAR", "CIVIL_AIR_PATROL" -> SAR
-                "MILITARY", "DOD_USAF", "DOD_ARMY_NG", "DOD_USN_USMC", "DOD_OTHER",
+                "MILITARY", "DOD_USAF", "DOD_ARMY_NG", "DOD_USN_USMC", "DOD_OTHER", "DOD_PMC",
+                "PRIVATE_MILITARY_CONTRACTOR", "PMC", "ATAC",
                 "USAF", "USN", "USMC", "US NAVY", "US MARINES", "US ARMY" -> MILITARY
                 "SUSPICIOUS", "OTHER_LE" -> SUSPICIOUS
                 "UNKNOWN" -> UNKNOWN
@@ -419,7 +420,7 @@ object KokohoSignatures {
         val out = linkedSetOf(primary)
         val up = label.uppercase()
         if (up.contains("SARA") || up.contains("RESCUE") || up.contains("SAR")) out.add(KokohoAgency.SAR)
-        if (up.contains("SHERIFF") || up.contains("PCSO") || up.contains("MCSO")) out.add(KokohoAgency.SHERIFF)
+        if (up.contains("SHERIFF") || up.contains("PCSD") || up.contains("PCSO") || up.contains("MCSO")) out.add(KokohoAgency.SHERIFF)
         if (up.contains("POLICE") || up.contains("TPD") || up.contains("DPS") || up.contains("TROOPER") || up.contains("UAPD") || up.contains("SUN ")) out.add(KokohoAgency.POLICE)
         if (up.contains("FIRE") || up.contains("TFD")) out.add(KokohoAgency.FIRE)
         return out
@@ -481,7 +482,8 @@ object KokohoSignatures {
                         OrgUnitNode("DOD_NG", "National Guard", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
                         OrgUnitNode("DOD_ARMY", "Army", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
                         OrgUnitNode("DOD_USAF", "Air Force", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_USN", "Navy / USMC", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false)
+                        OrgUnitNode("DOD_USN", "Navy / USMC", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
+                        OrgUnitNode("DOD_PMC", "Private Military Contractor", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false)
                     )
                 )
             )
@@ -507,7 +509,7 @@ object KokohoSignatures {
                 OrgUnitNode(
                     id = "COUNTY_SHERIFF",
                     genericLabel = "Sheriff",
-                    regionLabels = mapOf("AZ" to "Sheriff (PCSO)"),
+                    regionLabels = mapOf("AZ" to "Sheriff (PCSD)"),
                     agencies = setOf(KokohoAgency.SHERIFF)
                 ),
                 OrgUnitNode(
@@ -1279,12 +1281,17 @@ object KokohoSignatures {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             putBoolean(KEY_MAP_MILITARY_ENABLED, enabled)
         }
+        setAgenciesMapVisible(context, setOf(KokohoAgency.MILITARY), enabled)
+        setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), enabled)
     }
 
     fun clearMilitaryOnRevocation(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             remove(KEY_MAP_MILITARY_ENABLED)
         }
+        setAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
+        setAgenciesMapVisible(context, setOf(KokohoAgency.MILITARY), false)
+        setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
     }
 
     fun hasApprovedWitnessReportForUuid(context: Context, keyOrUuid: String): Boolean {
@@ -1641,7 +1648,10 @@ object KokohoSignatures {
      * `LEASING`, `HOLDINGS`, `SOLUTIONS`, `SERVICES`) are intentionally excluded.
      */
     private val SHELL_OR_SURVEILLANCE_AIR_OWNER_REGEX = Regex(
-        "\\b(OBRERO|PXW|FVX|DYNAMIC AVIATION|SIERRA NEVADA|LASAI|TENAX|STRAIGHT FLIGHT|KQM AVIATION|NBR AVIATION|PSL SURVEYS|LCB LEASING|NG RESEARCH|RKT PRODUCTIONS|OBR LEASING|OTV LEASING|NBY PRODUCTIONS|KLJ AVIATION|MVR AVIATION|FOS SERVICES|SLK AVIATION|TKR HELICOPTERS|AIRBORNE TACTICAL ADVANTAGE)\\b"
+        "\\b(OBRERO|PXW|FVX|DYNAMIC AVIATION|SIERRA NEVADA|LASAI|TENAX|STRAIGHT FLIGHT|KQM AVIATION|NBR AVIATION|PSL SURVEYS|LCB LEASING|NG RESEARCH|RKT PRODUCTIONS|OBR LEASING|OTV LEASING|NBY PRODUCTIONS|KLJ AVIATION|MVR AVIATION|FOS SERVICES|SLK AVIATION|TKR HELICOPTERS)\\b"
+    )
+    private val PRIVATE_MILITARY_CONTRACTOR_AIR_REGEX = Regex(
+        "\\b(AIRBORNE TACTICAL ADVANTAGE|ATAC|DRAKEN INTERNATIONAL|TOP ACES|TACTICAL AIR SUPPORT|MRF1|KFIR)\\b"
     )
     private val AIRCRAFT_HOLDING_TRUSTEE_REGEX = Regex(
         "\\b(TVPX|BANK OF UTAH|WILMINGTON TRUST|WELLS FARGO|U\\.? ?S\\.? BANK|AIRCRAFT GUARANTY|TRUST|TRUSTEE|LEASING|HOLDINGS)\\b"
@@ -1717,11 +1727,12 @@ object KokohoSignatures {
         val explicitDhs = DHS_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitLeOrCivic = explicitFbi || explicitDea || explicitUsms || explicitDoj ||
             explicitAzdps || explicitPolice || explicitSheriff || explicitSar || explicitFire || explicitDhs
+        val isPrivateMilitaryContractor = PRIVATE_MILITARY_CONTRACTOR_AIR_REGEX.containsMatchIn(combined)
 
         // Authoritative FAA + plane-alert-db reference lookup (exact ICAO hex or exact agency tail):
         //  - Immediately exclude Medevac (`MED`), Flight Schools / Primary Trainers (`TRN`), Airlines (`AIR`), & Non-LE Military (`MIL`)
         //  - Immediately resolve verified LE / DHS / Covert FBI-DHS Shell / PIA aircraft (`LE`, `GOV`) even when offline or held in trust!
-        if (!explicitLeOrCivic && ref != null) {
+        if (!explicitLeOrCivic && !isPrivateMilitaryContractor && ref != null) {
             if (ref.isExcludedNonThreat) return null
             if (ref.registrantKind == 'I' && ref.disposition == "CIV") return null
             val refOwnerUp = ref.owner.uppercase()
@@ -1739,8 +1750,8 @@ object KokohoSignatures {
         val isNamedIsrContractor = SHELL_OR_SURVEILLANCE_AIR_OWNER_REGEX.containsMatchIn(ownerClean)
 
         // Exclude USAF pilot training gliders, Army/Guard Blackhawk & Lakota, commercial airliners,
-        // and uncorroborated military hexes (AE*) unless explicitly an LE/DHS/Fire/SAR/ISR airframe.
-        if (!explicitLeOrCivic && !isNamedIsrContractor) {
+        // and uncorroborated military hexes (AE*) unless explicitly an LE/DHS/Fire/SAR/ISR/PMC airframe.
+        if (!explicitLeOrCivic && !isNamedIsrContractor && !isPrivateMilitaryContractor) {
             if (COMMERCIAL_AIRLINE_REGEX.containsMatchIn(combined)) return null
             if (EXCLUDED_MILITARY_OR_GLIDER_AIR_REGEX.containsMatchIn(combined)) return null
             if (!hex.isNullOrBlank() && hex.trim().uppercase().startsWith("AE")) return null
@@ -1759,6 +1770,7 @@ object KokohoSignatures {
             explicitFire -> KokohoAgency.FIRE
             explicitDhs -> KokohoAgency.DHS_AMO
             explicitPolice -> KokohoAgency.POLICE
+            isPrivateMilitaryContractor -> KokohoAgency.MILITARY
             isNamedIsrContractor -> KokohoAgency.DHS_AMO
             combined.contains("GOVERNMENT") -> KokohoAgency.POLICE
             circlingFlag -> {
@@ -3389,6 +3401,29 @@ object KokohoSignatures {
                 return "Confirmed $ag: $subjectText"
             }
         }
+        val plateSuffix = threat.activePlate?.trim()?.takeIf { it.isNotEmpty() }
+        if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
+            val curLbl = threat.label.trim()
+            val baseUnattributed = when {
+                curLbl.startsWith("Suspicious Unknown ", ignoreCase = true) ||
+                    curLbl.endsWith("Desconocido Sospechoso", ignoreCase = true) -> curLbl
+                threat.isAircraft && threat.isHelicopter ->
+                    threat.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { "Helicopter · $it" }
+                        ?: "Suspicious Unknown Helicopter"
+                threat.isAircraft ->
+                    threat.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { "Aircraft · $it" }
+                        ?: "Suspicious Unknown Aircraft"
+                threat.whatCode.equals("AGENT", ignoreCase = true) ||
+                    ("Bodycam" in threat.capabilities && threat.evidenceSources.size == 1) ->
+                    "Suspicious Unknown Agent"
+                else -> "Suspicious Unknown Vehicle"
+            }
+            return if (plateSuffix != null && !baseUnattributed.contains(plateSuffix, ignoreCase = true)) {
+                "Vehicle · $plateSuffix"
+            } else {
+                baseUnattributed
+            }
+        }
         val ssidCandidate = threat.evidenceSources.firstOrNull()?.detail
         val explicitSsid = isExplicitAgencyOrTacticalSsid(ssidCandidate) || isExplicitAgencyOrTacticalSsid(threat.recurrenceSummary)
         val confirmedEvidence = isExactEvidenceConfirmed(threat, witness)
@@ -3409,10 +3444,15 @@ object KokohoSignatures {
                 "${threat.agency.friendlyLabel} Tactical RF"
             else -> threat.agency.friendlyLabel
         }
-        return if (subject.startsWith("Confirmed ") || subject.startsWith("Likely ") || subject.startsWith("Suspected ")) {
+        val prefixed = if (subject.startsWith("Confirmed ") || subject.startsWith("Likely ") || subject.startsWith("Suspected ")) {
             subject
         } else {
             "$tier $subject"
+        }
+        return if (plateSuffix != null && !prefixed.contains(plateSuffix, ignoreCase = true)) {
+            "$prefixed · $plateSuffix"
+        } else {
+            prefixed
         }
     }
 
@@ -3671,7 +3711,7 @@ object KokohoSignatures {
                 combined.contains("AMO") || combined.contains("AIR") -> "DHS_AMO"
                 combined.contains("FPS") -> "DHS_FPS"
                 combined.contains("CBP") || combined.contains("BP ") -> "DHS_CBP"
-                combined.contains("SHERIFF") || combined.contains("PCSO") -> "SHERIFF"
+                combined.contains("SHERIFF") || combined.contains("PCSD") || combined.contains("PCSO") -> "SHERIFF"
                 combined.contains("FIRE") || combined.contains("TFD") -> "FIRE"
                 combined.contains("SAR") || combined.contains("RESCUE") -> "SAR"
                 combined.contains("POLICE") || combined.contains("TPD") -> "POLICE"

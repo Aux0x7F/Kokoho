@@ -2,6 +2,7 @@ package org.tucsoncommunity.kokoho.posture
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.google.gson.Gson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -107,15 +108,27 @@ object KokohoEntityLedger {
                 hardware_id         TEXT,
                 sighting_count      INTEGER NOT NULL DEFAULT 1,
                 capabilities_json   TEXT NOT NULL DEFAULT '[]',
-                evidence_json       TEXT NOT NULL DEFAULT '[]'
+                evidence_json       TEXT NOT NULL DEFAULT '[]',
+                derived_card_json   TEXT,
+                active_plate        TEXT,
+                prior_plates_json   TEXT NOT NULL DEFAULT '[]',
+                what_code           TEXT,
+                operation_id        TEXT
             )
             """.trimIndent()
         )
+        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN derived_card_json TEXT") }
+        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN active_plate TEXT") }
+        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN prior_plates_json TEXT NOT NULL DEFAULT '[]'") }
+        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN what_code TEXT") }
+        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN operation_id TEXT") }
         opened.execSQL("CREATE INDEX IF NOT EXISTS idx_local_entities_updated ON local_entities(updated_at_ms DESC)")
     }
 
+    private val ledgerGson = Gson()
+
     private fun stampOf(t: EvaluatedThreat): String =
-        "${t.updatedAtMs}|${t.agency.id}|${t.label}|${t.sightingCount}|${t.uncertaintyRadiusM}|${t.isPinpointed}|${t.lat}|${t.lon}|${t.operatorLat}|${t.operatorLon}|${t.altitudeFtAgl}|${t.evidenceSources.size}|${t.capabilities.size}"
+        "${t.updatedAtMs}|${t.agency.id}|${t.label}|${t.sightingCount}|${t.uncertaintyRadiusM}|${t.isPinpointed}|${t.lat}|${t.lon}|${t.operatorLat}|${t.operatorLon}|${t.altitudeFtAgl}|${t.evidenceSources.size}|${t.capabilities.size}|${t.activePlate}|${t.priorPlates.size}|${t.whatCode}|${t.operationId}|${t.derivedCard?.whatResolution}|${t.derivedCard?.whoResolution}"
 
     private val suppressedLedgerTextRegex = Regex(
         "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b)"
@@ -192,7 +205,7 @@ object KokohoEntityLedger {
         runCatching {
             val stalePoisonUuids = ArrayList<String>()
             database.rawQuery(
-                "SELECT uuid, agency_code, label, posture, class_conf, spatial_conf, est_dist_m, base_radius_m, summary, updated_at_ms, lat, lon, is_approx, is_pinpointed, is_aircraft, is_helicopter, is_circling, is_drone, alt_ft, hardware_id, sighting_count, capabilities_json, evidence_json " +
+                "SELECT uuid, agency_code, label, posture, class_conf, spatial_conf, est_dist_m, base_radius_m, summary, updated_at_ms, lat, lon, is_approx, is_pinpointed, is_aircraft, is_helicopter, is_circling, is_drone, alt_ft, hardware_id, sighting_count, capabilities_json, evidence_json, derived_card_json, active_plate, prior_plates_json, what_code, operation_id " +
                     "FROM local_entities",
                 null
             ).use { c ->
@@ -265,7 +278,15 @@ object KokohoEntityLedger {
                         operatorLon = if (isStandaloneOp) (droneMeta.operatorLon ?: storedLon) else droneMeta.operatorLon,
                         hardwareIdentifier = if (c.isNull(19)) null else c.getString(19),
                         sightingCount = c.getInt(20).coerceAtLeast(1),
-                        capabilities = caps
+                        capabilities = caps,
+                        derivedCard = if (c.columnCount > 23 && !c.isNull(23)) {
+                            runCatching { ledgerGson.fromJson(c.getString(23), DerivedEntityCardInfo::class.java)?.normalized() }.getOrNull()
+                        } else null,
+                        activePlate = if (c.columnCount > 24 && !c.isNull(24)) c.getString(24)?.takeIf { it.isNotBlank() } else null,
+                        priorPlates = if (c.columnCount > 25 && !c.isNull(25)) parseStringList(c.getString(25)) else emptyList(),
+                        shouldPersistLedger = true,
+                        whatCode = if (c.columnCount > 26 && !c.isNull(26)) c.getString(26)?.takeIf { it.isNotBlank() } else null,
+                        operationId = if (c.columnCount > 27 && !c.isNull(27)) c.getString(27)?.takeIf { it.isNotBlank() } else null
                     )
                     memoryMirror[uuid] = threat
                     persistedStampByUuid[uuid] = stampOf(threat)
@@ -278,6 +299,7 @@ object KokohoEntityLedger {
     }
 
     fun upsert(context: Context?, threat: EvaluatedThreat, nowMs: Long = System.currentTimeMillis()) {
+        if (!threat.shouldPersistLedger) return
         if (threat.isAircraft) return
         if (threat.lat == null || threat.lon == null) return
         if (isSuppressedFalsePositiveThreat(threat)) return
@@ -304,6 +326,8 @@ object KokohoEntityLedger {
             val database = ensureDb(appCtx) ?: return@execute
             runCatching {
                 val capsArr = JSONArray().apply { merged.capabilities.forEach { put(it) } }.toString()
+                val priorPlatesArr = JSONArray().apply { merged.priorPlates.forEach { put(it) } }.toString()
+                val derivedJson = merged.derivedCard?.let { runCatching { ledgerGson.toJson(it) }.getOrNull() }
                 val evArr = JSONArray().apply {
                     merged.evidenceSources.forEach { b ->
                         put(
@@ -341,6 +365,11 @@ object KokohoEntityLedger {
                     put("sighting_count", merged.sightingCount)
                     put("capabilities_json", capsArr)
                     put("evidence_json", evArr)
+                    if (derivedJson != null) put("derived_card_json", derivedJson) else putNull("derived_card_json")
+                    if (!merged.activePlate.isNullOrBlank()) put("active_plate", merged.activePlate) else putNull("active_plate")
+                    put("prior_plates_json", priorPlatesArr)
+                    if (!merged.whatCode.isNullOrBlank()) put("what_code", merged.whatCode) else putNull("what_code")
+                    if (!merged.operationId.isNullOrBlank()) put("operation_id", merged.operationId) else putNull("operation_id")
                 }
                 database.insertWithOnConflict("local_entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                 if (nowMs - lastPruneAtMs > 15 * 60_000L) {
@@ -359,6 +388,7 @@ object KokohoEntityLedger {
         }
         val toPersist = ArrayList<EvaluatedThreat>()
         for (threat in threats) {
+            if (!threat.shouldPersistLedger) continue
             if (threat.isAircraft || threat.lat == null || threat.lon == null) continue
             if (isSuppressedFalsePositiveThreat(threat)) continue
             val prev = memoryMirror[threat.uuid]
@@ -378,6 +408,8 @@ object KokohoEntityLedger {
                 try {
                     for (merged in toPersist) {
                         val capsArr = JSONArray().apply { merged.capabilities.forEach { put(it) } }.toString()
+                        val priorPlatesArr = JSONArray().apply { merged.priorPlates.forEach { put(it) } }.toString()
+                        val derivedJson = merged.derivedCard?.let { runCatching { ledgerGson.toJson(it) }.getOrNull() }
                         val evArr = JSONArray().apply {
                             merged.evidenceSources.forEach { b ->
                                 put(
@@ -415,6 +447,11 @@ object KokohoEntityLedger {
                             put("sighting_count", merged.sightingCount)
                             put("capabilities_json", capsArr)
                             put("evidence_json", evArr)
+                            if (derivedJson != null) put("derived_card_json", derivedJson) else putNull("derived_card_json")
+                            if (!merged.activePlate.isNullOrBlank()) put("active_plate", merged.activePlate) else putNull("active_plate")
+                            put("prior_plates_json", priorPlatesArr)
+                            if (!merged.whatCode.isNullOrBlank()) put("what_code", merged.whatCode) else putNull("what_code")
+                            if (!merged.operationId.isNullOrBlank()) put("operation_id", merged.operationId) else putNull("operation_id")
                         }
                         database.insertWithOnConflict("local_entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
@@ -469,6 +506,40 @@ object KokohoEntityLedger {
         if (appCtx != null) {
             ioExecutor.execute {
                 runCatching { ensureDb(appCtx)?.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(clean)) }
+            }
+        }
+    }
+
+    /**
+     * Immediately evicts disconfirmed stationary/ISP/False-Positive blips from both volatile RAM
+     * ([memoryMirror]) and durable SQLite `ledger.db`.
+     */
+    fun evictDisconfirmed(context: Context?, uuids: Collection<String>) {
+        if (uuids.isEmpty()) return
+        val cleaned = uuids
+            .map { KokohoSignatures.normalizeEntityId(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (cleaned.isEmpty()) return
+        for (id in cleaned) {
+            memoryMirror.remove(id)
+            persistedStampByUuid.remove(id)
+        }
+        val appCtx = context?.applicationContext ?: context
+        ioExecutor.execute {
+            val targetDb = if (appCtx != null) ensureDb(appCtx) else db
+            if (targetDb != null && targetDb.isOpen) {
+                runCatching {
+                    targetDb.beginTransaction()
+                    try {
+                        for (id in cleaned) {
+                            targetDb.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(id))
+                        }
+                        targetDb.setTransactionSuccessful()
+                    } finally {
+                        targetDb.endTransaction()
+                    }
+                }
             }
         }
     }

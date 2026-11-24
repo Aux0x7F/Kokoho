@@ -125,13 +125,13 @@ object KokohoReportWizard {
         "Occupying Force" to listOf("Federal", "State", "Local"),
         "DHS" to listOf("ICE", "CBP", "HSI", "AMO", "FPS", "USBP", "ERO"),
         "DOJ" to listOf("FBI", "DEA", "ATF", "USMS"),
-        "Local LE" to listOf("TPD", "PCSD", "AZDPS", "OVPD", "MPD", "SPPD", "UAPD"),
+        "Local LE" to listOf("TPD", "PCSD", "AZDPS", "OVPD", "MPD", "SPPD", "UAPD", "SAR"),
+        "Military" to listOf("Army", "Air Force", "Navy / USMC", "National Guard", "Private Military Contractor"),
         "Civilian" to emptyList(),
         "Commercial" to emptyList(),
-        "Firefighter/EMS" to emptyList(),
-        "Military" to emptyList()
+        "Firefighter/EMS" to emptyList()
     )
-    private val FP_AGENCIES = setOf("Civilian", "Commercial", "Firefighter/EMS", "Military")
+    private val FP_AGENCIES = setOf("Civilian", "Commercial", "Firefighter/EMS")
     private val CHILD_TO_PARENT: Map<String, Pair<String, String>> = buildMap {
         for ((parent, kids) in AGENCY_HIERARCHY) {
             for (k in kids) put(k.lowercase(), parent to k)
@@ -175,12 +175,20 @@ object KokohoReportWizard {
                 "dropped:${droppedLat ?: 0.0}:${droppedLon ?: 0.0}:${System.currentTimeMillis()}"
             )
         val existing = existingEntityUuid?.let { KokohoSignatures.getWitnessReport(activity, it, approvedOnly = false) }
+        val threat = existingEntityUuid?.let { KokohoPostureEngine.findThreatByUuid(activity, it) }
+        val derivedCard = threat?.derivedCard
+            ?: existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(it)?.derivedCard }
         var selectedAgency = existing?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: initialAgency
-            ?: KokohoAgency.DHS_ICE
+            ?: threat?.agency
+            ?: KokohoAgency.UNKNOWN
         var selectedSubject = SubjectKind.entries.firstOrNull { it.id.equals(existing?.subjectKind, ignoreCase = true) }
+            ?: derivedCard?.subjectKindHint?.let { hint ->
+                SubjectKind.entries.firstOrNull { it.id.equals(hint, ignoreCase = true) }
+            }
             ?: when {
-                !existing?.vehicleNumber.isNullOrBlank() || !existing?.plateNumber.isNullOrBlank() -> SubjectKind.VEHICLE
+                threat?.isAircraft == true || threat?.isDrone == true -> SubjectKind.AIRCRAFT
+                !existing?.vehicleNumber.isNullOrBlank() || !existing?.plateNumber.isNullOrBlank() || threat != null -> SubjectKind.VEHICLE
                 !existing?.accessoryKind.isNullOrBlank() -> SubjectKind.ACCESSORY
                 else -> SubjectKind.AGENT
             }
@@ -414,20 +422,40 @@ object KokohoReportWizard {
             }
 
         // ---- LAW_ENFORCEMENT / CONFIRM_REFINE Adaptive Wizard ----
+        fun pillsForAttributedAgency(ag: KokohoAgency, hints: List<String>): List<String> {
+            if (ag == KokohoAgency.UNKNOWN || ag == KokohoAgency.SUSPICIOUS || ag == KokohoAgency.DRONE) {
+                return emptyList()
+            }
+            val hintUpper = hints.map { it.trim().uppercase() }
+            if ("DOD_PMC" in hintUpper || "PRIVATE_MILITARY_CONTRACTOR" in hintUpper) {
+                return listOf("Military", "Private Military Contractor")
+            }
+            return when (ag) {
+                KokohoAgency.DHS_ICE -> listOf("DHS", "ICE")
+                KokohoAgency.DHS_CBP -> listOf("DHS", "CBP")
+                KokohoAgency.DHS_HSI -> listOf("DHS", "HSI")
+                KokohoAgency.DHS_AMO -> listOf("DHS", "AMO")
+                KokohoAgency.DHS_FPS -> listOf("DHS", "FPS")
+                KokohoAgency.DHS_INTEROP -> listOf("DHS")
+                KokohoAgency.FBI -> listOf("DOJ", "FBI")
+                KokohoAgency.DEA -> listOf("DOJ", "DEA")
+                KokohoAgency.USMS -> listOf("DOJ", "USMS")
+                KokohoAgency.DOJ -> listOf("DOJ")
+                KokohoAgency.FEDERAL -> listOf("Occupying Force", "Federal")
+                KokohoAgency.AZDPS -> listOf("Local LE", "AZDPS")
+                KokohoAgency.SHERIFF -> listOf("Local LE", "PCSD")
+                KokohoAgency.POLICE -> listOf("Local LE", "TPD")
+                KokohoAgency.SAR -> listOf("Local LE", "SAR")
+                KokohoAgency.MILITARY -> listOf("Military")
+                KokohoAgency.FIRE -> listOf("Firefighter/EMS")
+                KokohoAgency.DRONE, KokohoAgency.SUSPICIOUS, KokohoAgency.UNKNOWN -> emptyList()
+            }
+        }
         val selectedAgencyPills = ArrayList<String>().apply {
             if (mode == Mode.FALSE_POSITIVE) {
                 add("Civilian")
             } else {
-                val initShort = selectedAgency.friendlyLabel.trim()
-                val childHit = CHILD_TO_PARENT[initShort.lowercase()]
-                if (childHit != null) {
-                    add(childHit.first)
-                    add(childHit.second)
-                } else if (AGENCY_HIERARCHY.containsKey(initShort)) {
-                    add(initShort)
-                } else {
-                    add("DHS")
-                }
+                addAll(pillsForAttributedAgency(selectedAgency, derivedCard?.agencyPillsHint.orEmpty()))
             }
         }
         form.addView(sectionCaption(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "1. Agency / Affiliation Pills", "1. Agencia / Afiliacion")))
@@ -466,13 +494,22 @@ object KokohoReportWizard {
         fun resolvePrimaryAgency(): KokohoAgency {
             val joined = selectedAgencyPills.joinToString(" ").uppercase()
             return when {
-                "ICE" in joined -> KokohoAgency.DHS_ICE
+                "ICE" in joined || "ERO" in joined -> KokohoAgency.DHS_ICE
                 "CBP" in joined || "USBP" in joined -> KokohoAgency.DHS_CBP
                 "HSI" in joined -> KokohoAgency.DHS_HSI
                 "AMO" in joined -> KokohoAgency.DHS_AMO
-                "FEDERAL" in joined || "OCCUPYING FORCE" in joined || "DHS" in joined || "DOJ" in joined || "FBI" in joined || "DEA" in joined || "ATF" in joined || "USMS" in joined -> KokohoAgency.DHS_INTEROP
+                "FPS" in joined -> KokohoAgency.DHS_FPS
+                "FBI" in joined -> KokohoAgency.FBI
+                "DEA" in joined -> KokohoAgency.DEA
+                "USMS" in joined -> KokohoAgency.USMS
+                "ATF" in joined || "DOJ" in joined -> KokohoAgency.DOJ
+                "MILITARY" in joined || "ARMY" in joined || "AIR FORCE" in joined || "NAVY" in joined || "NATIONAL GUARD" in joined -> KokohoAgency.MILITARY
+                "DHS" in joined -> KokohoAgency.DHS_INTEROP
+                "FEDERAL" in joined || "OCCUPYING FORCE" in joined -> KokohoAgency.FEDERAL
+                "AZDPS" in joined -> KokohoAgency.AZDPS
                 "PCSD" in joined || "SHERIFF" in joined -> KokohoAgency.SHERIFF
-                "TPD" in joined || "AZDPS" in joined || "OVPD" in joined || "MPD" in joined || "LOCAL" in joined -> KokohoAgency.POLICE
+                "SAR" in joined -> KokohoAgency.SAR
+                "TPD" in joined || "OVPD" in joined || "MPD" in joined || "SPPD" in joined || "UAPD" in joined || "LOCAL" in joined -> KokohoAgency.POLICE
                 "FIRE" in joined || "EMS" in joined -> KokohoAgency.FIRE
                 else -> selectedAgency
             }
@@ -858,8 +895,30 @@ object KokohoReportWizard {
         }
 
         // -- B1. Vehicle Fields (Wheeled) --
-        val vehiclePlateInput = styledInput(T("License Plate #", "Placa #"), existing?.plateNumber.orEmpty())
-        val vehicleStateInput = styledInput(T("State (AZ, SO, Fed)", "Estado (AZ, SO, Fed)"), normalizePlateState(existing?.plateState.orEmpty()))
+        val derivedPlateRaw = threat?.activePlate?.takeIf { it.isNotBlank() }
+            ?: (if (selectedSubject == SubjectKind.VEHICLE) {
+                derivedCard?.derivedIdentifier?.takeIf {
+                    it.isNotBlank() && !it.contains(':') && !it.startsWith("ICAO ", ignoreCase = true)
+                }
+            } else null)
+        val (prefillStateFromDerived, prefillPlateFromDerived) = run {
+            val raw = derivedPlateRaw?.trim().orEmpty()
+            val parts = raw.split(Regex("\\s+"), limit = 2)
+            if (parts.size == 2 && parts[0].length in 2..3 && parts[0].all { it.isLetter() }) {
+                parts[0] to parts[1]
+            } else {
+                "" to raw
+            }
+        }
+        val initialVehPlate = existing?.plateNumber?.takeIf { it.isNotBlank() } ?: prefillPlateFromDerived
+        val initialVehState = existing?.plateState?.takeIf { it.isNotBlank() } ?: prefillStateFromDerived
+        val initialMake = existing?.vehicleMake?.takeIf { it.isNotBlank() } ?: derivedCard?.derivedMake.orEmpty()
+        val initialModel = existing?.vehicleModel?.takeIf { it.isNotBlank() } ?: derivedCard?.derivedModel.orEmpty()
+        val initialAirTail = existing?.vehicleNumber?.takeIf { it.isNotBlank() }
+            ?: (if (selectedSubject == SubjectKind.AIRCRAFT) derivedCard?.derivedIdentifier.orEmpty() else "")
+
+        val vehiclePlateInput = styledInput(T("License Plate #", "Placa #"), initialVehPlate)
+        val vehicleStateInput = styledInput(T("State (AZ, SO, Fed)", "Estado (AZ, SO, Fed)"), normalizePlateState(initialVehState))
         val vehicleNumInput = styledInput(T("Fleet / Unit # (optional)", "Unidad / Flotilla # (opcional)"), existing?.vehicleNumber.orEmpty())
         val partialPlateCheck = CheckBox(activity).apply {
             text = T("Partial plate", "Placa parcial")
@@ -871,8 +930,8 @@ object KokohoReportWizard {
         }
         val vehicleYearInput = styledInput(T("Year (e.g. 2023)", "Ano (ej. 2023)"), "")
         val vehicleColorInput = styledInput(T("Color (e.g. White)", "Color (ej. Blanco)"), existing?.vehicleColor.orEmpty())
-        val vehicleMakeInput = styledInput(T("Make (e.g. Chevrolet)", "Marca (ej. Chevrolet)"), existing?.vehicleMake.orEmpty())
-        val vehicleModelInput = styledInput(T("Model (e.g. Tahoe)", "Modelo (ej. Tahoe)"), existing?.vehicleModel.orEmpty())
+        val vehicleMakeInput = styledInput(T("Make (e.g. Chevrolet)", "Marca (ej. Chevrolet)"), if (selectedSubject == SubjectKind.VEHICLE) initialMake else existing?.vehicleMake.orEmpty())
+        val vehicleModelInput = styledInput(T("Model (e.g. Tahoe)", "Modelo (ej. Tahoe)"), if (selectedSubject == SubjectKind.VEHICLE) initialModel else existing?.vehicleModel.orEmpty())
         val vehicleBodyInput = styledInput(T("Body Type (SUV, Pickup, Van)", "Carroceria (SUV, Pickup, Van)"), existing?.vehicleBodyType.orEmpty())
 
         vehicleSection.addView(sideBySideRow(vehiclePlateInput, vehicleStateInput, 2.2f, 1f))
@@ -885,12 +944,12 @@ object KokohoReportWizard {
         form.addView(vehicleSection)
 
         // -- B2. Aircraft Fields (Flown) --
-        val aircraftTailInput = styledInput(T("Tail / N-Number (e.g. N12345)", "Matricula / Cola (ej. N12345)"), existing?.vehicleNumber.orEmpty())
+        val aircraftTailInput = styledInput(T("Tail / N-Number (e.g. N12345)", "Matricula / Cola (ej. N12345)"), initialAirTail)
         val aircraftCallsignInput = styledInput(T("Callsign (optional)", "Indicativo (opcional)"), "")
         val aircraftYearInput = styledInput(T("Year (optional)", "Ano (opcional)"), "")
         val aircraftColorInput = styledInput(T("Color / Livery", "Color / Pintura"), existing?.vehicleColor.orEmpty())
-        val aircraftMakeInput = styledInput(T("Manufacturer (Bell, Airbus, Cessna)", "Fabricante (Bell, Airbus, Cessna)"), existing?.vehicleMake.orEmpty())
-        val aircraftModelInput = styledInput(T("Aircraft Model (407, H125, C208)", "Modelo (407, H125, C208)"), existing?.vehicleModel.orEmpty())
+        val aircraftMakeInput = styledInput(T("Manufacturer (Bell, Airbus, Cessna)", "Fabricante (Bell, Airbus, Cessna)"), if (selectedSubject == SubjectKind.AIRCRAFT) initialMake else existing?.vehicleMake.orEmpty())
+        val aircraftModelInput = styledInput(T("Aircraft Model (407, H125, C208)", "Modelo (407, H125, C208)"), if (selectedSubject == SubjectKind.AIRCRAFT) initialModel else existing?.vehicleModel.orEmpty())
         val aircraftAirframeInput = styledInput(T("Airframe (Helicopter, Turboprop)", "Tipo (Helicoptero, Turboprop)"), existing?.vehicleBodyType.orEmpty())
 
         aircraftSection.addView(sideBySideRow(aircraftTailInput, aircraftCallsignInput, 1.3f, 1f))
