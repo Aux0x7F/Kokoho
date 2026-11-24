@@ -6,7 +6,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Shared localization (English / Sonoran Spanish es-MX) and Imperial/Metric unit formatting.
+ * Shared localization (English / Spanish es-MX) and Imperial/Metric unit formatting.
  * Defaults to system locale and Imperial units unless overridden in Settings.
  */
 object KokohoLocale {
