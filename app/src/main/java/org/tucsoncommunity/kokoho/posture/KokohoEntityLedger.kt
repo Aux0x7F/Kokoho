@@ -121,6 +121,14 @@ object KokohoEntityLedger {
         "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b)"
     )
 
+    private val corroboratedRfRowRegex = Regex(
+        "(?i)(?:\\b(?:hw:mac:|rf:rid:|p25:rid:|rf:tg:|p25:tg:|bt:uuid:|adsb:icao:|uas:mac:)|\\bhw:kit:(?!tpms:)|\\brf:chan:\\d+:(?!ANY\\b|NONE\\b)[0-9A-Za-z]+)"
+    )
+
+    private val unverifiedPs800OrSplatterRowRegex = Regex(
+        "(?i)(?:\\brf:chan:(?:799\\d{6}|80\\d{7}|81[0-3]\\d{6}|814000000|171250000)(?::ANY\\b|(?!:))|\\bfreq:(?:799\\d{6}|80\\d{7}|81[0-3]\\d{6}|814000000|171250000)\\b|\\bPS-(?:700|800)-IN\\b)"
+    )
+
     internal fun isSuppressedFalsePositiveRow(
         uuid: String,
         hwRaw: String?,
@@ -138,7 +146,9 @@ object KokohoEntityLedger {
         ) {
             return true
         }
-        val hwClean = hwRaw.orEmpty().trim().removePrefix("hw:mac:").removePrefix("OUI:").uppercase()
+        val hwTrim = hwRaw.orEmpty().trim()
+        val hwLow = hwTrim.lowercase()
+        val hwClean = hwTrim.removePrefix("hw:mac:").removePrefix("OUI:").uppercase()
         if (hwClean.startsWith("40:84:32:") ||
             hwClean.startsWith("24:79:2A:") ||
             hwClean.startsWith("AC:82:47:") ||
@@ -157,12 +167,33 @@ object KokohoEntityLedger {
         ) {
             return true
         }
-        val combined = "${summaryRaw.orEmpty()} ${hwRaw.orEmpty()} $extraText"
+        val combined = "${summaryRaw.orEmpty()} $hwTrim $extraText"
         if (combined.contains("167.8625", ignoreCase = true) ||
             combined.contains("167862500", ignoreCase = true) ||
             combined.contains("18:EE:86:41:88:", ignoreCase = true)
         ) {
             return true
+        }
+        val hasRfOrVehicleCorroboration =
+            hwLow.startsWith("hw:mac:") ||
+                (hwLow.startsWith("hw:kit:") && !hwLow.startsWith("hw:kit:tpms:")) ||
+                hwLow.startsWith("rf:rid:") ||
+                hwLow.startsWith("bt:uuid:") ||
+                hwLow.startsWith("adsb:") ||
+                hwLow.startsWith("uas:mac:") ||
+                corroboratedRfRowRegex.containsMatchIn(combined)
+        if (!hasRfOrVehicleCorroboration) {
+            if (uuid.startsWith("96cafb1e", ignoreCase = true) ||
+                uuid.startsWith("d18a9334", ignoreCase = true) ||
+                uuid.startsWith("ee2b2de6", ignoreCase = true) ||
+                unverifiedPs800OrSplatterRowRegex.containsMatchIn(combined) ||
+                combined.contains("171.2500", ignoreCase = true) ||
+                combined.contains("171250000", ignoreCase = true) ||
+                combined.contains("806.9875", ignoreCase = true) ||
+                combined.contains("808.6250", ignoreCase = true)
+            ) {
+                return true
+            }
         }
         if (Regex("(?i)\\bPEPLINK_[0-9A-F]{4}\\b").containsMatchIn(combined) &&
             !KokohoSignatures.isAttestedAgencySubblock(hwClean)

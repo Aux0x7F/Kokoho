@@ -34,7 +34,11 @@ object RadioLog {
         val peakLon: Double? = null,
         val travelSpanM: Double = 0.0,
         /** Digital mode & cipher label decoded on this channel (e.g. "digital radio (DMR) · clear", "MDC-1200 unit 4102"). */
-        val digital: String? = null
+        val digital: String? = null,
+        /** True when decoded P25 frame sync / header verification succeeded on this channel. */
+        val p25: Boolean = false,
+        /** Decoded P25 Network Access Code when verified, else null. */
+        val p25Nac: Int? = null
     ) {
         val mhz: String get() = "%.4f".format(java.util.Locale.US, freqHz / 1e6)
     }
@@ -124,7 +128,9 @@ object RadioLog {
                 lastLon = lon,
                 peakLat = lat,
                 peakLon = lon,
-                travelSpanM = 0.0
+                travelSpanM = 0.0,
+                p25 = e.p25Nac != null,
+                p25Nac = e.p25Nac
             )
             prune(now)
             return null
@@ -161,7 +167,9 @@ object RadioLog {
             lastLon = lon ?: prev.lastLon,
             peakLat = newPeakLat,
             peakLon = newPeakLon,
-            travelSpanM = maxOf(prev.travelSpanM, spanFromOrigin)
+            travelSpanM = maxOf(prev.travelSpanM, spanFromOrigin),
+            p25 = prev.p25 || e.p25Nac != null,
+            p25Nac = e.p25Nac ?: prev.p25Nac
         )
         return trend
     }

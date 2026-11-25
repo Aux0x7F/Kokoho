@@ -2038,14 +2038,51 @@ class ScanForegroundService : Service() {
         if (catalogAny != null && catalogAny.agencyEnum in enabledAgencies && catalogAny.role.equals("REPEATER", ignoreCase = true)) {
             org.tucsoncommunity.kokoho.sdr.RadioLog.recordRepeaterBurst(now)
         }
-        // Solidly exclude unknown commercial/municipal VHF/UHF and repeater downlinks (#2, #17, Question 2, Review #2)
-        val kokohoFreq = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(e.freqHz, snrDb = e.snrDb)
-            ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchPublicSafetyMobileUplink(
+        val nacHex = e.p25Nac?.let { "%03X".format(java.util.Locale.US, it) }
+        val rawExplicitFreq = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(
+            e.freqHz, nacHex = nacHex, snrDb = e.snrDb
+        )
+        val curLocForRf = lastLocation ?: lastFix
+        val hasColocatedVehicleOrKit = e.p25Nac != null ||
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasRecentColocatedVehicleOrKit(
+                context = this,
+                lat = curLocForRf?.latitude,
+                lon = curLocForRf?.longitude,
+                nowMs = now
+            )
+        val isUnverified700Or800Any = e.p25Nac == null &&
+            e.freqHz in 799_000_000L..814_000_000L &&
+            rawExplicitFreq?.nac == null
+        val explicitFreq = if (isUnverified700Or800Any) null else rawExplicitFreq
+        val psUplinkFreq = if (explicitFreq == null) {
+            rawExplicitFreq ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchPublicSafetyMobileUplink(
                 e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
             )
+        } else {
+            null
+        }
+        val kokohoFreq = explicitFreq
+            ?: (if (hasColocatedVehicleOrKit) psUplinkFreq else null)
             ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchCloseRangeFederalBand(
                 e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
             )
+        if (kokohoFreq == null && psUplinkFreq != null && via == null) {
+            // Record candidate 700/800 MHz burst in RadioLog (with p25 = false) and cue Wi-Fi scan in case a
+            // patrol vehicle router appears within <= 45s & <= 150m, without firing a solo false-positive alert.
+            val radioGeo = curLocForRf?.takeIf { usableForPlacing(it) }?.let { placeAt(now, it) }
+            org.tucsoncommunity.kokoho.sdr.RadioLog.observe(
+                e,
+                "${psUplinkFreq.alpha} (${psUplinkFreq.description})",
+                Prefs.radioTrendDb(this),
+                now,
+                radioGeo?.lat,
+                radioGeo?.lon
+            )
+            if (!e.repeat) {
+                triggerPassByWifiCue("SDR_RF_CUE", now)
+            }
+            return
+        }
         if (via == null) {
             val curLoc = lastLocation ?: lastFix
             org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordRawRadioPeak(

@@ -505,7 +505,16 @@ object KokohoPostureEngine {
         }
         if (activeCachedGround) return true
 
-        val liveRf = RadioLog.current(nowMs).any { nowMs - it.lastSeen <= 30_000L }
+        val liveRf = RadioLog.current(nowMs).any { entry ->
+            if (nowMs - entry.lastSeen > 30_000L) return@any false
+            val isVerifiedP25 = entry.p25 || entry.p25Nac != null
+            if (!isVerifiedP25 && abs(entry.freqHz - 171_250_000L) <= 6_250L) return@any false
+            if (!isVerifiedP25 && entry.freqHz in 799_000_000L..814_000_000L) {
+                val catSig = KokohoSignatures.matchFrequency(entry.freqHz, snrDb = entry.peakSnrDb)
+                if (catSig?.nac == null) return@any false
+            }
+            true
+        }
         if (liveRf) return true
 
         val liveP25Input = SdrRadio.p25Log.rows().any { it.inputAt > 0L && nowMs - it.inputAt <= 30_000L }
@@ -526,6 +535,57 @@ object KokohoPostureEngine {
                 hasRemoteId = false
             )
             if (tier == KokohoSignatures.WatchlistTier.TIER_A || tier == KokohoSignatures.WatchlistTier.TIER_B) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Returns true when a confirmed ground vehicle or officer kit (`hw:mac:*`, `hw:kit:*`, `bt:uuid:*`, `rf:rid:*`)
+     * has been observed within `<= 150m` and `<= 45s`, allowing uncataloged 700/800 MHz energy bursts
+     * without decoded P25 frame sync to corroborate a colocated unit rather than firing solo false alerts.
+     */
+    fun hasRecentColocatedVehicleOrKit(
+        context: Context? = null,
+        lat: Double?,
+        lon: Double?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val cachedMatch = localThreatCache.values.any { t ->
+            !t.isAircraft &&
+                !t.isDrone &&
+                t.agency != KokohoAgency.DRONE &&
+                abs(nowMs - t.updatedAtMs) <= 45_000L &&
+                spatiallyCompatible(lat, lon, t.lat, t.lon, 150.0) &&
+                t.evidenceSources.any { ev ->
+                    val fk = ev.facetKey.lowercase()
+                    fk.startsWith("hw:mac:") ||
+                        (fk.startsWith("hw:kit:") && !fk.startsWith("hw:kit:tpms:")) ||
+                        fk.startsWith("bt:uuid:") ||
+                        fk.startsWith("rf:rid:")
+                }
+        }
+        if (cachedMatch) return true
+
+        val liveDevs = DeviceRegistry.snapshot(nowMs).filter { abs(nowMs - it.lastSeen) <= 45_000L }
+        for (snap in liveDevs) {
+            if (snap.remoteId != null || KokohoSignatures.isTacticalOrRemoteIdDrone(snap.mac, snap.name, snap.vendor, false)) {
+                continue
+            }
+            if (KokohoSignatures.isFlockCamera(snap.mac, snap.name)) continue
+            val sLat = snap.lastPosition?.lat ?: snap.place?.lat
+            val sLon = snap.lastPosition?.lon ?: snap.place?.lon
+            if (!spatiallyCompatible(lat, lon, sLat, sLon, 150.0)) continue
+            val tier = KokohoSignatures.classifySignalTier(
+                context = context,
+                macOrFacet = snap.mac,
+                ssidOrName = snap.name,
+                vendor = snap.vendor,
+                advert = snap.advert,
+                hasRemoteId = false
+            )
+            if (tier == KokohoSignatures.WatchlistTier.TIER_A) {
                 return true
             }
         }
@@ -1564,9 +1624,13 @@ object KokohoPostureEngine {
             AttestedSignalRef(kitAgency, snap.lastSeen, sLat, sLon)
         }
         val concurrentLeRfSignals = localRfHits.mapNotNull { rf ->
-            val explicitSig = KokohoSignatures.matchFrequency(rf.freqHz, snrDb = rf.peakSnrDb)
+            val isP25Verified = rf.p25 || rf.p25Nac != null
+            if (!isP25Verified && abs(rf.freqHz - 171_250_000L) <= 6_250L) return@mapNotNull null
+            val nacHex = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
+            val explicitSig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHex, snrDb = rf.peakSnrDb)
+                ?.takeIf { isP25Verified || rf.freqHz !in 799_000_000L..814_000_000L || it.nac != null }
             val rfSig = explicitSig
-                ?: if (!hasConcurrentExplicitDhsRf) {
+                ?: if (!hasConcurrentExplicitDhsRf && isP25Verified) {
                     KokohoSignatures.matchPublicSafetyMobileUplink(rf.freqHz, rf.peakSnrDb, enabled)
                 } else {
                     null
@@ -2660,19 +2724,62 @@ object KokohoPostureEngine {
         // corroborate colocated OUI units of the SAME agency (<= 15s & <= 100m, at most 1 RF channel per OUI unit),
         // and anchor standalone RF entities to their initial episode coordinates (zero moving-userLoc grid clones).
         for (rf in localRfHits) {
+            val isP25Verified = rf.p25 || rf.p25Nac != null
+            if (!isP25Verified && abs(rf.freqHz - 171_250_000L) <= 6_250L) {
+                continue
+            }
+            val (rfObsLat, rfObsLon) = resolveRfCoords(rf, userLoc, nowMs)
+            val nacHex = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
             val isDodTrunkFreq = dodTrunkActive && rf.freqHz in 406_100_000L..411_000_000L
-            val sig = KokohoSignatures.matchFrequency(rf.freqHz, snrDb = rf.peakSnrDb)
-                ?: KokohoSignatures.matchPublicSafetyMobileUplink(
+            val rawExplicitSig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHex, snrDb = rf.peakSnrDb)
+            val isUnverified700Or800Any = !isP25Verified &&
+                rf.freqHz in 799_000_000L..814_000_000L &&
+                rawExplicitSig?.nac == null
+            val explicitSig = if (isUnverified700Or800Any) null else rawExplicitSig
+            val colocatedVehicleOrKit = if (explicitSig == null && !isP25Verified && rf.freqHz in 799_000_000L..814_000_000L) {
+                evaluated.values
+                    .filter { t ->
+                        !t.isAircraft &&
+                            !t.isDrone &&
+                            t.agency != KokohoAgency.DRONE &&
+                            abs(t.updatedAtMs - rf.lastSeen) <= 45_000L &&
+                            spatiallyCompatible(rfObsLat, rfObsLon, t.lat, t.lon, 150.0) &&
+                            (t.uuid in ouiThreatUuids || t.evidenceSources.any { ev ->
+                                val fk = ev.facetKey.lowercase()
+                                fk.startsWith("hw:mac:") ||
+                                    (fk.startsWith("hw:kit:") && !fk.startsWith("hw:kit:tpms:")) ||
+                                    fk.startsWith("bt:uuid:") ||
+                                    fk.startsWith("rf:rid:")
+                            })
+                    }
+                    .minByOrNull { t ->
+                        if (rfObsLat != null && rfObsLon != null && t.lat != null && t.lon != null) {
+                            DeviceRegistry.metersBetween(rfObsLat, rfObsLon, t.lat, t.lon)
+                        } else {
+                            0.0
+                        }
+                    }
+            } else {
+                null
+            }
+            val psUplinkSig = if (explicitSig == null && (isP25Verified || colocatedVehicleOrKit != null)) {
+                rawExplicitSig ?: KokohoSignatures.matchPublicSafetyMobileUplink(
                     rf.freqHz,
                     rf.peakSnrDb,
                     enabledAgencies = enabled,
-                    primaryPresenceAgency = primaryRfPresence
+                    primaryPresenceAgency = colocatedVehicleOrKit?.agency ?: primaryRfPresence
                 )
+            } else {
+                null
+            }
+            val sig = explicitSig
+                ?: psUplinkSig
                 ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled) else null)
             if (sig == null) {
                 val invRf = KokohoSignatures.matchInvestigativeRfRange(context, rf.freqHz)
                 if (invRf != null) {
-                    val (invLat, invLon) = resolveRfCoords(rf, userLoc, nowMs)
+                    val invLat = rfObsLat
+                    val invLon = rfObsLon
                     val invFacet = "rf:inv:${rf.freqHz}:${invRf.mode}"
                     val invUuid = deterministicUuidV5(invFacet)
                     CoMovingTpmsTracker.recordEmitterSample(
@@ -2707,7 +2814,6 @@ object KokohoPostureEngine {
             }
             if (!sig.isAlertableDirectOrMobile) continue
 
-            val (rfObsLat, rfObsLon) = resolveRfCoords(rf, userLoc, nowMs)
             val agency = sig.agencyEnum
 
             // Along-track wide-area / non-localizing RF rejection:
@@ -2729,7 +2835,8 @@ object KokohoPostureEngine {
                 }
             }
 
-            val facetKey = "rf:chan:${rf.freqHz}:${sig.nac ?: "ANY"}"
+            val resolvedNac = sig.nac ?: nacHex ?: if (isP25Verified) "P25" else "ANY"
+            val facetKey = "rf:chan:${rf.freqHz}:$resolvedNac"
             val digitalSuffix = rf.digital?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             val rfBadge = EvidenceBadge(
                 kind = "RF_${sig.mode}",
@@ -2745,8 +2852,9 @@ object KokohoPostureEngine {
             }
             if (agency !in enabled) continue
 
-            // Keep RF detections as distinct RF entities unless deterministically tied by exact P25 RID / user report
-            val colocatedUuid: String? = null
+            // Unverified 700/800 MHz energy bursts (`!isP25Verified` via `psUplinkSig`) fuse onto the colocated vehicle/kit
+            // rather than creating a solo false-positive RF puck.
+            val colocatedUuid: String? = if (psUplinkSig != null && !isP25Verified) colocatedVehicleOrKit?.uuid else null
 
             if (colocatedUuid != null) {
                 consumedRfUnitUuids += colocatedUuid
@@ -2789,6 +2897,23 @@ object KokohoPostureEngine {
                         nowMs = nowMs
                     )
                 }
+                val corroboratingFacets = buildList {
+                    for (ev in target.evidenceSources) {
+                        val fk = ev.facetKey.trim()
+                        val low = fk.lowercase()
+                        if (low.startsWith("hw:mac:") ||
+                            (low.startsWith("hw:kit:") && !low.startsWith("hw:kit:tpms:")) ||
+                            low.startsWith("bt:uuid:") ||
+                            low.startsWith("rf:rid:")
+                        ) {
+                            add(fk)
+                        }
+                    }
+                    val hwId = target.hardwareIdentifier?.trim().orEmpty()
+                    if (isEmpty() && hwId.length == 17 && hwId.count { it == ':' } == 5) {
+                        add("hw:mac:$hwId")
+                    }
+                }.distinct()
                 if (rfObsLat != null && rfObsLon != null) {
                     localRawObservations += RawSensorReportCandidate(
                         facetKey = facetKey,
@@ -2796,8 +2921,7 @@ object KokohoPostureEngine {
                         rawLon = rfObsLon,
                         signalDb = rf.peakSnrDb.toDouble(),
                         modality = "RF_${sig.mode}",
-                        // Never bind shared RF channels into hardware MAC facets on the Hub across space/time!
-                        additionalFacets = emptyList(),
+                        additionalFacets = corroboratingFacets,
                         agency = agency,
                         label = agency.friendlyLabel,
                         propClass = if (sig.role == "AIR_ASSET") "AIRBORNE" else "GROUND_DIRECT",

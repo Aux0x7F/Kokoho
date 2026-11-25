@@ -1657,6 +1657,9 @@ object KokohoSignatures {
         includeRepeaters: Boolean = false,
         snrDb: Int? = null
     ): RfChannelSig? {
+        if (!includeRepeaters && nacHex.isNullOrBlank() && abs(hz - 171_250_000L) <= 3_125L) {
+            return null
+        }
         if (!includeRepeaters && snrDb != null && snrDb < 28 && isDualUseRepeaterSimplexHz(hz)) {
             return null
         }
@@ -1711,6 +1714,7 @@ object KokohoSignatures {
         // DoD base trunking (406.100 - 411.000 MHz), and FRS consumer walkie-talkies
         if (hz in 162_395_000L..162_555_000L) return null
         if (abs(hz - 167_862_500L) <= toleranceHz) return null
+        if (abs(hz - 171_250_000L) <= toleranceHz) return null
         if (hz in 406_100_000L..411_000_000L) return null
         if (hz in 462_545_000L..462_730_000L || hz in 467_545_000L..467_730_000L) return null
         // If this frequency is already in rfChannels (e.g., as a suppressed REPEATER or CONTROL_CHANNEL), do not synthesize
@@ -3347,6 +3351,7 @@ object KokohoSignatures {
         if (context != null) ensureLoaded(context)
         if (hz in 162_395_000L..162_555_000L) return null
         if (abs(hz - 167_862_500L) <= 6_250L) return null
+        if (abs(hz - 171_250_000L) <= 6_250L) return null
         if (hz in 462_545_000L..462_730_000L || hz in 467_545_000L..467_730_000L) return null
         val azRef = KokohoReferenceTables.lookupAzRf(hz, 1_200L)
         if (azRef != null && azRef.isSuppressedCommercialOrRepeater) return null
