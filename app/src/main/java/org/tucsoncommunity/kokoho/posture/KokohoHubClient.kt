@@ -195,7 +195,9 @@ object KokohoHubClient {
         @SerializedName("accessory_kind") val accessoryKind: String = "",
         val lat: Double? = null,
         val lon: Double? = null,
-        @SerializedName("nearby_signals") val nearbySignals: List<RecentSignalRingBuffer.NearbySignalDto>? = null
+        @SerializedName("nearby_signals") val nearbySignals: List<RecentSignalRingBuffer.NearbySignalDto>? = null,
+        @SerializedName("verification_basis") val verificationBasis: String? = null,
+        @SerializedName("packet_snapshot_json") val packetSnapshotJson: String? = null
     )
 
     data class SyncedPlateRecord(
@@ -447,9 +449,21 @@ object KokohoHubClient {
     var lastSeq: Long = 0L
         private set
 
+    const val HUB_FLIGHT_SYNC_FRESH_MS = 90_000L
+
     @Volatile
     var lastCheckinMs: Long = 0L
         private set
+
+    @Volatile
+    var lastHubFlightSyncAtMs: Long = 0L
+        internal set
+
+    fun hasFreshHubFlightSync(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!KokohoSignatures.isAuxnetEnabled(context) || !DeviceTrustManager.isEnrolled(context)) return false
+        val syncedAt = lastHubFlightSyncAtMs
+        return syncedAt > 0L && (nowMs - syncedAt) in 0L..HUB_FLIGHT_SYNC_FRESH_MS
+    }
 
     @Volatile
     var statusLabel: String = "standby"
@@ -551,11 +565,13 @@ object KokohoHubClient {
         objects.clear()
         latestActiveOperations = emptyList()
         lastSeq = 0L
+        lastHubFlightSyncAtMs = 0L
     }
 
     fun clearAllOnRevocation(context: Context) {
         objects.clear()
         lastSeq = 0L
+        lastHubFlightSyncAtMs = 0L
         latestTrendsTracks = emptyList()
         latestHeatmapCells = emptyList()
         latestActiveOperations = emptyList()
@@ -689,7 +705,9 @@ object KokohoHubClient {
                     val snap = gson.fromJson(resp.body, StateSnapshot::class.java)
                     if (snap != null) {
                         applyStateSnapshot(app, snap)
-                        lastCheckinMs = System.currentTimeMillis()
+                        val syncedNow = System.currentTimeMillis()
+                        lastCheckinMs = syncedNow
+                        lastHubFlightSyncAtMs = syncedNow
                         statusLabel = "live (seq ${snap.seq})"
                     }
                 }
@@ -712,6 +730,7 @@ object KokohoHubClient {
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     gson.fromJson(resp.body, StateSnapshot::class.java)?.also { snap ->
                         applyStateSnapshot(app, snap)
+                        lastHubFlightSyncAtMs = System.currentTimeMillis()
                     }
                 } else null
             }.getOrNull()
@@ -740,6 +759,49 @@ object KokohoHubClient {
         }
     }
 
+    private fun resolveCoarseSectorLocation(context: Context): android.location.Location? {
+        val now = System.currentTimeMillis()
+        org.tucsoncommunity.kokoho.ui.MapGps.best(
+            listOf(
+                org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix,
+                org.tucsoncommunity.kokoho.nav.Navigator.lastFix
+            ),
+            now
+        )?.let { return it }
+        val lm = runCatching {
+            context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+        }.getOrNull() ?: return null
+        val providers = runCatching { lm.getProviders(true) }.getOrNull().orEmpty().ifEmpty {
+            listOf(
+                android.location.LocationManager.GPS_PROVIDER,
+                android.location.LocationManager.NETWORK_PROVIDER
+            )
+        }
+        return providers.mapNotNull { p ->
+            runCatching {
+                @Suppress("MissingPermission")
+                lm.getLastKnownLocation(p)
+            }.getOrNull()
+        }.maxByOrNull { it.time }
+    }
+
+    internal fun buildTrendsRequestPath(
+        context: Context,
+        locOverride: android.location.Location? = null
+    ): String {
+        val milParam = if (KokohoSignatures.isMapMilitaryEnabled(context)) "&include_military=1" else ""
+        val loc = locOverride ?: resolveCoarseSectorLocation(context)
+        val airHexesParam = if (loc != null && loc.latitude.isFinite() && loc.longitude.isFinite()) {
+            val sectorRadiusM = (org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context) + 10_000.0)
+                .coerceIn(20_000.0, 80_000.0)
+            val csv = KokohoGraphBridge.hexRes5DiskCsv(loc.latitude, loc.longitude, sectorRadiusM).trim()
+            if (csv.isNotEmpty()) "&air_hexes=$csv" else ""
+        } else {
+            ""
+        }
+        return "/v1/trends?since_ms=0&limit=2500$milParam$airHexesParam"
+    }
+
     /** Synchronizes persisted derived entities from `/v1/trends` so `1wk`, `1mo`, and `Heat` map modes have full history. */
     fun syncHistoricalEntities(context: Context, onComplete: (() -> Unit)? = null) {
         val app = context.applicationContext ?: context
@@ -749,9 +811,10 @@ object KokohoHubClient {
         }
         scope.launch {
             runCatching {
-                val milParam = if (KokohoSignatures.isMapMilitaryEnabled(app)) "&include_military=1" else ""
-                val envResp = DeviceTrustManager.executeEnvelopedGet(app, "/v1/trends?since_ms=0&limit=2500$milParam")
+                val trendsPath = buildTrendsRequestPath(app)
+                val envResp = DeviceTrustManager.executeEnvelopedGet(app, trendsPath)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
+                    lastHubFlightSyncAtMs = System.currentTimeMillis()
                     val body = envResp.body
                     val snap = gson.fromJson(body, TrendsSnapshot::class.java)
                         if (snap != null) {
@@ -884,7 +947,8 @@ object KokohoHubClient {
                                     evidenceSources = evidenceList
                                 ),
                                 sightingCount = e.sightingCount.coerceAtLeast(1),
-                                corroborationCount = e.corroborationCount.coerceAtLeast(1)
+                                corroborationCount = e.corroborationCount.coerceAtLeast(1),
+                                shouldPersistLedger = !isAir
                             )
                             if (!isAir) {
                                 val ag = KokohoAgency.fromCode(resolvedCategory)
@@ -992,6 +1056,7 @@ object KokohoHubClient {
                 val flightsPath = buildFlightsRequestPath(app, target, windowMs, nowMs)
                 val envResp = DeviceTrustManager.executeEnvelopedGet(app, flightsPath)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
+                    lastHubFlightSyncAtMs = nowMs
                     val type = object : com.google.gson.reflect.TypeToken<List<RemoteFlightTrack>>() {}.type
                     val parsed = (gson.fromJson<List<RemoteFlightTrack>>(envResp.body, type) ?: emptyList()).filterNot { tr ->
                         KokohoSignatures.isAnomalousUnattributedAirRecord(
@@ -1084,7 +1149,9 @@ object KokohoHubClient {
             accessoryKind = report.accessoryKind,
             lat = report.lat,
             lon = report.lon,
-            nearbySignals = report.nearbySignals?.takeIf { it.isNotEmpty() }
+            nearbySignals = report.nearbySignals?.takeIf { it.isNotEmpty() },
+            verificationBasis = report.verificationBasis?.takeIf { it.isNotBlank() },
+            packetSnapshotJson = report.packetSnapshotJson?.takeIf { it.isNotBlank() }
         )
         return gson.toJson(dto)
     }
@@ -1308,7 +1375,9 @@ object KokohoHubClient {
                                 confidencePct = w.confidencePct,
                                 accessoryKind = w.accessoryKind,
                                 lat = w.lat,
-                                lon = w.lon
+                                lon = w.lon,
+                                verificationBasis = w.verificationBasis.orEmpty(),
+                                packetSnapshotJson = w.packetSnapshotJson
                             )
                         }
                         if (approved != null) {
@@ -1389,7 +1458,9 @@ object KokohoHubClient {
                                 confidencePct = it.confidencePct,
                                 accessoryKind = it.accessoryKind,
                                 lat = it.lat,
-                                lon = it.lon
+                                lon = it.lon,
+                                verificationBasis = it.verificationBasis.orEmpty(),
+                                packetSnapshotJson = it.packetSnapshotJson
                             )
                         }
                     KokohoSignatures.mergeRemoteWitnessReports(app, mapped)

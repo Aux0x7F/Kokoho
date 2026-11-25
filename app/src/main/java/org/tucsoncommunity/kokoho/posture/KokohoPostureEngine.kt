@@ -519,6 +519,8 @@ object KokohoPostureEngine {
     @Volatile
     private var latestSnapshot: PostureSnapshot? = null
     @Volatile
+    private var latestSnapshotWindow: KokohoSignatures.MapTimeWindow? = null
+    @Volatile
     private var latestRawObservationsSnapshot: List<RawSensorReportCandidate> = emptyList()
     @Volatile
     private var cachedFallbackLocation: android.location.Location? = null
@@ -584,8 +586,12 @@ object KokohoPostureEngine {
         lastPostureColor = PostureColor.GREEN
         lastEvaluateNowMs = 0L
         latestSnapshot = null
+        latestSnapshotWindow = null
         latestRawObservationsSnapshot = emptyList()
         PoliceAircraft.clearAirborneTrailsForTest()
+        if (!ScanForegroundService.isRunning) {
+            ScanForegroundService.setLastFixForTest(null)
+        }
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
     }
@@ -630,8 +636,12 @@ object KokohoPostureEngine {
         disconfirmedLocalUuids.clear()
         lastEvaluateNowMs = 0L
         latestSnapshot = null
+        latestSnapshotWindow = null
         latestRawObservationsSnapshot = emptyList()
         PoliceAircraft.clearAirborneTrailsForTest()
+        if (!ScanForegroundService.isRunning) {
+            ScanForegroundService.setLastFixForTest(null)
+        }
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
     }
@@ -665,6 +675,193 @@ object KokohoPostureEngine {
             return snap
         }
         return evaluate(context, now)
+    }
+
+    /**
+     * Zero-I/O UI-thread snapshot (`< 5ms`) for immediate MapFragment icon rendering on tab switch,
+     * reading strictly from in-memory caches ([latestSnapshot], [localThreatCache], [KokohoEntityLedger.peekMemoryMirrorWithinWindow],
+     * and [KokohoHubClient.activeObjects]) before background [evaluate] runs.
+     */
+    fun peekImmediateMapSnapshot(context: Context, nowMs: Long = System.currentTimeMillis()): PostureSnapshot {
+        val activeWindow = KokohoSignatures.getMapTimeWindow(context)
+        val cachedSnap = latestSnapshot
+        if (cachedSnap != null && latestSnapshotWindow == activeWindow && abs(nowMs - cachedSnap.evaluatedAtMs) <= 20_000L) {
+            return cachedSnap
+        }
+        val mapVisible = KokohoSignatures.getMapVisibleAgencies(context)
+        val airEnabled = KokohoSignatures.getEnabledAircraftAgencies(context)
+        val alarmEnabled = KokohoSignatures.getEnabledAgencies(context)
+        val mapVisibilityMs = activeWindow.windowMs
+        val byUuid = LinkedHashMap<String, EvaluatedThreat>()
+
+        if (cachedSnap != null) {
+            for (t in cachedSnap.mapThreats) byUuid[t.uuid] = t
+            for (t in cachedSnap.activeThreats) byUuid.putIfAbsent(t.uuid, t)
+        }
+        for ((id, t) in localThreatCache) {
+            if (!KokohoEntityLedger.isSuppressedFalsePositiveThreat(t)) {
+                byUuid.putIfAbsent(id, t)
+            }
+        }
+        for (p in KokohoEntityLedger.peekMemoryMirrorWithinWindow(context, nowMs, mapVisibilityMs)) {
+            if (!KokohoEntityLedger.isSuppressedFalsePositiveThreat(p)) {
+                byUuid.putIfAbsent(p.uuid, p)
+            }
+        }
+        if (KokohoSignatures.isAuxnetEnabled(context)) {
+            for (remote in KokohoHubClient.activeObjects(nowMs, mapVisibilityMs)) {
+                if (remote.uuid in byUuid) continue
+                if (remote.location.propagationClass.equals("REPEATER_INFRASTRUCTURE", ignoreCase = true)) continue
+                val remoteWhat = remote.whatCode?.trim()?.uppercase(Locale.US)
+                val remoteSubj = remote.derivedCard?.subjectKindHint?.trim()?.uppercase(Locale.US)
+                val isAir = !remote.classification.category.equals("DRONE", ignoreCase = true) &&
+                    remoteWhat != "UAS" && remoteWhat != "DRONE" &&
+                    remote.classification.evidenceSources.none { it.facetKey.startsWith("uas:", ignoreCase = true) } && (
+                        remote.location.propagationClass.equals("AIRBORNE", ignoreCase = true) ||
+                            remoteWhat == "AIRCRAFT" || remoteWhat == "HELICOPTER" || remoteWhat == "FIXED_WING" ||
+                            remoteSubj == "AIRCRAFT" ||
+                            remote.classification.evidenceSources.any {
+                                it.kind.contains("ADSB", ignoreCase = true) ||
+                                    it.facetKey.startsWith("adsb:", ignoreCase = true) ||
+                                    it.facetKey.startsWith("ICAO:", ignoreCase = true)
+                            }
+                        )
+                if (isAir && nowMs - remote.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) continue
+                val ag = KokohoAgency.fromCode(remote.classification.category) ?: KokohoAgency.UNKNOWN
+                val uncertM = remote.location.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
+                val badges = remote.classification.evidenceSources.map {
+                    EvidenceBadge(it.kind, it.facetKey, it.detail, it.weight, it.lastSeenMs)
+                }
+                val isDroneObj = !isAir && (ag == KokohoAgency.DRONE || badges.any { it.facetKey.startsWith("uas:", true) })
+                val remoteHex = badges.firstOrNull {
+                    it.facetKey.startsWith("adsb:icao:", true) || it.facetKey.startsWith("ICAO:", true)
+                }?.facetKey?.substringAfterLast(':')?.uppercase(Locale.US)
+                byUuid[remote.uuid] = EvaluatedThreat(
+                    uuid = remote.uuid,
+                    trackUuid = remote.trackUuid,
+                    agency = ag,
+                    label = remote.classification.label.ifBlank { ag.friendlyLabel },
+                    posture = PostureColor.YELLOW,
+                    overallConfidence = (remote.confidence.overall * 100).roundToInt().coerceIn(1, 99),
+                    classificationConfidence = (remote.confidence.classification * 100).roundToInt().coerceIn(1, 99),
+                    spatialConfidence = (remote.confidence.spatial * 100).roundToInt().coerceIn(1, 99),
+                    estimatedDistanceM = 9_999,
+                    uncertaintyRadiusM = uncertM,
+                    bearingDeg = remote.location.bearingDeg?.roundToInt(),
+                    closingVelocityMps = remote.location.velocityMps,
+                    recurrenceSummary = remote.classification.recurrenceSummary,
+                    evidenceSources = badges,
+                    updatedAtMs = remote.updatedAtMs,
+                    lat = remote.location.lat,
+                    lon = remote.location.lon,
+                    isApproximatedPosition = true,
+                    isPinpointed = if (isAir) uncertM <= 65 else uncertM <= PINPOINT_POINT_RADIUS_M,
+                    isAircraft = isAir,
+                    aircraftTrackDeg = remote.location.bearingDeg,
+                    aircraftHex = remoteHex,
+                    isDrone = isDroneObj,
+                    altitudeFtAgl = remote.location.altitudeFtAgl ?: remote.location.altitudeFt,
+                    hardwareIdentifier = badges.firstOrNull()?.facetKey,
+                    sightingCount = max(remote.sightingCount, remote.corroborationCount).coerceAtLeast(1),
+                    derivedCard = remote.derivedCard?.normalized(),
+                    activePlate = remote.activePlate,
+                    priorPlates = remote.priorPlates.orEmpty(),
+                    shouldPersistLedger = !isAir && remote.shouldPersistLedger,
+                    whatCode = remote.whatCode,
+                    operationId = remote.operationId
+                )
+            }
+        }
+
+        val mapThreats = byUuid.values
+            .filter { t ->
+                if (KokohoSignatures.isEntityWhitelisted(context, t.uuid)) return@filter false
+                val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
+                val withinWindow = if (t.isAircraft) {
+                    ageMs <= min(mapVisibilityMs, LIVE_AIRCRAFT_MAX_AGE_MS)
+                } else {
+                    ageMs <= mapVisibilityMs
+                }
+                withinWindow && when {
+                    t.isAircraft -> KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, airEnabled) &&
+                        KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible)
+                    t.isDrone -> KokohoAgency.DRONE in mapVisible
+                    t.agency == KokohoAgency.SUSPICIOUS -> KokohoAgency.SUSPICIOUS in mapVisible ||
+                        mapVisible.any { it.isDhs || it == KokohoAgency.FEDERAL }
+                    else -> KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible)
+                }
+            }
+            .map { t ->
+                val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
+                val projectedRadiusM = KokohoSignatures.projectRollingRadiusM(
+                    window = activeWindow,
+                    ageMs = ageMs,
+                    baseRadiusM = t.uncertaintyRadiusM,
+                    isPinpointed = t.isPinpointed
+                )
+                t.copy(uncertaintyRadiusM = projectedRadiusM)
+            }
+
+        val enabledScopeText = if (alarmEnabled.isEmpty()) {
+            "No monitor alerts selected"
+        } else {
+            alarmEnabled.sortedBy { it.priorityRank }.joinToString(" · ") { it.friendlyLabel }
+        }
+        return PostureSnapshot(
+            color = cachedSnap?.color ?: lastPostureColor,
+            headline = cachedSnap?.headline ?: "No threats detected",
+            subheadline = cachedSnap?.subheadline.orEmpty(),
+            distanceAndBearingText = cachedSnap?.distanceAndBearingText.orEmpty(),
+            bottomConfidenceText = cachedSnap?.bottomConfidenceText.orEmpty(),
+            primaryThreat = cachedSnap?.primaryThreat,
+            activeThreats = cachedSnap?.activeThreats.orEmpty(),
+            monitorGroups = cachedSnap?.monitorGroups.orEmpty(),
+            mapThreats = mapThreats,
+            enabledScopeText = enabledScopeText,
+            sectorTempoText = cachedSnap?.sectorTempoText,
+            activeOperations = cachedSnap?.activeOperations.orEmpty(),
+            evaluatedAtMs = nowMs
+        )
+    }
+
+    /**
+     * Returns true when a surfaced non-RF ground vehicle or companion kit/agent is currently active locally,
+     * allowing colocated 700/800 MHz `:ANY` uplinks to corroborate an active scene while blocking solo unverified noise.
+     */
+    fun hasActiveNonRfVehicleOrAgent(
+        context: Context? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val activeCachedVehicleOrAgent = localThreatCache.values.any { t ->
+            !t.isAircraft &&
+                !t.isDrone &&
+                t.agency != KokohoAgency.DRONE &&
+                nowMs - t.updatedAtMs <= 45_000L &&
+                t.evidenceSources.any { b ->
+                    !b.facetKey.startsWith("rf:chan:", ignoreCase = true) ||
+                        !b.facetKey.endsWith(":ANY", ignoreCase = true)
+                }
+        }
+        if (activeCachedVehicleOrAgent) return true
+
+        val liveDevs = DeviceRegistry.snapshot(nowMs).filter { nowMs - it.lastSeen <= 30_000L }
+        for (snap in liveDevs) {
+            if (snap.remoteId != null || KokohoSignatures.isTacticalOrRemoteIdDrone(snap.mac, snap.name, snap.vendor, false)) continue
+            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name)) continue
+            val normMac = KokohoSignatures.normalizeMac(snap.mac)
+            if (KokohoEntityLedger.isSuppressedFalsePositiveRow("", normMac, snap.name, snap.vendor.orEmpty())) continue
+            if (KokohoSignatures.classifyBleTacticalPayload(snap.advert) != null ||
+                KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)
+            ) {
+                return true
+            }
+            if (KokohoSignatures.matchOui(normMac, snap.name) != null ||
+                KokohoSignatures.matchOuiOrSsid(normMac, snap.name, snap.vendor, hasRemoteId = false) != null
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -719,12 +916,13 @@ object KokohoPostureEngine {
         }
         lastEvaluateNowMs = 0L
         latestSnapshot = null
+        latestSnapshotWindow = null
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
     }
 
-    private fun resolveUserLocation(context: Context): android.location.Location? {
-        val now = System.currentTimeMillis()
+    private fun resolveUserLocation(context: Context, refNowMs: Long = System.currentTimeMillis()): android.location.Location? {
+        val now = refNowMs
         org.tucsoncommunity.kokoho.ui.MapGps.best(
             listOf(
                 ScanForegroundService.lastFix,
@@ -873,7 +1071,11 @@ object KokohoPostureEngine {
             derivedCard = incoming.derivedCard ?: existing.derivedCard,
             activePlate = chosenActivePlate,
             priorPlates = mergedPriorPlates.filterNot { it.equals(chosenActivePlate, ignoreCase = true) },
-            shouldPersistLedger = existing.shouldPersistLedger || incoming.shouldPersistLedger,
+            shouldPersistLedger = if (existing.isAircraft || incoming.isAircraft) {
+                false
+            } else {
+                existing.shouldPersistLedger || incoming.shouldPersistLedger
+            },
             whatCode = incoming.whatCode ?: existing.whatCode,
             operationId = incoming.operationId ?: existing.operationId
         )
@@ -1480,7 +1682,7 @@ object KokohoPostureEngine {
             alarmEnabled.sortedBy { it.priorityRank }.joinToString(" · ") { it.friendlyLabel }
         }
 
-        val userLoc = resolveUserLocation(context)
+        val userLoc = resolveUserLocation(context, nowMs)
         val evaluated = mutableMapOf<String, EvaluatedThreat>()
         val localRawObservations = mutableListOf<RawSensorReportCandidate>()
 
@@ -1564,13 +1766,17 @@ object KokohoPostureEngine {
             }
         }
 
+        val useNativeSingleBrain = KokohoGraphBridge.isNativeAvailable
+        val mintLegacyLocalEntities = !useNativeSingleBrain
+
         // 2a. Pro / Enterprise / Military / Remote ID Drones (#24)
         if (KokohoSignatures.isDroneDetectionEnabled(context)) {
             evaluateLocalDrones(
                 userLoc = userLoc,
                 localDevices = localDevices,
                 evaluated = evaluated,
-                localRawObservations = localRawObservations
+                localRawObservations = localRawObservations,
+                mintEntities = mintLegacyLocalEntities
             )
         }
 
@@ -1975,8 +2181,10 @@ object KokohoPostureEngine {
                 shouldPersistLedger = !isSuspiciousUnknownRouter,
                 whatCode = "EQUIPPED_VEHICLE"
             )
-            upsertAndFuseThreat(evaluated, threat)
-            ouiThreatUuids += uuid
+            if (mintLegacyLocalEntities) {
+                upsertAndFuseThreat(evaluated, threat)
+                ouiThreatUuids += uuid
+            }
             CoMovingTpmsTracker.recordEmitterSample(
                 emitterKey = uuid,
                 timestampMs = oui.lastSeen,
@@ -2396,7 +2604,9 @@ object KokohoPostureEngine {
                     sightingCount = max(kitSnap.sightings, tri.sampleCount),
                     capabilities = listOf(entry.capLabel)
                 )
-                upsertAndFuseThreat(evaluated, kitThreat)
+                if (mintLegacyLocalEntities) {
+                    upsertAndFuseThreat(evaluated, kitThreat)
+                }
                 CoMovingTpmsTracker.recordEmitterSample(
                     emitterKey = kitUuid,
                     timestampMs = kitSnap.lastSeen,
@@ -2466,6 +2676,7 @@ object KokohoPostureEngine {
                 ?.key
         }
 
+        val hasNonRfGroundScene = groupedOuis.isNotEmpty() || kitEntries.any { it.normMac != null }
         evaluateLocalRfAndP25(
             context = context,
             nowMs = nowMs,
@@ -2480,18 +2691,22 @@ object KokohoPostureEngine {
             pendingInteropBadges = pendingInteropBadges,
             consumedRfUnitUuids = consumedRfUnitUuids,
             evaluated = evaluated,
-            localRawObservations = localRawObservations
+            localRawObservations = localRawObservations,
+            mintEntities = mintLegacyLocalEntities,
+            hasNonRfGroundScene = hasNonRfGroundScene
         )
 
-        evaluateLocalTpmsAgentCorroboration(
-            context = context,
-            nowMs = nowMs,
-            triDecayMs = triDecayMs,
-            enabled = enabled,
-            userLoc = userLoc,
-            evaluated = evaluated,
-            localRawObservations = localRawObservations
-        )
+        if (!useNativeSingleBrain) {
+            evaluateLocalTpmsAgentCorroboration(
+                context = context,
+                nowMs = nowMs,
+                triDecayMs = triDecayMs,
+                enabled = enabled,
+                userLoc = userLoc,
+                evaluated = evaluated,
+                localRawObservations = localRawObservations
+            )
+        }
 
         if (KokohoSignatures.isAdsbEnabled(context)) {
             evaluateAdsbAircraft(
@@ -2513,8 +2728,21 @@ object KokohoPostureEngine {
             userLoc = userLoc,
             localDevices = localDevices,
             localRfHits = localRfHits,
-            evaluated = evaluated
+            evaluated = evaluated,
+            localRawObservations = localRawObservations
         )
+
+        if (useNativeSingleBrain) {
+            evaluateLocalTpmsAgentCorroboration(
+                context = context,
+                nowMs = nowMs,
+                triDecayMs = triDecayMs,
+                enabled = enabled,
+                userLoc = userLoc,
+                evaluated = evaluated,
+                localRawObservations = localRawObservations
+            )
+        }
 
         return finalizeSnapshotAndPublish(
             context = context,
@@ -2549,9 +2777,14 @@ object KokohoPostureEngine {
             ) {
                 continue
             }
+            val remoteWhatUp = remote.whatCode?.trim()?.uppercase(Locale.US).orEmpty()
             val isAir = !remote.classification.category.equals("DRONE", ignoreCase = true) &&
                 remote.classification.evidenceSources.none { it.facetKey.startsWith("uas:", ignoreCase = true) } && (
-                    remote.location.propagationClass.equals("AIRBORNE", ignoreCase = true) ||
+                    remoteWhatUp == "AIRCRAFT" ||
+                        remoteWhatUp == "HELICOPTER" ||
+                        remoteWhatUp == "FIXED_WING" ||
+                        remote.derivedCard?.subjectKindHint.equals("AIRCRAFT", ignoreCase = true) ||
+                        remote.location.propagationClass.equals("AIRBORNE", ignoreCase = true) ||
                         remote.classification.evidenceSources.any {
                             it.kind.contains("ADSB", ignoreCase = true) ||
                                 it.facetKey.startsWith("adsb:", ignoreCase = true) ||
@@ -2773,7 +3006,7 @@ object KokohoPostureEngine {
                 derivedCard = remote.derivedCard?.normalized(),
                 activePlate = remote.activePlate,
                 priorPlates = remote.priorPlates.orEmpty(),
-                shouldPersistLedger = remote.shouldPersistLedger,
+                shouldPersistLedger = if (isAir) false else remote.shouldPersistLedger,
                 whatCode = remote.whatCode,
                 operationId = remote.operationId
             )
@@ -2794,7 +3027,8 @@ object KokohoPostureEngine {
         userLoc: android.location.Location?,
         localDevices: List<DeviceRegistry.Snapshot>,
         evaluated: MutableMap<String, EvaluatedThreat>,
-        localRawObservations: MutableList<RawSensorReportCandidate>
+        localRawObservations: MutableList<RawSensorReportCandidate>,
+        mintEntities: Boolean = true
     ) {
         for (snap in localDevices) {
             val rid = snap.remoteId
@@ -2895,7 +3129,9 @@ object KokohoPostureEngine {
                 operatorLon = rid?.operatorLongitude,
                 hardwareIdentifier = rid?.uasId?.takeIf { it.isNotBlank() } ?: normMac
             )
-            upsertAndFuseThreat(evaluated, threat)
+            if (mintEntities) {
+                upsertAndFuseThreat(evaluated, threat)
+            }
             if (hasExactDroneGps && droneLat != null && droneLon != null) {
                 org.tucsoncommunity.kokoho.online.PoliceAircraft.recordPinpointDroneFix(
                     entityUuid = uuid,
@@ -2947,7 +3183,9 @@ object KokohoPostureEngine {
         pendingInteropBadges: MutableList<EvidenceBadge>,
         consumedRfUnitUuids: MutableSet<String>,
         evaluated: MutableMap<String, EvaluatedThreat>,
-        localRawObservations: MutableList<RawSensorReportCandidate>
+        localRawObservations: MutableList<RawSensorReportCandidate>,
+        mintEntities: Boolean = true,
+        hasNonRfGroundScene: Boolean = false
     ) {
         val dodTrunkActive = RadioLog.activeDodTrunkChannelCount(nowMs) >= 3
 
@@ -2955,8 +3193,9 @@ object KokohoPostureEngine {
         // corroborate colocated OUI units of the SAME agency (<= 15s & <= 100m, at most 1 RF channel per OUI unit),
         // and anchor standalone RF entities to their initial episode coordinates (zero moving-userLoc grid clones).
         for (rf in localRfHits) {
+            val nacHexStr = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
             val isDodTrunkFreq = dodTrunkActive && rf.freqHz in 406_100_000L..411_000_000L
-            val sig = KokohoSignatures.matchFrequency(rf.freqHz, snrDb = rf.peakSnrDb)
+            val sig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHexStr, snrDb = rf.peakSnrDb)
                 ?: KokohoSignatures.matchPublicSafetyMobileUplink(
                     rf.freqHz,
                     rf.peakSnrDb,
@@ -2964,6 +3203,22 @@ object KokohoPostureEngine {
                     primaryPresenceAgency = primaryRfPresence
                 )
                 ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled) else null)
+            val isP25Verified = rf.p25 || rf.p25Nac != null || !sig?.nac.isNullOrBlank()
+            if (abs(rf.freqHz - 171_250_000L) <= 12_500L && !isP25Verified) {
+                continue
+            }
+            if (rf.freqHz in 799_000_000L..816_000_000L && !isP25Verified && !hasNonRfGroundScene) {
+                // Unverified solo 799-816 MHz :ANY FM energy hits: keep local-only deduplication against Hub echoes,
+                // never upload to Hub or mint standalone Monitor/Notification entities.
+                val (rfObsLat, rfObsLon) = resolveRfCoords(rf, userLoc, nowMs)
+                val existingRemoteEcho = evaluated.keys.firstOrNull { k ->
+                    evaluated[k]?.evidenceSources?.any { b -> b.facetKey.startsWith("rf:chan:${rf.freqHz}:") } == true
+                }
+                if (existingRemoteEcho != null) {
+                    deduplicateRemoteRfEchoes(evaluated, existingRemoteEcho, rf.freqHz, rfObsLat, rfObsLon, rf.lastSeen)
+                }
+                continue
+            }
             if (sig == null) {
                 val invRf = KokohoSignatures.matchInvestigativeRfRange(context, rf.freqHz)
                 if (invRf != null) {
@@ -3024,7 +3279,8 @@ object KokohoPostureEngine {
                 }
             }
 
-            val facetKey = "rf:chan:${rf.freqHz}:${sig.nac ?: "ANY"}"
+            val resolvedNac = sig.nac ?: rf.p25Nac?.let { "%03X".format(Locale.US, it) } ?: "ANY"
+            val facetKey = "rf:chan:${rf.freqHz}:$resolvedNac"
             val digitalSuffix = rf.digital?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             val rfBadge = EvidenceBadge(
                 kind = "RF_${sig.mode}",
@@ -3167,11 +3423,17 @@ object KokohoPostureEngine {
                 isPinpointed = !isAirAssetRf && tri.isPinpointed,
                 hardwareIdentifier = "${sig.alpha} · ${"%.4f".format(Locale.US, rf.freqHz / 1e6)} MHz",
                 sightingCount = tri.sampleCount,
-                capabilities = KokohoSignatures.inferCapabilitiesFromEvidence(listOf(facetKey), listOf(rfBadge.detail, sig.description))
+                capabilities = KokohoSignatures.inferCapabilitiesFromEvidence(listOf(facetKey), listOf(rfBadge.detail, sig.description)),
+                shouldPersistLedger = !isAirAssetRf
             )
-            upsertAndFuseThreat(evaluated, threat)
+            if (mintEntities) {
+                upsertAndFuseThreat(evaluated, threat)
+                if (!isAirAssetRf) {
+                    localThreatCache[uuid] = evaluated[uuid] ?: threat
+                }
+                deduplicateRemoteRfEchoes(evaluated, uuid, rf.freqHz, rfAnchorLat, rfAnchorLon, rf.lastSeen)
+            }
             if (!isAirAssetRf) {
-                localThreatCache[uuid] = evaluated[uuid] ?: threat
                 CoMovingTpmsTracker.recordEmitterSample(
                     emitterKey = uuid,
                     timestampMs = rf.lastSeen,
@@ -3180,7 +3442,6 @@ object KokohoPostureEngine {
                     obsLon = rfObsLon
                 )
             }
-            deduplicateRemoteRfEchoes(evaluated, uuid, rf.freqHz, rfAnchorLat, rfAnchorLon, rf.lastSeen)
             if (rfObsLat != null && rfObsLon != null) {
                 localRawObservations += RawSensorReportCandidate(
                     facetKey = facetKey,
@@ -3295,7 +3556,9 @@ object KokohoPostureEngine {
                 hardwareIdentifier = "RID $srcUnit (TG $tgId)",
                 capabilities = listOf("Tactical RF")
             )
-            upsertAndFuseThreat(evaluated, threat)
+            if (mintEntities) {
+                upsertAndFuseThreat(evaluated, threat)
+            }
             if (p25ObsLat != null && p25ObsLon != null) {
                 localRawObservations += RawSensorReportCandidate(
                     facetKey = facetKey,
@@ -3421,7 +3684,9 @@ object KokohoPostureEngine {
                 sightingCount = 1,
                 capabilities = listOf("Tactical RF", "LRRP GPS")
             )
-            upsertAndFuseThreat(evaluated, lrrpThreat)
+            if (mintEntities) {
+                upsertAndFuseThreat(evaluated, lrrpThreat)
+            }
             localRawObservations += RawSensorReportCandidate(
                 facetKey = facetKey,
                 rawLat = pos.lat,
@@ -3577,7 +3842,8 @@ object KokohoPostureEngine {
                 aircraftHex = hexUpper,
                 isCircling = isCircling,
                 altitudeFtAgl = p.altitudeFt,
-                hardwareIdentifier = identStr
+                hardwareIdentifier = identStr,
+                shouldPersistLedger = false
             )
             upsertAndFuseThreat(evaluated, threat)
             if (hasExactGps) {
@@ -3680,7 +3946,8 @@ object KokohoPostureEngine {
                     aircraftHex = hexUpper,
                     isCircling = false,
                     altitudeFtAgl = p.altitudeFt,
-                    hardwareIdentifier = identStr
+                    hardwareIdentifier = identStr,
+                    shouldPersistLedger = false
                 )
                 upsertAndFuseThreat(evaluated, unlocThreat)
             }
@@ -3797,11 +4064,18 @@ object KokohoPostureEngine {
 
             if (colocatedCandidates.size == 1) {
                 val target = evaluated[colocatedCandidates.single().uuid] ?: colocatedCandidates.single()
+                val stableEntityUuid = target.hardwareIdentifier
+                    ?.removePrefix("hw:mac:")
+                    ?.removePrefix("HW:MAC:")
+                    ?.takeIf { it.length == 17 && it.count { c -> c == ':' } == 5 }
+                    ?.let { deterministicUuidV5("hw:mac:${KokohoSignatures.routerRadioGroupKey(it)}") }
+                    ?: target.uuid
                 val wr = KokohoSignatures.getWitnessReport(context, target.uuid, approvedOnly = false)
+                    ?: KokohoSignatures.getWitnessReport(context, stableEntityUuid, approvedOnly = false)
                 val intel = KokohoSignatures.recordTpmsAgentCorroboration(
                     context = context,
                     reading = entry.reading,
-                    entityUuid = target.uuid,
+                    entityUuid = stableEntityUuid,
                     agency = target.agency,
                     label = target.label,
                     lat = obsLat ?: target.lat,
@@ -3858,12 +4132,35 @@ object KokohoPostureEngine {
         for (groundUuid in evaluated.keys.toList()) {
             val target = evaluated[groundUuid] ?: continue
             if (target.isAircraft || target.isDrone || target.agency == KokohoAgency.DRONE) continue
-            val disambig = CoMovingTpmsTracker.evaluateEmitter(
-                context = context,
-                emitterKey = target.uuid,
-                nowMs = nowMs,
-                stationaryCentroidLocked = target.isApproximatedPosition && target.uncertaintyRadiusM <= 120
-            )
+            val candidateEmitterKeys = buildList {
+                add(target.uuid)
+                target.hardwareIdentifier?.let { hw ->
+                    val cleanMac = hw.removePrefix("hw:mac:").removePrefix("HW:MAC:")
+                    if (cleanMac.length == 17 && cleanMac.count { it == ':' } == 5) {
+                        add(deterministicUuidV5("hw:mac:${KokohoSignatures.routerRadioGroupKey(cleanMac)}"))
+                        add(deterministicUuidV5("hw:mac:${KokohoSignatures.normalizeMac(cleanMac)}"))
+                    }
+                }
+                for (b in target.evidenceSources) {
+                    add(deterministicUuidV5(b.facetKey))
+                }
+            }.distinct()
+            val disambig = candidateEmitterKeys.asSequence()
+                .map { key ->
+                    CoMovingTpmsTracker.evaluateEmitter(
+                        context = context,
+                        emitterKey = key,
+                        nowMs = nowMs,
+                        stationaryCentroidLocked = target.isApproximatedPosition && target.uncertaintyRadiusM <= 120
+                    )
+                }
+                .firstOrNull { it.posture != CoMovingTpmsTracker.ChassisPosture.UNKNOWN }
+                ?: CoMovingTpmsTracker.evaluateEmitter(
+                    context = context,
+                    emitterKey = target.uuid,
+                    nowMs = nowMs,
+                    stationaryCentroidLocked = target.isApproximatedPosition && target.uncertaintyRadiusM <= 120
+                )
             when (disambig.posture) {
                 CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE -> {
                     val tpmsBadges = disambig.coMovingMatches.take(4).map { m ->
@@ -4049,27 +4346,91 @@ object KokohoPostureEngine {
         userLoc: android.location.Location?,
         localDevices: List<DeviceRegistry.Snapshot>,
         localRfHits: List<RadioLog.Entry>,
-        evaluated: MutableMap<String, EvaluatedThreat>
+        evaluated: MutableMap<String, EvaluatedThreat>,
+        localRawObservations: MutableList<RawSensorReportCandidate> = mutableListOf()
     ): List<SurfacedOperationInfo> {
         val localeCode = KokohoLocale.getLocaleCode(context)
         val obsBatch = ArrayList<KokohoGraphBridge.Observation>()
         val snapshotsByGroup = localDevices.groupBy { KokohoSignatures.routerRadioGroupKey(it.mac) }
+        val snapshotsByNormMac = localDevices.associateBy { KokohoSignatures.normalizeMac(it.mac) }
         val userLat = userLoc?.latitude
         val userLon = userLoc?.longitude
+        val observerSpeedMps = userLoc
+            ?.takeIf { it.hasSpeed() && abs(nowMs - it.time) <= 15_000L }
+            ?.speed
+            ?.toDouble()
+        val dodTrunkActive = RadioLog.activeDodTrunkChannelCount(nowMs) >= 3
+
+        val explicitDhsRfScene = localRfHits.any { rf ->
+            val nacHexStr = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
+            val sig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHexStr, snrDb = rf.peakSnrDb)
+            sig != null && sig.isAlertableDirectOrMobile && sig.agencyEnum.isDhs && sig.agencyEnum != KokohoAgency.DHS_INTEROP
+        }
+        val defaultLocalLeAgency = if (KokohoAgency.SHERIFF in enabled && KokohoAgency.POLICE !in enabled) {
+            KokohoAgency.SHERIFF
+        } else {
+            KokohoAgency.POLICE
+        }
+
+        // Pre-identify active fleet router coordinates so standalone Patrol MDTs know whether to embark or anchor
+        val activeRouterCoords = ArrayList<Pair<Double, Double>>()
+        for (snap in localDevices) {
+            val normMac = KokohoSignatures.normalizeMac(snap.mac)
+            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name)) continue
+            if (KokohoSignatures.matchOui(normMac, snap.name) != null ||
+                KokohoSignatures.matchOuiOrSsid(normMac, snap.name, snap.vendor, hasRemoteId = false) != null
+            ) {
+                val freshLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
+                val rLat = snap.broadcast?.lat ?: snap.located?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: freshLoc?.latitude
+                val rLon = snap.broadcast?.lon ?: snap.located?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: freshLoc?.longitude
+                if (rLat != null && rLon != null) {
+                    activeRouterCoords += (rLat to rLon)
+                }
+            }
+        }
 
         for (snap in localDevices) {
-            if (snap.remoteId == null && KokohoSignatures.isDjiConsumerHandheld(snap.mac, snap.name, snap.vendor)) {
-                continue
-            }
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             val groupKey = KokohoSignatures.routerRadioGroupKey(normMac)
             val freshUserLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
             val obsLat = snap.broadcast?.lat ?: snap.located?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: freshUserLoc?.latitude
             val obsLon = snap.broadcast?.lon ?: snap.located?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: freshUserLoc?.longitude
+            val effObsLat = userLat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: obsLat
+            val effObsLon = userLon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: obsLon
+            if (snap.remoteId == null && KokohoSignatures.isDjiConsumerHandheld(snap.mac, snap.name, snap.vendor)) {
+                obsBatch += KokohoGraphBridge.Observation(
+                    timestampMs = snap.lastSeen.coerceAtLeast(1L),
+                    emitterKey = "uas:mac:$normMac",
+                    emitterKind = KokohoGraphBridge.EmitterKind.WITNESS_REPORT,
+                    lat = obsLat,
+                    lon = obsLon,
+                    isFalsePositive = true
+                )
+                obsBatch += KokohoGraphBridge.Observation(
+                    timestampMs = snap.lastSeen.coerceAtLeast(1L),
+                    emitterKey = "hw:mac:$normMac",
+                    emitterKind = KokohoGraphBridge.EmitterKind.WITNESS_REPORT,
+                    lat = obsLat,
+                    lon = obsLon,
+                    isFalsePositive = true
+                )
+                continue
+            }
+            val upSince = snap.upSince ?: snap.advert?.wifi?.upSince
+            val uptimeMs = if (upSince != null && snap.lastSeen >= upSince) (snap.lastSeen - upSince) else null
+            val isOpenWifi = KokohoSignatures.isOpenPublicWifiCapabilities(snap.advert?.wifi?.capabilities)
+            val snapUncertM = when {
+                snap.broadcast != null -> 15.0
+                snap.located != null -> snap.located.radiusM.coerceAtLeast(12.0)
+                else -> null
+            }
+            val baseDeviceTypeHint = snap.deviceType ?: snap.known?.deviceType
+
             val rid = snap.remoteId
             val isDrone = KokohoSignatures.isTacticalOrRemoteIdDrone(snap.mac, snap.name, snap.vendor, rid != null)
             if (isDrone) {
                 if (KokohoSignatures.isDroneDetectionEnabled(context)) {
+                    val hasExactDroneGps = rid?.latitude != null && rid.longitude != null
                     obsBatch += KokohoGraphBridge.Observation(
                         timestampMs = snap.lastSeen,
                         emitterKey = "uas:mac:$normMac",
@@ -4078,14 +4439,19 @@ object KokohoPostureEngine {
                         lon = rid?.longitude ?: obsLon,
                         altM = rid?.heightM ?: rid?.altitudeGeoM,
                         rssiDbm = snap.rssi,
+                        uncertaintyM = if (hasExactDroneGps) 20.0 else snapUncertM,
                         headingDeg = rid?.directionDeg?.toDouble(),
                         speedMps = rid?.speedMs,
-                        observerLat = userLat,
-                        observerLon = userLon,
+                        observerLat = effObsLat,
+                        observerLon = effObsLon,
                         ssid = snap.name,
                         labelHint = snap.vendor,
                         makeModel = resolveDroneRidLabel(rid?.uasId),
-                        identifier = rid?.uasId
+                        identifier = rid?.uasId,
+                        deviceTypeHint = baseDeviceTypeHint ?: "Tactical Drone",
+                        uptimeMs = uptimeMs,
+                        isOpenWifi = isOpenWifi,
+                        observerSpeedMps = observerSpeedMps
                     )
                     if (rid?.operatorLatitude != null && rid.operatorLongitude != null) {
                         obsBatch += KokohoGraphBridge.Observation(
@@ -4094,8 +4460,10 @@ object KokohoPostureEngine {
                             emitterKind = KokohoGraphBridge.EmitterKind.UAS_CONTROLLER,
                             lat = rid.operatorLatitude,
                             lon = rid.operatorLongitude,
+                            uncertaintyM = 15.0,
                             observerLat = userLat,
-                            observerLon = userLon
+                            observerLon = userLon,
+                            observerSpeedMps = observerSpeedMps
                         )
                     }
                 }
@@ -4104,25 +4472,30 @@ object KokohoPostureEngine {
 
             val groupSnaps = snapshotsByGroup[groupKey].orEmpty()
             val isWatched = KokohoSignatures.isEntityWatched(context, deterministicUuidV5("hw:mac:$groupKey"))
+            val isStaticFamiliar = !isWatched && KokohoSignatures.isStaticBaselineRouter(context, normMac, obsLat, obsLon)
             val isDisconfirmingInfra = !isWatched && (
                 KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name) ||
                     KokohoSignatures.isStationaryOrCommercialRouterGroup(groupSnaps, context)
                 )
             if (isDisconfirmingInfra) {
                 val matchedAnyOui = KokohoSignatures.matchOui(normMac, null) != null
-                if (matchedAnyOui) {
+                if (matchedAnyOui && KokohoGraphBridge.hasIngestedRouterGroup(groupKey)) {
                     obsBatch += KokohoGraphBridge.Observation(
                         timestampMs = snap.lastSeen,
-                        emitterKey = "hw:mac:$normMac",
+                        emitterKey = "hw:mac:${KokohoSignatures.canonicalHardwareOuiMac(normMac)}",
                         emitterKind = KokohoGraphBridge.EmitterKind.WIFI_AP,
                         lat = obsLat,
                         lon = obsLon,
                         rssiDbm = snap.rssi,
-                        observerLat = userLat,
-                        observerLon = userLon,
+                        observerLat = effObsLat,
+                        observerLon = effObsLon,
                         ssid = snap.name,
                         labelHint = snap.vendor,
-                        isStationaryHint = true
+                        isStationaryHint = true,
+                        deviceTypeHint = baseDeviceTypeHint,
+                        uptimeMs = uptimeMs,
+                        isOpenWifi = isOpenWifi,
+                        observerSpeedMps = observerSpeedMps
                     )
                 }
                 continue
@@ -4130,6 +4503,7 @@ object KokohoPostureEngine {
 
             val bleKind = KokohoSignatures.classifyBleTacticalPayload(snap.advert)
             if (bleKind != null || KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)) {
+                if (snap.rssi < -91 && snap.bestRssi < -91) continue
                 if (KokohoSignatures.isFixedRoomOrBuildingWifiAp(snap) ||
                     KokohoSignatures.isAxonNetworksConsumerRouter(normMac, snap.name, snap.vendor)
                 ) {
@@ -4137,68 +4511,133 @@ object KokohoPostureEngine {
                 }
                 val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
                     KokohoSignatures.isZebraCitationPrinter(normMac, snap.name, snap.vendor)
+                val hasColocatedRouter = obsLat != null && obsLon != null && activeRouterCoords.any { (rLat, rLon) ->
+                    haversineMeters(obsLat, obsLon, rLat, rLon) <= 60.0
+                }
+                if (isPrinter && !hasColocatedRouter &&
+                    snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI &&
+                    (snap.name.isNullOrBlank() || (!snap.name.startsWith("DIRECT-", ignoreCase = true) && !KokohoSignatures.isCompanionKitDevice("00:00:00:00:00:00", snap.name, null)))
+                ) {
+                    // Unnamed Wi-Fi Zebra client terminal (e.g. retail/warehouse scanner) without a patrol router
+                    continue
+                }
                 val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
                     (!isPrinter && Regex("(?i)\\b(MOTOROLA\\s+SOLUTIONS|APX|XL-?200P|XL-?185P)\\b").containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
-                val isBodycam = !isPrinter && !isPortableRadio && (
+                val isPatrolMdt = !isPrinter && !isPortableRadio &&
+                    KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
+                val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt && (
                     bleKind == KokohoSignatures.BleTacticalKind.AXON_BODYCAM ||
                         KokohoSignatures.isAxonOrAgencyAgnosticAccessory(normMac, snap.name, snap.vendor)
                     )
-                val nameUp = (snap.name ?: "").uppercase()
+                val nameUp = (snap.name ?: "").uppercase(Locale.US)
                 val explicitKitAgency = when {
                     nameUp.contains("SHERIFF") || nameUp.contains("PCSO") || nameUp.contains("PCSD") -> KokohoAgency.SHERIFF.id
                     nameUp.contains("TPD") || nameUp.contains("POLICE") -> KokohoAgency.POLICE.id
+                    (isPrinter || isPatrolMdt) && !explicitDhsRfScene -> defaultLocalLeAgency.id
                     else -> null
+                }
+                val kitTypeHint = when {
+                    isPrinter -> "Citation printer"
+                    isPatrolMdt -> "Mobile Data Terminal"
+                    isPortableRadio -> "Portable radio"
+                    isBodycam -> "Bodycam"
+                    else -> baseDeviceTypeHint ?: "Tactical kit"
+                }
+                val kitEmitterKind = when {
+                    isBodycam -> KokohoGraphBridge.EmitterKind.BODYCAM
+                    isPortableRadio -> KokohoGraphBridge.EmitterKind.PORTABLE_RADIO
+                    isPatrolMdt && !hasColocatedRouter -> KokohoGraphBridge.EmitterKind.FLEET_ROUTER
+                    else -> KokohoGraphBridge.EmitterKind.BLE_BEACON
                 }
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = snap.lastSeen,
                     emitterKey = "hw:mac:$normMac",
-                    emitterKind = when {
-                        isBodycam -> KokohoGraphBridge.EmitterKind.BODYCAM
-                        isPortableRadio -> KokohoGraphBridge.EmitterKind.PORTABLE_RADIO
-                        else -> KokohoGraphBridge.EmitterKind.BLE_BEACON
-                    },
+                    emitterKind = kitEmitterKind,
                     lat = obsLat,
                     lon = obsLon,
                     rssiDbm = snap.rssi,
-                    observerLat = userLat,
-                    observerLon = userLon,
+                    uncertaintyM = snapUncertM,
+                    observerLat = effObsLat,
+                    observerLon = effObsLon,
                     ssid = snap.name,
-                    labelHint = snap.vendor ?: bleKind?.defaultSummary,
-                    exactAgencyCode = explicitKitAgency
+                    labelHint = snap.vendor ?: bleKind?.defaultSummary ?: kitTypeHint,
+                    exactAgencyCode = explicitKitAgency,
+                    deviceTypeHint = kitTypeHint,
+                    uptimeMs = uptimeMs,
+                    isOpenWifi = isOpenWifi,
+                    observerSpeedMps = observerSpeedMps
                 )
                 continue
             }
 
-            val ouiSig = KokohoSignatures.matchOui(normMac, snap.name)
-            val bySsid = KokohoSignatures.matchOuiOrSsid(normMac, snap.name, snap.vendor, hasRemoteId = false)
-            if (ouiSig != null || bySsid != null) {
-                val isGenericRouter = KokohoSignatures.isGenericUnmarkedFleetRouter(normMac, snap.name)
-                val attestedAgency = if (!isGenericRouter) {
-                    (bySsid?.first ?: ouiSig?.agencyEnum)?.takeIf {
+            val groupExplicitSnap = groupSnaps
+                .filter { !KokohoSignatures.isGenericUnmarkedFleetRouter(it.mac, it.name) && !it.name.isNullOrBlank() }
+                .maxByOrNull { it.rssi }
+            val effectiveRouterSsid = snap.name?.takeIf { !KokohoSignatures.isGenericUnmarkedFleetRouter(normMac, it) }
+                ?: groupExplicitSnap?.name
+                ?: snap.name
+            val learnedMac = KokohoSignatures.lookupMacIntel(context, normMac)
+            val ouiSig = KokohoSignatures.matchOui(normMac, effectiveRouterSsid)
+            val bySsid = KokohoSignatures.matchOuiOrSsid(normMac, effectiveRouterSsid, snap.vendor, hasRemoteId = false)
+            val hasCorroboratedLearned = learnedMac != null &&
+                learnedMac.corroboratedHits >= 3 &&
+                learnedMac.distinctDays >= 2 &&
+                learnedMac.reputationScore >= 0.88
+            if (ouiSig != null || bySsid != null || hasCorroboratedLearned) {
+                val canonRouterMac = KokohoSignatures.canonicalHardwareOuiMac(normMac)
+                if (canonRouterMac != normMac && snapshotsByNormMac.containsKey(canonRouterMac)) {
+                    // Merged into canonical primary sibling BSSID observation below so sibling VAPs never double-count
+                    continue
+                }
+                val isGenericRouter = groupSnaps.all { KokohoSignatures.isGenericUnmarkedFleetRouter(it.mac, it.name) }
+                val isMobileRouterModel = groupSnaps.any { KokohoSignatures.isMobileVehicleRouterModelSsid(it.name) }
+                val isIgnitionFreshMobile = uptimeMs != null && uptimeMs <= 12L * 3600_000L && !isOpenWifi
+                val is5Ghz = (snap.advert?.wifi?.frequencyMhz ?: 0) >= 5000
+                val minRssiGate = if (!isGenericRouter || isMobileRouterModel || isIgnitionFreshMobile) -95 else -86
+                val maxGroupRssi = groupSnaps.maxOfOrNull { it.rssi } ?: snap.rssi
+                val maxGroupBestRssi = groupSnaps.maxOfOrNull { it.bestRssi } ?: snap.bestRssi
+                val strongEnough = maxGroupRssi >= minRssiGate ||
+                    maxGroupBestRssi >= minRssiGate ||
+                    (snap.sightings >= 2 && maxGroupBestRssi >= -89) ||
+                    (is5Ghz && maxGroupBestRssi >= -91)
+                if (!strongEnough) continue
+
+                val attestedAgency = when {
+                    !isGenericRouter -> (bySsid?.first ?: ouiSig?.agencyEnum)?.takeIf {
                         it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
                     }?.id
-                } else {
-                    null
+                    hasCorroboratedLearned -> learnedMac!!.agencyEnum.takeIf {
+                        it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
+                    }?.id
+                    else -> null
                 }
                 val groupWitness = KokohoSignatures.getWitnessReport(
                     context,
                     deterministicUuidV5("hw:mac:$groupKey"),
                     approvedOnly = false
                 )
-                val isConfirmed = groupWitness != null && KokohoSignatures.hasConfirmingReport(groupWitness)
+                val isConfirmed = (groupWitness != null && KokohoSignatures.hasConfirmingReport(groupWitness)) ||
+                    KokohoSignatures.isConfirmedHardwareFacet("hw:mac:$groupKey") ||
+                    KokohoSignatures.isConfirmedHardwareFacet("hw:mac:$normMac")
                 obsBatch += KokohoGraphBridge.Observation(
-                    timestampMs = snap.lastSeen,
-                    emitterKey = "hw:mac:$normMac",
+                    timestampMs = groupSnaps.maxOfOrNull { it.lastSeen } ?: snap.lastSeen,
+                    emitterKey = "hw:mac:$canonRouterMac",
                     emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
                     lat = obsLat,
                     lon = obsLon,
-                    rssiDbm = snap.rssi,
-                    observerLat = userLat,
-                    observerLon = userLon,
-                    ssid = snap.name,
-                    labelHint = snap.vendor ?: ouiSig?.label,
+                    rssiDbm = maxGroupRssi,
+                    uncertaintyM = snapUncertM,
+                    observerLat = effObsLat,
+                    observerLon = effObsLon,
+                    ssid = effectiveRouterSsid,
+                    labelHint = snap.vendor ?: ouiSig?.label ?: bySsid?.second,
                     exactAgencyCode = attestedAgency,
-                    isValidatorConfirmed = isConfirmed
+                    isValidatorConfirmed = isConfirmed,
+                    isStationaryHint = isStaticFamiliar,
+                    deviceTypeHint = baseDeviceTypeHint ?: "Fleet Router",
+                    uptimeMs = uptimeMs?.takeIf { isGenericRouter || it > 48L * 3_600_000L },
+                    isOpenWifi = isOpenWifi,
+                    observerSpeedMps = observerSpeedMps
                 )
             }
         }
@@ -4218,22 +4657,32 @@ object KokohoPostureEngine {
                 rssiDbm = tpms.peakSnrDb,
                 observerLat = userLat,
                 observerLon = userLon,
-                labelHint = "${tpms.reading.protocol} ${tpms.reading.id}"
+                labelHint = "${tpms.reading.protocol} ${tpms.reading.id}",
+                deviceTypeHint = "TPMS Sensor",
+                observerSpeedMps = observerSpeedMps
             )
         }
 
         for (rf in localRfHits) {
-            if (rf.travelSpanM >= 600.0 && (rf.peakSnrDb < 38 || rf.peakSnrDb - rf.minSnrDb < 10)) continue
-            val sig = KokohoSignatures.matchFrequency(rf.freqHz, snrDb = rf.peakSnrDb)
+            val nacHexStr = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
+            val isDodTrunkFreq = dodTrunkActive && rf.freqHz in 406_100_000L..411_000_000L
+            val sig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHexStr, snrDb = rf.peakSnrDb)
                 ?: KokohoSignatures.matchPublicSafetyMobileUplink(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled)
-                ?: KokohoSignatures.matchCloseRangeFederalBand(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled)
+                ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled) else null)
                 ?: continue
             if (!sig.isAlertableDirectOrMobile) continue
+            val isP25Verified = rf.p25 || rf.p25Nac != null || !sig.nac.isNullOrBlank()
+            if (abs(rf.freqHz - 171_250_000L) <= 12_500L && !isP25Verified) continue
+            if (sig.role != "AIR_ASSET" && rf.travelSpanM >= 600.0 && (rf.peakSnrDb < 38 || rf.peakSnrDb - rf.minSnrDb < 10)) {
+                RadioLog.recordRepeaterBurst(rf.lastSeen)
+                continue
+            }
             val (rLat, rLon) = resolveRfCoords(rf, userLoc, nowMs)
             val freqMhzStr = String.format(Locale.US, "%.4f MHz", rf.freqHz / 1_000_000.0)
+            val resolvedNac = sig.nac ?: nacHexStr ?: "ANY"
             obsBatch += KokohoGraphBridge.Observation(
                 timestampMs = rf.lastSeen,
-                emitterKey = "rf:chan:${rf.freqHz}:${sig.nac ?: "ANY"}",
+                emitterKey = "rf:chan:${rf.freqHz}:$resolvedNac",
                 emitterKind = KokohoGraphBridge.EmitterKind.PORTABLE_RADIO,
                 lat = rLat,
                 lon = rLon,
@@ -4241,28 +4690,97 @@ object KokohoPostureEngine {
                 observerLat = userLat,
                 observerLon = userLon,
                 labelHint = "${sig.alpha} $freqMhzStr",
-                claimedWho = sig.agencyEnum.takeIf { it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN }?.id
+                claimedWho = sig.agencyEnum.takeIf {
+                    it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
+                }?.id,
+                deviceTypeHint = if (sig.role == "AIR_ASSET") "Airband Radio" else "Tactical Radio",
+                observerSpeedMps = observerSpeedMps,
+                rfRole = sig.role,
+                rfRepeatFlag = rf.repeat,
+                rfSpanM = rf.travelSpanM,
+                rfDynamicRangeDb = (rf.peakSnrDb - rf.minSnrDb).coerceAtLeast(0),
+                rfP25Verified = isP25Verified
+            )
+        }
+
+        for (tgRow in SdrRadio.p25Log.rows()) {
+            val tgId = tgRow.tg ?: continue
+            if (tgRow.inputAt <= 0L || nowMs - tgRow.inputAt > rfWindowMs) continue
+            val tgSig = KokohoSignatures.matchTalkgroup(tgId) ?: continue
+            val srcUnit = tgRow.lastSource ?: tgId
+            val freshP25Loc = userLoc?.takeIf { abs(nowMs - tgRow.inputAt) <= 5_000L }
+            obsBatch += KokohoGraphBridge.Observation(
+                timestampMs = tgRow.inputAt,
+                emitterKey = "p25:unit:$srcUnit",
+                emitterKind = KokohoGraphBridge.EmitterKind.PORTABLE_RADIO,
+                lat = freshP25Loc?.latitude,
+                lon = freshP25Loc?.longitude,
+                rssiDbm = if (tgRow.inputSnr > 0) tgRow.inputSnr else 25,
+                observerLat = userLat,
+                observerLon = userLon,
+                labelHint = "${tgSig.label} (RID $srcUnit)",
+                exactAgencyCode = tgSig.agencyEnum.takeIf {
+                    it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
+                }?.id,
+                identifier = "RID $srcUnit",
+                deviceTypeHint = "P25 Portable Radio",
+                observerSpeedMps = observerSpeedMps,
+                rfRole = "MOBILE_INPUT",
+                rfP25Verified = true
             )
         }
 
         for ((rid, fix) in lrrpRadioFixes) {
-            if (nowMs - fix.atMs > rfWindowMs) continue
+            if (nowMs - fix.atMs > retentionWindowMs) continue
+            val tg = SdrRadio.p25Log.talkgroupOf(rid)
+            if (tg != null && KokohoReferenceTables.lookupTalkgroup(tg)?.agencyCode == "IGNORE") continue
+            val tgSig = tg?.let { KokohoSignatures.matchTalkgroup(it) }
+            val freqSig = fix.hz?.let { KokohoSignatures.matchFrequency(it, includeRepeaters = true) }
+            val lrrpAgency = when {
+                tgSig != null -> tgSig.agencyEnum
+                freqSig != null -> freqSig.agencyEnum
+                fix.hz != null && fix.hz in 162_000_000L..174_000_000L -> {
+                    listOf(KokohoAgency.DHS_CBP, KokohoAgency.DHS_ICE, KokohoAgency.DHS_HSI, KokohoAgency.DHS_FPS, KokohoAgency.DHS_INTEROP)
+                        .firstOrNull { it in enabled } ?: KokohoAgency.DHS_CBP
+                }
+                fix.hz != null && fix.hz in 406_100_000L..420_000_000L -> {
+                    listOf(KokohoAgency.DHS_FPS, KokohoAgency.DHS_ICE, KokohoAgency.DHS_CBP, KokohoAgency.DHS_INTEROP)
+                        .firstOrNull { it in enabled } ?: KokohoAgency.DHS_FPS
+                }
+                fix.hz != null && fix.hz in 769_000_000L..861_000_000L -> defaultLocalLeAgency
+                else -> defaultLocalLeAgency
+            }
             val freqHint = fix.hz?.let { String.format(Locale.US, "%.4f MHz", it / 1_000_000.0) }
+            val lrrpRadiusM = (fix.pos.radiusM ?: 18.0).coerceIn(10.0, 150.0)
             obsBatch += KokohoGraphBridge.Observation(
                 timestampMs = fix.atMs,
                 emitterKey = "p25:unit:$rid",
                 emitterKind = KokohoGraphBridge.EmitterKind.PORTABLE_RADIO,
                 lat = fix.pos.lat,
                 lon = fix.pos.lon,
+                altM = fix.pos.altitudeM,
+                rssiDbm = 45,
+                uncertaintyM = lrrpRadiusM,
                 observerLat = userLat,
                 observerLon = userLon,
-                labelHint = listOfNotNull("P25 RID $rid", freqHint).joinToString(" "),
-                identifier = "RID $rid"
+                labelHint = listOfNotNull("P25 RID $rid", tg?.let { "TG $it" }, freqHint).joinToString(" "),
+                exactAgencyCode = lrrpAgency.takeIf {
+                    it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
+                }?.id,
+                identifier = "RID $rid",
+                deviceTypeHint = "LRRP GPS Radio",
+                observerSpeedMps = observerSpeedMps,
+                rfRole = "LRRP_GPS",
+                rfP25Verified = true
             )
         }
 
         for (air in evaluated.values.filter { it.isAircraft }) {
-            val hexKey = (air.aircraftHex ?: air.uuid).uppercase()
+            val hexKey = air.aircraftHex
+                ?.trim()
+                ?.uppercase(Locale.US)
+                ?.takeIf { it.length == 6 && it.all { c -> c.isDigit() || c in 'A'..'F' } }
+                ?: continue
             val exactAirAgency = air.agency.takeIf {
                 it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN && it != KokohoAgency.DHS_INTEROP
             }?.id
@@ -4273,6 +4791,7 @@ object KokohoPostureEngine {
                 lat = air.lat,
                 lon = air.lon,
                 altM = air.altitudeFtAgl?.let { it * 0.3048 },
+                uncertaintyM = air.uncertaintyRadiusM.toDouble().coerceAtLeast(25.0),
                 headingDeg = air.aircraftTrackDeg,
                 speedMps = air.closingVelocityMps,
                 observerLat = userLat,
@@ -4280,8 +4799,9 @@ object KokohoPostureEngine {
                 labelHint = air.recurrenceSummary,
                 claimedWhat = if (air.isHelicopter) "HELICOPTER" else "FIXED_WING",
                 exactAgencyCode = exactAirAgency,
-                identifier = air.aircraftHex?.let { "ICAO ${it.uppercase()}" },
-                isCircling = air.isCircling
+                identifier = "ICAO $hexKey",
+                isCircling = air.isCircling,
+                observerSpeedMps = observerSpeedMps
             )
         }
 
@@ -4317,9 +4837,9 @@ object KokohoPostureEngine {
                 .takeIf { it.isNotEmpty() }
             if (wr.plateNumber.isNotBlank()) {
                 val plateSpec = if (wr.plateState.isNotBlank()) {
-                    "${wr.plateState.trim().uppercase()} ${wr.plateNumber.trim().uppercase()}"
+                    "${wr.plateState.trim().uppercase(Locale.US)} ${wr.plateNumber.trim().uppercase(Locale.US)}"
                 } else {
-                    wr.plateNumber.trim().uppercase()
+                    wr.plateNumber.trim().uppercase(Locale.US)
                 }
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = wr.updatedAtMs.coerceAtLeast(1L),
@@ -4362,8 +4882,11 @@ object KokohoPostureEngine {
         }
 
         val graphSnap = KokohoGraphBridge.snapshot(nowMs, localeCode)
+        val activeGraphUuids = graphSnap.entities.map { it.entityUuid }.toSet()
+
         for (ge in graphSnap.entities) {
-            val constituentSet = ge.derivedCard.constituentEmitterKeys.map { it.trim().uppercase() }.toSet()
+            val rawConstituentKeys = ge.derivedCard.constituentEmitterKeys
+            val constituentSet = rawConstituentKeys.map { it.trim().uppercase(Locale.US) }.toSet()
             val constituentGroups = constituentSet.mapNotNull { key ->
                 val rawMac = key.removePrefix("HW:MAC:").removePrefix("UAS:MAC:")
                 if (rawMac.length == 17 && rawMac.count { it == ':' } == 5) {
@@ -4373,16 +4896,56 @@ object KokohoPostureEngine {
                 }
             }.toSet()
 
+            val whatUp = ge.whatCode.trim().uppercase(Locale.US)
+            val isDroneEntity = whatUp == "DRONE" ||
+                ge.agencyCode.equals("DRONE", ignoreCase = true) ||
+                rawConstituentKeys.any { it.startsWith("uas:", ignoreCase = true) }
+            val isAirEntity = KokohoEntityLedger.isAircraftRow(
+                isAircraftFlag = false,
+                whatCode = ge.whatCode,
+                subjectKindHint = ge.derivedCard.subjectKindHint,
+                isDrone = isDroneEntity,
+                facetKeys = rawConstituentKeys
+            )
+
+            // Evict any earlier standalone localThreatCache / ledger entity whose constituent embarked into this graph entity!
+            if (!isAirEntity && !isDroneEntity && (whatUp == "EQUIPPED_VEHICLE" || whatUp == "VEHICLE")) {
+                val staleMergedIds = localThreatCache.entries
+                    .filter { (cid, ct) ->
+                        cid != ge.entityUuid &&
+                            cid !in activeGraphUuids &&
+                            !ct.isAircraft &&
+                            !ct.isDrone &&
+                            (
+                                ct.hardwareIdentifier?.uppercase(Locale.US)?.let { hw ->
+                                    "HW:MAC:$hw" in constituentSet ||
+                                        (hw.length == 17 && hw.count { it == ':' } == 5 && KokohoSignatures.routerRadioGroupKey(hw) in constituentGroups)
+                                } == true ||
+                                    ct.evidenceSources.any { b ->
+                                        val fkUp = b.facetKey.trim().uppercase(Locale.US)
+                                        fkUp in constituentSet ||
+                                            "HW:MAC:${fkUp.substringAfterLast(':')}" in constituentSet
+                                    }
+                                )
+                    }
+                    .map { it.key }
+                for (sid in staleMergedIds) {
+                    evaluated.remove(sid)
+                    localThreatCache.remove(sid)
+                    KokohoEntityLedger.remove(context, sid)
+                }
+            }
+
             fun threatMatchesConstituents(t: EvaluatedThreat): Boolean {
-                val hw = t.hardwareIdentifier?.uppercase()
+                val hw = t.hardwareIdentifier?.uppercase(Locale.US)
                 if (hw != null) {
                     if (hw in constituentSet || "HW:MAC:$hw" in constituentSet || "UAS:MAC:$hw" in constituentSet) return true
                     if (hw.length == 17 && hw.count { it == ':' } == 5 && KokohoSignatures.routerRadioGroupKey(hw) in constituentGroups) return true
                 }
-                val airHex = t.aircraftHex?.uppercase()
+                val airHex = t.aircraftHex?.uppercase(Locale.US)
                 if (airHex != null && ("ADSB:ICAO:$airHex" in constituentSet || airHex in constituentSet)) return true
                 return t.evidenceSources.any { b ->
-                    val fk = b.facetKey.trim().uppercase()
+                    val fk = b.facetKey.trim().uppercase(Locale.US)
                     fk in constituentSet || fk.removePrefix("HW:MAC:") in constituentSet
                 }
             }
@@ -4399,11 +4962,272 @@ object KokohoPostureEngine {
                 }.thenByDescending { it.evidenceSources.size }
             ).firstOrNull()
 
+            // Synthesize rich typed EvidenceBadges, capabilities, hardwareIdentifier, and local range from constituents
+            val richBadges = ArrayList<EvidenceBadge>()
+            val richCaps = LinkedHashSet<String>()
+            var resolvedRouterGroupMac: String? = null
+            var resolvedKitMac: String? = null
+            var resolvedDroneIdOrMac: String? = null
+            var resolvedLrrpRid: Int? = null
+            var resolvedAirHex: String? = null
+            var bestLocalSsid: String? = null
+            var bestLocalRssiDbm: Int? = null
+            var bestLocalRfSnrDb: Int? = null
+            var bestAttestedOuiConf = 0
+            var hasLocalHardwareHit = false
+            var latestLocalLat: Double? = null
+            var latestLocalLon: Double? = null
+            var latestLocalTs = 0L
+            var maxSightings = 1
+            var exactHardwareGpsRadiusM: Int? = null
+            var entityAltFtAgl: Int? = ge.altM?.let { (it * 3.28084).roundToInt() }
+
+            for (rawKey in rawConstituentKeys) {
+                val keyTrim = rawKey.trim()
+                val keyUp = keyTrim.uppercase(Locale.US)
+                val isBareMac = keyUp.length == 17 &&
+                    keyUp.count { it == ':' } == 5 &&
+                    keyUp.all { it == ':' || it in '0'..'9' || it in 'A'..'F' }
+                val bareMacDroneSnap = if (isBareMac && isDroneEntity) {
+                    snapshotsByNormMac[keyUp]?.takeIf {
+                        KokohoSignatures.isTacticalOrRemoteIdDrone(it.mac, it.name, it.vendor, it.remoteId != null)
+                    }
+                } else {
+                    null
+                }
+                when {
+                    keyUp.startsWith("UAS:MAC:") || bareMacDroneSnap != null -> {
+                        val mac = if (bareMacDroneSnap != null) {
+                            keyUp
+                        } else {
+                            KokohoSignatures.normalizeMac(keyTrim.substringAfter("uas:mac:", keyTrim.substringAfter("UAS:MAC:")))
+                        }
+                        val dSnap = snapshotsByNormMac[mac]
+                        val rid = dSnap?.remoteId
+                        if (dSnap != null) {
+                            hasLocalHardwareHit = true
+                            maxSightings = max(maxSightings, dSnap.sightings)
+                            bestLocalRssiDbm = max(bestLocalRssiDbm ?: dSnap.rssi, dSnap.rssi)
+                            if (rid?.latitude != null && rid.longitude != null) {
+                                exactHardwareGpsRadiusM = min(exactHardwareGpsRadiusM ?: 20, 20)
+                            }
+                            if (entityAltFtAgl == null) {
+                                entityAltFtAgl = (rid?.heightM ?: rid?.altitudeGeoM)?.let { (it * 3.28084).roundToInt().coerceAtLeast(0) }
+                            }
+                        }
+                        resolvedDroneIdOrMac = rid?.uasId?.takeIf { it.isNotBlank() } ?: mac
+                        val droneName = resolveDroneRidLabel(rid?.uasId) ?: dSnap?.vendor ?: "Tactical sUAS"
+                        val rssiNote = dSnap?.rssi?.let { " ($it dBm)" }.orEmpty()
+                        richBadges += EvidenceBadge(
+                            kind = if (rid != null) "REMOTE_ID_UAS" else "TACTICAL_DRONE_OUI",
+                            facetKey = "uas:mac:$mac",
+                            detail = "$droneName$rssiNote",
+                            weight = 0.92,
+                            lastSeenMs = dSnap?.lastSeen ?: ge.lastSeenMs
+                        )
+                    }
+                    keyUp.startsWith("UAS:CTRL:") -> {
+                        if (ge.operatorLat != null && ge.operatorLon != null) {
+                            val opLatStr = "%.5f".format(Locale.US, ge.operatorLat)
+                            val opLonStr = "%.5f".format(Locale.US, ge.operatorLon)
+                            richBadges += EvidenceBadge(
+                                kind = "REMOTE_ID_OP",
+                                facetKey = "uas:op:$opLatStr,$opLonStr",
+                                detail = "Pilot GPS: $opLatStr, $opLonStr",
+                                weight = 0.80,
+                                lastSeenMs = ge.lastSeenMs
+                            )
+                        }
+                    }
+                    keyUp.startsWith("HW:MAC:") || isBareMac -> {
+                        val mac = KokohoSignatures.normalizeMac(
+                            if (keyUp.startsWith("HW:MAC:")) keyTrim.substring(7) else keyTrim
+                        )
+                        val groupKey = KokohoSignatures.routerRadioGroupKey(mac)
+                        val snap = snapshotsByNormMac[mac] ?: snapshotsByGroup[groupKey]?.maxByOrNull { it.rssi }
+                        val bleKind = snap?.let { KokohoSignatures.classifyBleTacticalPayload(it.advert) }
+                        val isKit = bleKind != null || KokohoSignatures.isCompanionKitDevice(mac, snap?.name, snap?.vendor, snap?.advert)
+                        if (snap != null) {
+                            hasLocalHardwareHit = true
+                            maxSightings = max(maxSightings, snap.sightings)
+                            bestLocalRssiDbm = max(bestLocalRssiDbm ?: snap.rssi, snap.rssi)
+                            val sLat = snap.broadcast?.lat ?: snap.located?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat
+                            val sLon = snap.broadcast?.lon ?: snap.located?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon
+                            if (sLat != null && sLon != null && snap.lastSeen >= latestLocalTs) {
+                                latestLocalLat = sLat
+                                latestLocalLon = sLon
+                                latestLocalTs = snap.lastSeen
+                            }
+                            if (snap.broadcast != null) {
+                                exactHardwareGpsRadiusM = min(exactHardwareGpsRadiusM ?: 15, 15)
+                            }
+                        }
+                        if (isKit) {
+                            resolvedKitMac = resolvedKitMac ?: mac
+                            val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
+                                KokohoSignatures.isZebraCitationPrinter(mac, snap?.name, snap?.vendor)
+                            val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                                (!isPrinter && Regex("(?i)\\b(MOTOROLA\\s+SOLUTIONS|APX|XL-?200P|XL-?185P)\\b").containsMatchIn("${snap?.name.orEmpty()} ${snap?.vendor.orEmpty()}"))
+                            val isPatrolMdt = !isPrinter && !isPortableRadio &&
+                                KokohoSignatures.isPatrolMdtDevice(mac, snap?.name, snap?.vendor)
+                            val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt
+                            val facetPrefix = when {
+                                isBodycam -> "hw:kit:bwc"
+                                isPrinter -> "hw:kit:printer"
+                                isPortableRadio -> "hw:kit:radio"
+                                isPatrolMdt -> "hw:kit:mdt"
+                                else -> "hw:kit:acc"
+                            }
+                            val capLabel = when {
+                                isBodycam -> "Bodycam"
+                                isPrinter -> "Citation Printer"
+                                isPortableRadio -> "Portable Radio"
+                                isPatrolMdt -> "Patrol MDT"
+                                else -> "Tactical Kit"
+                            }
+                            val kindTag = when {
+                                isBodycam -> "COMPANION_BODY_CAM"
+                                isPrinter -> "COMPANION_PRINTER"
+                                isPortableRadio -> "COMPANION_RADIO"
+                                isPatrolMdt -> "COMPANION_MDT"
+                                else -> "COMPANION_KIT"
+                            }
+                            richCaps += capLabel
+                            val rssiNote = snap?.rssi?.let { " · $it dBm" }.orEmpty()
+                            richBadges += EvidenceBadge(
+                                kind = kindTag,
+                                facetKey = "$facetPrefix:$mac",
+                                detail = "${snap?.name ?: snap?.vendor ?: capLabel} ($mac$rssiNote)",
+                                weight = 0.78,
+                                lastSeenMs = snap?.lastSeen ?: ge.lastSeenMs
+                            )
+                            if (bestLocalSsid == null && !snap?.name.isNullOrBlank()) {
+                                bestLocalSsid = snap?.name
+                            }
+                        } else {
+                            resolvedRouterGroupMac = resolvedRouterGroupMac ?: groupKey
+                            val groupSnaps = snapshotsByGroup[groupKey].orEmpty()
+                            for (gs in groupSnaps) {
+                                maxSightings = max(maxSightings, gs.sightings)
+                                bestLocalRssiDbm = max(bestLocalRssiDbm ?: gs.rssi, gs.rssi)
+                                val gsOui = KokohoSignatures.matchOui(gs.mac, gs.name)
+                                if (gsOui != null && !KokohoSignatures.isGenericUnmarkedFleetRouter(gs.mac, gs.name)) {
+                                    bestAttestedOuiConf = max(bestAttestedOuiConf, gsOui.confidence)
+                                }
+                                if (!gs.name.isNullOrBlank() && (bestLocalSsid == null || !KokohoSignatures.isGenericUnmarkedFleetRouter(gs.mac, gs.name))) {
+                                    bestLocalSsid = gs.name
+                                }
+                            }
+                            val ouiLabel = KokohoSignatures.matchOui(mac, bestLocalSsid)?.label ?: snap?.vendor ?: "Fleet Router"
+                            val rssiNote = bestLocalRssiDbm?.let { " · $it dBm" }.orEmpty()
+                            val ssidNote = bestLocalSsid?.takeIf { !ouiLabel.contains(it, ignoreCase = true) }?.let { " · $it" }.orEmpty()
+                            richBadges += EvidenceBadge(
+                                kind = "WIFI_BLE_OUI",
+                                facetKey = "hw:mac:$groupKey",
+                                detail = "$ouiLabel$ssidNote ($groupKey$rssiNote)",
+                                weight = 0.78,
+                                lastSeenMs = snap?.lastSeen ?: ge.lastSeenMs
+                            )
+                        }
+                    }
+                    keyUp.startsWith("P25:UNIT:") || keyUp.startsWith("RF:RID:") -> {
+                        val ridNum = keyTrim.substringAfterLast(':').trim().toIntOrNull()
+                        val lrrpFix = ridNum?.let { lrrpRadioFixes[it] }
+                        if (lrrpFix != null) {
+                            resolvedLrrpRid = ridNum
+                            hasLocalHardwareHit = true
+                            val radM = (lrrpFix.pos.radiusM?.roundToInt() ?: 18).coerceIn(10, 150)
+                            exactHardwareGpsRadiusM = min(exactHardwareGpsRadiusM ?: radM, radM)
+                            richCaps += "Tactical RF"
+                            richCaps += "LRRP GPS"
+                            richBadges += EvidenceBadge(
+                                kind = "P25_LRRP_GPS",
+                                facetKey = "rf:rid:$ridNum",
+                                detail = "LRRP GPS RID $ridNum (${"%.5f".format(Locale.US, lrrpFix.pos.lat)}, ${"%.5f".format(Locale.US, lrrpFix.pos.lon)} ±${radM}m)",
+                                weight = 0.96,
+                                lastSeenMs = lrrpFix.atMs
+                            )
+                        } else {
+                            hasLocalHardwareHit = true
+                            richCaps += "Tactical RF"
+                            richBadges += EvidenceBadge(
+                                kind = "P25_UNIT",
+                                facetKey = if (ridNum != null) "rf:rid:$ridNum" else keyTrim,
+                                detail = "P25 Unit ${keyTrim.substringAfterLast(':')}",
+                                weight = 0.85,
+                                lastSeenMs = ge.lastSeenMs
+                            )
+                        }
+                    }
+                    keyUp.startsWith("RF:CHAN:") -> {
+                        val hzPart = keyTrim.removePrefix("rf:chan:").removePrefix("RF:CHAN:").substringBefore(':').toLongOrNull()
+                        val rfEntry = hzPart?.let { hz -> localRfHits.firstOrNull { it.freqHz == hz } }
+                        if (rfEntry != null) {
+                            hasLocalHardwareHit = true
+                            bestLocalRfSnrDb = max(bestLocalRfSnrDb ?: rfEntry.peakSnrDb, rfEntry.peakSnrDb)
+                        }
+                        val sig = hzPart?.let { KokohoSignatures.matchFrequency(it, snrDb = rfEntry?.peakSnrDb ?: 35) }
+                        val freqLabel = hzPart?.let { String.format(Locale.US, "%.4f MHz", it / 1_000_000.0) } ?: keyTrim
+                        richCaps += "Tactical RF"
+                        richBadges += EvidenceBadge(
+                            kind = "RF_${sig?.mode ?: "P25"}",
+                            facetKey = keyTrim,
+                            detail = "${sig?.alpha ?: "Tactical RF"} ($freqLabel${rfEntry?.let { " · ${it.peakSnrDb} dB SNR" }.orEmpty()})",
+                            weight = 0.74,
+                            lastSeenMs = rfEntry?.lastSeen ?: ge.lastSeenMs
+                        )
+                    }
+                    keyUp.startsWith("HW:KIT:TPMS:") -> {
+                        richCaps += "Vehicle TPMS"
+                        richBadges += EvidenceBadge(
+                            kind = "TPMS_CHASSIS",
+                            facetKey = keyTrim,
+                            detail = "Vehicle TPMS (${keyTrim.removePrefix("hw:kit:tpms:")})",
+                            weight = 0.72,
+                            lastSeenMs = ge.lastSeenMs
+                        )
+                    }
+                    keyUp.startsWith("PLATE:") -> {
+                        val plateText = keyTrim.substringAfter(':')
+                        richBadges += EvidenceBadge(
+                            kind = "LICENSE_PLATE",
+                            facetKey = keyTrim,
+                            detail = "Plate $plateText",
+                            weight = 0.94,
+                            lastSeenMs = ge.lastSeenMs
+                        )
+                    }
+                    keyUp.startsWith("ADSB:ICAO:") -> {
+                        val hex = keyTrim.substringAfterLast(':').uppercase(Locale.US)
+                        if (hex.length == 6 && hex.all { it.isDigit() || it in 'A'..'F' }) {
+                            resolvedAirHex = hex
+                        }
+                        richBadges += EvidenceBadge(
+                            kind = "ADSB_AIR",
+                            facetKey = "adsb:icao:$hex",
+                            detail = "ICAO $hex",
+                            weight = 0.95,
+                            lastSeenMs = ge.lastSeenMs
+                        )
+                    }
+                    else -> {
+                        richBadges += EvidenceBadge(
+                            kind = "GRAPH_EMITTER",
+                            facetKey = keyTrim,
+                            detail = "${ge.derivedCard.whatResolution} ($keyTrim)",
+                            weight = 0.80,
+                            lastSeenMs = ge.lastSeenMs
+                        )
+                    }
+                }
+            }
+            val dedupedRichBadges = richBadges.distinctBy { it.facetKey }
+
             val graphAgency = KokohoAgency.fromCode(ge.agencyCode)
             if (primaryAnchor != null) {
                 graphToPostureUuidMap[ge.entityUuid] = primaryAnchor.uuid
-                var mergedBadges = primaryAnchor.evidenceSources
-                var mergedCaps = primaryAnchor.capabilities
+                var mergedBadges = (primaryAnchor.evidenceSources + dedupedRichBadges).distinctBy { it.facetKey }
+                var mergedCaps = (primaryAnchor.capabilities + richCaps).distinct()
                 for (other in matchingThreats) {
                     if (other.uuid == primaryAnchor.uuid) continue
                     val otherOnlyRfOrKit = !other.isAircraft && !other.isDrone &&
@@ -4412,7 +5236,7 @@ object KokohoPostureEngine {
                             b.facetKey.startsWith("rf:", ignoreCase = true) ||
                                 b.facetKey.startsWith("hw:kit:", ignoreCase = true)
                         }
-                    if (otherOnlyRfOrKit && (ge.whatCode == "EQUIPPED_VEHICLE" || ge.whatCode == "VEHICLE")) {
+                    if (otherOnlyRfOrKit && (whatUp == "EQUIPPED_VEHICLE" || whatUp == "VEHICLE")) {
                         mergedBadges = (mergedBadges + other.evidenceSources).distinctBy { it.facetKey }
                         mergedCaps = (mergedCaps + other.capabilities).distinct()
                         evaluated.remove(other.uuid)
@@ -4420,6 +5244,7 @@ object KokohoPostureEngine {
                     }
                 }
 
+                val effectiveIsAir = primaryAnchor.isAircraft || isAirEntity
                 val wasUnattributed = primaryAnchor.agency == KokohoAgency.SUSPICIOUS || primaryAnchor.agency == KokohoAgency.UNKNOWN
                 val upgradedAgency = if (wasUnattributed && graphAgency != null && graphAgency != KokohoAgency.SUSPICIOUS && graphAgency != KokohoAgency.UNKNOWN) {
                     graphAgency
@@ -4429,7 +5254,7 @@ object KokohoPostureEngine {
                 val upgradedClassConf = if (wasUnattributed && upgradedAgency != primaryAnchor.agency) {
                     max(primaryAnchor.classificationConfidence, (ge.whoConfidence * 100f).roundToInt().coerceIn(72, 98))
                 } else {
-                    primaryAnchor.classificationConfidence
+                    max(primaryAnchor.classificationConfidence, bestAttestedOuiConf)
                 }
                 val upgradedPosture = if (wasUnattributed && upgradedAgency != primaryAnchor.agency && primaryAnchor.posture == PostureColor.YELLOW) {
                     when {
@@ -4444,10 +5269,10 @@ object KokohoPostureEngine {
                     .map { it.trim() }
                     .filter { it.isNotEmpty() && !it.equals(ge.activePlate ?: primaryAnchor.activePlate, ignoreCase = true) }
                     .distinct()
-                val persistFlag = if (upgradedAgency == KokohoAgency.SUSPICIOUS || upgradedAgency == KokohoAgency.UNKNOWN) {
-                    ge.shouldPersistLedger
-                } else {
-                    primaryAnchor.shouldPersistLedger || ge.shouldPersistLedger
+                val persistFlag = when {
+                    effectiveIsAir -> false
+                    upgradedAgency == KokohoAgency.SUSPICIOUS || upgradedAgency == KokohoAgency.UNKNOWN -> ge.shouldPersistLedger
+                    else -> primaryAnchor.shouldPersistLedger || ge.shouldPersistLedger
                 }
                 val updated = primaryAnchor.copy(
                     agency = upgradedAgency,
@@ -4463,6 +5288,8 @@ object KokohoPostureEngine {
                     overallConfidence = ((upgradedClassConf + primaryAnchor.spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99),
                     evidenceSources = mergedBadges,
                     capabilities = mergedCaps,
+                    isAircraft = effectiveIsAir,
+                    aircraftHex = primaryAnchor.aircraftHex ?: resolvedAirHex,
                     derivedCard = ge.derivedCard.normalized(),
                     activePlate = ge.activePlate ?: primaryAnchor.activePlate,
                     priorPlates = mergedPriorPlates,
@@ -4471,39 +5298,124 @@ object KokohoPostureEngine {
                     operationId = ge.operationId ?: primaryAnchor.operationId
                 )
                 evaluated[primaryAnchor.uuid] = updated
-                localThreatCache[primaryAnchor.uuid] = updated
-            } else if (ge.lat != null && ge.lon != null) {
-                val resolvedAg = graphAgency ?: KokohoAgency.SUSPICIOUS
-                val allowed = resolvedAg in enabled || (
-                    resolvedAg == KokohoAgency.SUSPICIOUS && (
-                        KokohoAgency.SUSPICIOUS in enabled ||
-                            enabled.any { it.isDhs || it == KokohoAgency.FEDERAL }
+                if (!effectiveIsAir) {
+                    localThreatCache[primaryAnchor.uuid] = updated
+                    if (hasLocalHardwareHit) {
+                        lastHeardByLocalHardwareAtMs[primaryAnchor.uuid] = max(
+                            lastHeardByLocalHardwareAtMs[primaryAnchor.uuid] ?: 0L,
+                            ge.lastSeenMs
                         )
-                    )
-                if (allowed) {
-                    val distM = if (userLoc != null) {
-                        haversineMeters(userLoc.latitude, userLoc.longitude, ge.lat, ge.lon).roundToInt()
-                    } else {
-                        9_999
                     }
-                    val uncertM = ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(20)
-                    val classConf = (max(ge.whatConfidence, ge.whoConfidence) * 100f).roundToInt().coerceIn(50, 96)
-                    val spatConf = (92 - uncertM * 0.15).roundToInt().coerceIn(55, 94)
+                }
+            } else if (ge.lat != null && ge.lon != null || hasLocalHardwareHit) {
+                if (isAirEntity && !KokohoSignatures.isAdsbEnabled(context)) continue
+                if (isDroneEntity && !KokohoSignatures.isDroneDetectionEnabled(context)) continue
+                val resolvedAg = if (isDroneEntity && (graphAgency == null || graphAgency == KokohoAgency.SUSPICIOUS || graphAgency == KokohoAgency.UNKNOWN)) {
+                    KokohoAgency.DRONE
+                } else {
+                    graphAgency ?: KokohoAgency.SUSPICIOUS
+                }
+                val allowed = when {
+                    isAirEntity -> {
+                        val airEnabled = KokohoSignatures.getEnabledAircraftAgencies(context)
+                        ge.isCircling || (if (resolvedAg.isDhs) airEnabled.any { it.isDhs } else resolvedAg in airEnabled)
+                    }
+                    isDroneEntity -> KokohoSignatures.isDroneDetectionEnabled(context) || KokohoAgency.DRONE in enabled
+                    else -> resolvedAg in enabled || (
+                        resolvedAg == KokohoAgency.SUSPICIOUS && (
+                            KokohoAgency.SUSPICIOUS in enabled ||
+                                enabled.any { it.isDhs || it == KokohoAgency.FEDERAL }
+                            )
+                        )
+                }
+                if (allowed) {
+                    // Snap live co-moving or across-town relocated local hardware to its current sighting if historical slice centroid lags > 20m
+                    val snapLagThresholdM = if (exactHardwareGpsRadiusM != null) 85.0 else 20.0
+                    val (effGeLat, effGeLon) = if (hasLocalHardwareHit &&
+                        nowMs - ge.lastSeenMs <= 15_000L &&
+                        latestLocalLat != null &&
+                        latestLocalLon != null &&
+                        (ge.lat == null || ge.lon == null || haversineMeters(latestLocalLat, latestLocalLon, ge.lat, ge.lon) > snapLagThresholdM)
+                    ) {
+                        latestLocalLat to latestLocalLon
+                    } else {
+                        ge.lat to ge.lon
+                    }
+                    // Use SurfacedEntity.uncertaintyRadiusM directly from KokohoGraphBridge (never raw phone GPS accuracy!)
+                    val minAllowedRadius = exactHardwareGpsRadiusM ?: 20
+                    val uncertM = exactHardwareGpsRadiusM
+                        ?: ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(minAllowedRadius)
+                    val localEstRangeM = when {
+                        bestLocalRssiDbm != null -> estimateRssiDistanceMeters(bestLocalRssiDbm)
+                        bestLocalRfSnrDb != null -> estimateRfDistanceMeters(bestLocalRfSnrDb, "DIRECT_TACTICAL")
+                        else -> uncertM
+                    }
+                    val distM = when {
+                        userLoc != null && effGeLat != null && effGeLon != null -> {
+                            val gpsDistM = haversineMeters(userLoc.latitude, userLoc.longitude, effGeLat, effGeLon).roundToInt()
+                            if (hasLocalHardwareHit && nowMs - ge.lastSeenMs <= 8_000L && gpsDistM < 10 && exactHardwareGpsRadiusM == null) {
+                                max(gpsDistM, min(localEstRangeM, uncertM))
+                            } else {
+                                gpsDistM
+                            }
+                        }
+                        hasLocalHardwareHit -> localEstRangeM
+                        else -> 9_999
+                    }
+                    val graphClassConf = (max(ge.whatConfidence, ge.whoConfidence) * 100f).roundToInt().coerceIn(50, 96)
+                    val classConf = max(graphClassConf, bestAttestedOuiConf).coerceIn(50, 98)
+                    val spatConf = if (exactHardwareGpsRadiusM != null && exactHardwareGpsRadiusM <= 25) {
+                        96
+                    } else {
+                        (92 - uncertM * 0.15).roundToInt().coerceIn(55, 94)
+                    }
+                    val isLiveLocal = hasLocalHardwareHit && (nowMs - ge.lastSeenMs <= 20_000L)
+                    val isSoftSingleSuspicious = resolvedAg == KokohoAgency.SUSPICIOUS &&
+                        ge.derivedCard.affirmingEmittersCount < 2 &&
+                        dedupedRichBadges.size < 2 &&
+                        rawConstituentKeys.size < 2 &&
+                        whatUp != "AGENT"
                     val posture = when {
-                        resolvedAg == KokohoAgency.SUSPICIOUS || userLoc == null -> PostureColor.YELLOW
-                        distM <= 250 -> PostureColor.RED
+                        isAirEntity -> {
+                            val airAlertMaxM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context).toInt()
+                            val airRedM = minOf(1_609, (airAlertMaxM / 2).coerceAtLeast(805))
+                            when {
+                                userLoc == null -> PostureColor.YELLOW
+                                distM <= airRedM -> PostureColor.RED
+                                distM <= airAlertMaxM -> PostureColor.ORANGE
+                                else -> PostureColor.YELLOW
+                            }
+                        }
+                        isDroneEntity -> when {
+                            distM <= 350 || (bestLocalRssiDbm ?: -99) >= -68 -> PostureColor.RED
+                            distM <= 900 || (bestLocalRssiDbm ?: -99) >= -78 -> PostureColor.ORANGE
+                            else -> PostureColor.YELLOW
+                        }
+                        isSoftSingleSuspicious -> PostureColor.YELLOW
+                        !hasLocalHardwareHit && userLoc == null -> PostureColor.YELLOW
+                        distM <= 250 || (isLiveLocal && distM <= 120) -> PostureColor.RED
                         distM <= 750 -> PostureColor.ORANGE
                         else -> PostureColor.YELLOW
                     }
-                    val badges = ge.derivedCard.constituentEmitterKeys.map { k ->
-                        EvidenceBadge(
-                            kind = if (k.startsWith("PLATE:", true)) "LICENSE_PLATE" else "GRAPH_EMITTER",
-                            facetKey = k,
-                            detail = "${ge.derivedCard.whatResolution} (${k})",
-                            weight = 0.80,
-                            lastSeenMs = ge.lastSeenMs
-                        )
+                    val resolvedHwId = when {
+                        !ge.activePlate.isNullOrBlank() -> ge.activePlate
+                        isDroneEntity && resolvedDroneIdOrMac != null -> resolvedDroneIdOrMac
+                        resolvedRouterGroupMac != null -> resolvedRouterGroupMac
+                        resolvedKitMac != null -> resolvedKitMac
+                        resolvedLrrpRid != null -> "RID $resolvedLrrpRid"
+                        resolvedAirHex != null -> "ICAO $resolvedAirHex"
+                        else -> ge.derivedCard.derivedIdentifier ?: rawConstituentKeys.firstOrNull()
                     }
+                    val summaryWithSsid = if (!bestLocalSsid.isNullOrBlank() && !ge.displayTitle.contains(bestLocalSsid!!, ignoreCase = true)) {
+                        "${ge.displayTitle} · $bestLocalSsid"
+                    } else {
+                        ge.displayTitle
+                    }
+                    val isHeli = isAirEntity && (
+                        whatUp == "HELICOPTER" ||
+                            KokohoSignatures.isHelicopterAirframe(null, ge.agencyCode, ge.displayTitle, resolvedAg, resolvedAirHex)
+                        )
+                    val isPinpointedFlag = uncertM <= PINPOINT_POINT_RADIUS_M
                     val spawned = EvaluatedThreat(
                         uuid = ge.entityUuid,
                         trackUuid = ge.entityUuid,
@@ -4517,26 +5429,314 @@ object KokohoPostureEngine {
                         uncertaintyRadiusM = uncertM,
                         bearingDeg = ge.headingDeg?.roundToInt(),
                         closingVelocityMps = ge.speedMps,
-                        recurrenceSummary = ge.displayTitle,
-                        evidenceSources = badges,
+                        recurrenceSummary = summaryWithSsid,
+                        evidenceSources = dedupedRichBadges,
                         updatedAtMs = ge.lastSeenMs,
-                        lat = ge.lat,
-                        lon = ge.lon,
-                        isApproximatedPosition = true,
-                        isPinpointed = uncertM <= PINPOINT_POINT_RADIUS_M,
+                        lat = effGeLat,
+                        lon = effGeLon,
+                        isApproximatedPosition = effGeLat != null && effGeLon != null,
+                        isPinpointed = isPinpointedFlag,
+                        isAircraft = isAirEntity,
+                        isHelicopter = isHeli,
+                        aircraftTrackDeg = ge.headingDeg,
+                        aircraftHex = resolvedAirHex,
+                        isCircling = ge.isCircling,
+                        isDrone = isDroneEntity,
+                        altitudeFtAgl = entityAltFtAgl,
                         operatorLat = ge.operatorLat,
                         operatorLon = ge.operatorLon,
-                        hardwareIdentifier = ge.activePlate ?: ge.derivedCard.constituentEmitterKeys.firstOrNull(),
+                        hardwareIdentifier = resolvedHwId,
+                        sightingCount = max(maxSightings, ge.recentSlices.sumOf { it.sampleCount }.coerceAtLeast(1)),
+                        capabilities = richCaps.toList(),
                         derivedCard = ge.derivedCard.normalized(),
                         activePlate = ge.activePlate,
                         priorPlates = ge.priorPlates,
-                        shouldPersistLedger = ge.shouldPersistLedger,
+                        shouldPersistLedger = if (isAirEntity) false else ge.shouldPersistLedger,
                         whatCode = ge.whatCode,
                         operationId = ge.operationId
                     )
-                    evaluated[ge.entityUuid] = spawned
-                    localThreatCache[ge.entityUuid] = spawned
+                    if (!KokohoEntityLedger.isSuppressedFalsePositiveThreat(spawned)) {
+                        evaluated[ge.entityUuid] = spawned
+                        if (!isAirEntity) {
+                            localThreatCache[ge.entityUuid] = spawned
+                            if (hasLocalHardwareHit) {
+                                lastHeardByLocalHardwareAtMs[ge.entityUuid] = max(
+                                    lastHeardByLocalHardwareAtMs[ge.entityUuid] ?: 0L,
+                                    ge.lastSeenMs
+                                )
+                            }
+                        }
+                        if (isDroneEntity && isPinpointedFlag && ge.lat != null && ge.lon != null) {
+                            org.tucsoncommunity.kokoho.online.PoliceAircraft.recordPinpointDroneFix(
+                                entityUuid = ge.entityUuid,
+                                agencyId = resolvedAg.id,
+                                label = spawned.friendlyLabel,
+                                lat = ge.lat,
+                                lon = ge.lon,
+                                nowMs = ge.lastSeenMs
+                            )
+                        }
+                        for (b in dedupedRichBadges) {
+                            if (b.facetKey.startsWith("rf:chan:", ignoreCase = true)) {
+                                val hz = b.facetKey.removePrefix("rf:chan:").removePrefix("RF:CHAN:").substringBefore(':').toLongOrNull()
+                                if (hz != null) {
+                                    deduplicateRemoteRfEchoes(evaluated, ge.entityUuid, hz, ge.lat, ge.lon, ge.lastSeenMs)
+                                }
+                            }
+                        }
+                        if (ge.derivedCard.affirmingEmittersCount >= 2 && resolvedRouterGroupMac != null) {
+                            val anchorFacet = "hw:mac:$resolvedRouterGroupMac"
+                            for (idx in localRawObservations.indices) {
+                                if (localRawObservations[idx].facetKey == anchorFacet && !localRawObservations[idx].isFlagged) {
+                                    localRawObservations[idx] = localRawObservations[idx].copy(isFlagged = true)
+                                }
+                            }
+                            if (resolvedAg != KokohoAgency.SUSPICIOUS && resolvedAg != KokohoAgency.UNKNOWN) {
+                                KokohoSignatures.recordLocalMacCorroboration(
+                                    context = context,
+                                    mac = resolvedRouterGroupMac,
+                                    agency = resolvedAg,
+                                    label = summaryWithSsid,
+                                    isCorroborated = true,
+                                    capabilities = spawned.capabilities,
+                                    nowMs = nowMs
+                                )
+                            }
+                        }
+                    }
                 }
+            }
+        }
+
+        // Reconcile colocated companion kits (1:N officers/printers/MDTs in 1 cruiser) onto active ground vehicles!
+        val activeVehicleEntries = evaluated.values.filter {
+            !it.isAircraft && !it.isDrone && (it.whatCode == "EQUIPPED_VEHICLE" || it.whatCode == "VEHICLE")
+        }
+        if (activeVehicleEntries.isNotEmpty()) {
+            // 1) Fold separate AGENT (BODYCAM / kit) entities within <= 120m & <= 15s into the single colocated vehicle (1:N)
+            val agentEntities = evaluated.values.filter {
+                !it.isAircraft && !it.isDrone &&
+                    it.whatCode != "EQUIPPED_VEHICLE" && it.whatCode != "VEHICLE" &&
+                    (it.whatCode.equals("AGENT", ignoreCase = true) ||
+                        (it.evidenceSources.isNotEmpty() && it.evidenceSources.all { b -> b.facetKey.startsWith("hw:kit:", ignoreCase = true) }))
+            }
+            for (agentEnt in agentEntities) {
+                val matchingVehs = activeVehicleEntries.filter { veh ->
+                    abs(veh.updatedAtMs - agentEnt.updatedAtMs) <= 15_000L &&
+                        spatiallyCompatible(agentEnt.lat, agentEnt.lon, veh.lat, veh.lon, 120.0)
+                }
+                val hostVeh = matchingVehs.singleOrNull()?.let { evaluated[it.uuid] } ?: continue
+                val mergedBadges = (hostVeh.evidenceSources + agentEnt.evidenceSources).distinctBy { it.facetKey }
+                val mergedCaps = (hostVeh.capabilities + agentEnt.capabilities).distinct()
+                val bumpedConf = min(98, max(hostVeh.classificationConfidence + 8, 88))
+                val bumpedPosture = if (hostVeh.posture == PostureColor.YELLOW && mergedBadges.size >= 2 && hostVeh.estimatedDistanceM <= 250) {
+                    PostureColor.RED
+                } else {
+                    hostVeh.posture
+                }
+                val updatedVeh = hostVeh.copy(
+                    posture = bumpedPosture,
+                    classificationConfidence = bumpedConf,
+                    overallConfidence = ((bumpedConf + hostVeh.spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99),
+                    evidenceSources = mergedBadges,
+                    capabilities = mergedCaps,
+                    shouldPersistLedger = true
+                )
+                evaluated[hostVeh.uuid] = updatedVeh
+                localThreatCache[hostVeh.uuid] = updatedVeh
+                evaluated.remove(agentEnt.uuid)
+                localThreatCache.remove(agentEnt.uuid)
+                KokohoEntityLedger.remove(context, agentEnt.uuid)
+            }
+
+            // 2) Attach embarked BLE/Wi-Fi companion kits (Citation Printer, Bodycam, Radio, MDT) from localDevices within <= 60m & <= 15s
+            for (snap in localDevices) {
+                if (snap.rssi < -91 && snap.bestRssi < -91) continue
+                if (KokohoSignatures.isFixedRoomOrBuildingWifiAp(snap)) continue
+                val normMac = KokohoSignatures.normalizeMac(snap.mac)
+                if (KokohoSignatures.isAxonNetworksConsumerRouter(normMac, snap.name, snap.vendor)) continue
+                val bleKind = KokohoSignatures.classifyBleTacticalPayload(snap.advert)
+                if (bleKind == null && !KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)) continue
+                val freshLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
+                val kLat = snap.broadcast?.lat ?: snap.located?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: freshLoc?.latitude
+                val kLon = snap.broadcast?.lon ?: snap.located?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: freshLoc?.longitude
+                val candidateVehs = evaluated.values.filter { veh ->
+                    !veh.isAircraft && !veh.isDrone &&
+                        (veh.whatCode == "EQUIPPED_VEHICLE" || veh.whatCode == "VEHICLE") &&
+                        abs(veh.updatedAtMs - snap.lastSeen) <= 15_000L &&
+                        spatiallyCompatible(kLat, kLon, veh.lat, veh.lon, 120.0)
+                }
+                val hostVeh = candidateVehs.singleOrNull() ?: continue
+                val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
+                    KokohoSignatures.isZebraCitationPrinter(normMac, snap.name, snap.vendor)
+                val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                    (!isPrinter && Regex("(?i)\\b(MOTOROLA\\s+SOLUTIONS|APX|XL-?200P|XL-?185P)\\b").containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                val isPatrolMdt = !isPrinter && !isPortableRadio &&
+                    KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
+                val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt
+                val facetPrefix = when {
+                    isBodycam -> "hw:kit:bwc"
+                    isPrinter -> "hw:kit:printer"
+                    isPortableRadio -> "hw:kit:radio"
+                    isPatrolMdt -> "hw:kit:mdt"
+                    else -> "hw:kit:acc"
+                }
+                val capLabel = when {
+                    isBodycam -> "Bodycam"
+                    isPrinter -> "Citation Printer"
+                    isPortableRadio -> "Portable Radio"
+                    isPatrolMdt -> "Patrol MDT"
+                    else -> "Tactical Kit"
+                }
+                val kindTag = when {
+                    isBodycam -> "COMPANION_BODY_CAM"
+                    isPrinter -> "COMPANION_PRINTER"
+                    isPortableRadio -> "COMPANION_RADIO"
+                    isPatrolMdt -> "COMPANION_MDT"
+                    else -> "COMPANION_KIT"
+                }
+                val kitBadge = EvidenceBadge(
+                    kind = kindTag,
+                    facetKey = "$facetPrefix:$normMac",
+                    detail = "${snap.name ?: snap.vendor ?: capLabel} ($normMac · ${snap.rssi} dBm)",
+                    weight = 0.78,
+                    lastSeenMs = snap.lastSeen
+                )
+                val mergedBadges = (hostVeh.evidenceSources.filterNot {
+                    it.facetKey.equals("hw:mac:${KokohoSignatures.routerRadioGroupKey(normMac)}", ignoreCase = true) &&
+                        hostVeh.hardwareIdentifier != KokohoSignatures.routerRadioGroupKey(normMac)
+                } + kitBadge).distinctBy { it.facetKey }
+                val mergedCaps = (hostVeh.capabilities + capLabel).distinct()
+                val upgradedAg = if ((hostVeh.agency == KokohoAgency.SUSPICIOUS || hostVeh.agency == KokohoAgency.UNKNOWN) &&
+                    (isPrinter || isPatrolMdt) && !explicitDhsRfScene
+                ) {
+                    defaultLocalLeAgency
+                } else {
+                    hostVeh.agency
+                }
+                if (upgradedAg !in enabled && upgradedAg != KokohoAgency.SUSPICIOUS) {
+                    evaluated.remove(hostVeh.uuid)
+                    localThreatCache.remove(hostVeh.uuid)
+                    continue
+                }
+                val bumpedConf = min(98, max(hostVeh.classificationConfidence + 8, 86))
+                val bumpedPosture = if (hostVeh.posture == PostureColor.YELLOW && mergedBadges.size >= 2 && hostVeh.estimatedDistanceM <= 250) {
+                    PostureColor.RED
+                } else {
+                    hostVeh.posture
+                }
+                val updatedVeh = hostVeh.copy(
+                    agency = upgradedAg,
+                    label = if (upgradedAg != hostVeh.agency) upgradedAg.friendlyLabel else hostVeh.label,
+                    posture = bumpedPosture,
+                    classificationConfidence = bumpedConf,
+                    overallConfidence = ((bumpedConf + hostVeh.spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99),
+                    evidenceSources = mergedBadges,
+                    capabilities = mergedCaps,
+                    shouldPersistLedger = true
+                )
+                evaluated[hostVeh.uuid] = updatedVeh
+                localThreatCache[hostVeh.uuid] = updatedVeh
+            }
+        }
+
+        // Attach nearby drone operator GPS onto colocated ground vehicle unit (<= 15s & <= 250m)
+        val nearbyDroneUnits = evaluated.values.filter { it.isDrone && it.operatorLat != null && it.operatorLon != null }
+        for (droneUnit in nearbyDroneUnits) {
+            val opBadge = droneUnit.evidenceSources.firstOrNull { it.facetKey.startsWith("uas:op:", ignoreCase = true) } ?: continue
+            val groundPeer = evaluated.values
+                .filter {
+                    !it.isAircraft && !it.isDrone &&
+                        (it.whatCode == "EQUIPPED_VEHICLE" || it.whatCode == "VEHICLE") &&
+                        abs(it.updatedAtMs - droneUnit.updatedAtMs) <= KIT_FUSION_WINDOW_MS &&
+                        spatiallyCompatible(droneUnit.operatorLat, droneUnit.operatorLon, it.lat, it.lon, 250.0)
+                }
+                .minByOrNull { it.effectiveProximityM } ?: continue
+            val updatedPeer = groundPeer.copy(
+                evidenceSources = (groundPeer.evidenceSources + opBadge).distinctBy { it.facetKey },
+                capabilities = (groundPeer.capabilities + "Drone Operator").distinct()
+            )
+            evaluated[groundPeer.uuid] = updatedPeer
+            localThreatCache[groundPeer.uuid] = updatedPeer
+        }
+
+        // Correlate airborneRfCues (e.g. 169.1625 MHz DHS Air 4) onto in-range aircraft rather than dropping ground radio pins!
+        for (cue in graphSnap.airborneRfCues) {
+            if (nowMs - cue.lastSeenMs > rfWindowMs) continue
+            val cueAgency = KokohoAgency.fromCode(cue.agencyCode) ?: KokohoAgency.DHS_AMO
+            val freqMhzStr = String.format(Locale.US, "%.4f MHz", cue.freqMhz)
+            val cueSnrDb = cue.snrDb ?: 25
+            val cueBadge = EvidenceBadge(
+                kind = "RF_AIRBAND",
+                facetKey = cue.emitterKey.ifBlank { "rf:air:${(cue.freqMhz * 1_000_000.0).roundToInt()}" },
+                detail = "${cue.label.ifBlank { cueAgency.friendlyLabel }} ($freqMhzStr · $cueSnrDb dB SNR)",
+                weight = 0.78,
+                lastSeenMs = cue.lastSeenMs
+            )
+            val refLat = cue.observerLat ?: userLat
+            val refLon = cue.observerLon ?: userLon
+            val matchedAir = cue.correlatedAircraftUuid?.let { cid ->
+                evaluated[cid] ?: evaluated.values.firstOrNull {
+                    it.isAircraft && (it.uuid.equals(cid, ignoreCase = true) || "adsb:icao:${it.aircraftHex}".equals(cid, ignoreCase = true))
+                }
+            } ?: evaluated.values
+                .filter { air ->
+                    air.isAircraft && (
+                        refLat == null || refLon == null || air.lat == null || air.lon == null ||
+                            haversineMeters(refLat, refLon, air.lat, air.lon) <= 30_000.0
+                        )
+                }
+                .minByOrNull { air ->
+                    val sameFam = (cueAgency.isDhs && air.agency.isDhs) || cueAgency == air.agency
+                    (if (sameFam) 0 else 100_000) + air.estimatedDistanceM
+                }
+
+            if (matchedAir != null) {
+                val mergedBadges = (matchedAir.evidenceSources + cueBadge).distinctBy { it.facetKey }
+                val mergedCaps = (matchedAir.capabilities + "Tactical RF").distinct()
+                val bumpedConf = min(99, max(matchedAir.classificationConfidence + 4, 92))
+                evaluated[matchedAir.uuid] = matchedAir.copy(
+                    classificationConfidence = bumpedConf,
+                    overallConfidence = ((bumpedConf + matchedAir.spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99),
+                    evidenceSources = mergedBadges,
+                    updatedAtMs = max(matchedAir.updatedAtMs, cue.lastSeenMs),
+                    capabilities = mergedCaps,
+                    shouldPersistLedger = false
+                )
+            } else if (cueAgency in enabled) {
+                // Transponder-off or ADS-B-offline wide-area airspace cue: NEVER pinpointed and NEVER persisted to ledger.db!
+                val wideRadiusM = max(estimateRfDistanceMeters(cueSnrDb, "AIR_ASSET"), 2_400)
+                val airCueUuid = deterministicUuidV5("aircue:${cueBadge.facetKey}")
+                val airCueThreat = EvaluatedThreat(
+                    uuid = airCueUuid,
+                    trackUuid = airCueUuid,
+                    agency = cueAgency,
+                    label = cueAgency.friendlyLabel,
+                    posture = PostureColor.YELLOW,
+                    overallConfidence = 64,
+                    classificationConfidence = 88,
+                    spatialConfidence = 40,
+                    estimatedDistanceM = wideRadiusM,
+                    uncertaintyRadiusM = wideRadiusM,
+                    bearingDeg = null,
+                    closingVelocityMps = null,
+                    recurrenceSummary = "${cue.label.ifBlank { "Airband RF" }} ($freqMhzStr)",
+                    evidenceSources = listOf(cueBadge),
+                    updatedAtMs = cue.lastSeenMs,
+                    lat = refLat,
+                    lon = refLon,
+                    isApproximatedPosition = false,
+                    isPinpointed = false,
+                    hardwareIdentifier = "${cue.label.ifBlank { "AIR" }} · $freqMhzStr",
+                    capabilities = listOf("Tactical RF"),
+                    shouldPersistLedger = false,
+                    whatCode = "AIRCRAFT_CUE"
+                )
+                evaluated[airCueUuid] = airCueThreat
+                lastHeardByLocalHardwareAtMs[airCueUuid] = max(
+                    lastHeardByLocalHardwareAtMs[airCueUuid] ?: 0L,
+                    cue.lastSeenMs
+                )
             }
         }
 
@@ -4544,7 +5744,7 @@ object KokohoPostureEngine {
             if (threat.derivedCard == null) {
                 val withCard = threat.copy(derivedCard = buildFallbackDerivedCard(context, threat))
                 evaluated[uuid] = withCard
-                if (localThreatCache.containsKey(uuid)) {
+                if (!withCard.isAircraft && localThreatCache.containsKey(uuid)) {
                     localThreatCache[uuid] = withCard
                 }
             }
@@ -4713,6 +5913,7 @@ object KokohoPostureEngine {
                 distM <= 850 -> PostureColor.ORANGE
                 else -> PostureColor.YELLOW
             }
+            val wrIsAir = wr.subjectKind.equals("AIRCRAFT", ignoreCase = true)
             val pointEntity = EvaluatedThreat(
                 uuid = wrUuid,
                 trackUuid = wrUuid,
@@ -4741,10 +5942,14 @@ object KokohoPostureEngine {
                 lon = wr.lon,
                 isApproximatedPosition = true,
                 isPinpointed = false,
-                sightingCount = 1
+                isAircraft = wrIsAir,
+                sightingCount = 1,
+                shouldPersistLedger = !wrIsAir
             )
             evaluated[wrUuid] = pointEntity
-            KokohoEntityLedger.upsert(context, pointEntity, nowMs)
+            if (!wrIsAir) {
+                KokohoEntityLedger.upsert(context, pointEntity, nowMs)
+            }
         }
 
         localThreatCache.entries.removeIf {
@@ -5043,7 +6248,10 @@ object KokohoPostureEngine {
                 sectorTempoText = sectorTempo,
                 activeOperations = mergedActiveOperations,
                 evaluatedAtMs = nowMs
-            ).also { latestSnapshot = it }
+            ).also {
+                latestSnapshotWindow = activeMapWindow
+                latestSnapshot = it
+            }
         }
 
         val highestPosture = monitorThreats.maxByOrNull { it.posture.ordinal }?.posture ?: primary.posture
@@ -5066,7 +6274,10 @@ object KokohoPostureEngine {
             sectorTempoText = sectorTempo,
             activeOperations = mergedActiveOperations,
             evaluatedAtMs = nowMs
-        ).also { latestSnapshot = it }
+        ).also {
+            latestSnapshotWindow = activeMapWindow
+            latestSnapshot = it
+        }
     }
 
     private fun buildMonitorGroups(activeThreats: List<EvaluatedThreat>): List<AgencyMonitorGroup> {
@@ -5150,7 +6361,7 @@ object KokohoPostureEngine {
         }
 
         if (KokohoSignatures.isAuxnetEnabled(context)) {
-            val userLoc = resolveUserLocation(context)
+            val userLoc = resolveUserLocation(context, effNow)
             for (remote in KokohoHubClient.activeObjects(effNow, allTimeWindowMs)) {
                 if (remote.uuid in byUuid) continue
                 if (KokohoSignatures.isEntityWhitelisted(context, remote.uuid)) continue
@@ -5176,6 +6387,13 @@ object KokohoPostureEngine {
                 val droneMeta = extractDroneTelemetryFromFacets(badges.map { it.facetKey })
                 val hasRemoteIdMeta = droneMeta.operatorLat != null || droneMeta.altFtAgl != null
                 val isDroneObj = agency == KokohoAgency.DRONE || badges.any { it.facetKey.startsWith("uas:", true) }
+                val isAirObj = KokohoEntityLedger.isAircraftRow(
+                    isAircraftFlag = remote.location.propagationClass.equals("AIRBORNE", ignoreCase = true),
+                    whatCode = remote.whatCode,
+                    subjectKindHint = remote.derivedCard?.subjectKindHint,
+                    isDrone = isDroneObj,
+                    facetKeys = badges.map { it.facetKey }
+                )
                 val rawThreat = EvaluatedThreat(
                     uuid = remote.uuid,
                     trackUuid = remote.trackUuid,
@@ -5200,6 +6418,7 @@ object KokohoPostureEngine {
                     lon = remote.location.lon,
                     isApproximatedPosition = true,
                     isPinpointed = isStandaloneOp || uncertM <= PINPOINT_POINT_RADIUS_M || (isDroneObj && hasRemoteIdMeta && uncertM <= 40),
+                    isAircraft = isAirObj,
                     isDrone = isDroneObj,
                     altitudeFtAgl = droneMeta.altFtAgl,
                     operatorLat = droneMeta.operatorLat,
@@ -5211,7 +6430,7 @@ object KokohoPostureEngine {
                     derivedCard = remote.derivedCard?.normalized(),
                     activePlate = remote.activePlate,
                     priorPlates = remote.priorPlates.orEmpty(),
-                    shouldPersistLedger = remote.shouldPersistLedger,
+                    shouldPersistLedger = if (isAirObj) false else remote.shouldPersistLedger,
                     whatCode = remote.whatCode,
                     operationId = remote.operationId
                 )
@@ -5233,6 +6452,7 @@ object KokohoPostureEngine {
             val wrUuid = KokohoSignatures.normalizeEntityId(wr.entityUuid ?: wr.targetKey)
             if (wrUuid in byUuid || KokohoSignatures.isEntityWhitelisted(context, wrUuid)) continue
             val wrAgency = KokohoAgency.fromCode(wr.agencyCode) ?: KokohoAgency.UNKNOWN
+            val wrIsAir = wr.subjectKind.equals("AIRCRAFT", ignoreCase = true)
             val pointEntity = EvaluatedThreat(
                 uuid = wrUuid,
                 trackUuid = wrUuid,
@@ -5255,7 +6475,9 @@ object KokohoPostureEngine {
                 lon = wr.lon,
                 isApproximatedPosition = true,
                 isPinpointed = true,
-                sightingCount = 1
+                isAircraft = wrIsAir,
+                sightingCount = 1,
+                shouldPersistLedger = !wrIsAir
             )
             val highestTitle = KokohoSignatures.formatHighestOrderTitle(pointEntity, wr)
             byUuid[wrUuid] = pointEntity.copy(label = highestTitle)

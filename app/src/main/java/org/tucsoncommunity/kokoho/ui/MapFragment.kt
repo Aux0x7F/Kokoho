@@ -342,6 +342,7 @@ class MapFragment : Fragment() {
 
         if (tripId == null) {
             org.tucsoncommunity.kokoho.posture.KokohoDirectory.preloadAsync(act)
+            org.tucsoncommunity.kokoho.posture.KokohoEntityLedger.preloadAsync(act)
             observeBulk()
             binding.recordButton.setOnClickListener { toggleRecording() }
             viewLifecycleOwner.lifecycleScope.launch {
@@ -521,6 +522,7 @@ class MapFragment : Fragment() {
             if (tripId != null) {
                 loadTrip()
             } else {
+                needsImmediateCachedRender = true
                 renderLive()
                 val activeWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act)
                 org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = activeWin.windowMs) {
@@ -699,6 +701,8 @@ class MapFragment : Fragment() {
                 setOnClickListener {
                     org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapTimeWindow(act, win)
                     stylePills(win)
+                    lastEvaluatedMapSnap = null
+                    needsImmediateCachedRender = true
                     rf?.onTimeWindowChanged(win)
                     renderLive()
                     org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = win.windowMs) {
@@ -769,6 +773,7 @@ class MapFragment : Fragment() {
             styleHeatPill(next)
             map?.setBuildings3d(Prefs.mapBuildings3d(act) && !next)
             styleBuildings3dButton()
+            needsImmediateCachedRender = true
             renderLive()
         }
         styleHeatPill(org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act))
@@ -900,18 +905,21 @@ class MapFragment : Fragment() {
             val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapConfirmedEnabled(act)
             org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapConfirmedEnabled(act, next)
             styleLayerToggles()
+            needsImmediateCachedRender = true
             renderLive()
         }
         unconfBtn.setOnClickListener {
             val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapUnconfirmedEnabled(act)
             org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapUnconfirmedEnabled(act, next)
             styleLayerToggles()
+            needsImmediateCachedRender = true
             renderLive()
         }
         detBtn.setOnClickListener {
             val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(act)
             org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapDetectionsEnabled(act, next)
             styleLayerToggles()
+            needsImmediateCachedRender = true
             renderLive()
         }
         confirmBar.addView(confBtn, android.widget.LinearLayout.LayoutParams(
@@ -1045,6 +1053,7 @@ class MapFragment : Fragment() {
     private var lastEvaluatedMapSnap: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null
     private var liveRenderJob: kotlinx.coroutines.Job? = null
     private var liveRenderPending = false
+    private var needsImmediateCachedRender = true
 
     private fun refreshSelectionMetadata() {
         val cur = currentSelection ?: return
@@ -2184,11 +2193,20 @@ class MapFragment : Fragment() {
         applyMode(animate = false)
         hideLegacyMapChrome()
         if (tripId == null) {
-            // Returning from Details resets the contextual footer popup to its root while preserving map selection.
+            // Returning from Details or switching to the Map tab: render cached pins immediately (< 50ms) before background evaluate()!
             selectionSubmenuOpen = false
             refreshSelectionMetadata()
             rf?.drawSelection(currentSelection)
             renderSelectionFooter()
+            needsImmediateCachedRender = true
+            renderLive()
+        }
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden && alive && tripId == null) {
+            needsImmediateCachedRender = true
             renderLive()
         }
     }
@@ -2271,8 +2289,24 @@ class MapFragment : Fragment() {
 
     // ---- Live mode ----------------------------------------------------------------
 
+    internal fun renderImmediateCachedPass(): Boolean {
+        if (!alive || tripId != null || _binding == null) return false
+        val r = rf ?: return false
+        if (!r.map.styleLoaded) return false
+        val fastSnap = lastEvaluatedMapSnap
+            ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(act)
+            ?: return false
+        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), fastSnap)
+        return true
+    }
+
     private fun renderLive() {
         if (!alive || tripId != null) return
+        if (needsImmediateCachedRender) {
+            if (renderImmediateCachedPass()) {
+                needsImmediateCachedRender = false
+            }
+        }
         if (liveRenderJob?.isActive == true) {
             liveRenderPending = true
             return
@@ -2290,6 +2324,7 @@ class MapFragment : Fragment() {
                 }
                 if (!alive || tripId != null || _binding == null) return@launch
                 lastEvaluatedMapSnap = snap
+                needsImmediateCachedRender = false
                 applyLiveSnapshotOnMain(devices, snap)
             } while (liveRenderPending && alive)
         }

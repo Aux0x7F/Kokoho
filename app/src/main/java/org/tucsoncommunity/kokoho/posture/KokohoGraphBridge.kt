@@ -106,7 +106,49 @@ object KokohoGraphBridge {
         @SerializedName("is_stationary_hint") val isStationaryHint: Boolean = false,
         @SerializedName("is_circling") val isCircling: Boolean = false,
         @SerializedName("is_false_positive") val isFalsePositive: Boolean = false,
-        @SerializedName("is_validator_confirmed") val isValidatorConfirmed: Boolean = false
+        @SerializedName("is_validator_confirmed") val isValidatorConfirmed: Boolean = false,
+        @SerializedName("device_type_hint") val deviceTypeHint: String? = null,
+        @SerializedName("uptime_ms") val uptimeMs: Long? = null,
+        @SerializedName("is_open_wifi") val isOpenWifi: Boolean = false,
+        @SerializedName("observer_speed_mps") val observerSpeedMps: Double? = null,
+        @SerializedName("rf_role") val rfRole: String? = null,
+        @SerializedName("rf_repeat_flag") val rfRepeatFlag: Boolean = false,
+        @SerializedName("rf_span_m") val rfSpanM: Double? = null,
+        @SerializedName("rf_dynamic_range_db") val rfDynamicRangeDb: Int? = null,
+        @SerializedName("rf_p25_verified") val rfP25Verified: Boolean? = null
+    )
+
+    data class EncounterSlice(
+        @SerializedName("slice_start_ms") val sliceStartMs: Long = 0L,
+        @SerializedName("slice_end_ms") val sliceEndMs: Long = 0L,
+        @SerializedName("lat") val lat: Double = 0.0,
+        @SerializedName("lon") val lon: Double = 0.0,
+        @SerializedName("plausibility_radius_m") val plausibilityRadiusM: Double = 60.0,
+        @SerializedName("weight") val weight: Double = 1.0,
+        @SerializedName("peak_signal_db") val peakSignalDb: Int = -90,
+        @SerializedName("sample_count") val sampleCount: Int = 1
+    )
+
+    data class LearnedRepeater(
+        @SerializedName("freq_mhz") val freqMhz: Double = 0.0,
+        @SerializedName("est_lat") val estLat: Double = 0.0,
+        @SerializedName("est_lon") val estLon: Double = 0.0,
+        @SerializedName("span_m") val spanM: Double = 0.0,
+        @SerializedName("peak_snr_db") val peakSnrDb: Int = 0,
+        @SerializedName("sample_count") val sampleCount: Int = 0,
+        @SerializedName("repeat_hits") val repeatHits: Int = 0
+    )
+
+    data class AirborneRfCue(
+        @SerializedName("emitter_key") val emitterKey: String = "",
+        @SerializedName("freq_mhz") val freqMhz: Double = 0.0,
+        @SerializedName("agency_code") val agencyCode: String = "DHS_AMO",
+        @SerializedName("label") val label: String = "",
+        @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
+        @SerializedName("observer_lat") val observerLat: Double? = null,
+        @SerializedName("observer_lon") val observerLon: Double? = null,
+        @SerializedName("snr_db") val snrDb: Int? = null,
+        @SerializedName("correlated_aircraft_uuid") val correlatedAircraftUuid: String? = null
     )
 
     data class PlateMountSpan(
@@ -157,12 +199,14 @@ object KokohoGraphBridge {
         @SerializedName("operator_lon") val operatorLon: Double? = null,
         @SerializedName("first_seen_ms") val firstSeenMs: Long = 0L,
         @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
-        @SerializedName("constellation_vec32") val constellationVec32: List<Float> = emptyList()
+        @SerializedName("constellation_vec32") val constellationVec32: List<Float> = emptyList(),
+        @SerializedName("recent_slices") val recentSlices: List<EncounterSlice> = emptyList()
     ) {
         fun normalized(): SurfacedEntity = copy(
             derivedCard = (derivedCard ?: DerivedEntityCardInfo()).normalized(),
             priorPlates = priorPlates ?: emptyList(),
-            constellationVec32 = constellationVec32 ?: emptyList()
+            constellationVec32 = constellationVec32 ?: emptyList(),
+            recentSlices = recentSlices ?: emptyList()
         )
     }
 
@@ -225,12 +269,16 @@ object KokohoGraphBridge {
         @SerializedName("entities") val entities: List<SurfacedEntity> = emptyList(),
         @SerializedName("active_operations") val activeOperations: List<SurfacedOperationInfo> = emptyList(),
         @SerializedName("plate_assets") val plateAssets: List<MintedPlateAsset> = emptyList(),
-        @SerializedName("submerged_emitter_count") val submergedEmitterCount: Int = 0
+        @SerializedName("submerged_emitter_count") val submergedEmitterCount: Int = 0,
+        @SerializedName("learned_repeaters") val learnedRepeaters: List<LearnedRepeater> = emptyList(),
+        @SerializedName("airborne_rf_cues") val airborneRfCues: List<AirborneRfCue> = emptyList()
     ) {
         fun normalized(): GraphSnapshot = copy(
             entities = (entities ?: emptyList()).map { it.normalized() },
             activeOperations = (activeOperations ?: emptyList()).map { it.normalized() },
-            plateAssets = (plateAssets ?: emptyList()).map { it.normalized() }
+            plateAssets = (plateAssets ?: emptyList()).map { it.normalized() },
+            learnedRepeaters = learnedRepeaters ?: emptyList(),
+            airborneRfCues = airborneRfCues ?: emptyList()
         )
     }
 
@@ -295,6 +343,15 @@ object KokohoGraphBridge {
 
     val isNativeAvailable: Boolean
         get() = KokohoGraphNative.isAvailable
+
+    fun hasIngestedRouterGroup(groupKey: String): Boolean {
+        val targetGroup = KokohoSignatures.routerRadioGroupKey(groupKey)
+        return ingestedStamps.keys.any { k ->
+            val rawMac = k.removePrefix("HW:MAC:")
+            rawMac.length == 17 && rawMac.count { it == ':' } == 5 &&
+                KokohoSignatures.routerRadioGroupKey(rawMac) == targetGroup
+        }
+    }
 
     fun newSession(): Session {
         val h = if (KokohoGraphNative.ensureLoaded()) KokohoGraphNative.nativeCreate() else 0L
@@ -365,6 +422,11 @@ object KokohoGraphBridge {
                 append(obs.isCircling).append('|')
                 append(obs.isFalsePositive).append('|')
                 append(obs.isValidatorConfirmed).append('|')
+                append(obs.deviceTypeHint.orEmpty()).append('|')
+                append(obs.isOpenWifi).append('|')
+                append(obs.rfRole.orEmpty()).append('|')
+                append(obs.rfRepeatFlag).append('|')
+                append(obs.rfP25Verified).append('|')
                 if (obs.observerLat != null && obs.observerLon != null) {
                     append((obs.observerLat * 2000.0).toLong()).append(',')
                     append((obs.observerLon * 2000.0).toLong())
@@ -374,6 +436,22 @@ object KokohoGraphBridge {
             if (prev == null || obs.timestampMs > prev.timestampMs || sig != prev.stateSignature) {
                 ingestedStamps[key] = IngestedObsStamp(obs.timestampMs, sig)
                 fresh += obs
+            }
+        }
+        if (fresh.any { it.emitterKind == EmitterKind.FLEET_ROUTER }) {
+            val freshKeys = fresh.map { it.emitterKey.trim().uppercase() }.toHashSet()
+            for (obs in observations) {
+                val k = obs.emitterKey.trim().uppercase()
+                if (k !in freshKeys && (
+                    obs.emitterKind == EmitterKind.BODYCAM ||
+                        obs.emitterKind == EmitterKind.PORTABLE_RADIO ||
+                        obs.emitterKind == EmitterKind.BLE_BEACON ||
+                        obs.emitterKind == EmitterKind.TPMS_SENSOR
+                    )
+                ) {
+                    fresh += obs
+                    freshKeys += k
+                }
             }
         }
         return if (fresh.isEmpty()) GraphDelta() else ingestBatch(fresh, nowMs)
@@ -417,6 +495,16 @@ object KokohoGraphBridge {
     fun ontologyJson(): String {
         if (!KokohoGraphNative.ensureLoaded()) return ""
         return KokohoGraphNative.nativeOntologyJson()
+    }
+
+    /**
+     * Returns comma-separated signed i64 H3 resolution-5 sector hex IDs covering `(lat, lon)` out to `radiusM`.
+     * Returns empty string when native JNI library is unavailable or coordinates are invalid.
+     */
+    fun hexRes5DiskCsv(lat: Double, lon: Double, radiusM: Double): String {
+        if (!lat.isFinite() || !lon.isFinite() || !radiusM.isFinite() || radiusM <= 0.0) return ""
+        if (!KokohoGraphNative.ensureLoaded()) return ""
+        return runCatching { KokohoGraphNative.nativeHexRes5DiskCsv(lat, lon, radiusM).trim() }.getOrDefault("")
     }
 
     private fun parseDelta(raw: String): GraphDelta =

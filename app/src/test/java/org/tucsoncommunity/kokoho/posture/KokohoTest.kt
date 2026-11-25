@@ -1667,13 +1667,13 @@ class KokohoTest {
             assertTrue("10 mi police helicopter must not appear in Monitor activeThreats", snap10Mi.activeThreats.isEmpty())
             assertTrue("10 mi police helicopter remains visible on Map", snap10Mi.mapThreats.any { it.isAircraft })
 
-            // 2) Non-circling police helicopter at 2 mi (~3.2 km) -> still NOT Monitor nearby (> 1 mi)
+            // 2) Non-circling police helicopter at 3.5 mi (~5.6 km) -> NOT Monitor nearby (> 3 mi default alert radius)
             KokohoPostureEngine.clearLocalState()
             org.robolectric.Shadows.shadowOf(lm).setLastKnownLocation(android.location.LocationManager.GPS_PROVIDER, userLoc)
-            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(3.2, circling = false))
+            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(5.6, circling = false))
             org.tucsoncommunity.kokoho.online.PoliceAircraft.latestAt = nowMs
             val snap2MiTransit = KokohoPostureEngine.evaluate(ctx, nowMs)
-            assertTrue("2 mi non-circling helicopter must not trigger Monitor nearby", snap2MiTransit.activeThreats.isEmpty())
+            assertTrue("3.5 mi non-circling helicopter must not trigger Monitor nearby", snap2MiTransit.activeThreats.isEmpty())
 
             // 3) Circling police helicopter at 2.4 mi (~3.85 km, within 3 mi) -> DOES trigger Monitor nearby
             KokohoPostureEngine.clearLocalState()
@@ -1914,7 +1914,7 @@ class KokohoTest {
             val enc1Geo = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(enc1Ts, enc1Lat, enc1Lon)
             org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
                 org.tucsoncommunity.kokoho.detect.Advert(
-                    mac = "00:30:44:D0:6C:04",
+                    mac = "00:30:44:B3:E7:04",
                     source = org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI,
                     rssi = -56,
                     name = "R920-c02-5g",
@@ -1957,7 +1957,7 @@ class KokohoTest {
             val enc2Geo = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(enc2Ts, enc2Lat, enc2Lon)
             org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
                 org.tucsoncommunity.kokoho.detect.Advert(
-                    mac = "00:30:44:D0:6C:04",
+                    mac = "00:30:44:B3:E7:04",
                     source = org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI,
                     rssi = -55,
                     name = "R920-c02-5g",

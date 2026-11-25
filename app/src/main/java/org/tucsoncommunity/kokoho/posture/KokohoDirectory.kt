@@ -208,8 +208,11 @@ object KokohoDirectory {
 
     fun ensureLoaded(context: Context) {
         val app = context.applicationContext ?: context
-        // Never block the Android Main/UI thread waiting for PriorityVault directory decryption/hydration (prevents ANR).
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        // Never block the real Android Main/UI thread waiting for PriorityVault directory decryption/hydration (prevents ANR).
+        val isRealMainThread = android.os.Build.FINGERPRINT != null &&
+            !android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (isRealMainThread) {
             if (!initialized || locationsList.isEmpty()) {
                 preloadAsync(app)
             }

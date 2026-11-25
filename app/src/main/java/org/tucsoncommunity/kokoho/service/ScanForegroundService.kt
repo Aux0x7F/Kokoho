@@ -2034,18 +2034,32 @@ class ScanForegroundService : Service() {
         val now = System.currentTimeMillis()
         if (!Prefs.categoryEnabled(this, Category.RADIO)) return
         val enabledAgencies = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getEnabledAgencies(this)
-        val catalogAny = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(e.freqHz, includeRepeaters = true)
+        val nacHex = e.p25Nac?.let { "%03X".format(java.util.Locale.US, it) }
+        val p25Verified = e.p25Nac != null
+        val isUnverifiedVamcSplatter = kotlin.math.abs(e.freqHz - 171_250_000L) <= 6_250L && !p25Verified
+        val catalogAny = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(
+            e.freqHz,
+            nacHex = nacHex,
+            includeRepeaters = true
+        )
         if (catalogAny != null && catalogAny.agencyEnum in enabledAgencies && catalogAny.role.equals("REPEATER", ignoreCase = true)) {
             org.tucsoncommunity.kokoho.sdr.RadioLog.recordRepeaterBurst(now)
         }
-        // Solidly exclude unknown commercial/municipal VHF/UHF and repeater downlinks (#2, #17, Question 2, Review #2)
-        val kokohoFreq = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(e.freqHz, snrDb = e.snrDb)
-            ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchPublicSafetyMobileUplink(
-                e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
-            )
-            ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchCloseRangeFederalBand(
-                e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
-            )
+        // Solidly exclude unknown commercial/municipal VHF/UHF, 171.250 MHz VAMC splatter, and repeater downlinks
+        val kokohoFreq = if (isUnverifiedVamcSplatter) {
+            null
+        } else {
+            org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(e.freqHz, nacHex = nacHex, snrDb = e.snrDb)
+                ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchPublicSafetyMobileUplink(
+                    e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
+                )
+                ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchCloseRangeFederalBand(
+                    e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
+                )
+        }
+        val isSoloUnverified700Or800Uplink = e.freqHz in 799_000_000L..816_000_000L &&
+            !p25Verified &&
+            !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasActiveNonRfVehicleOrAgent(this, now)
         if (via == null) {
             val curLoc = lastLocation ?: lastFix
             org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordRawRadioPeak(
@@ -2089,16 +2103,19 @@ class ScanForegroundService : Service() {
         if (!kokohoFreq.isAlertableDirectOrMobile) return
         if (resolvedAgency !in enabledAgencies) return
 
-        if (via == null && sharing()) linkOutbox?.addRadio(LinkCodec.Radio(e.freqHz, e.snrDb, e.band.label, e.band.startHz, e.band.endHz,
-            e.band.kind.name, e.confidence, e.target?.label, e.repeat, e.tdma, now))
-
         val name = "${kokohoFreq.alpha} (${kokohoFreq.description})"
-        if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
-            maybeEvaluatePostureForSharing(now)
-        }
         val threshold = Prefs.alertThreshold(this, Category.RADIO)
         val radioGeo = if (via != null) null else (lastLocation ?: lastFix)?.takeIf { usableForPlacing(it) }?.let { placeAt(now, it) }
         val trend = org.tucsoncommunity.kokoho.sdr.RadioLog.observe(e, name, Prefs.radioTrendDb(this), now, radioGeo?.lat, radioGeo?.lon)
+        if (isSoloUnverified700Or800Uplink) {
+            return
+        }
+        if (via == null && sharing()) linkOutbox?.addRadio(LinkCodec.Radio(e.freqHz, e.snrDb, e.band.label, e.band.startHz, e.band.endHz,
+            e.band.kind.name, e.confidence, e.target?.label, e.repeat, e.tdma, now))
+
+        if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
+            maybeEvaluatePostureForSharing(now)
+        }
         if (trend != null && e.confidence >= threshold && via == null) {
             AlertPlayer.callout(this, "Radio ${spokenMhz(e.freqHz)} " +
                 if (trend == org.tucsoncommunity.kokoho.sdr.RadioLog.Trend.CLOSER) "getting closer" else "moving away")

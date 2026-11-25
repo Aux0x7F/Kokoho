@@ -140,7 +140,9 @@ data class WitnessReportRecord(
     val photoDataUrls: List<String>? = null,
     val lat: Double? = null,
     val lon: Double? = null,
-    val nearbySignals: List<RecentSignalRingBuffer.NearbySignalDto>? = null
+    val nearbySignals: List<RecentSignalRingBuffer.NearbySignalDto>? = null,
+    val verificationBasis: String? = null,
+    val packetSnapshotJson: String? = null
 ) {
     val isApproved: Boolean
         get() = status.isBlank() || status.equals("APPROVED", ignoreCase = true)
@@ -296,6 +298,9 @@ object KokohoSignatures {
 
     private const val KEY_CONFIRMED_EVIDENCE_FACETS = "confirmed_evidence_facets_v1"
     private val confirmedEvidenceFacets: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun isConfirmedHardwareFacet(facetKey: String): Boolean =
+        facetKey.trim() in confirmedEvidenceFacets
 
     fun clearWitnessAndConfirmedCacheInMemory() {
         witnessCache.clear()
@@ -887,7 +892,7 @@ object KokohoSignatures {
                 }
                 t.startsWith("adsb:icao:", ignoreCase = true) -> {
                     val hex = t.substringAfter("adsb:icao:").trim().uppercase()
-                    if (hex.isNotEmpty()) out += "adsb:icao:$hex"
+                    if (hex.length == 6 && hex.all { it.isDigit() || it in 'A'..'F' }) out += "adsb:icao:$hex"
                 }
                 t.startsWith("rf:rid:", ignoreCase = true) -> {
                     val rid = t.substringAfter("rf:rid:").trim()
@@ -1811,6 +1816,10 @@ object KokohoSignatures {
         includeRepeaters: Boolean = false,
         snrDb: Int? = null
     ): RfChannelSig? {
+        // Block unverified 171.250 MHz Southern AZ VAMC repeater splatter unless P25 NAC-verified.
+        if (!includeRepeaters && abs(hz - 171_250_000L) <= toleranceHz && nacHex.isNullOrBlank()) {
+            return null
+        }
         if (!includeRepeaters && snrDb != null && snrDb < 28 && isDualUseRepeaterSimplexHz(hz)) {
             return null
         }
@@ -1865,6 +1874,7 @@ object KokohoSignatures {
         // DoD base trunking (406.100 - 411.000 MHz), and FRS consumer walkie-talkies
         if (hz in 162_395_000L..162_555_000L) return null
         if (abs(hz - 167_862_500L) <= toleranceHz) return null
+        if (abs(hz - 171_250_000L) <= toleranceHz) return null
         if (hz in 406_100_000L..411_000_000L) return null
         if (hz in 462_545_000L..462_730_000L || hz in 467_545_000L..467_730_000L) return null
         // If this frequency is already in rfChannels (e.g., as a suppressed REPEATER or CONTROL_CHANNEL), do not synthesize

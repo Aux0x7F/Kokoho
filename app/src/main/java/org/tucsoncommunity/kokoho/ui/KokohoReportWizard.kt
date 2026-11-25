@@ -53,6 +53,109 @@ object KokohoReportWizard {
         ACCESSORY("ACCESSORY", "Accessory", "Equipo")
     }
 
+    enum class VerificationBasis(val code: String, val enLabel: String, val esLabel: String) {
+        VISUAL_ID("VISUAL_ID", "Visual ID", "Identificacion visual"),
+        COWITNESSED_FLIGHT_TRACK("COWITNESSED_FLIGHT_TRACK", "Co-witnessed Flight Track", "Ruta de vuelo co-observada"),
+        FIXED_BUILDING_OR_REPEATER("FIXED_BUILDING_OR_REPEATER", "Fixed Building / Repeater", "Edificio fijo / Repetidor"),
+        MISSED_VISUAL_SIGHTING("MISSED_VISUAL_SIGHTING", "Missed Visual Sighting", "Sin avistamiento visual")
+    }
+
+    internal fun buildPacketSnapshotJson(
+        context: android.content.Context,
+        targetUuid: String,
+        threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat?,
+        derivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo?,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val normUuid = KokohoSignatures.normalizeEntityId(targetUuid)
+        val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(normUuid)
+        val allDevicesByMac = org.tucsoncommunity.kokoho.service.DeviceRegistry.snapshot(nowMs)
+            .associateBy { KokohoSignatures.normalizeMac(it.mac) }
+        val allRfByHz = org.tucsoncommunity.kokoho.sdr.RadioLog.current(nowMs)
+            .associateBy { it.freqHz }
+
+        val facetKeys = LinkedHashSet<String>()
+        threat?.evidenceSources?.forEach { if (it.facetKey.isNotBlank()) facetKeys += it.facetKey.trim() }
+        derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) facetKeys += it.trim() }
+        graphEntity?.derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) facetKeys += it.trim() }
+        threat?.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { hw ->
+            if (hw.length == 17 && hw.count { c -> c == ':' } == 5) facetKeys += "hw:mac:$hw"
+        }
+
+        val facetsArr = org.json.JSONArray()
+        for (fk in facetKeys.take(24)) {
+            val badge = threat?.evidenceSources?.firstOrNull { it.facetKey.equals(fk, ignoreCase = true) }
+            val macCandidate = fk.substringAfterLast("mac:", "").substringAfterLast("kit:bwc:", "")
+                .substringAfterLast("kit:printer:", "").substringAfterLast("kit:radio:", "")
+                .substringAfterLast("kit:mdt:", "").trim()
+                .takeIf { it.length == 17 && it.count { c -> c == ':' } == 5 }
+                ?.let { KokohoSignatures.normalizeMac(it) }
+            val devSnap = macCandidate?.let { allDevicesByMac[it] }
+            val rfHz = if (fk.startsWith("rf:chan:", ignoreCase = true)) {
+                fk.removePrefix("rf:chan:").removePrefix("RF:CHAN:").substringBefore(':').toLongOrNull()
+            } else {
+                null
+            }
+            val rfSnap = rfHz?.let { allRfByHz[it] }
+
+            val item = org.json.JSONObject()
+            item.put("facet_key", fk)
+            badge?.kind?.takeIf { it.isNotBlank() }?.let { item.put("kind", it) }
+            when {
+                devSnap != null -> {
+                    item.put("rssi_dbm", devSnap.rssi)
+                    item.put("best_rssi_dbm", devSnap.bestRssi)
+                    item.put("first_seen_ms", devSnap.firstSeen)
+                    item.put("last_seen_ms", devSnap.lastSeen)
+                    devSnap.name?.takeIf { it.isNotBlank() }?.let { item.put("ssid", it) }
+                }
+                rfSnap != null -> {
+                    item.put("snr_db", rfSnap.peakSnrDb)
+                    item.put("p25_verified", rfSnap.p25 || rfSnap.p25Nac != null)
+                    rfSnap.p25Nac?.let { item.put("p25_nac", "%03X".format(java.util.Locale.US, it)) }
+                    item.put("repeat_flag", rfSnap.repeat)
+                    item.put("span_m", kotlin.math.round(rfSnap.travelSpanM * 10.0) / 10.0)
+                    item.put("first_seen_ms", rfSnap.firstSeen)
+                    item.put("last_seen_ms", rfSnap.lastSeen)
+                }
+                badge != null -> {
+                    item.put("last_seen_ms", badge.lastSeenMs)
+                }
+            }
+            facetsArr.put(item)
+        }
+
+        val slicesArr = org.json.JSONArray()
+        for (sl in graphEntity?.recentSlices.orEmpty().takeLast(8)) {
+            slicesArr.put(
+                org.json.JSONObject()
+                    .put("start_ms", sl.sliceStartMs)
+                    .put("end_ms", sl.sliceEndMs)
+                    .put("lat", sl.lat)
+                    .put("lon", sl.lon)
+                    .put("radius_m", kotlin.math.round(sl.plausibilityRadiusM))
+                    .put("peak_db", sl.peakSignalDb)
+                    .put("samples", sl.sampleCount)
+            )
+        }
+
+        val root = org.json.JSONObject()
+        root.put("entity_uuid", normUuid)
+        root.put("captured_at_ms", nowMs)
+        (threat?.updatedAtMs ?: graphEntity?.lastSeenMs)?.takeIf { it > 0L }?.let { root.put("entity_updated_at_ms", it) }
+        (threat?.agency?.id ?: graphEntity?.agencyCode)?.let { root.put("agency_code", it) }
+        (threat?.whatCode ?: graphEntity?.whatCode ?: derivedCard?.whatResolution)?.let { root.put("what_code", it) }
+        (threat?.uncertaintyRadiusM ?: graphEntity?.uncertaintyRadiusM?.toInt())?.let { root.put("uncertainty_radius_m", it) }
+        (threat?.overallConfidence)?.let { root.put("overall_confidence_pct", it) }
+        (threat?.lat ?: graphEntity?.lat)?.let { root.put("lat", it) }
+        (threat?.lon ?: graphEntity?.lon)?.let { root.put("lon", it) }
+        root.put("facets", facetsArr)
+        if (slicesArr.length() > 0) {
+            root.put("recent_slices", slicesArr)
+        }
+        return root.toString()
+    }
+
     private data class CraftSpec(val make: String, val model: String, val bodyOrAirframe: String)
 
     private val WHEELED_CATALOG = listOf(
@@ -192,6 +295,13 @@ object KokohoReportWizard {
                 !existing?.accessoryKind.isNullOrBlank() -> SubjectKind.ACCESSORY
                 else -> SubjectKind.AGENT
             }
+        var selectedVerificationBasis = VerificationBasis.entries.firstOrNull {
+            it.code.equals(existing?.verificationBasis, ignoreCase = true)
+        } ?: when {
+            mode == Mode.FALSE_POSITIVE -> VerificationBasis.FIXED_BUILDING_OR_REPEATER
+            selectedSubject == SubjectKind.AIRCRAFT -> VerificationBasis.COWITNESSED_FLIGHT_TRACK
+            else -> VerificationBasis.VISUAL_ID
+        }
         var selectedPersonId: String? = existing?.personId
         var selectedAccessoryType = existing?.accessoryKind?.takeIf { it.isNotBlank() } ?: ACCESSORY_TYPES.first()
         val attachedPhotos = ArrayList<String>().apply {
@@ -297,15 +407,80 @@ object KokohoReportWizard {
             return wrap to shareAllCheck
         }
 
+        fun buildVerificationBasisSection(): LinearLayout {
+            val wrap = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            wrap.addView(
+                sectionCaption(
+                    org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                        activity,
+                        "Verification Basis",
+                        "Base de Verificacion"
+                    )
+                )
+            )
+            val chipsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(activity, 2), 0, dp(activity, 4))
+            }
+            val chipsScroll = HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(chipsRow)
+            }
+            val basisViews = LinkedHashMap<VerificationBasis, TextView>()
+            fun syncBasisChips() {
+                for ((basis, tv) in basisViews) {
+                    val active = basis == selectedVerificationBasis
+                    tv.background = KokohoJourneyUi.pillDrawable(
+                        activity,
+                        if (active) KokohoJourneyUi.HIGHLIGHT_AMBER else KokohoJourneyUi.SURFACE_CARD,
+                        if (active) KokohoJourneyUi.INK_PRIMARY else KokohoJourneyUi.BORDER_SUBTLE,
+                        radiusDp = 999
+                    )
+                    tv.setTextColor(if (active) KokohoJourneyUi.SURFACE_DARK else KokohoJourneyUi.INK_PRIMARY)
+                }
+            }
+            for (basis in VerificationBasis.entries) {
+                val chipTv = TextView(activity).apply {
+                    text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, basis.enLabel, basis.esLabel)
+                    tag = "verification_basis:${basis.code}"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(activity, 11), dp(activity, 7), dp(activity, 11), dp(activity, 7))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (basis != VerificationBasis.entries.last()) marginEnd = dp(activity, 6)
+                    }
+                    setOnClickListener {
+                        selectedVerificationBasis = basis
+                        syncBasisChips()
+                    }
+                }
+                basisViews[basis] = chipTv
+                chipsRow.addView(chipTv)
+            }
+            syncBasisChips()
+            wrap.addView(chipsScroll)
+            return wrap
+        }
+
         // ---- Mode-Specific Form Construction ----
         if (mode == Mode.FALSE_POSITIVE) {
             val infoTv = TextView(activity).apply {
-                text = "Describe the verified non-law-enforcement device or stationary source so signatures can be refined:"
+                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    activity,
+                    "Describe the verified non-law-enforcement device or stationary source so signatures can be refined:",
+                    "Describe el dispositivo verificado o fuente fija para refinar las firmas:"
+                )
                 textSize = 13.5f
                 setTextColor(KokohoJourneyUi.INK_SECONDARY)
             }
+            val fpBasisSection = buildVerificationBasisSection()
             val verifiedDetailsInput = styledInput(
-                "Verified device details (e.g. Apartment Room 101 wall AP, retail POS router)…",
+                "Verified device details (e.g. Apartment Room 101 wall AP, retail POS router)...",
                 existing?.takeIf { it.reportKind == "FALSE_POSITIVE" }?.notes.orEmpty(),
                 multiLine = true
             )
@@ -319,6 +494,7 @@ object KokohoReportWizard {
             }
             val (fpSignalsWrap, fpShareAllCheck) = buildNearbySignalsOptInSection()
             form.addView(infoTv)
+            form.addView(fpBasisSection)
             form.addView(verifiedDetailsInput)
             form.addView(suppressCheckbox)
             form.addView(fpSignalsWrap)
@@ -335,6 +511,7 @@ object KokohoReportWizard {
                     nowMs = submitNowMs,
                     includeAmbient = fpShareAllCheck.isChecked
                 )
+                val packetJson = buildPacketSnapshotJson(activity, targetUuid, threat, derivedCard, submitNowMs)
                 val rec = WitnessReportRecord(
                     targetKey = targetUuid,
                     entityUuid = targetUuid,
@@ -344,7 +521,9 @@ object KokohoReportWizard {
                     subjectKind = "DEVICE",
                     lat = droppedLat,
                     lon = droppedLon,
-                    nearbySignals = attachedSignals
+                    nearbySignals = attachedSignals,
+                    verificationBasis = selectedVerificationBasis.code,
+                    packetSnapshotJson = packetJson
                 )
                 KokohoSignatures.saveWitnessReport(activity, rec, syncRemote = true)
                 if (suppressCheckbox.isChecked) {
@@ -607,6 +786,7 @@ object KokohoReportWizard {
         }
         form.addView(confCaption)
         form.addView(confSeekBar)
+        form.addView(buildVerificationBasisSection())
 
         form.addView(sectionCaption(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "2. Parent Entity Type", "2. Tipo de Entidad")))
         val subjectTabsRow = LinearLayout(activity).apply {
@@ -1159,6 +1339,8 @@ object KokohoReportWizard {
                 )
             }
 
+            val submitNowMs = System.currentTimeMillis()
+            val packetJson = buildPacketSnapshotJson(activity, targetUuid, threat, derivedCard, submitNowMs)
             val rec = WitnessReportRecord(
                 targetKey = targetUuid,
                 entityUuid = targetUuid,
@@ -1193,9 +1375,11 @@ object KokohoReportWizard {
                 lon = droppedLon ?: existing?.lon,
                 nearbySignals = RecentSignalRingBuffer.snapshotDtosForReport(
                     context = activity,
-                    nowMs = System.currentTimeMillis(),
+                    nowMs = submitNowMs,
                     includeAmbient = shareAllNearbyCheck.isChecked
-                )
+                ),
+                verificationBasis = selectedVerificationBasis.code,
+                packetSnapshotJson = packetJson
             )
             KokohoSignatures.saveWitnessReport(activity, rec, syncRemote = true)
             if (!panicId.isNullOrBlank()) {

@@ -481,6 +481,206 @@ class KokohoGraphJniParityTest {
         assertEquals("PCSD-Vehicle", DeviceRegistry.knownNameOf("06:30:44:74:AB:84"))
     }
 
+    @Test
+    fun v140SingleBrainZebraCradlepointAirHexesAirborneCueAndVerificationBasis() {
+        val nowMs = 1_795_800_000_000L
+        KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
+        KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
+        KokohoSignatures.setAdsbEnabled(ctx, true)
+
+        val userLoc = android.location.Location("gps").apply {
+            latitude = 32.2226
+            longitude = -110.9747
+            accuracy = 6.0f
+            speed = 0.0f
+            time = nowMs
+        }
+        org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(userLoc)
+
+        // 1. Coarse air_hexes sector query parameter on /v1/trends
+        val trendsPath = KokohoHubClient.buildTrendsRequestPath(ctx, userLoc)
+        assertTrue("Expected &air_hexes= in /v1/trends path, got $trendsPath", trendsPath.contains("&air_hexes="))
+        val hexCsv = trendsPath.substringAfter("&air_hexes=").substringBefore('&')
+        assertTrue(hexCsv.split(',').all { it.toLongOrNull() != null })
+
+        // 2. Single-brain Zebra + Cradlepoint fusion WITHOUT legacy v5 duplicate minting!
+        val geo = DeviceRegistry.GeoSample(nowMs, 32.2228, -110.9745)
+        val idWifi = DeviceIntel.Identity("WiFi access point", emptyList())
+        val idBle = DeviceIntel.Identity("BLE peripheral", emptyList())
+        val routerMac = "00:30:44:77:88:90"
+        val zebraMac = "94:FB:29:44:55:66"
+        val legacyV5RouterUuid = KokohoPostureEngine.deterministicUuidV5("hw:mac:$routerMac")
+        val legacyV5ZebraUuid = KokohoPostureEngine.deterministicUuidV5("hw:kit:printer:$zebraMac")
+
+        DeviceRegistry.report(
+            Advert(
+                mac = routerMac,
+                source = Advert.Source.WIFI,
+                rssi = -64,
+                name = null,
+                wifi = Advert.WifiInfo(5180, "[WPA2-PSK-CCMP][ESS]", null, emptyList(), client = false, upSince = nowMs - 1_800_000L),
+                timestamp = nowMs
+            ),
+            emptyList(),
+            idWifi,
+            "Cradlepoint",
+            null,
+            geo,
+            nowMs,
+            here = geo
+        )
+        DeviceRegistry.report(
+            Advert(
+                mac = zebraMac,
+                source = Advert.Source.BLE,
+                rssi = -66,
+                name = "ZEBRA ZQ521",
+                timestamp = nowMs
+            ),
+            emptyList(),
+            idBle,
+            "Zebra Technologies",
+            null,
+            geo,
+            nowMs,
+            here = geo
+        )
+
+        // Also feed solo unverified 806.9875 MHz :ANY (must be suppressed) and 169.1625 MHz AIR 4 + aircraft without hex (zero adsb:icao:<uuid>!)
+        val band800 = org.tucsoncommunity.kokoho.sdr.RadioWatch.Band("800", 806_000_000L, 814_000_000L, org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.SHARED)
+        val bandVhf = org.tucsoncommunity.kokoho.sdr.RadioWatch.Band("VHF", 162_000_000L, 174_000_000L, org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.SHARED)
+        DeviceRegistry.clear() // First verify solo 806.9875 MHz with NO vehicle is suppressed
+        RadioLog.observe(
+            org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(806_987_500L, 38, band800, 82, p25Nac = null),
+            "PS-800-IN",
+            3,
+            nowMs,
+            32.2226,
+            -110.9747
+        )
+        val soloRfSnap = KokohoPostureEngine.evaluate(ctx, nowMs)
+        assertTrue(
+            "Solo unverified 806.9875 MHz :ANY must NOT mint a standalone threat",
+            soloRfSnap.activeThreats.none { it.evidenceSources.any { b -> b.facetKey.contains("806987500") } }
+        )
+        assertTrue(
+            "Solo unverified 806.9875 MHz :ANY must NOT queue for Hub upload",
+            KokohoPostureEngine.latestRawObservationsForTest().none { it.facetKey.contains("806987500") }
+        )
+
+        // Now report Cradlepoint + Zebra + Hub aircraft (with blank aircraftHex) + 169.1625 MHz AIR 4 cue
+        RadioLog.clear()
+        KokohoPostureEngine.clearLocalState()
+        org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(userLoc)
+        DeviceRegistry.report(
+            Advert(
+                mac = routerMac,
+                source = Advert.Source.WIFI,
+                rssi = -64,
+                name = null,
+                wifi = Advert.WifiInfo(5180, "[WPA2-PSK-CCMP][ESS]", null, emptyList(), client = false, upSince = nowMs - 1_800_000L),
+                timestamp = nowMs
+            ),
+            emptyList(),
+            idWifi,
+            "Cradlepoint",
+            null,
+            geo,
+            nowMs,
+            here = geo
+        )
+        DeviceRegistry.report(
+            Advert(mac = zebraMac, source = Advert.Source.BLE, rssi = -66, name = "ZEBRA ZQ521", timestamp = nowMs),
+            emptyList(),
+            idBle,
+            "Zebra Technologies",
+            null,
+            geo,
+            nowMs,
+            here = geo
+        )
+        KokohoHubClient.ingestThreatObjectJson(
+            """
+            {
+              "uuid": "01966a10-9999-7000-8000-abcdef012345",
+              "track_uuid": "01966a10-9999-7000-8000-abcdef012345",
+              "updated_at_ms": $nowMs,
+              "what_code": "HELICOPTER",
+              "should_persist_ledger": false,
+              "confidence": { "overall": 0.90, "classification": 0.92, "spatial": 0.90, "temporal_freshness": 1.0 },
+              "location": { "lat": 32.2260, "lon": -110.9720, "uncertainty_radius_m": 35.0, "h3_res8": 614259430555648001, "propagation_class": "AIRBORNE" },
+              "classification": {
+                "master_group": "DHS",
+                "category": "DHS_AMO",
+                "label": "CBP Air & Marine AS350 (N63LU)",
+                "recurrence_summary": "CBP Air & Marine AS350 (N63LU)",
+                "evidence_sources": [{ "kind": "ADSB_AIR", "facet_key": "CALL:N63LU", "detail": "N63LU", "weight": 0.95, "last_seen_ms": $nowMs }]
+              }
+            }
+            """.trimIndent()
+        )
+        RadioLog.observe(
+            org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(169_162_500L, 34, bandVhf, 80, p25Nac = 0x293),
+            "AIR 4",
+            3,
+            nowMs,
+            32.2226,
+            -110.9747
+        )
+
+        val fusedSnap = KokohoPostureEngine.evaluate(ctx, nowMs)
+        val groundVehicles = fusedSnap.activeThreats.filter { !it.isAircraft }
+        assertEquals("Zebra + Cradlepoint must fuse into strictly 1 single-brain ground entity (no v5 duplicate)", 1, groundVehicles.size)
+        val singleVehicle = groundVehicles.single()
+        assertFalse("Must use v7 KokohoGraphBridge entity UUID, never legacy v5 router UUID", singleVehicle.uuid == legacyV5RouterUuid)
+        assertFalse("Must never mint legacy v5 Zebra kit UUID", fusedSnap.mapThreats.any { it.uuid == legacyV5ZebraUuid })
+        assertEquals(KokohoAgency.POLICE, singleVehicle.agency)
+        assertTrue("Citation Printer capability must be attached", "Citation Printer" in singleVehicle.capabilities)
+        assertTrue("Entity uncertainty must come from KokohoGraphBridge (>= 20m), never 6m phone GPS accuracy", singleVehicle.uncertaintyRadiusM >= 20)
+
+        // Verify zero adsb:icao:<uuid> fabrication and zero aircraft rows in KokohoEntityLedger!
+        val airThreats = fusedSnap.mapThreats.filter { it.isAircraft }
+        assertEquals(1, airThreats.size)
+        val amoHeli = airThreats.single()
+        assertTrue(
+            "Must NEVER fabricate adsb:icao:<uuid> when aircraftHex is null",
+            amoHeli.evidenceSources.none { it.facetKey.contains("01966a10-9999", ignoreCase = true) }
+        )
+        assertTrue(
+            "169.1625 MHz AIR 4 cue must attach onto in-range aircraft rather than dropping a ground pin",
+            amoHeli.evidenceSources.any { it.kind == "RF_AIRBAND" || it.facetKey.contains("169162500") || it.detail.contains("169.1625") }
+        )
+        assertTrue(
+            "KokohoEntityLedger must contain 0 aircraft rows",
+            KokohoEntityLedger.getWithinRollingWindow(ctx, nowMs, 86_400_000L).none { it.isAircraft }
+        )
+
+        // 3. Immediate < 50ms cached map snapshot check
+        val immediateSnap = KokohoPostureEngine.peekImmediateMapSnapshot(ctx, nowMs)
+        assertNotNull("peekImmediateMapSnapshot must return immediately from RAM", immediateSnap)
+        assertTrue(immediateSnap!!.mapThreats.any { it.uuid == singleVehicle.uuid })
+
+        // 4. Report Wizard VerificationBasis + packet_snapshot_json serialization
+        val packetJson = KokohoReportWizard.buildPacketSnapshotJson(ctx, singleVehicle.uuid, singleVehicle, singleVehicle.derivedCard, nowMs)
+        val serializedWitness = KokohoHubClient.serializeWitnessReportJson(
+            WitnessReportRecord(
+                targetKey = singleVehicle.uuid,
+                entityUuid = singleVehicle.uuid,
+                agencyCode = "POLICE",
+                reportKind = "LE",
+                subjectKind = "VEHICLE",
+                verificationBasis = KokohoReportWizard.VerificationBasis.VISUAL_ID.code,
+                packetSnapshotJson = packetJson
+            )
+        )
+        assertTrue(serializedWitness.contains("\"verification_basis\":\"VISUAL_ID\""))
+        assertTrue(serializedWitness.contains("\"packet_snapshot_json\":"))
+        assertTrue(packetJson.contains(routerMac))
+
+        org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
+        KokohoHubClient.clearCachedObjects()
+    }
+
     private fun collectAllTexts(root: View): List<String> {
         val out = ArrayList<String>()
         fun walk(v: View) {

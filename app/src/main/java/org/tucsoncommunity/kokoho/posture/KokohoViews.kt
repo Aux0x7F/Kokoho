@@ -208,6 +208,8 @@ class KokohoViews(
 
         // Hide legacy top controls and filter chips so Kokoho has a clean, unified layout
         binding.themedHeader.visibility = View.GONE
+        KokohoEntityLedger.preloadAsync(activity)
+        KokohoDirectory.preloadAsync(activity)
         binding.threatBanner.visibility = View.GONE
         binding.bannerClose.visibility = View.GONE
         binding.statusText.visibility = View.GONE

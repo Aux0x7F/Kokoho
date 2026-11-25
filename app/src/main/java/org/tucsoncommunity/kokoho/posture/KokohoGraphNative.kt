@@ -50,6 +50,25 @@ object KokohoGraphNative {
                             return true
                         }
                     } catch (dllErr: Throwable) {
+                        val msg = "${rtErr.message.orEmpty()} ${dllErr.message.orEmpty()}"
+                        if (msg.contains("already loaded", ignoreCase = true)) {
+                            try {
+                                val ext = hostDll.extension.ifEmpty { "dll" }
+                                val tmp = File.createTempFile("kokoho_graph_", ".$ext").apply {
+                                    deleteOnExit()
+                                    hostDll.copyTo(this, overwrite = true)
+                                }
+                                System.load(tmp.canonicalPath)
+                                if (nativeOntologyJson().isNotEmpty()) {
+                                    loaded = true
+                                    lastLoadError = null
+                                    return true
+                                }
+                            } catch (copyErr: Throwable) {
+                                lastLoadError = "Host JNI temp-copy load failed: $copyErr"
+                                return false
+                            }
+                        }
                         lastLoadError = "Host JNI load($path) failed: $dllErr / $rtErr (after $primaryErr)"
                         return false
                     }
@@ -110,4 +129,7 @@ object KokohoGraphNative {
 
     @JvmStatic
     external fun nativeOntologyJson(): String
+
+    @JvmStatic
+    external fun nativeHexRes5DiskCsv(lat: Double, lon: Double, radiusM: Double): String
 }

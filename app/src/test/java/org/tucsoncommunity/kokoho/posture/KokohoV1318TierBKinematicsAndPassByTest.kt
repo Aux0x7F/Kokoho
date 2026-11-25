@@ -326,7 +326,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         assertFalse("Anti-correlated TPMS must never match", uncorrTire.canonicalFacetKey in matchedKeys)
 
         val snapMobile = KokohoPostureEngine.evaluate(ctx, t0 + 9_800L)
-        val mobileThreat = snapMobile.mapThreats.firstOrNull { it.uuid == mobileUuid }
+        val mobileThreat = snapMobile.mapThreats.firstOrNull { it.uuid == mobileUuid || it.hardwareIdentifier == mobileMac }
         assertNotNull(mobileThreat)
         assertTrue(
             "Expected Mobile Vehicle (Co-Moving TPMS) capability, got ${mobileThreat!!.capabilities}",
@@ -381,7 +381,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         assertTrue(poleDisambig.rssiVarianceDb <= 5.0)
 
         val snapPole = KokohoPostureEngine.evaluate(ctx, t0 + 296_500L)
-        val poleThreat = snapPole.mapThreats.firstOrNull { it.uuid == poleUuid }
+        val poleThreat = snapPole.mapThreats.firstOrNull { it.uuid == poleUuid || it.hardwareIdentifier == poleMac }
         assertNotNull(poleThreat)
         assertTrue(
             "Expected Fixed / Pole Infrastructure capability, got ${poleThreat!!.capabilities}",

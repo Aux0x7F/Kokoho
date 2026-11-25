@@ -78,6 +78,14 @@ class OnlineWatch(
     }
 
     private fun pollAircraft() {
+        val nowPoll = System.currentTimeMillis()
+        if (org.tucsoncommunity.kokoho.posture.KokohoHubClient.hasFreshHubFlightSync(context, nowPoll)) {
+            if (PoliceAircraft.latestAt > 0L && nowPoll - PoliceAircraft.latestAt > org.tucsoncommunity.kokoho.posture.KokohoHubClient.HUB_FLIGHT_SYNC_FRESH_MS) {
+                PoliceAircraft.latest = emptyList()
+            }
+            aircraftStatus = "Synced via Auxnet Hub sector feed"
+            return
+        }
         val me = location() ?: run { aircraftStatus = "Waiting for a GPS fix"; return }
         val registry = PoliceAircraft.load(context)
         var lastError: String? = null

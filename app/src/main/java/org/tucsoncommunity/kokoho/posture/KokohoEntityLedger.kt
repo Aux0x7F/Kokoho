@@ -134,6 +134,31 @@ object KokohoEntityLedger {
         "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b)"
     )
 
+    private val verifiedP25NacFacetRegex = Regex("(?i)(?:\\brf:chan:\\d+:(?!ANY\\b)[0-9A-F]{1,4}\\b|\\bNAC[\\s:=]+0x?[0-9A-F]{1,4}\\b|\\bRF_P25\\b)")
+    private val nonRfCorroboratingFacetRegex = Regex("(?i)\\b(?:hw:mac:|hw:kit:|plate:|witness:|p25:unit:|rf:rid:)")
+    private val soloBlockedAnyRfRegex = Regex("(?i)\\brf:chan:(?:806987500|808625000|171250000):ANY\\b|\\b171\\.2500?\\b")
+    private val soloSuppressedRfRegex = Regex(
+        "(?i)(?:\\b(?:806\\.9875|808\\.6250?)\\b|\\bPS-(?:700|800)-IN\\b|\\bPublic\\s+Safety\\s+(?:700|800)\\s+MHz\\s+Mobile\\s+Uplink\\b)"
+    )
+
+    internal fun isAircraftRow(
+        isAircraftFlag: Boolean,
+        whatCode: String?,
+        subjectKindHint: String?,
+        isDrone: Boolean,
+        facetKeys: Iterable<String>
+    ): Boolean {
+        if (isDrone) return false
+        if (isAircraftFlag) return true
+        val whatUp = whatCode?.trim()?.uppercase().orEmpty()
+        if (whatUp == "AIRCRAFT" || whatUp == "HELICOPTER" || whatUp == "FIXED_WING") return true
+        if (subjectKindHint?.trim().equals("AIRCRAFT", ignoreCase = true)) return true
+        return facetKeys.any { fk ->
+            val clean = fk.trim()
+            clean.startsWith("adsb:", ignoreCase = true) || clean.startsWith("ICAO:", ignoreCase = true)
+        }
+    }
+
     internal fun isSuppressedFalsePositiveRow(
         uuid: String,
         hwRaw: String?,
@@ -166,7 +191,10 @@ object KokohoEntityLedger {
             hwClean.startsWith("D4:13:F8:05:F8:") ||
             hwClean.startsWith("10:56:CA:92:29:") ||
             hwClean.startsWith("RF:CHAN:167862500") ||
-            hwClean.startsWith("FREQ:167862500")
+            hwClean.startsWith("FREQ:167862500") ||
+            hwClean.startsWith("RF:CHAN:806987500:ANY") ||
+            hwClean.startsWith("RF:CHAN:808625000:ANY") ||
+            hwClean.startsWith("RF:CHAN:171250000:ANY")
         ) {
             return true
         }
@@ -175,6 +203,15 @@ object KokohoEntityLedger {
             combined.contains("167862500", ignoreCase = true) ||
             combined.contains("18:EE:86:41:88:", ignoreCase = true)
         ) {
+            return true
+        }
+        val hasNonRfVehicleOrAgent = nonRfCorroboratingFacetRegex.containsMatchIn(combined)
+        if (!hasNonRfVehicleOrAgent && soloBlockedAnyRfRegex.containsMatchIn(combined)) {
+            return true
+        }
+        val hasVerifiedOrVehicleFacet = hasNonRfVehicleOrAgent ||
+            verifiedP25NacFacetRegex.containsMatchIn(combined)
+        if (!hasVerifiedOrVehicleFacet && soloSuppressedRfRegex.containsMatchIn(combined)) {
             return true
         }
         if (Regex("(?i)\\bPEPLINK_[0-9A-F]{4}\\b").containsMatchIn(combined) &&
@@ -235,6 +272,14 @@ object KokohoEntityLedger {
                     val badges = parseBadges(c.getString(22))
                     val droneMeta = KokohoPostureEngine.extractDroneTelemetryFromFacets(badges.map { it.facetKey })
                     val isDroneFinal = isDroneRow || droneMeta.isDroneFacet
+                    val rowDerivedCard = if (c.columnCount > 23 && !c.isNull(23)) {
+                        runCatching { ledgerGson.fromJson(c.getString(23), DerivedEntityCardInfo::class.java)?.normalized() }.getOrNull()
+                    } else null
+                    val rowWhatCode = if (c.columnCount > 26 && !c.isNull(26)) c.getString(26)?.takeIf { it.isNotBlank() } else null
+                    if (isAircraftRow(c.getInt(14) != 0, rowWhatCode, rowDerivedCard?.subjectKindHint, isDroneFinal, badges.map { it.facetKey })) {
+                        stalePoisonUuids += uuid
+                        continue
+                    }
                     val isStandaloneOp = KokohoPostureEngine.isStandaloneDroneOperator(badges, hwRaw)
                     val baseRadM = c.getInt(7)
                     val storedLat = if (c.isNull(10)) null else c.getDouble(10)
@@ -267,10 +312,10 @@ object KokohoEntityLedger {
                         lon = storedLon,
                         isApproximatedPosition = c.getInt(12) != 0,
                         isPinpointed = isPinpointedFinal,
-                        isAircraft = c.getInt(14) != 0,
+                        isAircraft = false,
                         isHelicopter = c.getInt(15) != 0,
                         aircraftTrackDeg = droneMeta.headingDeg,
-                        aircraftHex = if (c.getInt(14) != 0) badges.firstOrNull()?.facetKey?.substringAfterLast(':') else null,
+                        aircraftHex = null,
                         isCircling = c.getInt(16) != 0,
                         isDrone = isDroneFinal,
                         altitudeFtAgl = if (!c.isNull(18)) c.getInt(18) else droneMeta.altFtAgl,
@@ -279,13 +324,11 @@ object KokohoEntityLedger {
                         hardwareIdentifier = if (c.isNull(19)) null else c.getString(19),
                         sightingCount = c.getInt(20).coerceAtLeast(1),
                         capabilities = caps,
-                        derivedCard = if (c.columnCount > 23 && !c.isNull(23)) {
-                            runCatching { ledgerGson.fromJson(c.getString(23), DerivedEntityCardInfo::class.java)?.normalized() }.getOrNull()
-                        } else null,
+                        derivedCard = rowDerivedCard,
                         activePlate = if (c.columnCount > 24 && !c.isNull(24)) c.getString(24)?.takeIf { it.isNotBlank() } else null,
                         priorPlates = if (c.columnCount > 25 && !c.isNull(25)) parseStringList(c.getString(25)) else emptyList(),
                         shouldPersistLedger = true,
-                        whatCode = if (c.columnCount > 26 && !c.isNull(26)) c.getString(26)?.takeIf { it.isNotBlank() } else null,
+                        whatCode = rowWhatCode,
                         operationId = if (c.columnCount > 27 && !c.isNull(27)) c.getString(27)?.takeIf { it.isNotBlank() } else null
                     )
                     memoryMirror[uuid] = threat
@@ -300,7 +343,7 @@ object KokohoEntityLedger {
 
     fun upsert(context: Context?, threat: EvaluatedThreat, nowMs: Long = System.currentTimeMillis()) {
         if (!threat.shouldPersistLedger) return
-        if (threat.isAircraft) return
+        if (isAircraftRow(threat.isAircraft, threat.whatCode, threat.derivedCard?.subjectKindHint, threat.isDrone, threat.evidenceSources.map { it.facetKey })) return
         if (threat.lat == null || threat.lon == null) return
         if (isSuppressedFalsePositiveThreat(threat)) return
         val appCtx = context?.applicationContext ?: context
@@ -389,7 +432,8 @@ object KokohoEntityLedger {
         val toPersist = ArrayList<EvaluatedThreat>()
         for (threat in threats) {
             if (!threat.shouldPersistLedger) continue
-            if (threat.isAircraft || threat.lat == null || threat.lon == null) continue
+            if (threat.lat == null || threat.lon == null) continue
+            if (isAircraftRow(threat.isAircraft, threat.whatCode, threat.derivedCard?.subjectKindHint, threat.isDrone, threat.evidenceSources.map { it.facetKey })) continue
             if (isSuppressedFalsePositiveThreat(threat)) continue
             val prev = memoryMirror[threat.uuid]
             val merged = if (prev != null && prev.updatedAtMs > threat.updatedAtMs) prev else threat
@@ -481,6 +525,23 @@ object KokohoEntityLedger {
         for (old in sorted.drop(MAX_LEDGER_ROWS)) {
             memoryMirror.remove(old.uuid)
             persistedStampByUuid.remove(old.uuid)
+        }
+    }
+
+    fun preloadAsync(context: Context) {
+        val app = context.applicationContext ?: context
+        if (db?.isOpen == true && dbOwnerDir == app.filesDir.absolutePath) return
+        ioExecutor.execute { runCatching { ensureDb(app) } }
+    }
+
+    /** Zero-I/O read from [memoryMirror] for `< 50ms` UI-thread MapFragment rendering. */
+    fun peekMemoryMirrorWithinWindow(context: Context?, nowMs: Long, windowMs: Long): List<EvaluatedThreat> {
+        if (context != null && db == null) {
+            preloadAsync(context)
+        }
+        val cutoff = nowMs - max(0L, windowMs)
+        return memoryMirror.values.filter { t ->
+            !t.isAircraft && t.updatedAtMs in cutoff..(nowMs + 60_000L)
         }
     }
 

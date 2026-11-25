@@ -308,4 +308,59 @@ class KokohoObjecthoodTest {
             )
         )
     }
+
+    @Test
+    fun v140HexRes5DiskCsvAndFalsePositiveRfAndAircraftHygiene() {
+        assertTrue("Native kokoho_graph v0.4.0 JNI must be loaded", KokohoGraphBridge.isNativeAvailable)
+        val smallDisk = KokohoGraphBridge.hexRes5DiskCsv(32.2226, -110.9747, 20_000.0)
+        val largeDisk = KokohoGraphBridge.hexRes5DiskCsv(32.2226, -110.9747, 65_000.0)
+        val smallIds = smallDisk.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val largeIds = largeDisk.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        assertTrue("hexRes5DiskCsv(20km) must return valid signed i64 hex IDs, got '$smallDisk'", smallIds.isNotEmpty())
+        assertTrue(smallIds.all { it.toLongOrNull() != null })
+        assertTrue("65km disk (${largeIds.size}) must cover strictly more hex_res5 cells than 20km (${smallIds.size})", largeIds.size > smallIds.size)
+
+        // Solo unverified 806987500:ANY / 808625000:ANY / 171250000:ANY and PS-700/800-IN are suppressed in ledger
+        for (badFacet in listOf(
+            "rf:chan:806987500:ANY",
+            "rf:chan:808625000:ANY",
+            "rf:chan:171250000:ANY"
+        )) {
+            assertTrue(
+                "Solo $badFacet must be suppressed by KokohoEntityLedger",
+                KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555555", badFacet, "Tactical Radio")
+            )
+        }
+        assertTrue(
+            "Solo unverified PS-800-IN must be suppressed",
+            KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555556", "rf:chan:807125000:ANY", "PS-800-IN", "RF_FM")
+        )
+        assertFalse(
+            "NAC-verified 800 MHz P25 hit must NOT be suppressed",
+            KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555557", "rf:chan:807125000:293", "PS-800-IN", "rf:chan:807125000:293")
+        )
+        assertFalse(
+            "Vehicle-colocated RF hit must NOT be suppressed",
+            KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555558", "hw:mac:00:30:44:74:AB:80", "PS-800-IN", "hw:mac:00:30:44:74:AB:80 rf:chan:806987500:ANY")
+        )
+        assertNull("171.250 MHz VAMC repeater splatter without P25 NAC must not match", KokohoSignatures.matchFrequency(171_250_000L, snrDb = 42))
+        assertNull("171.250 MHz VAMC splatter must be excluded from close-range federal band", KokohoSignatures.matchCloseRangeFederalBand(171_250_000L, 45))
+
+        // Zero adsb:icao:<uuid> fabrication on non-6-char-hex strings
+        assertTrue(
+            "UUID string must never be fabricated into adsb:icao:<uuid>",
+            KokohoSignatures.canonicalConfirmableFacetKeys(
+                listOf("adsb:icao:01966a10-1234-7000-8000-abcdef012345"),
+                "01966a10-1234-7000-8000-abcdef012345"
+            ).none { it.startsWith("adsb:icao:") }
+        )
+        assertTrue(
+            "Valid 6-char hex ICAO code continues to normalize cleanly",
+            "adsb:icao:A83E12" in KokohoSignatures.canonicalConfirmableFacetKeys(listOf("adsb:icao:a83e12"))
+        )
+        assertTrue(
+            "Aircraft rows must always be flagged by KokohoEntityLedger.isAircraftRow",
+            KokohoEntityLedger.isAircraftRow(false, "HELICOPTER", null, false, emptyList())
+        )
+    }
 }
