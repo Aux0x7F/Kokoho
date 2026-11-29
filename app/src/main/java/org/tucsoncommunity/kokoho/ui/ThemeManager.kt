@@ -163,7 +163,7 @@ object ThemeManager {
     }
 
     fun install(app: Application) {
-        applyNightMode(current(app), custom(app))
+        syncFromPrefs(app)
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = style(activity)
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
@@ -194,10 +194,23 @@ object ThemeManager {
         applied[activity] = signature(activity)
     }
 
+    fun syncFromPrefs(context: Context) {
+        val mode = org.tucsoncommunity.kokoho.util.Prefs.themeMode(context)
+        val nightMode = when (mode) {
+            org.tucsoncommunity.kokoho.util.Prefs.THEME_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
+            org.tucsoncommunity.kokoho.util.Prefs.THEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
+            org.tucsoncommunity.kokoho.util.Prefs.THEME_DAY_NIGHT ->
+                if (org.tucsoncommunity.kokoho.util.Prefs.isSolarNightNow()) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
+        AppCompatDelegate.setDefaultNightMode(nightMode)
+    }
+
     private fun applyNightMode(theme: AppTheme, custom: CustomTheme? = null) {
         val night = if (theme == AppTheme.CUSTOM && custom != null) when (CustomColors.Mode.of(custom.mode)) {
             CustomColors.Mode.LIGHT -> false
             CustomColors.Mode.DARK, CustomColors.Mode.BLACK -> true
+            CustomColors.Mode.DAY_NIGHT -> org.tucsoncommunity.kokoho.util.Prefs.isSolarNightNow()
             CustomColors.Mode.SYSTEM -> null
         } else theme.night
         AppCompatDelegate.setDefaultNightMode(

@@ -48,11 +48,14 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
     companion object {
         /** Passive stationary hold duration for dropping a map point (longer than stock 400ms to prevent accidental drops while panning). */
         const val POINT_DROP_HOLD_MS = 750L
-        /** OpenFreeMap: OpenStreetMap vector tiles, free, no account, no key, no cookies. */
-        const val LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty"
-        /** A navy night map (like Waze's), lifted further in [nightTweaks]: OpenFreeMap's "dark" is near black. */
-        const val DARK_STYLE = "https://tiles.openfreemap.org/styles/fiord"
-        const val CREDIT = "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors"
+        /** Self-hosted first-party vector & satellite map styles served by Kokoho Hub. */
+        fun lightStyleUri(context: Context): String =
+            "${org.tucsoncommunity.kokoho.posture.KokohoHubClient.hubUrl(context).trimEnd('/')}/tiles/styles/light.json"
+        fun darkStyleUri(context: Context): String =
+            "${org.tucsoncommunity.kokoho.posture.KokohoHubClient.hubUrl(context).trimEnd('/')}/tiles/styles/fiord.json"
+        fun satelliteStyleUri(context: Context): String =
+            "${org.tucsoncommunity.kokoho.posture.KokohoHubClient.hubUrl(context).trimEnd('/')}/tiles/styles/satellite.json"
+        const val CREDIT = "© OpenMapTiles © OpenStreetMap · USGS National Map"
         private const val BUILDINGS = "rf-buildings-3d"
         /** A clear picture, for the puck layers that must show nothing. */
         private const val BLANK = "rf-puck-blank"
@@ -170,11 +173,17 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
 
     override fun setStyle(dark: Boolean, loaded: (Boolean) -> Unit) {
         val m = map ?: return
-        isDarkStyle = dark
+        val sat = Prefs.mapSatellite(context)
+        isDarkStyle = dark || sat
         buildings3dEnabled = Prefs.mapBuildings3d(context)
-        m.setStyle(Style.Builder().fromUri(if (dark) DARK_STYLE else LIGHT_STYLE)) { style ->
-            if (dark) runCatching { nightTweaks(style) }
-            runCatching { syncBuildings3d(style, dark, buildings3dEnabled) }
+        val uri = when {
+            sat -> satelliteStyleUri(context)
+            dark -> darkStyleUri(context)
+            else -> lightStyleUri(context)
+        }
+        m.setStyle(Style.Builder().fromUri(uri)) { style ->
+            if (dark && !sat) runCatching { nightTweaks(style) }
+            runCatching { syncBuildings3d(style, dark || sat, buildings3dEnabled) }
             addMarkerImage(style)
             loaded(true)
         }

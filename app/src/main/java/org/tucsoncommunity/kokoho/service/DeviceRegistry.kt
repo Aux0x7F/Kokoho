@@ -525,6 +525,10 @@ object DeviceRegistry {
         return tracks.values.map { t -> synchronized(t) { snap(t, full = false) } }
     }
 
+    /** Non-mutating read-only snapshot of all currently tracked devices without pruning. */
+    fun peekSnapshots(): List<Snapshot> =
+        tracks.values.map { t -> synchronized(t) { snap(t, full = false) } }
+
     /**
      * Addresses heard in the last [withinMs] whose adverts have the fingerprint [fp]
      * ([AdvertFingerprint.of]): other devices of the same model nearby, or one device changing address.
@@ -608,11 +612,66 @@ object DeviceRegistry {
     }
 
     fun get(mac: String): Snapshot? {
-        val t = tracks[mac] ?: return null
+        val t = tracks[mac] ?: tracks[org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(mac)] ?: return null
         val snapshot = synchronized(t) { snap(t, full = true) }
         // Gather sibling facts without holding another device's lock.
         return if (Advert.Source.WIFI in snapshot.sources)
-            snapshot.copy(facts = snapshot.facts + sameApFacts(mac)) else snapshot
+            snapshot.copy(facts = snapshot.facts + sameApFacts(t.mac)) else snapshot
+    }
+
+    /**
+     * O(1) light lookup by exact MAC or `/44`/`/45` router radio group key using [apMiddleOctetsTracks],
+     * avoiding full-table [peekSnapshots] scans during ontological enrichment and TPMS disambiguation.
+     */
+    fun findLightByMacOrRouterGroup(macOrGroup: String): Snapshot? {
+        val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(macOrGroup)
+        tracks[norm]?.let { t -> return synchronized(t) { snap(t, full = false) } }
+        if (norm.length != 17) return null
+        val groupKey = org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(norm)
+        tracks[groupKey]?.let { t -> return synchronized(t) { snap(t, full = false) } }
+        val siblings = apMiddleOctetsTracks[norm.substring(3, 14)]?.values ?: return null
+        var bestTrack: Track? = null
+        var bestRssi = Int.MIN_VALUE
+        for (cand in siblings) {
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(cand.mac) == groupKey) {
+                val r = cand.rssi
+                if (bestTrack == null || r > bestRssi) {
+                    bestTrack = cand
+                    bestRssi = r
+                }
+            }
+        }
+        return bestTrack?.let { t -> synchronized(t) { snap(t, full = false) } }
+    }
+
+    /** O(1) sibling scan for explicit vehicle/agency SSID or <=12h non-open shift-fresh router uptime in [groupKey]. */
+    fun hasExplicitVehicleOrShiftFreshInGroup(groupKey: String): Boolean {
+        val normGroup = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(groupKey)
+        if (normGroup.length != 17) return false
+        val targetGroup = org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(normGroup)
+        val siblings = apMiddleOctetsTracks[targetGroup.substring(3, 14)]?.values ?: return false
+        for (cand in siblings) {
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(cand.mac) != targetGroup) continue
+            val (name, upSince, lastSeen, caps) = synchronized(cand) {
+                val up = cand.upSince ?: cand.advert?.wifi?.upSince
+                listOf(cand.name, up, cand.lastSeen, cand.advert?.wifi?.capabilities)
+            }
+            val ssid = name as? String
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(ssid) ||
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMobileVehicleRouterModelSsid(ssid)
+            ) {
+                return true
+            }
+            val upMs = upSince as? Long
+            val seenMs = lastSeen as Long
+            val capStr = caps as? String
+            if (upMs != null && seenMs >= upMs && (seenMs - upMs) <= 12L * 3_600_000L &&
+                !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isOpenPublicWifiCapabilities(capStr)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /** When [mac] was last heard and that raw advert: unsmoothed, so a direction sweep isn't seconds behind. */

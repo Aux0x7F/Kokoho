@@ -102,6 +102,13 @@ class KokohoApp : Application() {
         org.tucsoncommunity.kokoho.util.HwLog.init(this)
         org.tucsoncommunity.kokoho.util.CrashLog.install(this)
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.util.CrashLog.recordExits(this@KokohoApp) }
+        val isRobolectric = android.os.Build.FINGERPRINT == null ||
+            android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        if (!isRobolectric) {
+            appScope.launch(Dispatchers.IO) {
+                runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.ensureEpistemicRebuildMigrationIfDue(this@KokohoApp) }
+            }
+        }
         org.tucsoncommunity.kokoho.ui.DeviceFilter.excludeAirTags = org.tucsoncommunity.kokoho.util.Prefs.excludeAirTags(this)
         org.tucsoncommunity.kokoho.ui.ThemeManager.install(this)
         org.tucsoncommunity.kokoho.ui.ScreenAwake.install(this)

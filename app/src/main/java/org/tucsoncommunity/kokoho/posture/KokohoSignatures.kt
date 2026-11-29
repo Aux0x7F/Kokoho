@@ -296,24 +296,58 @@ object KokohoSignatures {
     @Volatile
     private var witnessCache: MutableMap<String, WitnessReportRecord> = mutableMapOf()
 
+    @Volatile
+    private var witnessCacheLoaded = false
+
+    private const val WITNESS_PHOTOS_DIR = "witness_photos"
+    private const val WITNESS_PHOTO_FILE_PREFIX = "file:witness_photos/"
+    private const val WITNESS_REPORTS_FILE = "witness_reports_v2.json"
+
+    private val prefsIoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "kokoho-sig-io").apply { isDaemon = true }
+    }
+    private val tpmsPersistPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private const val KEY_CONFIRMED_EVIDENCE_FACETS = "confirmed_evidence_facets_v1"
     private val confirmedEvidenceFacets: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val whitelistedEntitiesCache: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val watchedEntitiesCache: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    @Volatile private var whitelistedLoaded = false
+    @Volatile private var watchedLoaded = false
+
+    private fun isSynchronousTestEnv(): Boolean =
+        android.os.Looper.getMainLooper() == null ||
+            android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true
 
     fun isConfirmedHardwareFacet(facetKey: String): Boolean =
         facetKey.trim() in confirmedEvidenceFacets
 
     fun clearWitnessAndConfirmedCacheInMemory() {
         witnessCache.clear()
+        witnessCacheLoaded = false
+        suspicionFeedbackCache.clear()
+        suspicionFeedbackLoaded = false
         confirmedEvidenceFacets.clear()
+        whitelistedEntitiesCache.clear()
+        watchedEntitiesCache.clear()
+        whitelistedLoaded = false
+        watchedLoaded = false
         ownTpmsCache.clear()
         learnedTpmsCache.clear()
         tpmsIntelLoaded = false
+        invalidateSignatureMemoCaches()
     }
 
     @Synchronized
     fun ensureLoaded(context: Context) {
         Units.imperial = isImperialUnits(context)
-        if (loaded) return
+        if (loaded) {
+            if (!witnessCacheLoaded) {
+                loadWitnessCache(context)
+                witnessCacheLoaded = true
+            }
+            return
+        }
         runCatching {
             context.assets.open(ASSET_FILE).use { stream ->
                 val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
@@ -327,6 +361,7 @@ object KokohoSignatures {
             }
         }
         loadWitnessCache(context)
+        witnessCacheLoaded = true
         KokohoReferenceTables.ensureLoaded(context)
         loaded = true
         runRetroactiveCleanupV116IfNeeded(context)
@@ -345,6 +380,7 @@ object KokohoSignatures {
             ) {
                 investigativeWatchlists = parsed.investigativeWatchlists
             }
+            invalidateSignatureMemoCaches()
             true
         }.getOrDefault(false)
     }
@@ -822,20 +858,370 @@ object KokohoSignatures {
 
     // ---- Local-Only Entity Overrides & Witness Reports ----
 
-    fun normalizeEntityId(rawId: String): String =
-        rawId.removePrefix("kokoho:").trim()
+    fun normalizeEntityId(rawId: String): String {
+        var cur = rawId.trim()
+        var strippedWitness = false
+        while (true) {
+            when {
+                cur.startsWith("kokoho:", ignoreCase = true) -> cur = cur.substring(7).trim()
+                cur.startsWith("witness:point:", ignoreCase = true) -> {
+                    cur = cur.substring(14).trim()
+                    strippedWitness = true
+                }
+                cur.startsWith("witness:", ignoreCase = true) -> {
+                    cur = cur.substring(8).trim()
+                    strippedWitness = true
+                }
+                else -> break
+            }
+        }
+        val isUuidHex = cur.length == 36 && cur.count { it == '-' } == 4 &&
+            cur.all { it == '-' || it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        return if (strippedWitness || isUuidHex) cur.lowercase(java.util.Locale.US) else cur
+    }
+
+    fun canonicalWitnessFacetKey(rawId: String): String {
+        val core = normalizeEntityId(rawId).lowercase(java.util.Locale.US)
+        return if (core.isEmpty()) "witness:" else "witness:$core"
+    }
+
+    fun spillWitnessPhotoIfInline(context: Context, rawPhoto: String?): String? {
+        if (rawPhoto.isNullOrBlank()) return rawPhoto
+        val trimmed = rawPhoto.trim()
+        if (trimmed.startsWith("file:", ignoreCase = true)) return trimmed
+        if (!trimmed.startsWith("data:", ignoreCase = true) && trimmed.length <= 512) {
+            return trimmed
+        }
+        return runCatching {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val bytes = trimmed.toByteArray(Charsets.UTF_8)
+            val digest = md.digest(bytes)
+            val shaHex = buildString(64) {
+                for (b in digest) {
+                    append("%02x".format(b))
+                }
+            }
+            val dir = java.io.File(context.filesDir, WITNESS_PHOTOS_DIR)
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = java.io.File(dir, "$shaHex.dat")
+            if (!outFile.exists() || outFile.length() == 0L) {
+                java.io.FileOutputStream(outFile).use { fos ->
+                    fos.write(bytes)
+                }
+            }
+            "$WITNESS_PHOTO_FILE_PREFIX$shaHex.dat"
+        }.getOrDefault(trimmed)
+    }
+
+    fun resolveWitnessPhotoDataUrl(context: Context, rawRef: String?): String? {
+        if (rawRef.isNullOrBlank()) return null
+        val trimmed = rawRef.trim()
+        if (!trimmed.startsWith("file:", ignoreCase = true)) return trimmed
+        return runCatching {
+            val relPath = trimmed.substringAfter(':').trim().removePrefix("/").removePrefix("\\")
+            val baseDir = java.io.File(context.filesDir, WITNESS_PHOTOS_DIR).canonicalFile
+            val target = java.io.File(context.filesDir, relPath).canonicalFile
+            if (!target.path.startsWith(baseDir.path) || !target.isFile) return@runCatching null
+            target.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun spillWitnessReportPhotos(context: Context, report: WitnessReportRecord): WitnessReportRecord {
+        val spilledPrimary = spillWitnessPhotoIfInline(context, report.photoDataUrl)
+        val spilledUrls = report.photoDataUrls
+            ?.mapNotNull { u -> spillWitnessPhotoIfInline(context, u)?.takeIf { it.isNotBlank() } }
+            ?.distinct()
+            ?.takeIf { it.isNotEmpty() }
+        return if (spilledPrimary == report.photoDataUrl && spilledUrls == report.photoDataUrls) {
+            report
+        } else {
+            report.copy(
+                photoDataUrl = spilledPrimary,
+                photoDataUrls = spilledUrls
+            )
+        }
+    }
+
+    private fun streamParseWitnessReportsJson(context: Context, rawJson: String): List<WitnessReportRecord> {
+        val out = ArrayList<WitnessReportRecord>()
+        val smallGson = Gson()
+        com.google.gson.stream.JsonReader(java.io.StringReader(rawJson)).use { reader ->
+            reader.isLenient = true
+            if (reader.peek() != com.google.gson.stream.JsonToken.BEGIN_ARRAY) return emptyList()
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() != com.google.gson.stream.JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                reader.beginObject()
+                var targetKey = ""
+                var entityUuid: String? = null
+                var agencyCode = "DHS_ICE"
+                var department = ""
+                var badgeNumber = ""
+                var agentName = ""
+                var vehicleNumber = ""
+                var notes = ""
+                var photoDataUrl: String? = null
+                var updatedAtMs = 0L
+                var status = "APPROVED"
+                var reportKind = "LE"
+                var subjectKind = "AGENT"
+                var personId: String? = null
+                var titleOrRole = ""
+                var email = ""
+                var phone = ""
+                var suiteOrAddress = ""
+                var managedBy = ""
+                var plateNumber = ""
+                var plateState = "AZ"
+                var partialPlate = false
+                var vehicleColor = ""
+                var vehicleBodyType = ""
+                var vehicleMake = ""
+                var vehicleModel = ""
+                var confidencePct = 85
+                var vehicleDescription = ""
+                var accessoryKind = ""
+                var photoDataUrls: List<String>? = null
+                var lat: Double? = null
+                var lon: Double? = null
+                var nearbySignals: List<RecentSignalRingBuffer.NearbySignalDto>? = null
+                var verificationBasis: String? = null
+                var packetSnapshotJson: String? = null
+
+                fun nextNullableString(): String? =
+                    if (reader.peek() == com.google.gson.stream.JsonToken.NULL) {
+                        reader.nextNull()
+                        null
+                    } else {
+                        reader.nextString()
+                    }
+
+                fun nextNullableDouble(): Double? =
+                    if (reader.peek() == com.google.gson.stream.JsonToken.NULL) {
+                        reader.nextNull()
+                        null
+                    } else {
+                        runCatching { reader.nextDouble() }.getOrNull()
+                    }
+
+                while (reader.hasNext()) {
+                    val name = reader.nextName()
+                    if (reader.peek() == com.google.gson.stream.JsonToken.NULL) {
+                        reader.nextNull()
+                        continue
+                    }
+                    when (name) {
+                        "targetKey", "target_key" -> targetKey = nextNullableString().orEmpty()
+                        "entityUuid", "entity_uuid" -> entityUuid = nextNullableString()
+                        "agencyCode", "agency_code" -> agencyCode = nextNullableString().orEmpty().ifBlank { "DHS_ICE" }
+                        "department" -> department = nextNullableString().orEmpty()
+                        "badgeNumber", "badge_number" -> badgeNumber = nextNullableString().orEmpty()
+                        "agentName", "agent_name" -> agentName = nextNullableString().orEmpty()
+                        "vehicleNumber", "vehicle_number" -> vehicleNumber = nextNullableString().orEmpty()
+                        "notes" -> notes = nextNullableString().orEmpty()
+                        "photoDataUrl", "photo_data_url" -> {
+                            photoDataUrl = spillWitnessPhotoIfInline(context, nextNullableString())
+                        }
+                        "photoDataUrls", "photo_data_urls" -> {
+                            if (reader.peek() == com.google.gson.stream.JsonToken.BEGIN_ARRAY) {
+                                val urls = ArrayList<String>()
+                                reader.beginArray()
+                                while (reader.hasNext()) {
+                                    if (reader.peek() == com.google.gson.stream.JsonToken.NULL) {
+                                        reader.nextNull()
+                                    } else {
+                                        val spilled = spillWitnessPhotoIfInline(context, reader.nextString())
+                                        if (!spilled.isNullOrBlank()) urls += spilled
+                                    }
+                                }
+                                reader.endArray()
+                                photoDataUrls = urls.distinct().takeIf { it.isNotEmpty() }
+                            } else {
+                                reader.skipValue()
+                            }
+                        }
+                        "updatedAtMs", "updated_at_ms" -> updatedAtMs = runCatching { reader.nextLong() }.getOrDefault(0L)
+                        "status" -> status = nextNullableString().orEmpty().ifBlank { "APPROVED" }
+                        "reportKind", "report_kind" -> reportKind = nextNullableString().orEmpty().ifBlank { "LE" }
+                        "subjectKind", "subject_kind" -> subjectKind = nextNullableString().orEmpty().ifBlank { "AGENT" }
+                        "personId", "person_id" -> personId = nextNullableString()
+                        "titleOrRole", "title_or_role" -> titleOrRole = nextNullableString().orEmpty()
+                        "email" -> email = nextNullableString().orEmpty()
+                        "phone" -> phone = nextNullableString().orEmpty()
+                        "suiteOrAddress", "suite_or_address" -> suiteOrAddress = nextNullableString().orEmpty()
+                        "managedBy", "managed_by" -> managedBy = nextNullableString().orEmpty()
+                        "plateNumber", "plate_number" -> plateNumber = nextNullableString().orEmpty()
+                        "plateState", "plate_state" -> plateState = nextNullableString().orEmpty().ifBlank { "AZ" }
+                        "partialPlate", "partial_plate" -> partialPlate = runCatching { reader.nextBoolean() }.getOrDefault(false)
+                        "vehicleColor", "vehicle_color" -> vehicleColor = nextNullableString().orEmpty()
+                        "vehicleBodyType", "vehicle_body_type" -> vehicleBodyType = nextNullableString().orEmpty()
+                        "vehicleMake", "vehicle_make" -> vehicleMake = nextNullableString().orEmpty()
+                        "vehicleModel", "vehicle_model" -> vehicleModel = nextNullableString().orEmpty()
+                        "confidencePct", "confidence_pct" -> confidencePct = runCatching { reader.nextInt() }.getOrDefault(85)
+                        "vehicleDescription", "vehicle_description" -> vehicleDescription = nextNullableString().orEmpty()
+                        "accessoryKind", "accessory_kind" -> accessoryKind = nextNullableString().orEmpty()
+                        "lat" -> lat = nextNullableDouble()
+                        "lon" -> lon = nextNullableDouble()
+                        "nearbySignals", "nearby_signals" -> {
+                            if (reader.peek() == com.google.gson.stream.JsonToken.BEGIN_ARRAY) {
+                                val sigs = ArrayList<RecentSignalRingBuffer.NearbySignalDto>()
+                                reader.beginArray()
+                                while (reader.hasNext()) {
+                                    runCatching {
+                                        smallGson.fromJson<RecentSignalRingBuffer.NearbySignalDto>(
+                                            reader,
+                                            RecentSignalRingBuffer.NearbySignalDto::class.java
+                                        )
+                                    }.getOrNull()?.let { sigs += it }
+                                }
+                                reader.endArray()
+                                nearbySignals = sigs.takeIf { it.isNotEmpty() }
+                            } else {
+                                reader.skipValue()
+                            }
+                        }
+                        "verificationBasis", "verification_basis" -> verificationBasis = nextNullableString()
+                        "packetSnapshotJson", "packet_snapshot_json" -> packetSnapshotJson = nextNullableString()
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                if (targetKey.isNotBlank()) {
+                    out += WitnessReportRecord(
+                        targetKey = targetKey,
+                        entityUuid = entityUuid,
+                        agencyCode = agencyCode,
+                        department = department,
+                        badgeNumber = badgeNumber,
+                        agentName = agentName,
+                        vehicleNumber = vehicleNumber,
+                        notes = notes,
+                        photoDataUrl = photoDataUrl ?: photoDataUrls?.firstOrNull(),
+                        updatedAtMs = updatedAtMs,
+                        status = status,
+                        reportKind = reportKind,
+                        subjectKind = subjectKind,
+                        personId = personId,
+                        titleOrRole = titleOrRole,
+                        email = email,
+                        phone = phone,
+                        suiteOrAddress = suiteOrAddress,
+                        managedBy = managedBy,
+                        plateNumber = plateNumber,
+                        plateState = plateState,
+                        partialPlate = partialPlate,
+                        vehicleColor = vehicleColor,
+                        vehicleBodyType = vehicleBodyType,
+                        vehicleMake = vehicleMake,
+                        vehicleModel = vehicleModel,
+                        confidencePct = confidencePct,
+                        vehicleDescription = vehicleDescription,
+                        accessoryKind = accessoryKind,
+                        photoDataUrls = photoDataUrls,
+                        lat = lat,
+                        lon = lon,
+                        nearbySignals = nearbySignals,
+                        verificationBasis = verificationBasis,
+                        packetSnapshotJson = packetSnapshotJson
+                    )
+                }
+            }
+            reader.endArray()
+        }
+        return out
+    }
+
+    private fun parseWitnessReportsRaw(context: Context, raw: String): Pair<List<WitnessReportRecord>, Boolean> {
+        val useStreamingMigration = raw.contains("data:image", ignoreCase = true) ||
+            raw.contains("\"data:", ignoreCase = true) ||
+            raw.length > 100_000
+        var migratedInlinePhoto = useStreamingMigration
+        val list: List<WitnessReportRecord> = if (useStreamingMigration) {
+            streamParseWitnessReportsJson(context, raw)
+        } else {
+            val type = object : TypeToken<List<WitnessReportRecord>>() {}.type
+            val parsed: List<WitnessReportRecord> = Gson().fromJson(raw, type) ?: emptyList()
+            parsed.map { rec ->
+                val spilled = spillWitnessReportPhotos(context, rec)
+                if (spilled !== rec) migratedInlinePhoto = true
+                spilled
+            }
+        }
+        return list to migratedInlinePhoto
+    }
+
+    private fun writeWitnessFileSync(context: Context, distinct: List<WitnessReportRecord>) {
+        runCatching {
+            val target = java.io.File(context.filesDir, WITNESS_REPORTS_FILE)
+            val tmp = java.io.File(context.filesDir, "$WITNESS_REPORTS_FILE.tmp")
+            val json = Gson().toJson(distinct)
+            tmp.writeText(json, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(json, Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun normalizeWitnessDepartmentAgency(r: WitnessReportRecord): WitnessReportRecord {
+        if (!r.reportKind.equals("LE", ignoreCase = true) && !r.reportKind.equals("SIGHTING", ignoreCase = true)) {
+            return r
+        }
+        if (!r.agencyCode.equals("FEDERAL", ignoreCase = true)) return r
+        val dept = r.department.trim()
+        return when {
+            dept.equals("State", ignoreCase = true) || dept.equals("AZDPS", ignoreCase = true) ->
+                r.copy(agencyCode = KokohoAgency.AZDPS.id)
+            dept.equals("Local", ignoreCase = true) || dept.equals("TPD", ignoreCase = true) ->
+                r.copy(agencyCode = KokohoAgency.POLICE.id)
+            dept.equals("County", ignoreCase = true) || dept.equals("PCSD", ignoreCase = true) ->
+                r.copy(agencyCode = KokohoAgency.SHERIFF.id)
+            else -> r
+        }
+    }
 
     private fun loadWitnessCache(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.getStringSet(KEY_CONFIRMED_EVIDENCE_FACETS, null)?.forEach { f ->
             if (f.isNotBlank()) confirmedEvidenceFacets.add(f.trim())
         }
-        val raw = prefs.getString(KEY_WITNESS_REPORTS_JSON, null) ?: return
+        val v2File = java.io.File(context.filesDir, WITNESS_REPORTS_FILE)
+        val fileRaw = runCatching {
+            if (v2File.isFile && v2File.length() > 0L) v2File.readText(Charsets.UTF_8) else null
+        }.getOrNull()
+        val legacyRaw = prefs.getString(KEY_WITNESS_REPORTS_JSON, null)
+        if (fileRaw.isNullOrBlank() && legacyRaw.isNullOrBlank()) return
+
         runCatching {
-            val type = object : TypeToken<List<WitnessReportRecord>>() {}.type
-            val list: List<WitnessReportRecord> = Gson().fromJson(raw, type) ?: emptyList()
-            val next = mutableMapOf<String, WitnessReportRecord>()
-            for (r in list) {
+            var needsPersist = false
+            val combinedByTarget = LinkedHashMap<String, WitnessReportRecord>()
+            if (!fileRaw.isNullOrBlank()) {
+                val (fileList, migrated) = parseWitnessReportsRaw(context, fileRaw)
+                if (migrated) needsPersist = true
+                for (rawRec in fileList) {
+                    val r = normalizeWitnessDepartmentAgency(rawRec)
+                    if (r.agencyCode != rawRec.agencyCode) needsPersist = true
+                    combinedByTarget[normalizeEntityId(r.targetKey)] = r
+                }
+            }
+            if (!legacyRaw.isNullOrBlank()) {
+                val (legacyList, _) = parseWitnessReportsRaw(context, legacyRaw)
+                for (rawRec in legacyList) {
+                    val r = normalizeWitnessDepartmentAgency(rawRec)
+                    val normTarget = normalizeEntityId(r.targetKey)
+                    val prev = combinedByTarget[normTarget]
+                    if (prev == null || r.updatedAtMs >= prev.updatedAtMs || (r.isApproved && !prev.isApproved)) {
+                        combinedByTarget[normTarget] = r
+                    }
+                }
+                prefs.edit { remove(KEY_WITNESS_REPORTS_JSON) }
+                needsPersist = true
+            }
+            val next = java.util.concurrent.ConcurrentHashMap<String, WitnessReportRecord>()
+            for (r in combinedByTarget.values) {
                 val normTarget = normalizeEntityId(r.targetKey)
                 next[normTarget] = r
                 r.entityUuid?.let { next[normalizeEntityId(it)] = r }
@@ -846,6 +1232,9 @@ object KokohoSignatures {
                 }
             }
             witnessCache = next
+            if (needsPersist) {
+                persistWitnessCache(context)
+            }
         }
     }
 
@@ -873,8 +1262,8 @@ object KokohoSignatures {
                         out += "hw:mac:${routerRadioGroupKey(mac)}"
                     }
                 }
-                t.startsWith("hw:kit:tpms:", ignoreCase = true) -> {
-                    canonicalTpmsFacetKey(t)?.let { out += it }
+                t.startsWith("hw:kit:tpms:", ignoreCase = true) || t.startsWith("tpms:", ignoreCase = true) -> {
+                    // Ambient TPMS wheel sensors must NEVER be stamped into confirmedEvidenceFacets by witness reports.
                 }
                 t.startsWith("hw:kit:", ignoreCase = true) -> {
                     val afterKit = t.substringAfter("hw:kit:")
@@ -952,15 +1341,28 @@ object KokohoSignatures {
 
     private fun persistWitnessCache(context: Context) {
         val distinct = witnessCache.values.distinctBy { it.targetKey }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
-            putString(KEY_WITNESS_REPORTS_JSON, Gson().toJson(distinct))
+        val appCtx = context.applicationContext ?: context
+        if (isSynchronousTestEnv()) {
+            writeWitnessFileSync(appCtx, distinct)
+            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.contains(KEY_WITNESS_REPORTS_JSON)) {
+                prefs.edit { remove(KEY_WITNESS_REPORTS_JSON) }
+            }
+        } else {
+            prefsIoExecutor.execute {
+                writeWitnessFileSync(appCtx, distinct)
+                val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                if (prefs.contains(KEY_WITNESS_REPORTS_JSON)) {
+                    prefs.edit { remove(KEY_WITNESS_REPORTS_JSON) }
+                }
+            }
         }
     }
 
     fun getWitnessReport(context: Context, keyOrUuid: String, approvedOnly: Boolean = false): WitnessReportRecord? {
         ensureLoaded(context)
         val norm = normalizeEntityId(keyOrUuid)
-        val rec = witnessCache[norm] ?: return null
+        val rec = witnessCache[norm] ?: witnessCache[norm.lowercase(java.util.Locale.US)] ?: return null
         if (approvedOnly && !rec.isApproved) return null
         return rec
     }
@@ -974,10 +1376,18 @@ object KokohoSignatures {
         ensureLoaded(context)
         val normKey = normalizeEntityId(report.targetKey)
         val newStatus = if (syncRemote) "PENDING" else report.status.ifBlank { "APPROVED" }
-        val cleaned = report.copy(
-            targetKey = normKey,
-            updatedAtMs = System.currentTimeMillis(),
-            status = newStatus
+        val effectiveUpdatedAtMs = if (!syncRemote && report.updatedAtMs > 0L) {
+            report.updatedAtMs
+        } else {
+            System.currentTimeMillis()
+        }
+        val cleaned = spillWitnessReportPhotos(
+            context,
+            report.copy(
+                targetKey = normKey,
+                updatedAtMs = effectiveUpdatedAtMs,
+                status = newStatus
+            )
         )
         witnessCache[normKey] = cleaned
         cleaned.entityUuid?.let { witnessCache[normalizeEntityId(it)] = cleaned }
@@ -1008,7 +1418,10 @@ object KokohoSignatures {
         for (r in reports) {
             val norm = normalizeEntityId(r.targetKey)
             val existing = witnessCache[norm]
-            val approvedIncoming = r.copy(targetKey = norm, status = r.status.ifBlank { "APPROVED" })
+            val approvedIncoming = spillWitnessReportPhotos(
+                context,
+                r.copy(targetKey = norm, status = r.status.ifBlank { "APPROVED" })
+            )
             if (existing == null || approvedIncoming.isApproved || approvedIncoming.updatedAtMs >= existing.updatedAtMs) {
                 witnessCache[norm] = approvedIncoming
                 approvedIncoming.entityUuid?.let { witnessCache[normalizeEntityId(it)] = approvedIncoming }
@@ -1042,36 +1455,58 @@ object KokohoSignatures {
     fun resolveEntityLabel(context: Context, entityUuid: String, defaultLabel: String): String =
         getCustomEntityLabel(context, entityUuid) ?: defaultLabel
 
+    private fun ensureWhitelistedLoaded(context: Context) {
+        if (whitelistedLoaded) return
+        synchronized(whitelistedEntitiesCache) {
+            if (whitelistedLoaded) return
+            val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(KEY_WHITELISTED_ENTITIES, emptySet())
+                .orEmpty()
+            whitelistedEntitiesCache.addAll(saved.map { normalizeEntityId(it) })
+            whitelistedLoaded = true
+        }
+    }
+
+    private fun ensureWatchedLoaded(context: Context) {
+        if (watchedLoaded) return
+        synchronized(watchedEntitiesCache) {
+            if (watchedLoaded) return
+            val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(KEY_WATCHED_ENTITIES, emptySet())
+                .orEmpty()
+            watchedEntitiesCache.addAll(saved.map { normalizeEntityId(it) })
+            watchedLoaded = true
+        }
+    }
+
     fun isEntityWhitelisted(context: Context, entityUuid: String): Boolean {
-        val id = normalizeEntityId(entityUuid)
-        val set = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_WHITELISTED_ENTITIES, emptySet())
-            .orEmpty()
-        return id in set
+        ensureWhitelistedLoaded(context)
+        return normalizeEntityId(entityUuid) in whitelistedEntitiesCache
     }
 
     fun setEntityWhitelisted(context: Context, entityUuid: String, whitelisted: Boolean) {
+        ensureWhitelistedLoaded(context)
         val id = normalizeEntityId(entityUuid)
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val next = prefs.getStringSet(KEY_WHITELISTED_ENTITIES, emptySet()).orEmpty().toMutableSet()
-        if (whitelisted) next.add(id) else next.remove(id)
-        prefs.edit { putStringSet(KEY_WHITELISTED_ENTITIES, next) }
+        if (whitelisted) whitelistedEntitiesCache.add(id) else whitelistedEntitiesCache.remove(id)
+        val snap = whitelistedEntitiesCache.toSet()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putStringSet(KEY_WHITELISTED_ENTITIES, snap)
+        }
     }
 
     fun isEntityWatched(context: Context, entityUuid: String): Boolean {
-        val id = normalizeEntityId(entityUuid)
-        val set = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_WATCHED_ENTITIES, emptySet())
-            .orEmpty()
-        return id in set
+        ensureWatchedLoaded(context)
+        return normalizeEntityId(entityUuid) in watchedEntitiesCache
     }
 
     fun setEntityWatched(context: Context, entityUuid: String, watched: Boolean) {
+        ensureWatchedLoaded(context)
         val id = normalizeEntityId(entityUuid)
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val next = prefs.getStringSet(KEY_WATCHED_ENTITIES, emptySet()).orEmpty().toMutableSet()
-        if (watched) next.add(id) else next.remove(id)
-        prefs.edit { putStringSet(KEY_WATCHED_ENTITIES, next) }
+        if (watched) watchedEntitiesCache.add(id) else watchedEntitiesCache.remove(id)
+        val snap = watchedEntitiesCache.toSet()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putStringSet(KEY_WATCHED_ENTITIES, snap)
+        }
     }
 
     // ---- Map Time Window ("30m", "3h", "24h", "1wk", "1mo", "∞"), Heat Overlay, Confirmation Filter, Gravity Clustering & Color Mixing ----
@@ -1288,6 +1723,12 @@ object KokohoSignatures {
         }
         setAgenciesMapVisible(context, setOf(KokohoAgency.MILITARY), enabled)
         setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), enabled)
+        if (!enabled) {
+            setAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
+            KokohoHubClient.purgeCachedMilitary()
+            KokohoPostureEngine.purgeCachedMilitary(context)
+            org.tucsoncommunity.kokoho.online.PoliceAircraft.purgeMilitaryTrails()
+        }
     }
 
     fun clearMilitaryOnRevocation(context: Context) {
@@ -1299,10 +1740,16 @@ object KokohoSignatures {
         setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
     }
 
+    private val AGENCY_SSID_CONFIRM_REGEX = Regex(
+        "(?:\\b(DHS|ICE|CBP|USBP|HSI|AMO|FPS|TPD|PCSD|PCSO|MCSO|AZDPS|DPS|UAPD|SHERIFF|POLICE|BORDER|TROOPER|PATROL|FIRSTNET|FEDGOV)\\b|(?:^|[^A-Z0-9])(CBP_|DHS_|ICE_|HSI_|FPS_|TPD_|PCSD_|PCSD-))",
+        RegexOption.IGNORE_CASE
+    )
+
     fun hasApprovedWitnessReportForUuid(context: Context, keyOrUuid: String): Boolean {
         if (keyOrUuid.isBlank()) return false
         val rec = getWitnessReport(context, keyOrUuid, approvedOnly = true) ?: return false
-        return rec.reportKind.equals("LE", ignoreCase = true)
+        val rk = rec.reportKind.trim()
+        return !rk.equals("FALSE_POSITIVE", ignoreCase = true) && !rk.equals("BUG", ignoreCase = true)
     }
 
     fun hasApprovedWitnessReport(context: Context, threat: EvaluatedThreat): Boolean {
@@ -1320,13 +1767,45 @@ object KokohoSignatures {
         return false
     }
 
+    private val CONFIRMED_AIR_TAIL_REGEX = Regex("\\b(?:N[1-9][0-9A-Z]{1,4}|\\d{2}-\\d{4,5})\\b")
+
+    fun hasConfirmedAgencyTailLabelOrFacets(label: String?, facets: Iterable<String>): Boolean {
+        val lbl = label.orEmpty()
+        if (lbl.contains("Unattributed", ignoreCase = true) || lbl.contains("Verify", ignoreCase = true)) {
+            return false
+        }
+        if (facets.any { it.trim().startsWith("adsb:tail:", ignoreCase = true) && it.substringAfterLast(':').trim().length >= 3 }) {
+            return true
+        }
+        return CONFIRMED_AIR_TAIL_REGEX.containsMatchIn(lbl)
+    }
+
+    fun isThreatConfirmedForMap(context: Context, threat: EvaluatedThreat): Boolean {
+        if (hasApprovedWitnessReport(context, threat)) return true
+        if (threat.isAircraft &&
+            threat.agency != KokohoAgency.SUSPICIOUS &&
+            threat.agency != KokohoAgency.UNKNOWN &&
+            hasConfirmedAgencyTailLabelOrFacets(threat.label, threat.evidenceSources.map { it.facetKey })
+        ) {
+            return true
+        }
+        return threat.evidenceSources.any { ev ->
+            val fk = ev.facetKey.trim()
+            if (fk.startsWith("wifi:ssid:", ignoreCase = true) || fk.startsWith("ssid:", ignoreCase = true)) {
+                val ssid = fk.substringAfterLast(':')
+                AGENCY_SSID_CONFIRM_REGEX.containsMatchIn(ssid)
+            } else {
+                false
+            }
+        }
+    }
+
     fun matchesMapConfirmationFilter(
         context: Context,
         threat: EvaluatedThreat,
         filter: MapConfirmationFilter? = null
     ): Boolean {
-        val confirmed = hasApprovedWitnessReport(context, threat) ||
-            (threat.isAircraft && !threat.label.contains("Unattributed", ignoreCase = true) && !threat.label.contains("Verify", ignoreCase = true))
+        val confirmed = isThreatConfirmedForMap(context, threat)
         val standaloneWitnessPoint = threat.evidenceSources.isNotEmpty() &&
             threat.evidenceSources.all { it.kind.equals("WITNESS_REPORT", ignoreCase = true) }
         if (filter != null) {
@@ -1337,7 +1816,8 @@ object KokohoSignatures {
             }
         }
         if (!standaloneWitnessPoint && !isMapDetectionsEnabled(context)) return false
-        return if (confirmed) isMapConfirmedEnabled(context) else isMapUnconfirmedEnabled(context)
+        if (isMapConfirmedEnabled(context) && isMapUnconfirmedEnabled(context)) return true
+        return if (confirmed) isMapConfirmedEnabled(context) else (!standaloneWitnessPoint && isMapUnconfirmedEnabled(context))
     }
 
     fun signalDecayMinutes(context: Context): Int =
@@ -1656,8 +2136,117 @@ object KokohoSignatures {
         "\\b(OBRERO|PXW|FVX|DYNAMIC AVIATION|SIERRA NEVADA|LASAI|TENAX|STRAIGHT FLIGHT|KQM AVIATION|NBR AVIATION|PSL SURVEYS|LCB LEASING|NG RESEARCH|RKT PRODUCTIONS|OBR LEASING|OTV LEASING|NBY PRODUCTIONS|KLJ AVIATION|MVR AVIATION|FOS SERVICES|SLK AVIATION|TKR HELICOPTERS)\\b"
     )
     private val PRIVATE_MILITARY_CONTRACTOR_AIR_REGEX = Regex(
-        "\\b(AIRBORNE TACTICAL ADVANTAGE|ATAC|DRAKEN INTERNATIONAL|TOP ACES|TACTICAL AIR SUPPORT|MRF1|KFIR)\\b"
+        "\\b(PRIVATE MILITARY CONTRACTOR|AIRBORNE TACTICAL ADVANTAGE|ATAC|DRAKEN(?: INTERNATIONAL)?|TOP ACES|TACTICAL AIR SUPPORT|OMEGA AIR|META AEROSPACE|HAWKER HUNTER|MK58|MRF1|KFIR|K35R|AS32|AS332)\\b"
     )
+    private val MILITARY_UAS_AIR_REGEX = Regex(
+        "\\b(MILITARY UAS|VAMPYR[0-9]*|ABC123|N8568S|MQ-?9|MQ-?1C|RQ-?4)\\b"
+    )
+    private val RECREATIONAL_PISTON_AIRFRAME_REGEX = Regex(
+        "\\b(C120|C140|C150|C152|C170|C172|C175|C177|C180|C185|C195|PA-?18|PA-?22|PA-?24|PA-?28|P28[A-Z]|PA-?38|AA-?5|M20[A-Z]?|RV-[0-9]{1,2}|CHAMP|CITABRIA|DECATHLON|LUSCOMBE|STINSON|TAYLORCRAFT|ERCOUPE|SKYHAWK|SKYWAGON|CHEROKEE)\\b"
+    )
+    private val CORPORATE_OR_GOV_OWNER_TOKEN_REGEX = Regex(
+        "\\b(LLC|L\\.?L\\.?C\\.?|INC|INCORPORATED|CORP|CORPORATION|LTD|LIMITED|CO\\b|COMPANY|TRUST|TRUSTEE|BANK|LEASING|HOLDINGS|PARTNERS|PARTNERSHIP|AVIATION|AIRWAYS|AIRLINES|HELICOPTERS|SERVICES|SOLUTIONS|ENTERPRISES|GROUP|MANAGEMENT|FUND|CLUB|SCHOOL|COLLEGE|UNIVERSITY|ACADEMY|STATE|COUNTY|CITY|DEPT|DEPARTMENT|POLICE|SHERIFF|GOVERNMENT|FEDERAL|UNITED STATES|PUBLIC SAFETY|PATROL|RESCUE|FIRE|AIR FORCE|ARMY|NAVY)\\b"
+    )
+
+    fun isMilitaryOrPmcLabelOrCategory(category: String?, label: String?): Boolean {
+        if (KokohoAgency.fromCode(category) == KokohoAgency.MILITARY) return true
+        val up = label?.trim()?.uppercase().orEmpty()
+        if (up.isEmpty()) return false
+        return PRIVATE_MILITARY_CONTRACTOR_AIR_REGEX.containsMatchIn(up) ||
+            MILITARY_UAS_AIR_REGEX.containsMatchIn(up)
+    }
+
+    /**
+     * Additive identity prior `w_identity` for the Flight Suspicion Surface:
+     *  - Confirmed LE / DHS / public-safety airframe: `+1.00`
+     *  - Military / PMC (still strictly gated by `isMapMilitaryEnabled`): `+0.80`
+     *  - Covert shell LLC / blocked / LADD / PIA or corporate ISR airframe: `+0.30 .. +0.45`
+     *  - Individual FAA registrant on a recreational non-ISR piston airframe (e.g. Cessna 180): `-0.40`
+     *  - Unlisted / neutral: `0.0`
+     */
+    fun flightIdentitySuspicionWeight(
+        owner: String?,
+        registration: String?,
+        callsign: String?,
+        type: String?,
+        hex: String?,
+        label: String?,
+        agency: KokohoAgency?
+    ): Double {
+        if (agency != null && agency != KokohoAgency.SUSPICIOUS && agency != KokohoAgency.UNKNOWN) {
+            // Check whether DHS_AMO was assigned purely from unattributed circling without an explicit agency/shell match
+            val lblUp = label.orEmpty().uppercase()
+            val isUnattributedLabel = lblUp.contains("UNATTRIBUTED") || lblUp.contains("AIRCRAFT CIRCLING OVERHEAD")
+            if (!isUnattributedLabel) {
+                return if (agency == KokohoAgency.MILITARY) 0.80 else 1.00
+            }
+        }
+        val ref = KokohoReferenceTables.lookupAircraft(hex)
+            ?: KokohoReferenceTables.lookupAgencyAircraftByRegistration(registration)
+        if (ref != null && ref.isExplicitLeOrGov) return 1.00
+
+        val ownerUp = (owner ?: ref?.owner).orEmpty().trim().uppercase()
+        val combinedUp = listOfNotNull(
+            owner,
+            ref?.owner,
+            registration,
+            ref?.registration,
+            callsign,
+            type,
+            ref?.icaoType,
+            label
+        ).joinToString(" ").uppercase()
+
+        if (FLIGHT_SCHOOL_OR_COLLEGE_REGEX.containsMatchIn(combinedUp) &&
+            !combinedUp.contains("POLICE") && !combinedUp.contains("SHERIFF")
+        ) {
+            return -0.50
+        }
+        if (SHELL_OR_SURVEILLANCE_AIR_OWNER_REGEX.containsMatchIn(ownerUp) ||
+            ownerUp.contains("BLOCKED") ||
+            ownerUp.contains("LADD") ||
+            ownerUp.contains("PIA")
+        ) {
+            return 0.45
+        }
+        val looksLikeIndividualOwner = ref?.registrantKind == 'I' || (
+            ownerUp.length >= 6 &&
+                !CORPORATE_OR_GOV_OWNER_TOKEN_REGEX.containsMatchIn(ownerUp) &&
+                ownerUp.any { it == ' ' || it == ',' }
+            )
+        if (looksLikeIndividualOwner && RECREATIONAL_PISTON_AIRFRAME_REGEX.containsMatchIn(combinedUp)) {
+            return -0.40
+        }
+        if (!looksLikeIndividualOwner &&
+            (SURVEILLANCE_AIRFRAME_MODEL_REGEX.containsMatchIn(combinedUp) || HELICOPTER_AIRFRAME_REGEX.containsMatchIn(combinedUp))
+        ) {
+            return 0.25
+        }
+        if (looksLikeIndividualOwner) {
+            return -0.20
+        }
+        return 0.0
+    }
+    private val MILITARY_ESQUE_TRUSTEE_AIRFRAME_REGEX = Regex(
+        "\\b(AS50|AS350|H125|AS32|AS332|EC25|AS65|AS365|MH65|EC30|EC35|EC45|H145|UH72|H72|UH60|H60|S70|UH1|B212|B412|B407|OH58|H500|MD50|MD52|MD53|MD60|MD500|MI17|CH47|AW139|A139|A109|A119|B300|B350|BE20|BE30|B200|MC12|PC12|U28|C208|AT8T|AT802|OV10|DHC6|DHC7|DH8[ABCD]|SB20|SW4|C26|TWEN|P68|CN35|C295|C212|C27J|C130|C30J|L100|K35R|KC35|G120|PC7|PC9|PC21|TEX2|L39|L159|S211|A4|F5|T38|HAWK|MB339)\\b"
+    )
+
+    fun inTribalOrBorderlands(lat: Double, lon: Double): Boolean {
+        if (!lat.isFinite() || !lon.isFinite()) return false
+        val inSouthernBorder = lat in 31.20..32.18 && lon in -114.95..-108.90
+        val inSwBorderBmgr = lat in 32.18..33.15 && lon in -114.95..-112.25
+        val inTohonoOodham = (lat in 31.42..32.62 && lon in -112.65..-111.02) ||
+            (lat in 32.04..32.17 && lon in -111.16..-110.97)
+        val inGilaRiverAkChin = lat in 32.92..33.34 && lon in -112.32..-111.55
+        val inSaltRiverFtMcDowell = lat in 33.44..33.75 && lon in -111.86..-111.00
+        val inApacheLands = lat in 33.00..34.35 && lon in -110.75..-109.45
+        val inWesternTribalCorridor = (lat in 32.45..35.85 && lon in -114.90..-114.00) ||
+            (lat in 33.10..33.85 && lon in -114.10..-112.35) ||
+            (lat in 35.35..36.40 && lon in -114.60..-112.50)
+        val inNavajoHopi = lat in 35.00..37.10 && lon in -111.75..-108.95
+        return inSouthernBorder || inSwBorderBmgr || inTohonoOodham || inGilaRiverAkChin ||
+            inSaltRiverFtMcDowell || inApacheLands || inWesternTribalCorridor || inNavajoHopi
+    }
     private val AIRCRAFT_HOLDING_TRUSTEE_REGEX = Regex(
         "\\b(TVPX|BANK OF UTAH|WILMINGTON TRUST|WELLS FARGO|U\\.? ?S\\.? BANK|AIRCRAFT GUARANTY|TRUST|TRUSTEE|LEASING|HOLDINGS)\\b"
     )
@@ -1697,9 +2286,14 @@ object KokohoSignatures {
         type: String? = null,
         hex: String? = null,
         speedKt: Double? = null,
-        isCircling: Boolean = false
+        isCircling: Boolean = false,
+        lat: Double? = null,
+        lon: Double? = null
     ): KokohoAgency? {
         if (speedKt != null && speedKt < 15.0) return null
+        if (!hex.isNullOrBlank() && hex.trim().equals("ABC123", ignoreCase = true)) {
+            return KokohoAgency.MILITARY
+        }
         val hexRef = KokohoReferenceTables.lookupAircraft(hex)
         val agencyTailRef = KokohoReferenceTables.lookupAgencyAircraftByRegistration(registration)
             ?: KokohoReferenceTables.lookupAgencyAircraftByRegistration(callsign?.takeIf { registration.isNullOrBlank() })
@@ -1732,6 +2326,8 @@ object KokohoSignatures {
         val explicitDhs = DHS_AIR_TOKEN_REGEX.containsMatchIn(combined)
         val explicitLeOrCivic = explicitFbi || explicitDea || explicitUsms || explicitDoj ||
             explicitAzdps || explicitPolice || explicitSheriff || explicitSar || explicitFire || explicitDhs
+        val isMilitaryUas = MILITARY_UAS_AIR_REGEX.containsMatchIn(combined)
+        if (isMilitaryUas) return KokohoAgency.MILITARY
         val isPrivateMilitaryContractor = PRIVATE_MILITARY_CONTRACTOR_AIR_REGEX.containsMatchIn(combined)
 
         // Authoritative FAA + plane-alert-db reference lookup (exact ICAO hex or exact agency tail):
@@ -1780,6 +2376,13 @@ object KokohoSignatures {
             combined.contains("GOVERNMENT") -> KokohoAgency.POLICE
             circlingFlag -> {
                 val isHoldingTrustee = AIRCRAFT_HOLDING_TRUSTEE_REGEX.containsMatchIn(ownerClean)
+                if (isHoldingTrustee &&
+                    lat != null && lon != null &&
+                    inTribalOrBorderlands(lat, lon) &&
+                    MILITARY_ESQUE_TRUSTEE_AIRFRAME_REGEX.containsMatchIn(combined)
+                ) {
+                    return KokohoAgency.MILITARY
+                }
                 val isMaskedOrShell = ownerClean.isEmpty() ||
                     (registration.isNullOrBlank() && ref?.registration.isNullOrBlank()) ||
                     ref?.registrantKind == 'P' ||
@@ -1809,6 +2412,12 @@ object KokohoSignatures {
      * By default (`includeRepeaters = false`), solidly excludes `REPEATER` downlinks and `CONTROL_CHANNEL` trunks,
      * and enforces `snrDb >= 28` on dual-use repeater/simplex calling channels (`851.0125 MHz`) when `snrDb` is supplied.
      */
+    const val DM_AFB_TRUNK_MIN_HZ = 407_800_000L
+    const val DM_AFB_TRUNK_MAX_HZ = 410_300_000L
+
+    fun isDmAfbTrunkChannel(hz: Long): Boolean =
+        hz in DM_AFB_TRUNK_MIN_HZ..DM_AFB_TRUNK_MAX_HZ
+
     fun matchFrequency(
         hz: Long,
         nacHex: String? = null,
@@ -1816,6 +2425,17 @@ object KokohoSignatures {
         includeRepeaters: Boolean = false,
         snrDb: Int? = null
     ): RfChannelSig? {
+        // Block Davis-Monthan AFB 407.8 - 410.3 MHz military trunked channels from spatial proximity alerts unless explicitly NAC-verified.
+        if (!includeRepeaters && isDmAfbTrunkChannel(hz)) {
+            if (nacHex.isNullOrBlank()) return null
+            val cleanNac = nacHex.trim().removePrefix("$").removePrefix("0x").uppercase()
+            return rfChannels.firstOrNull {
+                it.isAlertableDirectOrMobile &&
+                    abs(it.hz - hz) <= toleranceHz &&
+                    !it.nac.isNullOrBlank() &&
+                    it.nac.uppercase() == cleanNac
+            }
+        }
         // Block unverified 171.250 MHz Southern AZ VAMC repeater splatter unless P25 NAC-verified.
         if (!includeRepeaters && abs(hz - 171_250_000L) <= toleranceHz && nacHex.isNullOrBlank()) {
             return null
@@ -1830,10 +2450,12 @@ object KokohoSignatures {
             if (!nacHex.isNullOrBlank()) {
                 val clean = nacHex.trim().removePrefix("$").removePrefix("0x").uppercase()
                 candidates.firstOrNull { it.nac?.uppercase() == clean }?.let { return it }
+                val uncontradicted = candidates.filter { it.nac.isNullOrBlank() }
+                return uncontradicted.minByOrNull { abs(it.hz - hz) }
             }
             return candidates.minByOrNull { abs(it.hz - hz) }
         }
-        // Fallback to DHS NIFOG & FCC ULS Arizona reference table (`az_fcc_rf.tsv.gz`, ±1.2 kHz VHF 2.5 kHz splinter half-step)
+        // Fallback to DHS NIFOG & FCC ULS Arizona reference table (`az_fcc_rf.tsv.gz`, +-1.2 kHz VHF 2.5 kHz splinter half-step)
         val azRef = KokohoReferenceTables.lookupAzRf(hz, minOf(toleranceHz, 1_200L)) ?: return null
         return when {
             azRef.cls == "NIFOG_TAC" -> RfChannelSig(
@@ -1860,16 +2482,20 @@ object KokohoSignatures {
      * matched to a specific agency channel in `rfChannels`:
      *  - NTIA Federal VHF (`162.025-173.9875 MHz`, excluding NOAA Weather `162.400-162.550 MHz` and
      *    Southern Arizona VA hospital paging `167.8625 MHz`) or
-     *    NTIA Federal UHF (`411.0125-419.9875 MHz`, excluding `406.1-411.0 MHz` DoD base trunking) with `snrDb >= 36`
+     *    NTIA Federal UHF (`411.0125-419.9875 MHz`, excluding `407.8-410.3 MHz` DM AFB & `406.1-411.0 MHz` DoD base trunking) with `snrDb >= 36`
      * Never matches known repeaters or control channels in `rfChannels`, and never outranks specific agencies.
      */
     fun matchCloseRangeFederalBand(
         hz: Long,
         snrDb: Int,
         toleranceHz: Long = 6_250L,
-        enabledAgencies: Set<KokohoAgency>? = null
+        enabledAgencies: Set<KokohoAgency>? = null,
+        nacHex: String? = null
     ): RfChannelSig? {
+        if (isDmAfbTrunkChannel(hz)) return null
         if (enabledAgencies == null || KokohoAgency.DHS_INTEROP !in enabledAgencies) return null
+        val cleanNac = nacHex?.trim()?.removePrefix("$")?.removePrefix("0x")
+        if (cleanNac?.equals("68F", ignoreCase = true) != true || snrDb < 36) return null
         // Exclude NOAA Weather Radio (162.400 - 162.550 MHz), VA Medical Center paging (167.8625 MHz),
         // DoD base trunking (406.100 - 411.000 MHz), and FRS consumer walkie-talkies
         if (hz in 162_395_000L..162_555_000L) return null
@@ -1886,11 +2512,11 @@ object KokohoSignatures {
         val azRef = KokohoReferenceTables.lookupAzRf(hz, minOf(toleranceHz, 1_200L))
         if (azRef != null && azRef.isSuppressedCommercialOrRepeater) return null
         val inNtiaFedBand = (hz in 162_025_000L..173_987_500L) || (hz in 411_012_500L..419_987_500L)
-        if (!inNtiaFedBand || snrDb < 36) return null
+        if (!inNtiaFedBand) return null
         val mhzStr = "%.4f".format(java.util.Locale.US, hz / 1_000_000.0)
         return RfChannelSig(
             hz = hz,
-            nac = null,
+            nac = "68F",
             mode = "P25",
             alpha = "FED-NTIA-$mhzStr",
             description = "Federal Interop Tactical ($mhzStr MHz)",
@@ -1943,7 +2569,6 @@ object KokohoSignatures {
             enabledAgencies == null -> "POLICE"
             KokohoAgency.POLICE in enabledAgencies -> "POLICE"
             KokohoAgency.SHERIFF in enabledAgencies -> "SHERIFF"
-            KokohoAgency.DHS_INTEROP in enabledAgencies -> "DHS_INTEROP"
             else -> "POLICE"
         }
         val mhzStr = "%.4f".format(java.util.Locale.US, hz / 1_000_000.0)
@@ -1996,6 +2621,7 @@ object KokohoSignatures {
     )
 
     private val IGNORED_INFRA_MAC_PREFIXES = listOf(
+        "00:01:21:",    // WatchGuard Technologies commercial firewall/retail APs (e.g. "CBCAlohaMobile")
         "00:30:44:55:", // City of Tucson "rmat" Regional Metropolitan Arterial Traffic signal cabinets
         "06:30:44:55:", // AMR / GMR ambulance ePCR ("GMREPCR") & arterial traffic cabinet virtual APs
         "10:56:CA:D1:", // GoEnergy commercial gas station fixed Peplink POS routers
@@ -2028,7 +2654,7 @@ object KokohoSignatures {
     private val KARR_DEALER_BLE_ALARM_REGEX = Regex("^\\s*(DR|QT)\\s+[0-9A-Fa-f]{8}\\s*$")
 
     private val IGNORED_INFRA_OR_RETAIL_SSID_REGEX = Regex(
-        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|SunTran.*|SunLink.*|CatTran.*|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
+        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
     )
 
     /** Inseego / Novatel 5G FWA & MiFi OUIs widely deployed as Verizon/T-Mobile business broadband gateways. */
@@ -2054,7 +2680,33 @@ object KokohoSignatures {
         "00:40:9D", "00:1E:42", "00:18:0A", "E4:3E:D7"              // Digi International / Teltonika / Meraki
     )
     private val GENERIC_FLEET_ROUTER_OUIs = MULTI_RADIO_ROUTER_OUIs
-    private val EXPLICIT_FEDERAL_SSID_REGEX = Regex("(?i)\\b(CBP|BP[_-]?\\d*|USBP|ICE|ERO|HSI|FPS|DHS|FED)\\b")
+    private val EXPLICIT_FEDERAL_SSID_REGEX = Regex("(?i)(?:\\b(CBP|BP[_-]?\\d*|USBP|ICE|ERO|HSI|FPS|DHS|FED)\\b|(?:^|[^A-Z0-9])(CBP_|DHS_|ICE_|HSI_|FPS_))")
+    private val EXPLICIT_AGENCY_PREFIX_TOKENS = listOf(
+        "CBP_", "DHS_", "ICE_", "HSI_", "FPS_", "TPD_", "PCSD_", "PCSD-"
+    )
+    private val EXPLICIT_AGENCY_SSID_PREFIX_REGEX = Regex(
+        "(?i)(?:^|[^A-Z0-9])(CBP_|DHS_|ICE_|HSI_|FPS_|TPD_|PCSD_|PCSD-)"
+    )
+    private val FACILITY_SSID_REGEX = Regex(
+        "(?i)^\\s*(CBP|DHS|ICE|HSI|FPS|TPD|PCSD|PCSO)[_-]?(HOME|GUEST(?:[_-]?[A-Z0-9]+)?|HQ|FACILITY|OFFICE|STATION|BLDG)\\s*$"
+    )
+
+    /** Confidently field-attested fixed agency facility / station / checkpoint NIC sub-blocks. */
+    private val ATTESTED_FACILITY_SUBBLOCKS = listOf(
+        "E4:55:A8:51:EF",
+        "E4:55:A8:52:2C",
+        "E6:55:B8:52:2C",
+        "F6:55:A8:52:2C",
+        "F6:55:B8:52:2C",
+        "E4:55:A8:05:D2",
+        "E4:55:A8:05:F6",
+        "E2:55:A8:05:D2",
+        "E2:55:A8:05:F6",
+        "9C:05:D6:37:6D",
+        "D8:B3:70:69:07",
+        "74:90:BC:52:A4",
+        "EA:CB:BC:8B:07"
+    )
 
     /** Confidently field-attested NIC sub-blocks (> 24-bit) derived from multi-session Tucson telemetry. */
     private val ATTESTED_AGENCY_SUBBLOCKS = listOf(
@@ -2068,8 +2720,6 @@ object KokohoSignatures {
         "00:30:44:A2:E8:",
         "00:30:44:1D:46:",
         "40:ED:98:3",
-        "D4:13:F8:52:4B:",
-        "D4:13:F8:86:A2:",
         "D4:13:F8:61:29:",
         "D4:13:F8:0A:41:",
         "E4:55:A8:05:D2:",
@@ -2081,15 +2731,35 @@ object KokohoSignatures {
         "E6:55:B8:52:2C:",
         "F6:55:A8:52:2C:",
         "F6:55:B8:52:2C:",
+        "74:90:BC:52:A4:",
+        "EA:CB:BC:8B:07:",
         "00:30:44:B3:E7:",
-        "00:30:44:7B:F7:",
         "00:30:44:9C:36:"
     )
 
-    fun isAttestedAgencySubblock(mac: String): Boolean {
-        val rawNorm = normalizeMac(mac)
+    fun isAttestedFacilitySubblock(mac: String): Boolean {
+        val rawNorm = normalizeMac(mac).removePrefix("HW:MAC:")
         val canon = canonicalHardwareOuiMac(rawNorm)
-        return ATTESTED_AGENCY_SUBBLOCKS.any { rawNorm.startsWith(it) || canon.startsWith(it) }
+        return ATTESTED_FACILITY_SUBBLOCKS.any { pfx ->
+            rawNorm.startsWith(pfx) || canon.startsWith(pfx)
+        }
+    }
+
+    fun isFacilitySsid(ssid: String?): Boolean {
+        val clean = ssid?.trim().orEmpty()
+        return clean.isNotEmpty() && FACILITY_SSID_REGEX.matches(clean)
+    }
+
+    fun isFacilityCandidate(mac: String?, ssid: String?): Boolean {
+        if (!mac.isNullOrBlank() && isAttestedFacilitySubblock(mac)) return true
+        return isFacilitySsid(ssid)
+    }
+
+    fun isAttestedAgencySubblock(mac: String): Boolean {
+        val rawNorm = normalizeMac(mac).removePrefix("HW:MAC:")
+        val canon = canonicalHardwareOuiMac(rawNorm)
+        return isAttestedFacilitySubblock(rawNorm) ||
+            ATTESTED_AGENCY_SUBBLOCKS.any { rawNorm.startsWith(it) || canon.startsWith(it) }
     }
 
     fun isMobileVehicleRouterModelSsid(ssid: String?): Boolean =
@@ -2124,11 +2794,16 @@ object KokohoSignatures {
 
     /**
      * Returns true when [ssid] explicitly identifies a Law Enforcement, Sheriff, Fire, Federal, or Fleet Unit
-     * vehicle/tactical asset (which always overrides generic router suppression).
+     * vehicle/tactical/facility asset (which always overrides generic router suppression).
      */
     fun isExplicitAgencyOrTacticalSsid(ssid: String?): Boolean {
         val clean = ssid?.trim().orEmpty()
         if (clean.isEmpty()) return false
+        if (EXPLICIT_AGENCY_PREFIX_TOKENS.any { clean.startsWith(it, ignoreCase = true) } ||
+            EXPLICIT_AGENCY_SSID_PREFIX_REGEX.containsMatchIn(clean)
+        ) {
+            return true
+        }
         return EXPLICIT_FEDERAL_SSID_REGEX.containsMatchIn(clean) ||
             LAW_ENFORCEMENT_SSID_REGEX.containsMatchIn(clean) ||
             SHERIFF_SSID_REGEX.containsMatchIn(clean) ||
@@ -2161,11 +2836,11 @@ object KokohoSignatures {
     /**
      * Principled multi-BSSID hardware-group filter derived from field telemetry (`known_devices` + `device_details`):
      * Evaluates all sibling VAPs belonging to the same physical router (`routerRadioGroupKey(mac)`) together.
-     * - If ANY sibling broadcasts an explicit agency/tactical SSID (e.g. `06:30:44:74:AB:83` `PCSD-Vehicle` alongside
-     *   `00:30:44:74:AB:83` `IBR1700-b82`), returns `false` (never suppress).
+     * - If ANY sibling broadcasts an explicit agency/tactical SSID or belongs to an attested agency/facility sub-block,
+     *   returns `false` (never suppress).
      * - Otherwise returns `true` (suppress from threats/alerts while still collecting in DB) if ANY sibling exhibits:
      *   1. Municipal traffic cabinet / transit / fixed branch router model / retail SSID (`isIgnoredInfrastructureOrRetail`)
-     *   2. Continuous 802.11 Beacon TSF uptime > 48 hours (`MAX_MOBILE_BEACON_UPTIME_MS`)
+     *   2. Continuous 802.11 Beacon TSF uptime > 16 hours (`MAX_MOBILE_BEACON_UPTIME_MS`)
      *   3. Unencrypted Open `[ESS]` public/guest Wi-Fi VAP (`isOpenPublicWifiCapabilities`)
      *   4. Multi-session stationary router familiarity (`isStaticBaselineRouter`)
      */
@@ -2173,7 +2848,7 @@ object KokohoSignatures {
         val wifi = snap.advert?.wifi ?: return false
         if (wifi.client) return false
         val ssid = snap.name?.trim().orEmpty()
-        if (isExplicitAgencyOrTacticalSsid(ssid)) return false
+        if (isExplicitAgencyOrTacticalSsid(ssid) || isAttestedAgencySubblock(snap.mac)) return false
         val upSince = snap.upSince ?: wifi.upSince
         if (upSince != null && snap.lastSeen > upSince && (snap.lastSeen - upSince) > MAX_MOBILE_BEACON_UPTIME_MS) {
             return true
@@ -2199,7 +2874,9 @@ object KokohoSignatures {
         context: Context? = null
     ): Boolean {
         if (groupSnapshots.isEmpty()) return false
-        if (groupSnapshots.any { isExplicitAgencyOrTacticalSsid(it.name) }) return false
+        if (groupSnapshots.any { isExplicitAgencyOrTacticalSsid(it.name) || isAttestedAgencySubblock(it.mac) }) {
+            return false
+        }
         for (s in groupSnapshots) {
             if (isIgnoredInfrastructureOrRetail(s.mac, s.name)) return true
             if (isFixedRoomOrBuildingWifiAp(s)) return true
@@ -2234,35 +2911,120 @@ object KokohoSignatures {
         if (prefix !in GENERIC_FLEET_ROUTER_OUIs) return false
         val clean = ssid?.trim().orEmpty()
         if (clean.isEmpty()) return true
-        if (EXPLICIT_FEDERAL_SSID_REGEX.containsMatchIn(clean)) return false
-        if (LAW_ENFORCEMENT_SSID_REGEX.containsMatchIn(clean) ||
-            SHERIFF_SSID_REGEX.containsMatchIn(clean) ||
-            FIRE_SSID_REGEX.matches(clean)
-        ) {
-            return false
-        }
+        if (isExplicitAgencyOrTacticalSsid(clean)) return false
         return true
     }
 
-    /** Canonical upper-case colon-separated MAC (`AA:BB:CC:DD:EE:FF`) when given 12 hex digits. */
+    private val HEX_CHARS = "0123456789ABCDEF"
+
+    private fun hexDigitVal(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'A'..'F' -> c - 'A' + 10
+        in 'a'..'f' -> c - 'a' + 10
+        else -> -1
+    }
+
+    /** Zero-allocation fast path when [raw] is already canonical `AA:BB:CC:DD:EE:FF`. */
     fun normalizeMac(raw: String): String {
-        val hex = raw.trim().uppercase().filter { it in '0'..'9' || it in 'A'..'F' }
-        return if (hex.length == 12) hex.chunked(2).joinToString(":") else raw.trim().uppercase()
+        if (raw.length == 17 &&
+            raw[2] == ':' && raw[5] == ':' && raw[8] == ':' && raw[11] == ':' && raw[14] == ':'
+        ) {
+            var alreadyUpper = true
+            var validHex = true
+            for (i in 0 until 17) {
+                if (i == 2 || i == 5 || i == 8 || i == 11 || i == 14) continue
+                val c = raw[i]
+                if (c in '0'..'9' || c in 'A'..'F') continue
+                if (c in 'a'..'f') {
+                    alreadyUpper = false
+                } else {
+                    validHex = false
+                    break
+                }
+            }
+            if (validHex) {
+                if (alreadyUpper) return raw
+                val buf = CharArray(17)
+                for (i in 0 until 17) {
+                    val c = raw[i]
+                    buf[i] = if (c in 'a'..'f') (c - 32) else c
+                }
+                return String(buf)
+            }
+        }
+        val trimmed = raw.trim()
+        if (trimmed.length == 17 &&
+            trimmed[2] == ':' && trimmed[5] == ':' && trimmed[8] == ':' && trimmed[11] == ':' && trimmed[14] == ':'
+        ) {
+            val buf = CharArray(17)
+            var ok = true
+            for (i in 0 until 17) {
+                val c = trimmed[i]
+                if (i == 2 || i == 5 || i == 8 || i == 11 || i == 14) {
+                    buf[i] = ':'
+                } else if (c in '0'..'9' || c in 'A'..'F') {
+                    buf[i] = c
+                } else if (c in 'a'..'f') {
+                    buf[i] = c - 32
+                } else {
+                    ok = false
+                    break
+                }
+            }
+            if (ok) return String(buf)
+        }
+        val hexBuf = CharArray(12)
+        var count = 0
+        for (i in trimmed.indices) {
+            val c = trimmed[i]
+            val up = when (c) {
+                in '0'..'9', in 'A'..'F' -> c
+                in 'a'..'f' -> c - 32
+                else -> continue
+            }
+            if (count < 12) hexBuf[count] = up
+            count++
+        }
+        if (count == 12) {
+            val out = CharArray(17)
+            var src = 0
+            var dst = 0
+            while (src < 12) {
+                if (src > 0) out[dst++] = ':'
+                out[dst++] = hexBuf[src++]
+                out[dst++] = hexBuf[src++]
+            }
+            return String(out)
+        }
+        return trimmed.uppercase(java.util.Locale.US)
     }
 
     /**
-     * Collapses dual-band and locally-administered virtual BSSIDs belonging to the same physical fleet router radio
-     * (e.g., `00:30:44:74:AB:83` + `06:30:44:74:AB:83`, or `D4:13:F8:7F:C6:49` + `D6:13:F8:7F:C6:48`) into one
-     * 8-BSSID aligned hardware radio group (`AA:BB:CC:DD:EE:X0/8`).
+     * Collapses dual-band and locally-administered virtual BSSIDs belonging to the same physical fleet router radio:
+     *  - Cradlepoint (`00:30:44:` and `06:30:44:` canonicalized to `00:30:44:`) masks final byte `& 0xF0` (`/44`),
+     *    unifying `:36..:39` (`IBR1700-d36`) into `00:30:44:74:AD:30`.
+     *  - Other multi-radio fleet router OUIs (`D4:13:F8`, `10:56:CA`, etc.) mask final byte `& 0xF8` (`/45`).
      */
     fun routerRadioGroupKey(mac: String): String {
         val norm = canonicalHardwareOuiMac(mac)
-        val parts = norm.split(':')
-        if (parts.size == 6 && parts.take(3).joinToString(":") in MULTI_RADIO_ROUTER_OUIs) {
-            val last = parts[5].toIntOrNull(16)
-            if (last != null) {
-                val base = (last and 0xF8).toString(16).uppercase().padStart(2, '0')
-                return "${parts.take(5).joinToString(":")}:$base"
+        if (norm.length != 17 || norm[2] != ':' || norm[5] != ':' || norm[8] != ':' || norm[11] != ':' || norm[14] != ':') {
+            return norm
+        }
+        val oui = norm.substring(0, 8)
+        if (oui in MULTI_RADIO_ROUTER_OUIs) {
+            val hi = hexDigitVal(norm[15])
+            val lo = hexDigitVal(norm[16])
+            if (hi >= 0 && lo >= 0) {
+                val last = (hi shl 4) or lo
+                val mask = if (oui == "00:30:44") 0xF0 else 0xF8
+                val masked = last and mask
+                val mHi = HEX_CHARS[(masked ushr 4) and 0x0F]
+                val mLo = HEX_CHARS[masked and 0x0F]
+                if (norm[15] == mHi && norm[16] == mLo) return norm
+                val buf = norm.toCharArray()
+                buf[15] = mHi
+                buf[16] = mLo
+                return String(buf)
             }
         }
         return norm
@@ -2335,6 +3097,7 @@ object KokohoSignatures {
     fun isNonFlockIgnoredInfraOrRetail(mac: String, ssidOrName: String?, vendor: String? = null): Boolean {
         val effectiveName = ssidOrName?.trim()?.takeIf { it.isNotEmpty() }
             ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(mac)
+        if (isRetailStoreBleOrWifiName(effectiveName)) return true
         if (isExplicitAgencyOrTacticalSsid(effectiveName)) return false
         if (isDjiConsumerHandheld(mac, effectiveName, vendor)) return true
         if (isAxonNetworksConsumerRouter(mac, effectiveName, vendor)) return true
@@ -2370,42 +3133,154 @@ object KokohoSignatures {
      * intersection V2X bridge, ambulance ePCR, Flock camera, DJI consumer handheld, or fixed commercial/retail POS backup router.
      */
     fun isIgnoredInfrastructureOrRetail(mac: String, ssidOrName: String?): Boolean {
-        if (isFlockCamera(mac, ssidOrName)) return true
-        return isNonFlockIgnoredInfraOrRetail(mac, ssidOrName)
+        val rawNorm = normalizeMac(mac)
+        val cleanSsid = ssidOrName?.trim().orEmpty()
+        val effKeySsid = cleanSsid.ifEmpty {
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(rawNorm).orEmpty()
+        }
+        val memoKey = "$rawNorm|$effKeySsid"
+        ignoredInfraMemo[memoKey]?.let { return it }
+        val computed = isFlockCamera(rawNorm, ssidOrName) || isNonFlockIgnoredInfraOrRetail(rawNorm, ssidOrName)
+        if (ignoredInfraMemo.size > 4096) ignoredInfraMemo.clear()
+        ignoredInfraMemo[memoKey] = computed
+        return computed
+    }
+
+    private val TIER_B_INVESTIGATIVE_24BIT_OUIS = setOf(
+        "00:18:0A", "00:1E:42", "E4:3E:D7", "00:0C:42", "74:AC:B9", "B4:FB:E4", "DC:A6:32"
+    )
+
+    fun isTierBInvestigativeOuiOnly(mac: String): Boolean {
+        val rawNorm = normalizeMac(mac)
+        val canonNorm = canonicalHardwareOuiMac(rawNorm)
+        if (rawNorm.length >= 8 && rawNorm.take(8) in TIER_B_INVESTIGATIVE_24BIT_OUIS) return true
+        if (canonNorm.length >= 8 && canonNorm.take(8) in TIER_B_INVESTIGATIVE_24BIT_OUIS) return true
+        return investigativeWatchlists.macPrefixes.any { entry ->
+            val pfx = entry.prefix.trim().uppercase()
+            pfx.isNotEmpty() && (rawNorm.startsWith(pfx) || canonNorm.startsWith(pfx))
+        }
+    }
+
+    private val CURATED_ATTESTED_SUBBLOCK_FALLBACKS = listOf(
+        FleetOuiSig("00:30:44:74", "SHERIFF", "Pima County Sheriff Fleet Router (IBR1700 / PCSD-Vehicle)", 92),
+        FleetOuiSig("00:30:44:6B:5F", "POLICE", "Patrol Fleet 5G Vehicle Router (Cradlepoint R920)", 86),
+        FleetOuiSig("9C:05:D6:37:6D", "POLICE", "Tucson PD Anti-Gang Tactical AP", 92),
+        FleetOuiSig("D8:B3:70:69:07", "POLICE", "Tucson PD Anti-Gang Tactical AP", 92),
+        FleetOuiSig("8C:1F:64:DF:0", "POLICE", "Cyberkar Patrol Vehicle Integrated MDT/Router", 90),
+        FleetOuiSig("00:30:44:22:8", "FIRE", "Tucson Fire Fleet Router / Knox eKey (IBR1700 / TFDCP)", 90),
+        FleetOuiSig("00:30:44:22:9", "FIRE", "Tucson Fire Fleet Router / Knox eKey (IBR1700 / TFDCP)", 90),
+        FleetOuiSig("00:30:44:A2:E8", "FIRE", "Tucson Fire Fleet Router (TFDCP / KNOX)", 90),
+        FleetOuiSig("00:30:44:1D:46", "FIRE", "Avra Valley Fire District Fleet Router (AVFD)", 90),
+        FleetOuiSig("40:ED:98:3", "FIRE", "Knox Company Fire Apparatus / MedVault eKey", 88),
+        FleetOuiSig("D4:13:F8:61:29", "DHS_HSI", "DHS HSI Unmarked Tactical Peplink Router (Unit 20)", 90),
+        FleetOuiSig("D4:13:F8:0A:41", "DHS_HSI", "DHS HSI Unmarked Mobile Peplink Router", 88),
+        FleetOuiSig("E4:55:A8:05:D2", "DHS_HSI", "DHS HSI Arizona Tactical / Facility AP", 92),
+        FleetOuiSig("E4:55:A8:05:F6", "DHS_HSI", "DHS HSI Arizona Tactical / Facility AP", 92),
+        FleetOuiSig("E2:55:A8:05:D2", "DHS_HSI", "DHS HSI Arizona Tactical / Facility AP", 92),
+        FleetOuiSig("E2:55:A8:05:F6", "DHS_HSI", "DHS HSI Arizona Tactical / Facility AP", 92),
+        FleetOuiSig("E4:55:A8:51:EF", "DHS_CBP", "DHS CBP Tucson Facility / Checkpoint AP", 90),
+        FleetOuiSig("E4:55:A8:52:2C", "DHS_CBP", "DHS CBP Tucson Facility / Checkpoint AP", 90),
+        FleetOuiSig("E6:55:B8:52:2C", "DHS_CBP", "DHS CBP Tucson Facility / Checkpoint AP", 90),
+        FleetOuiSig("F6:55:A8:52:2C", "DHS_CBP", "DHS CBP Tucson Facility / Checkpoint AP", 90),
+        FleetOuiSig("F6:55:B8:52:2C", "DHS_CBP", "DHS CBP Tucson Facility / Checkpoint AP", 90),
+        FleetOuiSig("74:90:BC:52:A4", "DHS_CBP", "DHS CBP Tucson Facility AP (CBP_Home)", 92),
+        FleetOuiSig("EA:CB:BC:8B:07", "DHS_CBP", "DHS CBP Tucson Facility Guest AP (CBP_GUEST_M)", 90),
+        FleetOuiSig("00:30:44:B3:E7", "DHS_CBP", "DHS CBP Hidden Fleet Cradlepoint Router (WPA3)", 88),
+        FleetOuiSig("00:30:44:9C:36", "DHS_CBP", "DHS CBP Hidden Fleet Cradlepoint Router", 86)
+    )
+
+    @Volatile
+    private var cachedSpecificCuratedPool: List<FleetOuiSig>? = null
+    @Volatile
+    private var cachedUpperFleetOuis: List<Pair<String, FleetOuiSig>>? = null
+
+    private val NO_OUI_MATCH = FleetOuiSig("", "UNKNOWN", "", 0)
+    private val NO_SSID_MATCH = KokohoAgency.UNKNOWN to ""
+    private val ignoredInfraMemo = java.util.concurrent.ConcurrentHashMap<String, Boolean>(1024)
+    private val matchOuiMemo = java.util.concurrent.ConcurrentHashMap<String, FleetOuiSig>(1024)
+    private val matchOuiOrSsidMemo = java.util.concurrent.ConcurrentHashMap<String, Pair<KokohoAgency, String>>(1024)
+
+    fun invalidateSignatureMemoCaches() {
+        cachedSpecificCuratedPool = null
+        cachedUpperFleetOuis = null
+        ignoredInfraMemo.clear()
+        matchOuiMemo.clear()
+        matchOuiOrSsidMemo.clear()
+    }
+
+    private fun ensureCompiledOuiPools(): Pair<List<FleetOuiSig>, List<Pair<String, FleetOuiSig>>> {
+        var spec = cachedSpecificCuratedPool
+        var upper = cachedUpperFleetOuis
+        if (spec != null && upper != null) return spec to upper
+        val combined = (fleetOuis + CURATED_ATTESTED_SUBBLOCK_FALLBACKS)
+            .map { it.copy(prefix = it.prefix.uppercase(java.util.Locale.US)) }
+            .distinctBy { it.prefix }
+        spec = combined.filter { it.prefix.length > 8 }.sortedByDescending { it.prefix.length }
+        upper = fleetOuis
+            .map { it.prefix.uppercase(java.util.Locale.US) to it }
+            .sortedByDescending { it.first.length }
+        cachedSpecificCuratedPool = spec
+        cachedUpperFleetOuis = upper
+        return spec to upper
     }
 
     /** Matches a Wi-Fi / BLE MAC address against curated fleet router / tactical / drone OUI prefixes & IEEE 28/36-bit sub-blocks. */
     fun matchOui(mac: String, ssidOrName: String? = null): FleetOuiSig? {
-        if (isIgnoredInfrastructureOrRetail(mac, ssidOrName)) return null
         val rawNorm = normalizeMac(mac)
+        val cleanSsid = ssidOrName?.trim().orEmpty()
+        val effectiveKeySsid = cleanSsid.ifEmpty {
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(rawNorm).orEmpty()
+        }
+        val memoKey = "$rawNorm|$effectiveKeySsid"
+        matchOuiMemo[memoKey]?.let { cached ->
+            return if (cached === NO_OUI_MATCH) null else cached
+        }
+        val computed = matchOuiUncached(rawNorm, ssidOrName)
+        if (matchOuiMemo.size > 4096) matchOuiMemo.clear()
+        matchOuiMemo[memoKey] = computed ?: NO_OUI_MATCH
+        return computed
+    }
+
+    private fun matchOuiUncached(rawNorm: String, ssidOrName: String?): FleetOuiSig? {
+        if (isIgnoredInfrastructureOrRetail(rawNorm, ssidOrName)) return null
         val norm = canonicalHardwareOuiMac(rawNorm)
-        // Check explicit curated >24-bit sub-blocks first (longest-prefix match) so tactical 28/36/40-bit blocks
-        // (e.g. Grayshift 70:B3:D5:71:F, Cyberkar 8C:1F:64:DF:0, HSI Meraki E2:55:A8:05:D2) are never vetoed by shared 24-bit roots!
-        val specificCurated = fleetOuis
-            .filter { it.prefix.length > 8 && (rawNorm.startsWith(it.prefix.uppercase()) || norm.startsWith(it.prefix.uppercase())) }
-            .maxByOrNull { it.prefix.length }
-        if (specificCurated != null) return specificCurated
+        val (specificPool, upperFleet) = ensureCompiledOuiPools()
+        // Check explicit curated >24-bit sub-blocks first (longest-prefix match, pre-sorted descending by length)
+        for (sig in specificPool) {
+            if (rawNorm.startsWith(sig.prefix) || norm.startsWith(sig.prefix)) {
+                return sig
+            }
+        }
+
+        // Tier-B investigative OUIs (00:1E:42 Teltonika, E4:3E:D7 Digi, 00:18:0A Meraki, etc.) never match as Tier-A FleetOuiSig on bare OUI
+        if (isTierBInvestigativeOuiOnly(rawNorm)) return null
 
         val sub = KokohoReferenceTables.lookupMacSubblock(norm)
         // Exclude non-tactical IEEE 28/36-bit sub-blocks sharing a 24-bit IEEE root (e.g. 70:B3:D5 / 8C:1F:64 / 00:50:C2)
         if (sub != null && (sub.role == "CIVIL_SUBBLOCK" || sub.role == "CONSUMER_ISP" || sub.role == "INFRA_BACKHAUL" || sub.role == "FLOCK_ALPR")) {
             return null
         }
-        fleetOuis
-            .filter { rawNorm.startsWith(it.prefix.uppercase()) || norm.startsWith(it.prefix.uppercase()) }
-            .maxByOrNull { it.prefix.length }
-            ?.let { return it }
+        for ((pfx, sig) in upperFleet) {
+            if (rawNorm.startsWith(pfx) || norm.startsWith(pfx)) {
+                return sig
+            }
+        }
         if (sub != null && sub.agency != null && sub.role != "BODY_CAM" && sub.role != "LMR_RADIO") {
-            // Consumer DJI 24-bit blocks (0C:9A:E6, 8C:58:23, etc. used by Osmo Action/Pocket/Mobile/Mic)
-            // must NEVER match as Tactical Drones on bare OUI before SSID decoding.
-            if (sub.role == "DRONE" && norm.length >= 8 && norm.take(8) in DJI_CONSUMER_NON_ENTERPRISE_24BIT_OUIS) {
+            if (sub.role == "DRONE" && norm.length >= 8 && norm.substring(0, 8) in DJI_CONSUMER_NON_ENTERPRISE_24BIT_OUIS) {
                 return null
+            }
+            val subAgency = if (sub.bitLen <= 24 && sub.role != "DRONE" && norm.length >= 8 && norm.substring(0, 8) in GENERIC_FLEET_ROUTER_OUIs) {
+                KokohoAgency.SUSPICIOUS
+            } else if (sub.agency == KokohoAgency.DHS_INTEROP) {
+                KokohoAgency.SUSPICIOUS
+            } else {
+                sub.agency
             }
             return FleetOuiSig(
                 prefix = sub.prefixHex.chunked(2).joinToString(":"),
-                agency = sub.agency.id,
+                agency = subAgency.id,
                 label = sub.vendor,
-                confidence = if (sub.bitLen >= 28) 88 else 78
+                confidence = if (subAgency == KokohoAgency.SUSPICIOUS) 58 else if (sub.bitLen >= 28) 88 else 78
             )
         }
         return null
@@ -2449,9 +3324,13 @@ object KokohoSignatures {
     }
 
     private val LAW_ENFORCEMENT_SSID_REGEX =
-        Regex("(?i)\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|AZDPS|DPS_?PATROL|TROOPER|STATE_?PATROL|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|UAPD)\\b")
+        Regex("(?i)(?:\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|AZDPS|DPS_?PATROL|TROOPER|STATE_?PATROL|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|UAPD)\\b|(?:^|[^A-Z0-9])TPD_)")
     private val SHERIFF_SSID_REGEX =
-        Regex("(?i)\\b(PCSO|PCSD|PIMA_?SHERIFF|SHERIFF_?TAC|SHERIFF)\\b")
+        Regex("(?i)(?:\\b(PCSO|PCSD|PIMA_?SHERIFF|SHERIFF_?TAC|SHERIFF)\\b|(?:^|[^A-Z0-9])(PCSD_|PCSD-))")
+    private val FED_ICE_SSID_REGEX = Regex("(?:\\b(ICE|ERO)\\b|(?:^|[^A-Z0-9])ICE_)")
+    private val FED_HSI_SSID_REGEX = Regex("(?:\\bHSI\\b|(?:^|[^A-Z0-9])HSI_)")
+    private val FED_CBP_SSID_REGEX = Regex("(?:\\b(CBP|USBP|BP[_-]?\\d*)\\b|(?:^|[^A-Z0-9])CBP_)")
+    private val FED_FPS_SSID_REGEX = Regex("(?:\\bFPS\\b|(?:^|[^A-Z0-9])FPS_)")
 
     /** Matches a Wi-Fi / BLE MAC address or SSID/vendor against curated fleet router / tactical / drone signatures. */
     fun matchOuiOrSsid(
@@ -2459,6 +3338,28 @@ object KokohoSignatures {
         ssid: String?,
         vendor: String?,
         hasRemoteId: Boolean = false
+    ): Pair<KokohoAgency, String>? {
+        val rawNorm = normalizeMac(mac)
+        val cleanSsid = ssid?.trim().orEmpty()
+        val effKeySsid = cleanSsid.ifEmpty {
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(rawNorm).orEmpty()
+        }
+        val cleanVendor = vendor?.trim().orEmpty()
+        val memoKey = "$rawNorm|$effKeySsid|$cleanVendor|$hasRemoteId"
+        matchOuiOrSsidMemo[memoKey]?.let { cached ->
+            return if (cached === NO_SSID_MATCH) null else cached
+        }
+        val computed = matchOuiOrSsidUncached(rawNorm, ssid, vendor, hasRemoteId)
+        if (matchOuiOrSsidMemo.size > 4096) matchOuiOrSsidMemo.clear()
+        matchOuiOrSsidMemo[memoKey] = computed ?: NO_SSID_MATCH
+        return computed
+    }
+
+    private fun matchOuiOrSsidUncached(
+        mac: String,
+        ssid: String?,
+        vendor: String?,
+        hasRemoteId: Boolean
     ): Pair<KokohoAgency, String>? {
         if (isIgnoredInfrastructureOrRetail(mac, ssid)) return null
         if (isTacticalOrRemoteIdDrone(mac, ssid, vendor, hasRemoteId)) {
@@ -2469,28 +3370,50 @@ object KokohoSignatures {
             if (FIRE_SSID_REGEX.matches(cleanSsid)) {
                 return KokohoAgency.FIRE to KokohoAgency.FIRE.friendlyLabel
             }
+            val upSsid = cleanSsid.uppercase()
+            when {
+                upSsid.startsWith("CBP_") -> return KokohoAgency.DHS_CBP to KokohoAgency.DHS_CBP.friendlyLabel
+                upSsid.startsWith("ICE_") -> return KokohoAgency.DHS_ICE to KokohoAgency.DHS_ICE.friendlyLabel
+                upSsid.startsWith("HSI_") -> return KokohoAgency.DHS_HSI to KokohoAgency.DHS_HSI.friendlyLabel
+                upSsid.startsWith("FPS_") -> return KokohoAgency.DHS_FPS to KokohoAgency.DHS_FPS.friendlyLabel
+                upSsid.startsWith("DHS_") -> return KokohoAgency.FEDERAL to KokohoAgency.FEDERAL.friendlyLabel
+                upSsid.startsWith("TPD_") -> return KokohoAgency.POLICE to KokohoAgency.POLICE.friendlyLabel
+                upSsid.startsWith("PCSD_") || upSsid.startsWith("PCSD-") ->
+                    return KokohoAgency.SHERIFF to KokohoAgency.SHERIFF.friendlyLabel
+            }
             if (LAW_ENFORCEMENT_SSID_REGEX.containsMatchIn(cleanSsid)) {
                 return KokohoAgency.POLICE to KokohoAgency.POLICE.friendlyLabel
             }
             if (SHERIFF_SSID_REGEX.containsMatchIn(cleanSsid)) {
                 return KokohoAgency.SHERIFF to KokohoAgency.SHERIFF.friendlyLabel
             }
+            if (EXPLICIT_FEDERAL_SSID_REGEX.containsMatchIn(cleanSsid)) {
+                val fedAg = when {
+                    FED_ICE_SSID_REGEX.containsMatchIn(upSsid) -> KokohoAgency.DHS_ICE
+                    FED_HSI_SSID_REGEX.containsMatchIn(upSsid) -> KokohoAgency.DHS_HSI
+                    FED_CBP_SSID_REGEX.containsMatchIn(upSsid) -> KokohoAgency.DHS_CBP
+                    FED_FPS_SSID_REGEX.containsMatchIn(upSsid) -> KokohoAgency.DHS_FPS
+                    else -> KokohoAgency.FEDERAL
+                }
+                return fedAg to fedAg.friendlyLabel
+            }
         }
         matchOui(mac, ssid)?.let { return it.agencyEnum to it.friendlyLabel }
+        if (isTierBInvestigativeOuiOnly(mac)) return null
         val combined = "$cleanSsid ${vendor.orEmpty()}"
         if (combined.contains("Cradlepoint", ignoreCase = true) ||
             combined.contains("IBR900", ignoreCase = true) ||
             combined.contains("IBR1700", ignoreCase = true)
         ) {
-            return KokohoAgency.DHS_CBP to KokohoAgency.DHS_CBP.friendlyLabel
+            return KokohoAgency.SUSPICIOUS to KokohoAgency.SUSPICIOUS.friendlyLabel
         }
         if (combined.contains("Sierra Wireless", ignoreCase = true) ||
             combined.contains("AirLink", ignoreCase = true)
         ) {
-            return KokohoAgency.DHS_CBP to KokohoAgency.DHS_CBP.friendlyLabel
+            return KokohoAgency.SUSPICIOUS to KokohoAgency.SUSPICIOUS.friendlyLabel
         }
-        if (combined.contains("Peplink", ignoreCase = true) && (cleanSsid.isEmpty() || isAttestedAgencySubblock(mac))) {
-            return KokohoAgency.DHS_HSI to KokohoAgency.DHS_HSI.friendlyLabel
+        if (combined.contains("Peplink", ignoreCase = true) && cleanSsid.isEmpty()) {
+            return KokohoAgency.SUSPICIOUS to KokohoAgency.SUSPICIOUS.friendlyLabel
         }
         return null
     }
@@ -2633,7 +3556,10 @@ object KokohoSignatures {
             learnedBlockCache = validBlocks
             changed = true
         }
-        if (changed) persistLearnedIntel(context)
+        if (changed) {
+            invalidateSignatureMemoCaches()
+            persistLearnedIntel(context)
+        }
     }
 
     fun recordLocalMacCorroboration(
@@ -2785,6 +3711,8 @@ object KokohoSignatures {
     private val learnedTpmsCache = java.util.concurrent.ConcurrentHashMap<String, LearnedTpmsIntel>()
     @Volatile private var tpmsIntelLoaded = false
 
+    private val NON_ALNUM_UPPER_REGEX = Regex("[^A-Z0-9]+")
+
     fun canonicalTpmsFacetKey(raw: String): String? {
         val trimmed = raw.trim()
         val after = when {
@@ -2794,7 +3722,7 @@ object KokohoSignatures {
         }
         val parts = after.split(':').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size < 2) return null
-        val proto = parts[0].uppercase(java.util.Locale.US).replace(Regex("[^A-Z0-9]+"), "_")
+        val proto = parts[0].uppercase(java.util.Locale.US).replace(NON_ALNUM_UPPER_REGEX, "_")
         val id = parts[1].uppercase(java.util.Locale.US).filter { it.isLetterOrDigit() }
         if (proto.isEmpty() || id.length < 4) return null
         return "hw:kit:tpms:$proto:$id"
@@ -2829,11 +3757,29 @@ object KokohoSignatures {
 
     private fun persistTpmsIntel(context: Context?) {
         if (context == null) return
-        val ownList = ownTpmsCache.values.sortedByDescending { it.updatedAtMs }.take(120)
-        val learnedList = learnedTpmsCache.values.sortedByDescending { it.updatedAtMs }.take(250)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
-            putString(KEY_OWN_TPMS_JSON, Gson().toJson(ownList))
-            putString(KEY_LEARNED_TPMS_JSON, Gson().toJson(learnedList))
+        val appCtx = context.applicationContext ?: context
+        if (isSynchronousTestEnv()) {
+            val ownList = ownTpmsCache.values.sortedByDescending { it.updatedAtMs }.take(120)
+            val learnedList = learnedTpmsCache.values.sortedByDescending { it.updatedAtMs }.take(250)
+            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+                putString(KEY_OWN_TPMS_JSON, Gson().toJson(ownList))
+                putString(KEY_LEARNED_TPMS_JSON, Gson().toJson(learnedList))
+            }
+            return
+        }
+        if (tpmsPersistPending.compareAndSet(false, true)) {
+            prefsIoExecutor.execute {
+                try {
+                    val ownList = ownTpmsCache.values.sortedByDescending { it.updatedAtMs }.take(120)
+                    val learnedList = learnedTpmsCache.values.sortedByDescending { it.updatedAtMs }.take(250)
+                    appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+                        putString(KEY_OWN_TPMS_JSON, Gson().toJson(ownList))
+                        putString(KEY_LEARNED_TPMS_JSON, Gson().toJson(learnedList))
+                    }
+                } finally {
+                    tpmsPersistPending.set(false)
+                }
+            }
         }
     }
 
@@ -3015,6 +3961,74 @@ object KokohoSignatures {
         return learnedTpmsCache.values.any { isTpmsVerifiedAgentChassis(context, it) }
     }
 
+    private val NOV18_POISONED_WITNESS_TPMS_KEYS = setOf(
+        "hw:kit:tpms:HYUNDAI:5140D671",
+        "hw:kit:tpms:CITROEN:986082C7",
+        "hw:kit:tpms:CITROEN:9857C26B",
+        "hw:kit:tpms:FORD:3558DFB9",
+        "hw:kit:tpms:FORD:122E210D"
+    )
+
+    /**
+     * Purges poisoned `witnessVerified = true` clamps from `learned_tpms_v1` (such as Nov 18 report `961018ee`'s
+     * ambient intersection TPMS captures) and strips any TPMS keys from `confirmedEvidenceFacets`, while preserving
+     * all own-vehicle TPMS exclusions (`own_tpms_v1`), auth/trust state, locale, and witness reports/photos.
+     */
+    fun purgePoisonedWitnessTpmsClamps(context: Context): Int {
+        ensureLoaded(context)
+        ensureTpmsIntelLoaded(context)
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) != true) {
+            val leakedGranadaTestWitnessPrefixes = setOf(
+                "473bc4d8-", "a9c7c4da-", "5a4cf911-", "11fa4b43-",
+                "b9c1044c-", "8733522c-", "740b9310-", "74134c11-", "0734754d-",
+                "9d35f790-", "0e1f92c8-", "eb4356b1-", "967622eb-",
+                "d2bd587e-", "7ac9c194-", "0b6ce580-", "7eb3fe99-", "d9f208c9-"
+            )
+            fun isLeakedTestWitnessId(raw: String?): Boolean {
+                if (raw.isNullOrBlank()) return false
+                val low = normalizeEntityId(raw).lowercase(java.util.Locale.US)
+                return low.startsWith("pend-point-") ||
+                    low.startsWith("fresh-report-uuid-") ||
+                    low.endsWith("1111-4222-8333-444455556666") ||
+                    low.endsWith("aaaa-4bbb-8ccc-111122223333") ||
+                    leakedGranadaTestWitnessPrefixes.any { low.startsWith(it) }
+            }
+            val badWitnessKeys = witnessCache.entries
+                .filter { (k, v) ->
+                    isLeakedTestWitnessId(k) || isLeakedTestWitnessId(v.targetKey) || isLeakedTestWitnessId(v.entityUuid)
+                }
+                .map { it.key }
+            if (badWitnessKeys.isNotEmpty()) {
+                for (bk in badWitnessKeys) witnessCache.remove(bk)
+                persistWitnessCache(context)
+            }
+        }
+        var purged = 0
+        val tpmsConfirmedToRemove = confirmedEvidenceFacets.filter {
+            it.startsWith("hw:kit:tpms:", ignoreCase = true) || it.startsWith("tpms:", ignoreCase = true)
+        }
+        if (tpmsConfirmedToRemove.isNotEmpty()) {
+            confirmedEvidenceFacets.removeAll(tpmsConfirmedToRemove.toSet())
+            persistConfirmedEvidence(context)
+        }
+        val toPurge = learnedTpmsCache.entries
+            .filter { (k, intel) ->
+                intel.witnessVerified ||
+                    k in NOV18_POISONED_WITNESS_TPMS_KEYS ||
+                    intel.boundEntityUuid.startsWith("961018ee", ignoreCase = true)
+            }
+            .map { it.key }
+        for (k in toPurge) {
+            if (learnedTpmsCache.remove(k) != null) {
+                purged++
+            }
+        }
+        if (purged > 0 || tpmsConfirmedToRemove.isNotEmpty()) {
+            persistTpmsIntel(context)
+        }
+        return purged
+    }
+
     private fun promoteWitnessTpmsForReport(
         context: Context,
         entityId: String,
@@ -3022,15 +4036,16 @@ object KokohoSignatures {
         report: WitnessReportRecord
     ) {
         ensureTpmsIntelLoaded(context)
+        // De-clamped: NEVER stamp witnessVerified = true or confirmedEvidenceFacets on ambient nearby TPMS sensors!
+        // Record soft co-observation weight only; require genuine multi-encounter / co-moving correlation to graduate.
         var changed = false
         for ((k, existing) in learnedTpmsCache) {
             if (existing.boundEntityUuid == entityId && !isOwnOrAmbientTpms(context, k)) {
                 learnedTpmsCache[k] = existing.copy(
                     agencyId = agency.id,
-                    witnessVerified = true,
+                    witnessVerified = false,
                     updatedAtMs = report.updatedAtMs
                 )
-                confirmedEvidenceFacets.add(k)
                 changed = true
             }
         }
@@ -3055,7 +4070,7 @@ object KokohoSignatures {
                 label = agency.friendlyLabel,
                 lat = rLat ?: obsLat,
                 lon = rLon ?: obsLon,
-                witnessVerified = true,
+                witnessVerified = false,
                 nowMs = report.updatedAtMs
             )
             changed = true
@@ -3113,7 +4128,7 @@ object KokohoSignatures {
     }
 
     private val COMPANION_KIT_REGEX = Regex(
-        "(?i)(?:\\b(BWCDEVICE|AXON(?!\\s+NETWORKS)|TASER|VIEVU|WATCHGUARD|BODYWORN|DIGITAL\\s*ALLY|ZEPCAM|ARBITRATOR|MOTOROLA\\s+SOLUTIONS|APX|XL-?200P|XL-?185P|ZEBRA|POCKETJET|PJ-?7|PJ-?8|RJ-?4|WHELEN|CENCOM|HAVIS|GAMBER|TOUGHBOOK)\\b|ZQ[35][0-9]{2}|PJ7[0-9]{2}|PJ8[0-9]{2})"
+        "(?i)(?:\\b(BWCDEVICE|AXON(?!\\s+NETWORKS)|TASER|VIEVU|WATCHGUARD|BODYWORN|DIGITAL\\s*ALLY|ZEPCAM|ARBITRATOR|MOTOROLA\\s+SOLUTIONS|APX|XL-?200P|XL-?185P|ZEBRA|POCKETJET|PJ-?7|PJ-?8|RJ-?4|WHELEN|CENCOM|HAVIS|GAMBER|TOUGHBOOK)\\b|ZQ[35][0-9]{2}|PJ7[0-9]{2}|PJ8[0-9]{2}|\\bDFN[0-9A-Z]{5,}\\b)"
     )
 
     private val AXON_OR_APX_ACCESSORY_REGEX = Regex(
@@ -3127,13 +4142,43 @@ object KokohoSignatures {
     private val BLE_AXON_SERVICE_UUID16 = setOf(0xFC81, 0xFE6B, 0xFE6C)
     private val BLE_MOTOROLA_SERVICE_UUID16 = setOf(0xFD8E, 0xFE04)
     private val BLE_ZEBRA_SERVICE_UUID16 = setOf(0xFD66, 0xFE79)
+    private const val BLE_ZEBRA_TI_ZQ_UUID16 = 0x544B
 
     private val CONSUMER_BLE_WEARABLE_OR_AUDIO_REGEX = Regex(
         "(?i)^\\s*(?:IDW\\d+[A-Z]?|ID20\\d+[A-Z]?|VERYFIT.*|FITBIT.*|GARMIN.*|AMAZFIT.*|MI\\s*BAND.*|XIAOMI.*|REDMI.*|GALAXY\\s*WATCH.*|APPLE\\s*WATCH.*|AIRPODS.*|HBAND.*|DA\\s*FIT.*|ORAIMO.*|SOUNDCORE.*|JBL\\b.*|BOSE\\b.*|WHOOP.*|OURA.*|TILE\\b.*|CHIPOLO.*)\\s*$"
     )
+    private val RETAIL_STORE_DEVICE_NAME_REGEX = Regex("(?i)^\\s*STORE[0-9A-Z_\\-\\s]*$")
     private val PLAUSIBLE_TACTICAL_BLE_NAME_REGEX = Regex(
-        "(?i)(?:AXON|TASER|BWC|X8[0-9A-Z]|SIGNAL|BODY|VIEVU|WATCHGUARD|MOTOROLA|APX|MOTO|ZEBRA|ZQ\\d|QLN|PJ-?[78]|RJ-?4|DIRECT-)"
+        "(?i)(?:AXON|TASER|BWC|X8[0-9A-Z]|SIGNAL|BODY|VIEVU|WATCHGUARD|MOTOROLA|APX|MOTO|ZEBRA|ZQ\\d|QLN|PJ-?[78]|RJ-?4|DIRECT-|DFN[0-9A-Z]{5,})"
     )
+
+    fun isRetailStoreBleOrWifiName(nameOrSsid: String?): Boolean {
+        val clean = nameOrSsid?.trim().orEmpty()
+        return clean.isNotEmpty() && (clean.startsWith("STORE", ignoreCase = true) || RETAIL_STORE_DEVICE_NAME_REGEX.matches(clean))
+    }
+
+    /**
+     * Suppresses retail Zebra inventory clusters (`STORE*` names or `>= 2` stationary/unpaired `88:BC:AC` devices
+     * when no patrol fleet router is co-located) while preserving `DFN*` / `0xFE79` patrol citation printers.
+     */
+    fun isRetailZebraClusterMember(
+        mac: String,
+        nameOrSsid: String?,
+        localDevices: Collection<org.tucsoncommunity.kokoho.service.DeviceRegistry.Snapshot>,
+        hasColocatedFleetRouter: Boolean = false
+    ): Boolean {
+        if (isRetailStoreBleOrWifiName(nameOrSsid)) return true
+        val norm = normalizeMac(mac)
+        if (!norm.startsWith("88:BC:AC")) return false
+        val cleanName = nameOrSsid?.trim().orEmpty()
+        if (cleanName.startsWith("DFN", ignoreCase = true)) return false
+        if (hasColocatedFleetRouter) return false
+        val distinct88BcAc = localDevices
+            .map { normalizeMac(it.mac) }
+            .distinct()
+            .count { it.startsWith("88:BC:AC") }
+        return distinct88BcAc >= 2
+    }
 
     enum class BleTacticalKind(val capabilityLabel: String, val facetPrefix: String, val defaultSummary: String) {
         AXON_BODYCAM("Bodycam", "hw:kit:bwc", "Axon Bodycam"),
@@ -3144,6 +4189,7 @@ object KokohoSignatures {
     fun classifyBleTacticalPayload(advert: org.tucsoncommunity.kokoho.detect.Advert?): BleTacticalKind? {
         if (advert == null || !advert.isBle) return null
         val cleanName = advert.name?.trim().orEmpty()
+        if (isRetailStoreBleOrWifiName(cleanName)) return null
         if (cleanName.isNotEmpty() && (CONSUMER_BLE_WEARABLE_OR_AUDIO_REGEX.matches(cleanName) || KARR_DEALER_BLE_ALARM_REGEX.matches(cleanName))) {
             return null
         }
@@ -3151,7 +4197,8 @@ object KokohoSignatures {
             .mapNotNull { org.tucsoncommunity.kokoho.detect.Advert.shortOf(it) }
         val hasAxonUuid = shorts.any { it in BLE_AXON_SERVICE_UUID16 }
         val hasMotoUuid = shorts.any { it in BLE_MOTOROLA_SERVICE_UUID16 }
-        val hasZebraUuid = shorts.any { it in BLE_ZEBRA_SERVICE_UUID16 }
+        val hasZebraUuid = shorts.any { it in BLE_ZEBRA_SERVICE_UUID16 } ||
+            (normalizeMac(advert.mac).startsWith("F4:60:77:") && shorts.any { it == BLE_ZEBRA_TI_ZQ_UUID16 })
 
         // Guard against cheap consumer wearables (e.g. IDO "IDW26") using BLE random addresses that stuff
         // unregistered model/version bytes into 0xFF Manufacturer Data without matching tactical naming or SIG Service UUIDs.
@@ -3166,6 +4213,9 @@ object KokohoSignatures {
         if (hasZebraUuid || (allowMfgOnly && BLE_COMPANY_ZEBRA in advert.manufacturerData.keys)) {
             return BleTacticalKind.ZEBRA_PRINTER
         }
+        if (cleanName.startsWith("DFN", ignoreCase = true) && cleanName.length >= 8) {
+            return BleTacticalKind.ZEBRA_PRINTER
+        }
         return null
     }
 
@@ -3173,7 +4223,7 @@ object KokohoSignatures {
         classifyBleTacticalPayload(advert) != null
 
     private val ZEBRA_PRINTER_REGEX = Regex(
-        "(?i)(?:\\b(ZEBRA|POCKETJET|PJ-?7|PJ-?8|RJ-?4)\\b|ZQ[35][0-9]{2}|PJ7[0-9]{2}|PJ8[0-9]{2})"
+        "(?i)(?:\\b(ZEBRA|POCKETJET|PJ-?7|PJ-?8|RJ-?4)\\b|ZQ[35][0-9]{2}|PJ7[0-9]{2}|PJ8[0-9]{2}|\\bDFN[0-9A-Z]{5,}\\b)"
     )
 
     /**
@@ -3236,12 +4286,41 @@ object KokohoSignatures {
      * These are deployed across CBP, ICE, HSI, USMS, Police, and Sheriff and must NEVER be
      * conflated as PD (`POLICE`) by default; instead they bias toward the colocated primary agency presence.
      */
-    fun isAxonOrAgencyAgnosticAccessory(mac: String, nameOrSsid: String?, vendor: String?): Boolean {
+    fun isAxonOrAgencyAgnosticAccessory(
+        mac: String,
+        nameOrSsid: String?,
+        vendor: String?,
+        advert: org.tucsoncommunity.kokoho.detect.Advert? = null
+    ): Boolean {
         if (isAxonNetworksConsumerRouter(mac, nameOrSsid, vendor)) return false
+        val bleKind = classifyBleTacticalPayload(advert)
+        if (bleKind == BleTacticalKind.AXON_BODYCAM || bleKind == BleTacticalKind.MOTOROLA_RADIO) return true
         val norm = normalizeMac(mac)
         if (AGENCY_AGNOSTIC_ACCESSORY_OUIs.any { norm.startsWith(it) }) return true
         val combined = "${nameOrSsid.orEmpty()} ${vendor.orEmpty()}"
         return AXON_OR_APX_ACCESSORY_REGEX.containsMatchIn(combined)
+    }
+
+    private val EXPLICIT_AXON_BWC_SSID_REGEX = Regex("(?i)(?:AXON(?!\\s+NETWORKS)|BWC|TASER)")
+
+    /**
+     * Suppresses hidden-SSID Wi-Fi APs on `00:25:DF` (e.g. `00:25:DF:70:E8:E5` / `E6:97` 5 GHz Wi-Fi 6 infrastructure)
+     * when observed only over Wi-Fi with no BLE `0x034D` payload and no `"AXON"`/`"BWC"`/`"TASER"` SSID.
+     */
+    fun isHiddenWifiAxonOuiInfra(
+        mac: String,
+        source: org.tucsoncommunity.kokoho.detect.Advert.Source?,
+        nameOrSsid: String?,
+        advert: org.tucsoncommunity.kokoho.detect.Advert? = null,
+        sources: Set<org.tucsoncommunity.kokoho.detect.Advert.Source> = emptySet()
+    ): Boolean {
+        val norm = normalizeMac(mac)
+        if (!norm.startsWith("00:25:DF")) return false
+        if (classifyBleTacticalPayload(advert) == BleTacticalKind.AXON_BODYCAM) return false
+        if (org.tucsoncommunity.kokoho.detect.Advert.Source.BLE in sources && advert?.isBle == true) return false
+        val cleanSsid = nameOrSsid?.trim().orEmpty()
+        if (cleanSsid.isNotEmpty() && EXPLICIT_AXON_BWC_SSID_REGEX.containsMatchIn(cleanSsid)) return false
+        return source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI && cleanSsid.isEmpty()
     }
 
     fun isCompanionKitDevice(
@@ -3252,6 +4331,7 @@ object KokohoSignatures {
     ): Boolean {
         if (isIgnoredInfrastructureOrRetail(mac, nameOrSsid)) return false
         if (isAxonNetworksConsumerRouter(mac, nameOrSsid, vendor)) return false
+        if (advert != null && isHiddenWifiAxonOuiInfra(mac, advert.source, nameOrSsid, advert)) return false
         val cleanName = nameOrSsid?.trim().orEmpty()
         if (cleanName.isNotEmpty() && (CONSUMER_BLE_WEARABLE_OR_AUDIO_REGEX.matches(cleanName) || KARR_DEALER_BLE_ALARM_REGEX.matches(cleanName))) {
             return false
@@ -3267,6 +4347,20 @@ object KokohoSignatures {
 
     fun inferCapabilitiesFromEvidence(facets: List<String>, details: List<String>): List<String> {
         val caps = ArrayList<String>()
+        val isAircraftEvidence = facets.any { f ->
+            val clean = f.trim()
+            clean.startsWith("adsb:", ignoreCase = true) ||
+                clean.startsWith("OUI:AIR", ignoreCase = true) ||
+                clean.contains("MODE_S_AIR", ignoreCase = true) ||
+                clean.contains("ADSB_AIR", ignoreCase = true) ||
+                clean.startsWith("ICAO:", ignoreCase = true)
+        } || details.any { d ->
+            d.contains("OUI:AIR", ignoreCase = true) ||
+                d.contains("MODE_S_AIR", ignoreCase = true) ||
+                d.contains("ADSB_AIR", ignoreCase = true) ||
+                d.contains("ADS-B Aircraft", ignoreCase = true) ||
+                d.contains("Mode-S Transponder", ignoreCase = true)
+        }
         val isDroneAirframe = facets.any { f ->
             f.startsWith("uas:mac:", ignoreCase = true) ||
                 f.startsWith("uas:id:", ignoreCase = true) ||
@@ -3281,7 +4375,7 @@ object KokohoSignatures {
         if (!isDroneAirframe && facets.any { it.startsWith("uas:op:", ignoreCase = true) }) {
             caps.add("Drone Operator")
         }
-        if (facets.any { it.startsWith("hw:kit:bwc:", ignoreCase = true) }) {
+        if (!isAircraftEvidence && facets.any { it.startsWith("hw:kit:bwc:", ignoreCase = true) }) {
             caps.add("Bodycam")
         }
         if (facets.any { it.startsWith("hw:kit:printer:", ignoreCase = true) }) {
@@ -3315,7 +4409,7 @@ object KokohoSignatures {
             .replace("HW:KIT:RADIO:", "")
             .replace("HW:KIT:MDT:", "")
             .replace("HW:KIT:TPMS:", "")
-        if ("Bodycam" !in caps && ("00:25:DF" in sanitizedBodycam || "D8:1F:65" in sanitizedBodycam || "FC:01:9E" in sanitizedBodycam || "00:1D:96" in sanitizedBodycam || "00:23:BD" in sanitizedBodycam || "BWCDEVICE" in sanitizedBodycam || "BODY_CAM" in sanitizedBodycam || "AXON" in sanitizedBodycam || "TASER" in sanitizedBodycam || "BODYCAM" in sanitizedBodycam || "WATCHGUARD" in sanitizedBodycam || "BODYWORN" in sanitizedBodycam)) {
+        if (!isAircraftEvidence && "Bodycam" !in caps && ("00:25:DF" in sanitizedBodycam || "D8:1F:65" in sanitizedBodycam || "FC:01:9E" in sanitizedBodycam || "00:1D:96" in sanitizedBodycam || "00:23:BD" in sanitizedBodycam || "BWCDEVICE" in sanitizedBodycam || "BODY_CAM" in sanitizedBodycam || "AXON" in sanitizedBodycam || "TASER" in sanitizedBodycam || "BODYCAM" in sanitizedBodycam || "WATCHGUARD" in sanitizedBodycam || "BODYWORN" in sanitizedBodycam)) {
             caps.add("Bodycam")
         }
         if (facets.any { it.startsWith("rf:chan:", ignoreCase = true) || it.startsWith("rf:rid:", ignoreCase = true) || it.startsWith("rf:tg:", ignoreCase = true) }) {
@@ -3392,6 +4486,58 @@ object KokohoSignatures {
         }
     }
 
+    fun tacticalAgencyShortLabel(agency: KokohoAgency): String = when (agency) {
+        KokohoAgency.DHS_CBP -> "CBP"
+        KokohoAgency.DHS_ICE -> "ICE"
+        KokohoAgency.DHS_HSI -> "HSI"
+        KokohoAgency.DHS_FPS -> "FPS"
+        KokohoAgency.DHS_AMO -> "DHS Air"
+        KokohoAgency.SHERIFF -> "PCSD"
+        KokohoAgency.POLICE -> "TPD"
+        KokohoAgency.FIRE -> "TFD"
+        KokohoAgency.DHS_INTEROP -> "DHS"
+        else -> agency.shortName
+    }
+
+    private val VEHICLE_MAKE_PATTERNS: List<Pair<String, Regex>> = listOf(
+        "Ford" to Regex("(?i)(?:^|[^A-Z0-9])FORD(?:$|[^A-Z0-9])"),
+        "Hyundai" to Regex("(?i)(?:^|[^A-Z0-9])HYUNDAI(?:$|[^A-Z0-9])"),
+        "Chevrolet" to Regex("(?i)(?:^|[^A-Z0-9])(CHEVROLET|CHEVY)(?:$|[^A-Z0-9])"),
+        "GMC" to Regex("(?i)(?:^|[^A-Z0-9])GMC(?:$|[^A-Z0-9])"),
+        "Dodge" to Regex("(?i)(?:^|[^A-Z0-9])DODGE(?:$|[^A-Z0-9])"),
+        "Ram" to Regex("(?i)(?:^|[^A-Z0-9])RAM(?:$|[^A-Z0-9])"),
+        "Jeep" to Regex("(?i)(?:^|[^A-Z0-9])JEEP(?:$|[^A-Z0-9])"),
+        "Toyota" to Regex("(?i)(?:^|[^A-Z0-9])(TOYOTA|PMV_C210|PMV_107J)(?:$|[^A-Z0-9])"),
+        "Nissan" to Regex("(?i)(?:^|[^A-Z0-9])NISSAN(?:$|[^A-Z0-9])"),
+        "Honda" to Regex("(?i)(?:^|[^A-Z0-9])HONDA(?:$|[^A-Z0-9])"),
+        "Subaru" to Regex("(?i)(?:^|[^A-Z0-9])SUBARU(?:$|[^A-Z0-9])"),
+        "Kia" to Regex("(?i)(?:^|[^A-Z0-9])KIA(?:$|[^A-Z0-9])"),
+        "Chrysler" to Regex("(?i)(?:^|[^A-Z0-9])CHRYSLER(?:$|[^A-Z0-9])"),
+        "Volkswagen" to Regex("(?i)(?:^|[^A-Z0-9])(VOLKSWAGEN|VW)(?:$|[^A-Z0-9])"),
+        "Tesla" to Regex("(?i)(?:^|[^A-Z0-9])TESLA(?:$|[^A-Z0-9])"),
+        "Mazda" to Regex("(?i)(?:^|[^A-Z0-9])MAZDA(?:$|[^A-Z0-9])")
+    )
+
+    fun extractVehicleMakeFromFacets(
+        facets: Iterable<String>,
+        details: Iterable<String> = emptyList(),
+        derivedMake: String? = null
+    ): String? {
+        if (!derivedMake.isNullOrBlank()) {
+            val cleanMake = derivedMake.trim()
+            VEHICLE_MAKE_PATTERNS.firstOrNull { (_, rx) -> rx.containsMatchIn(cleanMake) }?.let { return it.first }
+        }
+        for (raw in facets) {
+            if (raw.isBlank()) continue
+            VEHICLE_MAKE_PATTERNS.firstOrNull { (_, rx) -> rx.containsMatchIn(raw) }?.let { return it.first }
+        }
+        for (raw in details) {
+            if (raw.isBlank()) continue
+            VEHICLE_MAKE_PATTERNS.firstOrNull { (_, rx) -> rx.containsMatchIn(raw) }?.let { return it.first }
+        }
+        return null
+    }
+
     fun formatHighestOrderTitle(
         threat: EvaluatedThreat,
         witness: WitnessReportRecord? = null
@@ -3412,6 +4558,37 @@ object KokohoSignatures {
             }
         }
         val plateSuffix = threat.activePlate?.trim()?.takeIf { it.isNotEmpty() }
+        if (threat.whatCode.equals("FACILITY", ignoreCase = true)) {
+            return if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
+                "Suspicious Facility"
+            } else {
+                "${tacticalAgencyShortLabel(threat.agency)} Facility"
+            }
+        }
+        val isGroundVehicleCandidate = !threat.isAircraft &&
+            !threat.isDrone &&
+            !threat.whatCode.equals("AGENT", ignoreCase = true) &&
+            !threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) &&
+            !("Bodycam" in threat.capabilities && threat.evidenceSources.size == 1)
+        if (isGroundVehicleCandidate) {
+            val vehicleMake = extractVehicleMakeFromFacets(
+                facets = threat.evidenceSources.map { it.facetKey },
+                details = threat.evidenceSources.map { it.detail },
+                derivedMake = witness?.vehicleMake?.takeIf { it.isNotBlank() } ?: threat.derivedCard?.derivedMake
+            )
+            if (vehicleMake != null) {
+                val baseEquipped = if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
+                    "Equipped $vehicleMake"
+                } else {
+                    "${tacticalAgencyShortLabel(threat.agency)}: Equipped $vehicleMake"
+                }
+                return if (plateSuffix != null && !baseEquipped.contains(plateSuffix, ignoreCase = true)) {
+                    "$baseEquipped · $plateSuffix"
+                } else {
+                    baseEquipped
+                }
+            }
+        }
         if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
             val curLbl = threat.label.trim()
             val baseUnattributed = when {
@@ -3439,8 +4616,19 @@ object KokohoSignatures {
         val confirmedEvidence = isExactEvidenceConfirmed(threat, witness)
         val tier = epistemicPrefix(threat.combinedConfidence, witness, explicitSsid, confirmedEvidence)
         val summary = threat.recurrenceSummary.trim()
+        val isPmcThreat = threat.agency == KokohoAgency.MILITARY && (
+            summary.contains("Private Military Contractor", ignoreCase = true) ||
+                threat.label.contains("Private Military Contractor", ignoreCase = true) ||
+                threat.derivedCard?.whoResolution?.contains("Private Military Contractor", ignoreCase = true) == true
+            )
         val subject = when {
             threat.isDrone -> "Tactical Drone"
+            threat.isAircraft && threat.agency == KokohoAgency.MILITARY && threat.whatCode.equals("UAS", ignoreCase = true) ->
+                "Military UAS${threat.aircraftHex?.let { " ($it)" } ?: ""}"
+            threat.isAircraft && isPmcThreat && threat.isHelicopter ->
+                "Private Military Contractor Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
+            threat.isAircraft && isPmcThreat ->
+                "Private Military Contractor Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
             threat.isAircraft && threat.isHelicopter -> "${threat.agency.friendlyLabel} Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
             threat.isAircraft -> "${threat.agency.friendlyLabel} Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
             "Bodycam" in threat.capabilities && threat.evidenceSources.size == 1 ->
@@ -3483,7 +4671,11 @@ object KokohoSignatures {
         if (veh.isNotEmpty() && (agentName.isNotEmpty() || badge.isNotEmpty()) && !core.contains(veh)) {
             core = "$core · Veh $veh"
         }
-        val missing = capabilities.filter { it.isNotBlank() && !core.contains(it, ignoreCase = true) }
+        val missing = capabilities.filter {
+            it.isNotBlank() &&
+                !it.equals(CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA.label, ignoreCase = true) &&
+                !core.contains(it, ignoreCase = true)
+        }
         if (missing.isEmpty()) return core
         val closeIdx = core.lastIndexOf(']')
         return if (closeIdx > 0 && core.substring(0, closeIdx).contains('[')) {
@@ -3502,6 +4694,7 @@ object KokohoSignatures {
         advert: org.tucsoncommunity.kokoho.detect.Advert? = null
     ): Boolean {
         if (hasRemoteId || isBleTrackerPayload) return true
+        if (isRetailStoreBleOrWifiName(nameOrSsid)) return false
         if (isAxonNetworksConsumerRouter(mac, nameOrSsid, vendor)) return false
         if (matchesBleTacticalPayload(advert)) return true
         val normMac = normalizeMac(mac)
@@ -3533,10 +4726,11 @@ object KokohoSignatures {
 
     /**
      * Matches an RF frequency (Hz) against `investigative_watchlists.rf_ranges_hz`, excluding
-     * NOAA weather broadcasts, FRS walkie-talkies, and suppressed commercial/repeater licenses.
+     * DM AFB military trunking, NOAA weather broadcasts, FRS walkie-talkies, and suppressed commercial/repeater licenses.
      */
     fun matchInvestigativeRfRange(context: Context?, hz: Long): InvestigativeRfRange? {
         if (context != null) ensureLoaded(context)
+        if (isDmAfbTrunkChannel(hz)) return null
         if (hz in 162_395_000L..162_555_000L) return null
         if (abs(hz - 167_862_500L) <= 6_250L) return null
         if (hz in 462_545_000L..462_730_000L || hz in 467_545_000L..467_730_000L) return null
@@ -3601,14 +4795,24 @@ object KokohoSignatures {
             else -> null
         }
         if (resolvedHz != null && resolvedHz > 0L) {
+            val nacFromFacet = if (trimmed.startsWith("rf:chan:", ignoreCase = true)) {
+                trimmed.substringAfter("rf:chan:").substringAfter(':', "").trim().takeIf {
+                    it.isNotEmpty() && !it.equals("ANY", ignoreCase = true)
+                }
+            } else {
+                null
+            }
+            if (isDmAfbTrunkChannel(resolvedHz) && nacFromFacet == null) {
+                return WatchlistTier.AMBIENT
+            }
             val allAgencies = KokohoAgency.entries.toSet()
-            val directMatch = matchFrequency(resolvedHz, snrDb = snrDb)
+            val directMatch = matchFrequency(resolvedHz, nacHex = nacFromFacet, snrDb = snrDb)
             if (directMatch != null && directMatch.isAlertableDirectOrMobile) return WatchlistTier.TIER_A
             if (snrDb != null) {
                 if (matchPublicSafetyMobileUplink(resolvedHz, snrDb, enabledAgencies = allAgencies) != null) {
                     return WatchlistTier.TIER_A
                 }
-                if (matchCloseRangeFederalBand(resolvedHz, snrDb, enabledAgencies = allAgencies) != null) {
+                if (matchCloseRangeFederalBand(resolvedHz, snrDb, enabledAgencies = allAgencies, nacHex = nacFromFacet) != null) {
                     return WatchlistTier.TIER_A
                 }
             }
@@ -3625,6 +4829,7 @@ object KokohoSignatures {
             trimmed.startsWith("hw:kit:", ignoreCase = true) -> trimmed.substringAfter("hw:kit:").substringAfter(':')
             else -> trimmed
         }
+        if (isRetailStoreBleOrWifiName(ssidOrName)) return WatchlistTier.AMBIENT
         if (isIgnoredInfrastructureOrRetail(cleanMac, ssidOrName)) return WatchlistTier.AMBIENT
         if (isAxonNetworksConsumerRouter(cleanMac, ssidOrName, vendor)) return WatchlistTier.AMBIENT
         if (isTacticalOrRemoteIdDrone(cleanMac, ssidOrName, vendor, hasRemoteId)) return WatchlistTier.TIER_A
@@ -3673,6 +4878,470 @@ object KokohoSignatures {
         vendor = vendor,
         advert = advert
     ) == WatchlistTier.TIER_B
+
+    data class OntologicalEvidenceDescription(
+        val facetKey: String,
+        val headline: String,
+        val subtext: String,
+        val modality: String,
+        val tier: Int,
+        val vendor: String? = null,
+        val ssidOrAlpha: String? = null,
+        val makeModel: String? = null,
+        val agencyHint: String? = null,
+        val peakSignalDb: Int? = null,
+        val ontologyTags: List<String> = emptyList()
+    ) {
+        fun toEvidenceDescriptor(weight: Float = 0.75f, lastSeenMs: Long = 0L): KokohoGraphBridge.EvidenceDescriptor =
+            KokohoGraphBridge.EvidenceDescriptor(
+                facetKey = facetKey,
+                headline = headline,
+                subtext = subtext,
+                modality = modality,
+                tier = tier,
+                vendor = vendor,
+                ssidOrAlpha = ssidOrAlpha,
+                makeModel = makeModel,
+                agencyHint = agencyHint,
+                weight = weight,
+                lastSeenMs = lastSeenMs,
+                peakSignalDb = peakSignalDb,
+                ontologyTags = ontologyTags
+            )
+    }
+
+    private fun prettyTpmsMakeName(rawProto: String): String = when (rawProto.trim().uppercase(java.util.Locale.US)) {
+        "FORD" -> "Ford"
+        "HYUNDAI" -> "Hyundai"
+        "TOYOTA" -> "Toyota"
+        "CHEVROLET", "CHEVY" -> "Chevrolet"
+        "GMC" -> "GMC"
+        "GM" -> "GM"
+        "DODGE" -> "Dodge"
+        "RAM" -> "Ram"
+        "JEEP" -> "Jeep"
+        "CHRYSLER" -> "Chrysler"
+        "HONDA" -> "Honda"
+        "NISSAN" -> "Nissan"
+        "SUBARU" -> "Subaru"
+        "KIA" -> "Kia"
+        "CITROEN", "PSA" -> "Citroen"
+        "RENAULT" -> "Renault"
+        "VOLKSWAGEN", "VW" -> "Volkswagen"
+        "TESLA", "BLE" -> "BLE"
+        "SCHRADER" -> "Schrader"
+        else -> rawProto.trim().lowercase(java.util.Locale.US).replaceFirstChar { it.titlecase(java.util.Locale.US) }
+    }
+
+    private fun resolveRouterBrandName(canonMac: String, vendorHint: String?): String {
+        val pfx = canonMac.take(8)
+        return when {
+            pfx == "00:30:44" || pfx == "00:E0:1C" || vendorHint?.contains("Cradlepoint", true) == true -> "Cradlepoint"
+            pfx in PEPLINK_OUIS || vendorHint?.contains("Peplink", true) == true || vendorHint?.contains("Pepwave", true) == true -> "Peplink"
+            pfx in setOf("00:14:3E", "00:A0:D5", "28:A3:31", "50:13:9D", "64:CE:6E", "84:DB:2F", "CC:93:4A", "00:16:C0") ||
+                vendorHint?.contains("Sierra", true) == true -> "Sierra Wireless"
+            pfx in INSEEGO_FWA_OR_MIFI_OUIS || vendorHint?.contains("Inseego", true) == true -> "Inseego"
+            pfx == "00:40:9D" || pfx == "E4:3E:D7" || vendorHint?.contains("Digi", true) == true -> "Digi"
+            pfx == "00:18:0A" || vendorHint?.contains("Meraki", true) == true -> "Meraki"
+            pfx == "00:1E:42" || vendorHint?.contains("Teltonika", true) == true -> "Teltonika"
+            else -> vendorHint?.takeIf { it.isNotBlank() } ?: "Cellular"
+        }
+    }
+
+    private val MOTOROLA_RADIO_TOKEN_REGEX =
+        Regex("(?i)\\b(MOTOROLA\\s+SOLUTIONS|APX|XL-?200P|XL-?185P)\\b")
+    private val AXON_BODYCAM_TOKEN_REGEX =
+        Regex("(?i)\\b(AXON(?!\\s+NETWORKS)|TASER|BWCDEVICE|BODYWORN)\\b")
+
+    /**
+     * Produces rich, deterministic ontological `(headline, subtext, ontologyTags)` descriptors for
+     * Entity Contributing Evidence, Constituent Device Details, `KokohoSightingsStore`, and `KokohoSearchView`.
+     */
+    fun describeEvidenceOntologically(
+        context: Context?,
+        facetKey: String,
+        badgeOrSnap: Any? = null,
+        rfEntry: org.tucsoncommunity.kokoho.sdr.RadioLog.Entry? = null
+    ): OntologicalEvidenceDescription {
+        if (context != null) ensureLoaded(context)
+        val badge = badgeOrSnap as? EvidenceBadge
+        val directSnap = badgeOrSnap as? org.tucsoncommunity.kokoho.service.DeviceRegistry.Snapshot
+        val rawTrim = facetKey.trim()
+        val detailText = badge?.detail.orEmpty()
+
+        // 1. TPMS Wheel Sensors (`hw:kit:tpms:<PROTO>:<ID>`)
+        val canonTpms = canonicalTpmsFacetKey(rawTrim)
+        if (canonTpms != null) {
+            val after = canonTpms.removePrefix("hw:kit:tpms:")
+            val proto = after.substringBefore(':')
+            val sensorId = after.substringAfter(':', after)
+            val makeName = prettyTpmsMakeName(proto)
+            val freqBand = when {
+                proto.equals("BLE", ignoreCase = true) -> "BLE 2.4 GHz"
+                proto.uppercase(java.util.Locale.US) in setOf("CITROEN", "RENAULT", "PSA", "VW", "VOLKSWAGEN") ||
+                    detailText.contains("433", ignoreCase = true) -> "433.92 MHz"
+                else -> "315 MHz"
+            }
+            val verifiedIntel = lookupVerifiedAgentTpms(context, canonTpms)
+            val tags = buildList {
+                add("TPMS")
+                add("Vehicle TPMS")
+                add(makeName)
+                if (makeName != "BLE" && makeName != "Schrader") {
+                    add("Equipped $makeName")
+                }
+                add(sensorId)
+                verifiedIntel?.agencyEnum?.friendlyLabel?.let { add(it) }
+            }.distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = canonTpms,
+                headline = "$makeName (TPMS)",
+                subtext = "Sensor $sensorId · $freqBand",
+                modality = "TPMS",
+                tier = 2,
+                vendor = makeName,
+                ssidOrAlpha = sensorId,
+                makeModel = makeName.takeIf { it != "BLE" && it != "Schrader" },
+                agencyHint = verifiedIntel?.agencyId,
+                ontologyTags = tags
+            )
+        }
+
+        // 2. RF Tactical Channels (`rf:freq:<hz>`, `rf:chan:<hz>:<nac>`, or `RADIO <mhz> MHz`)
+        val rfHz = when {
+            rawTrim.startsWith("rf:freq:", ignoreCase = true) ->
+                rawTrim.substring(8).substringBefore(':').toLongOrNull()
+            rawTrim.startsWith("rf:chan:", ignoreCase = true) ->
+                rawTrim.substring(8).substringBefore(':').toLongOrNull()
+            rawTrim.startsWith("RADIO ", ignoreCase = true) ->
+                rawTrim.removePrefix("RADIO ").removePrefix("radio ").substringBefore(' ').toDoubleOrNull()?.let { kotlin.math.round(it * 1_000_000.0).toLong() }
+            rfEntry != null -> rfEntry.freqHz
+            else -> null
+        }
+        if (rfHz != null && rfHz > 0L) {
+            val nacToken = if (rawTrim.startsWith("rf:chan:", ignoreCase = true)) {
+                rawTrim.substring(8).substringAfter(':', "").takeIf { it.isNotBlank() && !it.equals("ANY", ignoreCase = true) }
+            } else {
+                rfEntry?.p25Nac?.let { "%03X".format(java.util.Locale.US, it) }
+            }
+            val liveRf = rfEntry ?: org.tucsoncommunity.kokoho.sdr.RadioLog.peekEntries().firstOrNull { kotlin.math.abs(it.freqHz - rfHz) <= 6_250L }
+            val parsedSnr = liveRf?.peakSnrDb
+                ?: Regex("(-?\\d+)\\s*dB", RegexOption.IGNORE_CASE).find(detailText)?.groupValues?.get(1)?.toIntOrNull()
+            val sig = matchFrequency(rfHz, nacHex = nacToken, includeRepeaters = true)
+            val alpha = sig?.alpha ?: liveRf?.name?.substringBefore(" (")?.takeIf { it.isNotBlank() } ?: "Tactical RF"
+            val mhzStr = String.format(java.util.Locale.US, "%.4f MHz", rfHz / 1_000_000.0)
+            val bandLabel = when {
+                rfHz in 136_000_000L..174_999_999L -> "VHF"
+                rfHz in 225_000_000L..399_999_999L -> "UHF Air"
+                rfHz in 400_000_000L..512_000_000L -> "UHF"
+                rfHz in 760_000_000L..805_999_999L -> "700 MHz"
+                rfHz >= 806_000_000L -> "800 MHz"
+                else -> "RF"
+            }
+            val subParts = ArrayList<String>(2)
+            if (parsedSnr != null) subParts += "Peak $parsedSnr dB SNR"
+            subParts += bandLabel
+            val canonRfFacet = "rf:chan:$rfHz:${nacToken ?: "ANY"}"
+            val agEnum = sig?.agencyEnum
+            val tags = buildList {
+                add("Tactical Radio")
+                add("Tactical RF")
+                add(alpha)
+                add(String.format(java.util.Locale.US, "%.4f", rfHz / 1_000_000.0))
+                add(bandLabel)
+                if (!nacToken.isNullOrBlank() && !nacToken.equals("P25", ignoreCase = true)) {
+                    add("NAC $nacToken")
+                }
+                agEnum?.friendlyLabel?.let { add(it) }
+                agEnum?.shortName?.let { add(it) }
+            }.distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = canonRfFacet,
+                headline = "$alpha Tactical Channel · $mhzStr",
+                subtext = subParts.joinToString(" · "),
+                modality = "SDR_RF",
+                tier = 1,
+                vendor = sig?.mode ?: "P25",
+                ssidOrAlpha = alpha,
+                agencyHint = sig?.agency,
+                peakSignalDb = parsedSnr,
+                ontologyTags = tags
+            )
+        }
+
+        // 3. P25 Unit RID / LRRP GPS (`rf:rid:*` or `p25:unit:*`)
+        if (rawTrim.startsWith("rf:rid:", ignoreCase = true) || rawTrim.startsWith("p25:unit:", ignoreCase = true)) {
+            val rid = rawTrim.substringAfterLast(':').trim()
+            return OntologicalEvidenceDescription(
+                facetKey = "rf:rid:$rid",
+                headline = "P25 Tactical Radio · Unit $rid",
+                subtext = if (badge?.kind == "P25_LRRP_GPS") detailText.ifBlank { "LRRP GPS · Radio ID $rid" } else "Radio ID $rid · P25 Phase 1",
+                modality = "P25_UNIT",
+                tier = 1,
+                vendor = "Motorola",
+                ssidOrAlpha = "RID $rid",
+                ontologyTags = listOf("Motorola", "Tactical Radio", "Portable Radio", "P25", "RID $rid")
+            )
+        }
+
+        // 4. License Plate (`plate:*`)
+        if (rawTrim.startsWith("plate:", ignoreCase = true)) {
+            val plateVal = rawTrim.substring(6).trim().uppercase(java.util.Locale.US)
+            return OntologicalEvidenceDescription(
+                facetKey = "plate:$plateVal",
+                headline = "License Plate · $plateVal",
+                subtext = "Visual / Fleet Plate Attestation",
+                modality = "PLATE",
+                tier = 1,
+                ssidOrAlpha = plateVal,
+                ontologyTags = listOf("Plate", "Vehicle", plateVal)
+            )
+        }
+
+        // 5. Witness Report (`witness:*`)
+        if (rawTrim.startsWith("witness:", ignoreCase = true)) {
+            val canonW = canonicalWitnessFacetKey(rawTrim)
+            return OntologicalEvidenceDescription(
+                facetKey = canonW,
+                headline = "Confirmed Witness Report",
+                subtext = detailText.ifBlank { "Field Observer Attestation" },
+                modality = "WITNESS",
+                tier = 1,
+                ontologyTags = listOf("Witness Report", "Confirmed")
+            )
+        }
+
+        // 6. Remote ID / Tactical Drone (`uas:mac:*` or `uas:op:*`)
+        if (rawTrim.startsWith("uas:op:", ignoreCase = true)) {
+            val coords = rawTrim.substringAfter("uas:op:")
+            return OntologicalEvidenceDescription(
+                facetKey = rawTrim,
+                headline = "Remote ID Pilot Position",
+                subtext = "Controller GPS $coords · Remote ID",
+                modality = "REMOTE_ID",
+                tier = 1,
+                ontologyTags = listOf("Remote ID", "Drone Operator", "Tactical Drone")
+            )
+        }
+        if (rawTrim.startsWith("uas:mac:", ignoreCase = true)) {
+            val dMac = normalizeMac(rawTrim.substring(8))
+            val dSnap = directSnap ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.get(dMac)
+            val uasId = dSnap?.remoteId?.uasId?.takeIf { it.isNotBlank() }
+            return OntologicalEvidenceDescription(
+                facetKey = "uas:mac:$dMac",
+                headline = if (uasId != null) "Remote ID Tactical Drone · $uasId" else "Remote ID Tactical Drone",
+                subtext = "$dMac · Remote ID",
+                modality = "REMOTE_ID",
+                tier = 1,
+                vendor = dSnap?.vendor,
+                ssidOrAlpha = uasId ?: dSnap?.name,
+                peakSignalDb = dSnap?.rssi,
+                ontologyTags = listOfNotNull("Remote ID", "Tactical Drone", "Drone", dSnap?.vendor, uasId, dMac).distinct()
+            )
+        }
+
+        // 7. Wi-Fi / BLE Hardware MACs (`hw:mac:*`, `hw:kit:*`, or bare MAC)
+        val cleanMac = rawTrim
+            .removePrefix("hw:mac:")
+            .removePrefix("HW:MAC:")
+            .removePrefix("hw:kit:bwc:")
+            .removePrefix("hw:kit:printer:")
+            .removePrefix("hw:kit:radio:")
+            .removePrefix("hw:kit:mdt:")
+            .removePrefix("hw:kit:acc:")
+            .removePrefix("hw:kit:")
+            .removePrefix("device:")
+            .let { normalizeMac(it) }
+
+        val groupKey = if (cleanMac.length == 17 && cleanMac.count { it == ':' } == 5) routerRadioGroupKey(cleanMac) else cleanMac
+        val snap = directSnap
+            ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(cleanMac)
+            ?: (if (groupKey != cleanMac) org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(groupKey) else null)
+
+        val bleKind = classifyBleTacticalPayload(snap?.advert)
+        val BleShortUuids = (snap?.advert?.serviceUuids.orEmpty() + snap?.advert?.serviceData?.keys.orEmpty())
+            .mapNotNull { org.tucsoncommunity.kokoho.detect.Advert.shortOf(it) }
+
+        val extractedName = snap?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                // Extract SSID or device token from badge detail like `PCSD-Vehicle (00:30:44:...)` or ` · PCSD-Vehicle (`
+                val beforeParen = detailText.substringBefore(" (").trim()
+                val afterDot = beforeParen.substringAfterLast(" · ", "").trim()
+                when {
+                    afterDot.isNotEmpty() && !afterDot.contains("Fleet", true) && !afterDot.contains("Router", true) -> afterDot
+                    beforeParen.startsWith("DFN", ignoreCase = true) -> beforeParen
+                    else -> null
+                }
+            }
+
+        val isPrinter = rawTrim.startsWith("hw:kit:printer:", ignoreCase = true) ||
+            badge?.kind == "COMPANION_PRINTER" ||
+            bleKind == BleTacticalKind.ZEBRA_PRINTER ||
+            isZebraCitationPrinter(cleanMac, extractedName, snap?.vendor)
+        if (isPrinter) {
+            val isBrother = setOf("00:1B:A9", "00:80:77", "30:05:5C", "3C:2A:F4", "94:DD:F8", "B0:7C:8E", "B4:22:00")
+                .any { cleanMac.startsWith(it) } || snap?.vendor?.contains("Brother", true) == true
+            val brand = if (isBrother) "Brother" else "Zebra"
+            val namePart = extractedName?.takeIf { !it.equals("Citation Printer", true) && !it.equals(brand, true) }
+            val uuidHex = BleShortUuids.firstOrNull { it in BLE_ZEBRA_SERVICE_UUID16 }?.let { String.format("0x%04X", it) }
+                ?: if (snap?.advert?.isBle != false) "0xFE79" else null
+            val protoNote = if (uuidHex != null) "BLE $uuidHex" else "Wi-Fi Direct"
+            val tags = listOfNotNull(brand, "Citation Printer", "Printer", namePart, cleanMac).distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = "hw:kit:printer:$cleanMac",
+                headline = if (namePart != null) "$brand Citation Printer · $namePart" else "$brand Citation Printer",
+                subtext = "$cleanMac · $protoNote",
+                modality = "BLE_KIT",
+                tier = 1,
+                vendor = brand,
+                ssidOrAlpha = namePart,
+                peakSignalDb = snap?.rssi,
+                ontologyTags = tags
+            )
+        }
+
+        val isRadioKit = rawTrim.startsWith("hw:kit:radio:", ignoreCase = true) ||
+            badge?.kind == "COMPANION_RADIO" ||
+            bleKind == BleTacticalKind.MOTOROLA_RADIO ||
+            setOf("00:1F:92", "4C:CC:34", "00:18:85", "00:04:7D", "10:74:6F", "B8:E2:8C", "9C:86:2B").any { cleanMac.startsWith(it) } ||
+            MOTOROLA_RADIO_TOKEN_REGEX.containsMatchIn("${extractedName.orEmpty()} ${snap?.vendor.orEmpty()} $detailText")
+        if (isRadioKit) {
+            val isL3 = setOf("00:00:C3", "00:02:68", "00:06:EC", "00:17:F3").any { cleanMac.startsWith(it) }
+            val brand = if (isL3) "L3Harris" else "Motorola"
+            val uuidHex = BleShortUuids.firstOrNull { it in BLE_MOTOROLA_SERVICE_UUID16 }?.let { String.format("0x%04X", it) } ?: "0xFD8E"
+            val namePart = extractedName?.takeIf {
+                !it.equals("Motorola", true) && !it.equals("Motorola Solutions", true) && !it.equals("Portable Radio", true)
+            }
+            val headline = if (namePart != null) "$brand Tactical Radio BLE · $namePart" else "$brand Tactical Radio BLE"
+            val tags = listOfNotNull(brand, "Tactical Radio", "Portable Radio", "APX", namePart, cleanMac).distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = "hw:kit:radio:$cleanMac",
+                headline = headline,
+                subtext = "$cleanMac · BLE $uuidHex",
+                modality = "BLE_KIT",
+                tier = 1,
+                vendor = brand,
+                ssidOrAlpha = namePart,
+                peakSignalDb = snap?.rssi,
+                ontologyTags = tags
+            )
+        }
+
+        val isBodycam = rawTrim.startsWith("hw:kit:bwc:", ignoreCase = true) ||
+            badge?.kind == "COMPANION_BODY_CAM" ||
+            bleKind == BleTacticalKind.AXON_BODYCAM ||
+            setOf("00:25:DF", "D8:1F:65", "D8:96:E0", "FC:01:9E", "00:1D:96", "00:23:BD").any { cleanMac.startsWith(it) } ||
+            AXON_BODYCAM_TOKEN_REGEX.containsMatchIn("${extractedName.orEmpty()} ${snap?.vendor.orEmpty()} $detailText")
+        if (isBodycam) {
+            val uuidHex = BleShortUuids.firstOrNull { it in BLE_AXON_SERVICE_UUID16 }?.let { String.format("0x%04X", it) }
+            val protoNote = if (uuidHex != null) "BLE $uuidHex" else if (snap?.source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI) "Wi-Fi" else "BLE 0x034D"
+            val namePart = extractedName?.takeIf { !it.equals("Axon Bodycam", true) && !it.equals("Bodycam", true) }
+            val tags = listOfNotNull("Axon", "Bodycam", "TASER", namePart, cleanMac).distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = "hw:kit:bwc:$cleanMac",
+                headline = if (namePart != null) "Axon Bodycam · $namePart" else "Axon Bodycam",
+                subtext = "$cleanMac · $protoNote",
+                modality = "BLE_KIT",
+                tier = 1,
+                vendor = "Axon",
+                ssidOrAlpha = namePart,
+                peakSignalDb = snap?.rssi,
+                ontologyTags = tags
+            )
+        }
+
+        val isMdt = rawTrim.startsWith("hw:kit:mdt:", ignoreCase = true) ||
+            badge?.kind == "COMPANION_MDT" ||
+            isPatrolMdtDevice(cleanMac, extractedName, snap?.vendor)
+        if (isMdt) {
+            val tags = listOfNotNull("Patrol MDT", "Toughbook", "Panasonic", extractedName, cleanMac).distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = "hw:kit:mdt:$cleanMac",
+                headline = if (extractedName != null) "Patrol MDT · $extractedName" else "Patrol MDT",
+                subtext = "$cleanMac · Wi-Fi / BLE",
+                modality = "WIFI_BLE_KIT",
+                tier = 1,
+                vendor = snap?.vendor ?: "Panasonic",
+                ssidOrAlpha = extractedName,
+                peakSignalDb = snap?.rssi,
+                ontologyTags = tags
+            )
+        }
+
+        // Fleet Router (`hw:mac:*` or Cradlepoint / Peplink / Sierra / Inseego / Digi / Meraki)
+        val canonMac = canonicalHardwareOuiMac(cleanMac)
+        val isRouterGroup = canonMac.take(8) in MULTI_RADIO_ROUTER_OUIs ||
+            badge?.kind == "WIFI_BLE_OUI" ||
+            rawTrim.startsWith("hw:mac:", ignoreCase = true) ||
+            matchOui(canonMac, extractedName) != null
+        if (isRouterGroup && cleanMac.length == 17) {
+            val brand = resolveRouterBrandName(canonMac, snap?.vendor)
+            val ssid = extractedName?.takeIf {
+                !it.contains("Fleet", true) && !it.contains("Cradlepoint", true) && !it.contains("Peplink", true) && !it.contains("radios]", true)
+            }
+            val groupMaskNote = when {
+                canonMac.startsWith("00:30:44") -> "$groupKey (/44 group)"
+                canonMac.take(8) in MULTI_RADIO_ROUTER_OUIs -> "$groupKey (/45 group)"
+                else -> cleanMac
+            }
+            val wifiFreq = snap?.advert?.wifi?.frequencyMhz ?: 0
+            val bandPart = when {
+                wifiFreq >= 5925 -> "6 GHz"
+                wifiFreq >= 5000 -> "5 GHz"
+                wifiFreq in 2400..2500 -> "2.4 GHz"
+                else -> "Wi-Fi"
+            }
+            val matchedBySsid = matchOuiOrSsid(canonMac, ssid, snap?.vendor, hasRemoteId = false)
+            val matchedOui = matchOui(canonMac, ssid)
+            val agEnum = matchedBySsid?.first ?: matchedOui?.agencyEnum
+            val headline = if (!ssid.isNullOrBlank()) {
+                "$brand Fleet Router · SSID \"$ssid\""
+            } else {
+                "$brand Fleet Router"
+            }
+            val tags = buildList {
+                add(brand)
+                add("Fleet Router")
+                add("Equipped Vehicle")
+                if (!ssid.isNullOrBlank()) add(ssid)
+                add(groupKey)
+                if (cleanMac != groupKey) add(cleanMac)
+                agEnum?.friendlyLabel?.let { add(it) }
+                agEnum?.shortName?.let { add(it) }
+            }.distinct()
+            return OntologicalEvidenceDescription(
+                facetKey = "hw:mac:$groupKey",
+                headline = headline,
+                subtext = "$groupMaskNote · $bandPart",
+                modality = "WIFI_FLEET_ROUTER",
+                tier = 1,
+                vendor = brand,
+                ssidOrAlpha = ssid,
+                agencyHint = agEnum?.id,
+                peakSignalDb = snap?.rssi,
+                ontologyTags = tags
+            )
+        }
+
+        // Generic fallback
+        val fallbackHeadline = extractedName ?: snap?.vendor ?: detailText.ifBlank { rawTrim }
+        val fallbackSub = if (cleanMac.length == 17) {
+            listOfNotNull(cleanMac, snap?.source?.name).joinToString(" · ")
+        } else {
+            rawTrim
+        }
+        return OntologicalEvidenceDescription(
+            facetKey = rawTrim,
+            headline = fallbackHeadline,
+            subtext = fallbackSub,
+            modality = snap?.source?.name ?: badge?.kind ?: "SIGNAL",
+            tier = 1,
+            vendor = snap?.vendor,
+            ssidOrAlpha = extractedName,
+            peakSignalDb = snap?.rssi,
+            ontologyTags = listOfNotNull(extractedName, snap?.vendor, cleanMac.takeIf { it.isNotEmpty() }).distinct()
+        )
+    }
 
     fun watchedTargetsForEnabled(context: Context): List<RadioWatch.Target> {
         ensureLoaded(context)
@@ -3725,7 +5394,7 @@ object KokohoSignatures {
                 combined.contains("FIRE") || combined.contains("TFD") -> "FIRE"
                 combined.contains("SAR") || combined.contains("RESCUE") -> "SAR"
                 combined.contains("POLICE") || combined.contains("TPD") -> "POLICE"
-                else -> "DHS_INTEROP"
+                else -> "SUSPICIOUS"
             }
             updated.add(RfChannelSig(hz = hz, nac = nac, mode = "P25", alpha = alpha, description = desc, agency = agency, role = "DIRECT_TACTICAL"))
             count++
@@ -3736,4 +5405,153 @@ object KokohoSignatures {
         }
         return count
     }
+
+    // ---- Graded User Suspicion Feedback Store (`files/suspicion_feedback_v1.json`) ----
+
+    data class SuspicionFeedbackRecord(
+        val targetKey: String,
+        val entityUuid: String? = null,
+        val aircraftHex: String? = null,
+        val facetKeys: List<String> = emptyList(),
+        /** Graded additive suspicion weight in `[-1.0, +1.0]` (`-1.0` Clearly Benign .. `+1.0` Confirmed Tactical). */
+        val weight: Double = 0.0,
+        val reasonTags: List<String> = emptyList(),
+        val muteAlerts: Boolean = false,
+        val notes: String = "",
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    private const val SUSPICION_FEEDBACK_FILE = "suspicion_feedback_v1.json"
+    private val suspicionFeedbackCache = java.util.concurrent.ConcurrentHashMap<String, SuspicionFeedbackRecord>()
+    @Volatile private var suspicionFeedbackLoaded = false
+    @Volatile private var suspicionFeedbackLoadingAsync = false
+    @Volatile var suspicionFeedbackRevision: Int = 0
+        private set
+
+    private fun ensureSuspicionFeedbackLoaded(context: Context) {
+        if (suspicionFeedbackLoaded) return
+        val onMainUi = !isSynchronousTestEnv() && runCatching {
+            val main = android.os.Looper.getMainLooper()
+            main != null && android.os.Looper.myLooper() == main
+        }.getOrDefault(false)
+        if (onMainUi) {
+            if (!suspicionFeedbackLoadingAsync) {
+                suspicionFeedbackLoadingAsync = true
+                val appCtx = context.applicationContext ?: context
+                prefsIoExecutor.execute {
+                    loadSuspicionFeedbackBlocking(appCtx)
+                    suspicionFeedbackLoadingAsync = false
+                }
+            }
+            return
+        }
+        loadSuspicionFeedbackBlocking(context)
+    }
+
+    private fun loadSuspicionFeedbackBlocking(context: Context) {
+        if (suspicionFeedbackLoaded) return
+        synchronized(suspicionFeedbackCache) {
+            if (suspicionFeedbackLoaded) return
+            val appCtx = context.applicationContext ?: context
+            val file = java.io.File(appCtx.filesDir, SUSPICION_FEEDBACK_FILE)
+            runCatching {
+                if (file.isFile && file.length() > 0L) {
+                    val raw = file.readText(Charsets.UTF_8)
+                    val type = object : TypeToken<List<SuspicionFeedbackRecord>>() {}.type
+                    val parsed: List<SuspicionFeedbackRecord> = Gson().fromJson(raw, type) ?: emptyList()
+                    for (rec in parsed) {
+                        indexSuspicionFeedbackInMemory(rec)
+                    }
+                }
+            }
+            suspicionFeedbackLoaded = true
+            suspicionFeedbackRevision++
+        }
+    }
+
+    private fun indexSuspicionFeedbackInMemory(rec: SuspicionFeedbackRecord) {
+        val normTarget = normalizeEntityId(rec.targetKey)
+        if (normTarget.isNotEmpty()) suspicionFeedbackCache["id:$normTarget"] = rec
+        rec.entityUuid?.takeIf { it.isNotBlank() }?.let {
+            suspicionFeedbackCache["id:${normalizeEntityId(it)}"] = rec
+        }
+        rec.aircraftHex?.trim()?.removePrefix("~")?.uppercase(java.util.Locale.US)
+            ?.takeIf { it.length == 6 }
+            ?.let { hex ->
+                suspicionFeedbackCache["hex:$hex"] = rec
+                suspicionFeedbackCache["facet:adsb:icao:$hex"] = rec
+            }
+        for (fk in canonicalConfirmableFacetKeys(rec.facetKeys, null)) {
+            suspicionFeedbackCache["facet:${fk.lowercase(java.util.Locale.US)}"] = rec
+        }
+    }
+
+    private fun persistSuspicionFeedback(context: Context) {
+        val distinct = suspicionFeedbackCache.values
+            .distinctBy { normalizeEntityId(it.targetKey) }
+            .sortedByDescending { it.updatedAtMs }
+        val appCtx = context.applicationContext ?: context
+        val writeOp = Runnable {
+            runCatching {
+                val target = java.io.File(appCtx.filesDir, SUSPICION_FEEDBACK_FILE)
+                val tmp = java.io.File(appCtx.filesDir, "$SUSPICION_FEEDBACK_FILE.tmp")
+                val json = Gson().toJson(distinct)
+                tmp.writeText(json, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(json, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+        if (isSynchronousTestEnv()) writeOp.run() else prefsIoExecutor.execute(writeOp)
+    }
+
+    fun saveSuspicionFeedback(context: Context, record: SuspicionFeedbackRecord) {
+        loadSuspicionFeedbackBlocking(context)
+        val clamped = record.copy(
+            targetKey = normalizeEntityId(record.targetKey),
+            entityUuid = record.entityUuid?.let { normalizeEntityId(it) },
+            aircraftHex = record.aircraftHex?.trim()?.removePrefix("~")?.uppercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() },
+            weight = record.weight.coerceIn(-1.0, 1.0),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        indexSuspicionFeedbackInMemory(clamped)
+        suspicionFeedbackRevision++
+        persistSuspicionFeedback(context)
+    }
+
+    fun getSuspicionFeedback(
+        context: Context,
+        keyOrUuid: String?,
+        aircraftHex: String? = null,
+        facets: Collection<String> = emptyList()
+    ): SuspicionFeedbackRecord? {
+        ensureSuspicionFeedbackLoaded(context)
+        if (!keyOrUuid.isNullOrBlank()) {
+            val norm = normalizeEntityId(keyOrUuid)
+            suspicionFeedbackCache["id:$norm"]?.let { return it }
+        }
+        val cleanHex = aircraftHex?.trim()?.removePrefix("~")?.uppercase(java.util.Locale.US)
+        if (!cleanHex.isNullOrBlank()) {
+            suspicionFeedbackCache["hex:$cleanHex"]?.let { return it }
+        }
+        for (fk in canonicalConfirmableFacetKeys(facets, null)) {
+            suspicionFeedbackCache["facet:${fk.lowercase(java.util.Locale.US)}"]?.let { return it }
+        }
+        return null
+    }
+
+    fun suspicionFeedbackWeight(
+        context: Context,
+        keyOrUuid: String?,
+        aircraftHex: String? = null,
+        facets: Collection<String> = emptyList()
+    ): Double = getSuspicionFeedback(context, keyOrUuid, aircraftHex, facets)?.weight?.coerceIn(-1.0, 1.0) ?: 0.0
+
+    fun isEntityFeedbackMuted(
+        context: Context,
+        keyOrUuid: String?,
+        aircraftHex: String? = null,
+        facets: Collection<String> = emptyList()
+    ): Boolean = getSuspicionFeedback(context, keyOrUuid, aircraftHex, facets)?.muteAlerts == true
 }

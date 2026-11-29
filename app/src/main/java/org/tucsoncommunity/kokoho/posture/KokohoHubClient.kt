@@ -55,6 +55,41 @@ object KokohoHubClient {
         val points: List<Pair<Double, Double>>
             get() = simplifiedPolyline.mapNotNull { if (it.size >= 2) it[0] to it[1] else null }
 
+        /** Extracts timestamped 4D [org.tucsoncommunity.kokoho.online.PoliceAircraft.FlightFix] samples within `[nowMs - windowMs, nowMs + 5000]`. */
+        fun fixesForWindow(nowMs: Long, windowMs: Long): List<org.tucsoncommunity.kokoho.online.PoliceAircraft.FlightFix> {
+            if (windowMs <= 0L || simplifiedPolyline.size < 2) return emptyList()
+            val cutoffMs = nowMs - windowMs
+            val maxMs = nowMs + 5_000L
+            val hasVertexTimestamps = simplifiedPolyline.all { it.size >= 3 && it[2] > 1_000_000_000_000.0 }
+            if (hasVertexTimestamps) {
+                val out = ArrayList<org.tucsoncommunity.kokoho.online.PoliceAircraft.FlightFix>(simplifiedPolyline.size)
+                for (cur in simplifiedPolyline) {
+                    if (cur.size < 3) continue
+                    val tCur = cur[2].toLong()
+                    if (tCur in cutoffMs..maxMs) {
+                        val altM = cur.getOrNull(3)?.takeIf { it.isFinite() && it > -500.0 }
+                        out += org.tucsoncommunity.kokoho.online.PoliceAircraft.FlightFix(tCur, cur[0], cur[1], altM)
+                    }
+                }
+                return out
+            }
+            val effEnd = if (endedAtMs > 0L) endedAtMs else startedAtMs
+            val effStart = if (startedAtMs in 1L..effEnd) startedAtMs else effEnd
+            if (effEnd <= 0L || effEnd < cutoffMs) return emptyList()
+            val n = simplifiedPolyline.size
+            val span = (effEnd - effStart).coerceAtLeast(0L)
+            val out = ArrayList<org.tucsoncommunity.kokoho.online.PoliceAircraft.FlightFix>(n)
+            for (i in 0 until n) {
+                val cur = simplifiedPolyline[i]
+                if (cur.size < 2) continue
+                val ts = if (n > 1 && span > 0L) effStart + ((i.toDouble() / (n - 1).toDouble()) * span).toLong() else effEnd
+                if (ts in cutoffMs..maxMs) {
+                    out += org.tucsoncommunity.kokoho.online.PoliceAircraft.FlightFix(ts, cur[0], cur[1], null)
+                }
+            }
+            return out
+        }
+
         /**
          * Strictly filters and vertex-clips this flight track to `[nowMs - windowMs, nowMs]`.
          * Supports both `[lat, lon, timestampMs]` 3-tuples and `[lat, lon]` polylines spanned across
@@ -265,6 +300,7 @@ object KokohoHubClient {
         val lat: Double = 0.0,
         val lon: Double = 0.0,
         @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double = 500.0,
+        @SerializedName("altitude_m") val altitudeM: Double? = null,
         @SerializedName("h3_res8") val h3Res8: Long = 0L,
         @SerializedName("bearing_deg") val bearingDeg: Double? = null,
         @SerializedName("velocity_mps") val velocityMps: Double? = null,
@@ -299,6 +335,8 @@ object KokohoHubClient {
         val classification: RemoteClassification = RemoteClassification(),
         val sightingCount: Int = 1,
         val corroborationCount: Int = 1,
+        @SerializedName("external_observer_count") val externalObserverCount: Int? = null,
+        @SerializedName("observer_count") val observerCount: Int? = null,
         @SerializedName("collect_investigative_context") val collectInvestigativeContext: Boolean = false,
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
         @SerializedName("active_plate") val activePlate: String? = null,
@@ -320,7 +358,11 @@ object KokohoHubClient {
         @SerializedName("estimated_lon") val estimatedLon: Double = -110.9747,
         @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double = 350.0,
         @SerializedName("corroboration_count") val corroborationCount: Int = 1,
-        val facets: List<String> = emptyList()
+        @SerializedName("external_observer_count") val externalObserverCount: Int? = null,
+        @SerializedName("observer_count") val observerCount: Int? = null,
+        val facets: List<String> = emptyList(),
+        @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
+        @SerializedName("what_code") val whatCode: String? = null
     )
 
     data class RemoteHeatmapCell(
@@ -365,15 +407,34 @@ object KokohoHubClient {
         val tracks: List<RemoteFlightTrack> = emptyList(),
         @SerializedName("heatmap_cells") val heatmapCells: List<RemoteHeatmapCell> = emptyList(),
         val entities: List<RemoteTrendEntity> = emptyList(),
+        val checkpoints: List<KokohoGraphBridge.EpochCheckpoint> = emptyList(),
         @SerializedName("learned_macs") val learnedMacs: List<RemoteLearnedMacDto> = emptyList(),
         @SerializedName("mac_blocks") val macBlocks: List<RemoteMacBlockDto> = emptyList()
     )
 
     @Volatile private var latestTrendsTracks: List<RemoteFlightTrack> = emptyList()
     @Volatile private var latestHeatmapCells: List<RemoteHeatmapCell> = emptyList()
+    @Volatile private var latestCheckpoints: List<KokohoGraphBridge.EpochCheckpoint> = emptyList()
+    private val entityPrimaryFacetByUuid = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val entityFacetsByUuid = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
     fun cachedFlightTracks(): List<RemoteFlightTrack> = latestTrendsTracks
     fun cachedHeatmapCells(): List<RemoteHeatmapCell> = latestHeatmapCells
+    fun cachedCheckpoints(): List<KokohoGraphBridge.EpochCheckpoint> = latestCheckpoints
+    fun primaryFacetForEntity(entityUuid: String): String? {
+        if (entityUuid.isBlank()) return null
+        entityPrimaryFacetByUuid[entityUuid]?.let { return it }
+        objects[entityUuid]?.classification?.evidenceSources?.firstOrNull { it.facetKey.isNotBlank() }?.facetKey?.let { return it }
+        return null
+    }
+    fun facetsForEntity(entityUuid: String): List<String> {
+        if (entityUuid.isBlank()) return emptyList()
+        entityFacetsByUuid[entityUuid]?.let { return it }
+        objects[entityUuid]?.classification?.evidenceSources?.mapNotNull { it.facetKey.takeIf(String::isNotBlank) }?.let {
+            if (it.isNotEmpty()) return it
+        }
+        return listOfNotNull(entityPrimaryFacetByUuid[entityUuid])
+    }
 
     data class RemotePanicAlert(
         @SerializedName("panic_id") val panicId: String = "",
@@ -413,10 +474,78 @@ object KokohoHubClient {
         val seq: Long = 0L,
         @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
         @SerializedName("active_objects") val activeObjects: List<RemoteThreatObject> = emptyList(),
+        val checkpoints: List<KokohoGraphBridge.EpochCheckpoint> = emptyList(),
         @SerializedName("active_panics") val activePanics: List<RemotePanicAlert> = emptyList(),
         @SerializedName("active_operations") val activeOperations: List<SurfacedOperationInfo> = emptyList(),
         @SerializedName("disconfirmed_entity_uuids") val disconfirmedEntityUuids: List<String> = emptyList()
     )
+
+    internal fun ingestEpochCheckpointsForTest(context: Context?, incoming: List<KokohoGraphBridge.EpochCheckpoint>) {
+        ingestEpochCheckpoints(context, incoming)
+    }
+
+    private fun ingestEpochCheckpoints(context: Context?, incoming: List<KokohoGraphBridge.EpochCheckpoint>) {
+        if (incoming.isEmpty()) return
+        val merged = LinkedHashMap<String, KokohoGraphBridge.EpochCheckpoint>()
+        for (cp in latestCheckpoints) {
+            val k = cp.resolvedUuid.ifBlank { "${cp.epochId}:${cp.allFacetKeys().firstOrNull().orEmpty()}" }
+            merged[k] = cp
+        }
+        val nowMs = System.currentTimeMillis()
+        for (cp in incoming) {
+            val resolvedId = cp.resolvedUuid
+            val allKeys = cp.allFacetKeys()
+            val k = resolvedId.ifBlank { "${cp.epochId}:${allKeys.firstOrNull().orEmpty()}" }
+            val prev = merged[k]
+            if (prev == null || cp.epochId >= prev.epochId || cp.resolvedTimestampMs >= prev.resolvedTimestampMs) {
+                merged[k] = cp
+            }
+            if (resolvedId.isNotBlank() && cp.lat != null && cp.lon != null) {
+                val cat = cp.resolvedAgencyCode.takeIf { it.isNotBlank() && !it.equals("UNKNOWN", ignoreCase = true) } ?: "SUSPICIOUS"
+                val uncert = cp.resolvedSigmaM.coerceAtLeast(15.0)
+                val ts = cp.resolvedTimestampMs.takeIf { it > 0L } ?: nowMs
+                val title = cp.resolvedTitle
+                val badges = allKeys.map { fk ->
+                    RemoteEvidence(
+                        kind = "EPOCH_CHECKPOINT",
+                        facetKey = fk,
+                        detail = title.ifBlank { fk },
+                        weight = 0.85,
+                        lastSeenMs = ts
+                    )
+                }
+                val existing = objects[resolvedId]
+                if (existing == null || ts >= existing.updatedAtMs) {
+                    objects[resolvedId] = RemoteThreatObject(
+                        uuid = resolvedId,
+                        trackUuid = resolvedId,
+                        updatedAtMs = ts,
+                        confidence = RemoteConfidence(overall = 0.85, classification = 0.85, spatial = 0.85, temporalFreshness = 1.0),
+                        location = RemoteLocation(lat = cp.lat, lon = cp.lon, uncertaintyRadiusM = uncert),
+                        classification = RemoteClassification(
+                            masterGroup = if (cat.startsWith("DHS")) "DHS" else "OTHER",
+                            category = cat,
+                            label = title,
+                            recurrenceSummary = title,
+                            evidenceSources = badges
+                        ),
+                        sightingCount = maxOf(1, cp.observerCount),
+                        corroborationCount = maxOf(1, cp.observerCount),
+                        externalObserverCount = cp.resolvedExternalObserverCount,
+                        observerCount = cp.observerCount,
+                        derivedCard = cp.derivedCard,
+                        activePlate = cp.activePlate,
+                        whatCode = cp.whatCode
+                    )
+                }
+            }
+        }
+        latestCheckpoints = merged.values.toList()
+        val delta = KokohoGraphBridge.reconcileCheckpoints(incoming, emptyList(), nowMs)
+        if (delta != null && delta.disconfirmedEntityUuids.isNotEmpty()) {
+            KokohoPostureEngine.evictDisconfirmedUuids(context, delta.disconfirmedEntityUuids)
+        }
+    }
 
     private fun applyStateSnapshot(context: Context?, snap: StateSnapshot) {
         if (snap.seq > lastSeq) lastSeq = snap.seq
@@ -428,11 +557,27 @@ object KokohoHubClient {
             }
             KokohoPostureEngine.evictDisconfirmedUuids(context, disconfirmed)
         }
+        val milAllowed = context == null || KokohoSignatures.isMapMilitaryEnabled(context)
         for (o in snap.activeObjects.orEmpty()) {
-            if (o.uuid.isNotBlank()) objects[o.uuid] = o
+            val normObj = normalizeRemoteThreatObject(o)
+            if (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(normObj.classification.category, normObj.classification.label)) {
+                objects.remove(normObj.uuid)
+                continue
+            }
+            if (normObj.uuid.isNotBlank()) objects[normObj.uuid] = normObj
         }
+        val filteredCps = if (milAllowed) {
+            snap.checkpoints.orEmpty()
+        } else {
+            snap.checkpoints.orEmpty().filterNot { cp ->
+                KokohoSignatures.isMilitaryOrPmcLabelOrCategory(cp.resolvedAgencyCode, cp.resolvedTitle)
+            }
+        }
+        ingestEpochCheckpoints(context, filteredCps)
         latestActivePanics = snap.activePanics.orEmpty()
-        latestActiveOperations = snap.activeOperations.orEmpty().map { it.normalized() }
+        latestActiveOperations = snap.activeOperations.orEmpty()
+            .filter { milAllowed || it.agencyCodes.none { c -> KokohoAgency.fromCode(c) == KokohoAgency.MILITARY } }
+            .map { it.normalized() }
     }
 
     fun ingestStateSnapshotJson(context: Context?, json: String): StateSnapshot? {
@@ -549,27 +694,72 @@ object KokohoHubClient {
         prefs.edit { remove(KEY_SENSOR_SLOT) }
     }
 
+    private fun normalizeRemoteThreatObject(raw: RemoteThreatObject): RemoteThreatObject {
+        val normUuid = KokohoSignatures.normalizeEntityId(raw.uuid)
+        val normTrack = KokohoSignatures.normalizeEntityId(raw.trackUuid).ifBlank { normUuid }
+        val normSources = raw.classification.evidenceSources.orEmpty().map { ev ->
+            val fk = ev.facetKey.trim()
+            val normFk = if (fk.startsWith("witness:", ignoreCase = true)) {
+                KokohoSignatures.canonicalWitnessFacetKey(fk)
+            } else {
+                fk
+            }
+            if (normFk != ev.facetKey) ev.copy(facetKey = normFk) else ev
+        }
+        return raw.copy(
+            uuid = normUuid,
+            trackUuid = normTrack,
+            classification = raw.classification.copy(evidenceSources = normSources)
+        )
+    }
+
     fun activeObjects(nowMs: Long = System.currentTimeMillis(), ttlMs: Long = OBJECT_TTL_MS): List<RemoteThreatObject> {
         return objects.values.filter { nowMs - it.updatedAtMs <= ttlMs }
     }
 
     fun ingestThreatObjectJson(json: String): RemoteThreatObject? {
-        val obj = gson.fromJson(json, RemoteThreatObject::class.java)
-        if (obj != null && obj.uuid.isNotBlank()) {
+        val parsed = gson.fromJson(json, RemoteThreatObject::class.java) ?: return null
+        val obj = normalizeRemoteThreatObject(parsed)
+        if (obj.uuid.isNotBlank()) {
             objects[obj.uuid] = obj
         }
         return obj
     }
 
+    private const val KEY_LAST_AIRCRAFT_DELTA_MS = "last_aircraft_delta_ms"
+    private const val KEY_LAST_CLUTTER_EPOCH = "last_clutter_epoch"
+
+    fun purgeCachedMilitary() {
+        objects.entries.removeIf { (_, obj) ->
+            KokohoSignatures.isMilitaryOrPmcLabelOrCategory(obj.classification.category, obj.classification.label)
+        }
+        latestTrendsTracks = latestTrendsTracks.filterNot { tr ->
+            KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label)
+        }
+        latestHeatmapCells = latestHeatmapCells.filterNot { cell ->
+            KokohoAgency.fromCode(cell.category) == KokohoAgency.MILITARY
+        }
+        latestCheckpoints = latestCheckpoints.filterNot { cp ->
+            KokohoSignatures.isMilitaryOrPmcLabelOrCategory(cp.resolvedAgencyCode, cp.resolvedTitle)
+        }
+        latestActiveOperations = latestActiveOperations.filterNot { op ->
+            op.agencyCodes.any { KokohoAgency.fromCode(it) == KokohoAgency.MILITARY }
+        }
+    }
+
     fun clearCachedObjects() {
         objects.clear()
+        latestCheckpoints = emptyList()
         latestActiveOperations = emptyList()
+        lastPublishedSensorPayloadJsonForTest = null
+        lastSilentTierBFlushForTest = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
     }
 
     fun clearAllOnRevocation(context: Context) {
         objects.clear()
+        latestCheckpoints = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
         latestTrendsTracks = emptyList()
@@ -583,6 +773,141 @@ object KokohoHubClient {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             remove(KEY_SYNCED_PLATES)
             remove("synced_plates_json")
+            remove(KEY_LAST_AIRCRAFT_DELTA_MS)
+            remove(KEY_LAST_CLUTTER_EPOCH)
+        }
+    }
+
+    internal fun parseAndApplyAircraftDeltaJson(body: String): Pair<Int, Long> {
+        if (body.isBlank()) return 0 to 0L
+        return runCatching {
+            val parsedVal = org.json.JSONTokener(body).nextValue()
+            var maxTs = 0L
+            val arr: org.json.JSONArray = when (parsedVal) {
+                is org.json.JSONArray -> parsedVal
+                is org.json.JSONObject -> {
+                    maxTs = parsedVal.optLong("server_time_ms", parsedVal.optLong("since_ms", 0L))
+                    parsedVal.optJSONArray("records")
+                        ?: parsedVal.optJSONArray("aircraft")
+                        ?: parsedVal.optJSONArray("deltas")
+                        ?: org.json.JSONArray()
+                }
+                else -> org.json.JSONArray()
+            }
+            val refs = ArrayList<KokohoReferenceTables.AircraftRef>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val hex = item.optString("icao_hex", item.optString("hex", "")).trim().uppercase()
+                val tail = item.optString("tail", item.optString("registration", item.optString("reg", ""))).trim().uppercase()
+                if (hex.isEmpty() && tail.isEmpty()) continue
+                val icaoType = item.optString("icao_type", item.optString("type", "")).trim().uppercase()
+                val (fallbackMake, fallbackModel) = KokohoReferenceTables.resolveIcaoTypeMakeModel(icaoType) ?: ("" to "")
+                val make = item.optString("make", "").trim().ifBlank { fallbackMake }
+                val model = item.optString("model", "").trim().ifBlank { fallbackModel }
+                val owner = item.optString("owner", "").trim()
+                val rawKind = item.optString("airframe_kind", item.optString("kind", "")).trim().uppercase()
+                val kindChar = rawKind.firstOrNull() ?: if (
+                    KokohoSignatures.isHelicopterAirframe(icaoType, null, "$make $model $owner")
+                ) 'H' else 'F'
+                val regKind = item.optString("registrant_kind", "G").trim().uppercase().firstOrNull() ?: 'G'
+                val disp = item.optString("disposition", "LE").trim().uppercase().ifBlank { "LE" }
+                val agRaw = item.optString(
+                    "agency",
+                    item.optString("agency_code", item.optString("agency_hint", item.optString("category", "")))
+                ).trim()
+                val agHint = KokohoAgency.fromCode(agRaw)
+                val itemTs = item.optLong("updated_at_ms", 0L)
+                if (itemTs > maxTs) maxTs = itemTs
+                refs += KokohoReferenceTables.AircraftRef(
+                    hex = hex,
+                    registration = tail,
+                    icaoType = icaoType,
+                    airframeKind = kindChar,
+                    registrantKind = regKind,
+                    disposition = disp,
+                    agencyHint = agHint,
+                    owner = owner,
+                    make = make,
+                    model = model
+                )
+            }
+            if (refs.isNotEmpty()) {
+                KokohoReferenceTables.applyAircraftDelta(refs)
+            }
+            refs.size to maxTs
+        }.getOrDefault(0 to 0L)
+    }
+
+    fun syncAircraftDelta(context: Context, onComplete: ((Int) -> Unit)? = null) {
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val appliedCount = runCatching {
+                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val sinceMs = prefs.getLong(KEY_LAST_AIRCRAFT_DELTA_MS, 0L).coerceAtLeast(0L)
+                val resp = DeviceTrustManager.executeEnvelopedGet(app, "/v1/aircraft/delta?since_ms=$sinceMs")
+                if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+                    val (count, maxTs) = parseAndApplyAircraftDeltaJson(resp.body)
+                    val nextSince = if (maxTs > sinceMs) maxTs else System.currentTimeMillis()
+                    prefs.edit { putLong(KEY_LAST_AIRCRAFT_DELTA_MS, nextSince) }
+                    count
+                } else {
+                    0
+                }
+            }.getOrDefault(0)
+            if (onComplete != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onComplete(appliedCount) }
+            }
+        }
+    }
+
+    internal fun ingestClutterResponseBody(body: String): Pair<Boolean, Long> {
+        if (body.isBlank()) return false to 0L
+        return runCatching {
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) {
+                val obj = org.json.JSONObject(trimmed)
+                val epoch = obj.optLong("epoch_id", obj.optLong("latest_epoch", 0L))
+                val b64 = obj.optString(
+                    "clutter_b64",
+                    obj.optString("data_b64", obj.optString("bytes_b64", ""))
+                ).trim()
+                if (b64.isEmpty()) return@runCatching false to epoch
+                val bytes = java.util.Base64.getDecoder().decode(b64)
+                KokohoGraphBridge.loadClutterBin(bytes) to epoch
+            } else {
+                val bytes = java.util.Base64.getDecoder().decode(trimmed)
+                KokohoGraphBridge.loadClutterBin(bytes) to 0L
+            }
+        }.getOrDefault(false to 0L)
+    }
+
+    fun syncClutter(context: Context, onComplete: ((Boolean) -> Unit)? = null) {
+        val app = context.applicationContext ?: context
+        scope.launch {
+            KokohoGraphBridge.ensureClutterSeedLoaded(app)
+            val ok = runCatching {
+                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val sinceEpoch = prefs.getLong(KEY_LAST_CLUTTER_EPOCH, 0L).coerceAtLeast(0L)
+                val sectors = resolveCoarseSectorLocation(app)?.let { loc ->
+                    KokohoGraphBridge.hexRes5DiskCsv(loc.latitude, loc.longitude, 25_000.0)
+                }.orEmpty()
+                val encSectors = java.net.URLEncoder.encode(sectors, "UTF-8")
+                val resp = DeviceTrustManager.executeEnvelopedGet(
+                    app,
+                    "/v1/clutter?sectors=$encSectors&since_epoch=$sinceEpoch"
+                )
+                if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+                    val (loaded, nextEpoch) = ingestClutterResponseBody(resp.body)
+                    val stampEpoch = if (nextEpoch > sinceEpoch) nextEpoch else (System.currentTimeMillis() / 10_000L)
+                    prefs.edit { putLong(KEY_LAST_CLUTTER_EPOCH, stampEpoch) }
+                    loaded
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (onComplete != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onComplete(ok) }
+            }
         }
     }
 
@@ -714,6 +1039,9 @@ object KokohoHubClient {
             }
             if (DeviceTrustManager.isEnrolled(app)) {
                 PriorityVault.syncAllAsync(app)
+                KokohoGraphBridge.ensureClutterSeedLoaded(app)
+                syncAircraftDelta(app)
+                syncClutter(app)
                 syncHistoricalEntities(app)
                 syncWitnessReports(app)
             }
@@ -787,19 +1115,10 @@ object KokohoHubClient {
 
     internal fun buildTrendsRequestPath(
         context: Context,
-        locOverride: android.location.Location? = null
+        @Suppress("UNUSED_PARAMETER") locOverride: android.location.Location? = null
     ): String {
         val milParam = if (KokohoSignatures.isMapMilitaryEnabled(context)) "&include_military=1" else ""
-        val loc = locOverride ?: resolveCoarseSectorLocation(context)
-        val airHexesParam = if (loc != null && loc.latitude.isFinite() && loc.longitude.isFinite()) {
-            val sectorRadiusM = (org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context) + 10_000.0)
-                .coerceIn(20_000.0, 80_000.0)
-            val csv = KokohoGraphBridge.hexRes5DiskCsv(loc.latitude, loc.longitude, sectorRadiusM).trim()
-            if (csv.isNotEmpty()) "&air_hexes=$csv" else ""
-        } else {
-            ""
-        }
-        return "/v1/trends?since_ms=0&limit=2500$milParam$airHexesParam"
+        return "/v1/trends?since_ms=0&limit=2500$milParam"
     }
 
     /** Synchronizes persisted derived entities from `/v1/trends` so `1wk`, `1mo`, and `Heat` map modes have full history. */
@@ -817,17 +1136,29 @@ object KokohoHubClient {
                     lastHubFlightSyncAtMs = System.currentTimeMillis()
                     val body = envResp.body
                     val snap = gson.fromJson(body, TrendsSnapshot::class.java)
+                        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(app)
                         if (snap != null) {
                             latestTrendsTracks = snap.tracks.filterNot { tr ->
-                                KokohoSignatures.isAnomalousUnattributedAirRecord(
-                                    primaryKey = "adsb:",
-                                    category = tr.category,
-                                    label = tr.label,
-                                    facets = emptyList(),
-                                    avgVelocityMps = tr.avgVelocityMps
-                                )
+                                (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label)) ||
+                                    KokohoSignatures.isAnomalousUnattributedAirRecord(
+                                        primaryKey = "adsb:",
+                                        category = tr.category,
+                                        label = tr.label,
+                                        facets = emptyList(),
+                                        avgVelocityMps = tr.avgVelocityMps
+                                    )
                             }
-                            latestHeatmapCells = snap.heatmapCells
+                            latestHeatmapCells = if (milAllowed) {
+                                snap.heatmapCells
+                            } else {
+                                snap.heatmapCells.filterNot { KokohoAgency.fromCode(it.category) == KokohoAgency.MILITARY }
+                            }
+                            if (snap.checkpoints.isNotEmpty()) {
+                                val cps = if (milAllowed) snap.checkpoints else snap.checkpoints.filterNot {
+                                    KokohoSignatures.isMilitaryOrPmcLabelOrCategory(it.resolvedAgencyCode, it.resolvedTitle)
+                                }
+                                ingestEpochCheckpoints(app, cps)
+                            }
                             if (snap.learnedMacs.isNotEmpty() || snap.macBlocks.isNotEmpty()) {
                                 KokohoSignatures.mergeRemoteMacIntel(
                                     app,
@@ -869,11 +1200,17 @@ object KokohoHubClient {
                         val ledgerHydrated = ArrayList<EvaluatedThreat>()
                         for (e in snap?.entities.orEmpty()) {
                             if (e.entityUuid.isBlank()) continue
+                            if (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(e.category, e.label)) {
+                                objects.remove(e.entityUuid)
+                                KokohoEntityLedger.remove(app, e.entityUuid)
+                                continue
+                            }
                             if (KokohoEntityLedger.isSuppressedFalsePositiveRow(
                                     uuid = e.entityUuid,
                                     hwRaw = e.primaryFacetKey,
                                     summaryRaw = e.label,
-                                    extraText = e.facets.joinToString(" ")
+                                    extraText = e.facets.joinToString(" "),
+                                    whatCode = e.whatCode
                                 )
                             ) {
                                 objects.remove(e.entityUuid)
@@ -897,21 +1234,124 @@ object KokohoHubClient {
                                 pkClean.startsWith("00:30:44:22:8") -> "FIRE"
                                 else -> e.category
                             }
-                            val isAir = resolvedCategory.equals("DHS_AMO", ignoreCase = true) ||
-                                e.primaryFacetKey.startsWith("ICAO:", ignoreCase = true) ||
-                                e.primaryFacetKey.startsWith("adsb:", ignoreCase = true)
-                            // Only treat airborne trends entities as active aircraft objects while currently in flight (<= 5 min).
-                            if (isAir && nowMs - e.lastSeenMs > 5 * 60_000L) continue
+                            val whatUp = e.whatCode?.trim()?.uppercase().orEmpty()
+                            val isDroneEntity = resolvedCategory.equals("DRONE", ignoreCase = true) ||
+                                whatUp == "DRONE" || whatUp == "UAS" ||
+                                e.primaryFacetKey.startsWith("uas:", ignoreCase = true) ||
+                                e.facets.any { it.startsWith("uas:", ignoreCase = true) }
+                            val isAir = !isDroneEntity && (
+                                resolvedCategory.equals("DHS_AMO", ignoreCase = true) ||
+                                    whatUp == "AIRCRAFT" || whatUp == "HELICOPTER" || whatUp == "FIXED_WING" ||
+                                    e.primaryFacetKey.startsWith("ICAO:", ignoreCase = true) ||
+                                    e.primaryFacetKey.startsWith("adsb:", ignoreCase = true)
+                                )
+                            if (e.entityUuid.isNotBlank()) {
+                                if (e.primaryFacetKey.isNotBlank()) {
+                                    entityPrimaryFacetByUuid[e.entityUuid] = e.primaryFacetKey.trim()
+                                }
+                                val allF = (listOf(e.primaryFacetKey) + e.facets).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                if (allF.isNotEmpty()) {
+                                    entityFacetsByUuid[e.entityUuid] = allF
+                                }
+                            }
+                            if (isAir) {
+                                // Never hydrate historical aircraft into live `objects` at their all-time cumulative flight-path
+                                // center-of-mass (`e.estimatedLat / e.estimatedLon`). Only keep actively airborne aircraft
+                                // (`<= 3 min` old) and anchor them strictly on the latest puck of their flight track!
+                                val latestTrack = latestTrendsTracks
+                                    .filter { it.entityUuid.equals(e.entityUuid, ignoreCase = true) && it.points.isNotEmpty() }
+                                    .maxByOrNull { it.endedAtMs }
+                                val latestAirTs = maxOf(e.lastSeenMs, latestTrack?.endedAtMs ?: 0L)
+                                if (nowMs - latestAirTs > 3 * 60_000L) continue
+                                val existingAir = objects[e.entityUuid]
+                                if (existingAir != null && existingAir.updatedAtMs >= latestAirTs - 5_000L) continue
+                                val latestTrackHead = latestTrack?.points?.lastOrNull()
+                                val airLat = latestTrackHead?.first ?: e.estimatedLat
+                                val airLon = latestTrackHead?.second ?: e.estimatedLon
+                                val facetAltFt = e.facets.firstNotNullOfOrNull { f ->
+                                    if (f.startsWith("air:alt_ft_msl:", ignoreCase = true)) {
+                                        f.substringAfterLast(':').trim().toIntOrNull()
+                                    } else null
+                                }
+                                val facetHdg = e.facets.firstNotNullOfOrNull { f ->
+                                    if (f.startsWith("air:hdg:", ignoreCase = true)) {
+                                        f.substringAfterLast(':').trim().toDoubleOrNull()
+                                    } else null
+                                }
+                                val evidenceList = (listOf(e.primaryFacetKey) + e.facets)
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                                    .map { fk ->
+                                        RemoteEvidence(
+                                            kind = "ADSB_AIR",
+                                            facetKey = fk,
+                                            detail = e.label.ifBlank { fk },
+                                            weight = 0.85,
+                                            lastSeenMs = latestAirTs
+                                        )
+                                    }
+                                val confVal = when {
+                                    e.corroborationCount >= 3 || e.sightingCount >= 3 -> 0.92
+                                    e.corroborationCount == 2 || e.sightingCount == 2 -> 0.78
+                                    else -> 0.62
+                                }
+                                objects[e.entityUuid] = RemoteThreatObject(
+                                    uuid = e.entityUuid,
+                                    trackUuid = latestTrack?.trackUuid?.ifBlank { e.entityUuid } ?: e.entityUuid,
+                                    updatedAtMs = latestAirTs,
+                                    confidence = RemoteConfidence(
+                                        overall = confVal,
+                                        classification = confVal,
+                                        spatial = confVal,
+                                        temporalFreshness = 1.0
+                                    ),
+                                    location = RemoteLocation(
+                                        lat = airLat,
+                                        lon = airLon,
+                                        uncertaintyRadiusM = e.uncertaintyRadiusM,
+                                        bearingDeg = facetHdg,
+                                        velocityMps = latestTrack?.avgVelocityMps?.takeIf { it > 0.5 },
+                                        altitudeFt = facetAltFt,
+                                        propagationClass = "AIRBORNE"
+                                    ),
+                                    classification = RemoteClassification(
+                                        masterGroup = if (resolvedCategory.startsWith("DHS")) "DHS" else "OTHER",
+                                        category = resolvedCategory,
+                                        label = e.label,
+                                        recurrenceSummary = e.label,
+                                        evidenceSources = evidenceList
+                                    ),
+                                    sightingCount = e.sightingCount.coerceAtLeast(1),
+                                    corroborationCount = e.corroborationCount.coerceAtLeast(1),
+                                    externalObserverCount = e.externalObserverCount,
+                                    observerCount = e.observerCount,
+                                    derivedCard = e.derivedCard,
+                                    shouldPersistLedger = false,
+                                    whatCode = e.whatCode
+                                )
+                                continue
+                            }
                             val existing = objects[e.entityUuid]
                             if (existing != null && existing.updatedAtMs > e.lastSeenMs) continue
-                            val propClass = if (isAir) "AIRBORNE" else "GROUND_DIRECT"
+                            val propClass = "GROUND_DIRECT"
+                            val facetAltFt = e.facets.firstNotNullOfOrNull { f ->
+                                if (f.startsWith("air:alt_ft_msl:", ignoreCase = true)) {
+                                    f.substringAfterLast(':').trim().toIntOrNull()
+                                } else null
+                            }
+                            val facetHdg = e.facets.firstNotNullOfOrNull { f ->
+                                if (f.startsWith("air:hdg:", ignoreCase = true)) {
+                                    f.substringAfterLast(':').trim().toDoubleOrNull()
+                                } else null
+                            }
                             val evidenceList = (listOf(e.primaryFacetKey) + e.facets)
                                 .map { it.trim() }
                                 .filter { it.isNotEmpty() }
                                 .distinct()
                                 .map { fk ->
                                     RemoteEvidence(
-                                        kind = if (isAir) "ADSB_AIR" else "DERIVED_ENTITY",
+                                        kind = "DERIVED_ENTITY",
                                         facetKey = fk,
                                         detail = e.label.ifBlank { fk },
                                         weight = 0.85,
@@ -937,6 +1377,8 @@ object KokohoHubClient {
                                     lat = e.estimatedLat,
                                     lon = e.estimatedLon,
                                     uncertaintyRadiusM = e.uncertaintyRadiusM,
+                                    bearingDeg = facetHdg,
+                                    altitudeFt = facetAltFt,
                                     propagationClass = propClass
                                 ),
                                 classification = RemoteClassification(
@@ -948,7 +1390,11 @@ object KokohoHubClient {
                                 ),
                                 sightingCount = e.sightingCount.coerceAtLeast(1),
                                 corroborationCount = e.corroborationCount.coerceAtLeast(1),
-                                shouldPersistLedger = !isAir
+                                externalObserverCount = e.externalObserverCount,
+                                observerCount = e.observerCount,
+                                derivedCard = e.derivedCard,
+                                shouldPersistLedger = !isAir,
+                                whatCode = e.whatCode
                             )
                             if (!isAir) {
                                 val ag = KokohoAgency.fromCode(resolvedCategory)
@@ -1003,7 +1449,8 @@ object KokohoHubClient {
                                         capabilities = KokohoSignatures.inferCapabilitiesFromEvidence(
                                             badges.map { it.facetKey },
                                             badges.map { it.detail } + cleanTrendLabel
-                                        )
+                                        ),
+                                        whatCode = e.whatCode
                                     )
                                 }
                             }
@@ -1067,7 +1514,7 @@ object KokohoHubClient {
                             avgVelocityMps = tr.avgVelocityMps
                         )
                     }
-                    if (target.isNullOrBlank() && parsed.isNotEmpty()) {
+                    if (parsed.isNotEmpty()) {
                         val merged = LinkedHashMap<String, RemoteFlightTrack>()
                         for (t in parsed) {
                             val k = t.trackUuid.ifBlank { "${t.entityUuid}:${t.startedAtMs}" }
@@ -1078,6 +1525,7 @@ object KokohoHubClient {
                             merged.putIfAbsent(k, t)
                         }
                         latestTrendsTracks = merged.values.toList()
+                        KokohoPostureEngine.prewarmRemoteTracksCautionAsync(app, latestTrendsTracks)
                     }
                     parsed
                 } else {
@@ -1091,6 +1539,12 @@ object KokohoHubClient {
     }
 
     private fun postPublicOrSeatedJsonBlocking(app: Context, path: String, plainJson: String): Boolean {
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            val host = runCatching { URL(hubUrl(app)).host.lowercase(java.util.Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") {
+                return false
+            }
+        }
         val cleanPath = if (path.startsWith("/")) path else "/$path"
         if (VpnGeoGate.checkHubEgressAllowedBlocking(app, forceSeatedCheck = false) == VpnGeoGate.Verdict.BLOCKED_TUCSON) {
             return false
@@ -1121,11 +1575,24 @@ object KokohoHubClient {
     @Volatile
     internal var lastSubmittedWitnessJsonForTest: String? = null
 
-    internal fun serializeWitnessReportJson(report: WitnessReportRecord): String {
-        val allPhotos = report.allPhotos()
+    private val rawWitnessGson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
+
+    internal fun serializeWitnessReportJson(report: WitnessReportRecord, context: Context? = null): String {
+        val resolveCtx = context?.applicationContext ?: context ?: runCatching {
+            org.tucsoncommunity.kokoho.KokohoApp.appContext
+        }.getOrNull()
+        val allPhotos = report.allPhotos().mapNotNull { rawRef ->
+            if (resolveCtx != null) {
+                KokohoSignatures.resolveWitnessPhotoDataUrl(resolveCtx, rawRef) ?: rawRef
+            } else {
+                rawRef
+            }
+        }
+        val normTargetKey = KokohoSignatures.normalizeEntityId(report.targetKey)
+        val normEntityUuid = report.entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) }
         val dto = RemoteWitnessDto(
-            targetKey = report.targetKey,
-            entityUuid = report.entityUuid,
+            targetKey = normTargetKey,
+            entityUuid = normEntityUuid,
             agencyCode = report.agencyCode,
             department = report.department,
             badgeNumber = report.badgeNumber,
@@ -1153,18 +1620,32 @@ object KokohoHubClient {
             verificationBasis = report.verificationBasis?.takeIf { it.isNotBlank() },
             packetSnapshotJson = report.packetSnapshotJson?.takeIf { it.isNotBlank() }
         )
-        return gson.toJson(dto)
+        return rawWitnessGson.toJson(dto)
     }
 
     /** Submits a Witness Report (LE sighting, Confirm/Refine, or False Positive) to `/v1/witness`. */
     fun submitWitnessReport(report: WitnessReportRecord, context: Context? = null, onComplete: ((Boolean) -> Unit)? = null) {
-        val serializedNow = serializeWitnessReportJson(report)
-        lastSubmittedWitnessJsonForTest = serializedNow
+        val appCtxImmediate = context?.applicationContext ?: context ?: runCatching {
+            org.tucsoncommunity.kokoho.KokohoApp.appContext
+        }.getOrNull()
+        val isSyncOrOffMain = android.os.Looper.getMainLooper() == null ||
+            android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true ||
+            android.os.Looper.myLooper() != android.os.Looper.getMainLooper()
+        val testPreview = if (isSyncOrOffMain && report.allPhotos().none { it.startsWith("file:", ignoreCase = true) }) {
+            serializeWitnessReportJson(report, appCtxImmediate)
+        } else {
+            null
+        }
+        if (testPreview != null) {
+            lastSubmittedWitnessJsonForTest = testPreview
+        }
         scope.launch {
             val ok = runCatching {
-                val appCtx = context?.applicationContext ?: context ?: org.tucsoncommunity.kokoho.KokohoApp.appContext
-                    ?: return@runCatching false
-                postPublicOrSeatedJsonBlocking(appCtx, "/v1/witness", serializedNow)
+                val appCtx = appCtxImmediate ?: return@runCatching false
+                val serialized = testPreview ?: serializeWitnessReportJson(report, appCtx).also {
+                    lastSubmittedWitnessJsonForTest = it
+                }
+                postPublicOrSeatedJsonBlocking(appCtx, "/v1/witness", serialized)
             }.getOrDefault(false)
             if (onComplete != null) {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -1352,8 +1833,8 @@ object KokohoHubClient {
                     if (dto != null) {
                         val approved = dto.approvedWitness?.let { w ->
                             WitnessReportRecord(
-                                targetKey = w.targetKey,
-                                entityUuid = w.entityUuid,
+                                targetKey = KokohoSignatures.normalizeEntityId(w.targetKey),
+                                entityUuid = w.entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) },
                                 agencyCode = w.agencyCode,
                                 department = w.department,
                                 badgeNumber = w.badgeNumber,
@@ -1435,8 +1916,8 @@ object KokohoHubClient {
                         .filter { it.status.isBlank() || it.status.equals("APPROVED", ignoreCase = true) }
                         .map {
                             WitnessReportRecord(
-                                targetKey = it.targetKey,
-                                entityUuid = it.entityUuid,
+                                targetKey = KokohoSignatures.normalizeEntityId(it.targetKey),
+                                entityUuid = it.entityUuid?.takeIf { u -> u.isNotBlank() }?.let { u -> KokohoSignatures.normalizeEntityId(u) },
                                 agencyCode = it.agencyCode,
                                 department = it.department,
                                 badgeNumber = it.badgeNumber,
@@ -1509,7 +1990,8 @@ object KokohoHubClient {
         allowInvestigativeFlush: Boolean = true
     ): List<RecentSignalRingBuffer.Entry> {
         if (responseJson.isBlank()) return emptyList()
-        val obj = runCatching { gson.fromJson(responseJson, RemoteThreatObject::class.java) }.getOrNull()
+        val rawObj = runCatching { gson.fromJson(responseJson, RemoteThreatObject::class.java) }.getOrNull()
+        val obj = rawObj?.let { normalizeRemoteThreatObject(it) }
         val isDerivedResponse = obj != null && (
             obj.location.uncertaintyRadiusM <= 160.0 ||
                 obj.confidence.spatial >= 0.80 ||
@@ -1555,7 +2037,7 @@ object KokohoHubClient {
                     modality = entry.modality,
                     primaryFacet = entry.facetKey,
                     additionalFacets = emptyList(),
-                    agency = KokohoAgency.DHS_INTEROP,
+                    agency = KokohoAgency.UNKNOWN,
                     label = entry.label ?: "Investigative Context",
                     propagationClass = "GROUND_DIRECT",
                     uncertaintyRadiusM = 250.0,
@@ -1568,6 +2050,9 @@ object KokohoHubClient {
         }
         return flushed
     }
+
+    @Volatile
+    internal var lastPublishedSensorPayloadJsonForTest: String? = null
 
     /**
      * Publishes a sensor observation to the trusted Detection Room (`/v1/room/ingest`)
@@ -1587,7 +2072,9 @@ object KokohoHubClient {
         uncertaintyRadiusM: Double? = null,
         isDerived: Boolean = false,
         localSightings: Int = 1,
-        ssidHint: String? = null
+        ssidHint: String? = null,
+        adapterSource: String? = null,
+        obsTimestampMs: Long = 0L
     ) {
         val app = context.applicationContext ?: context
         if (!KokohoSignatures.isAuxnetEnabled(app) || !isSensorContributor(app)) return
@@ -1606,7 +2093,9 @@ object KokohoHubClient {
             isDerived = isDerived,
             localSightings = localSightings,
             ssidHint = ssidHint,
-            allowInvestigativeFlush = true
+            allowInvestigativeFlush = true,
+            adapterSource = adapterSource,
+            obsTimestampMs = obsTimestampMs
         )
     }
 
@@ -1625,36 +2114,45 @@ object KokohoHubClient {
         isDerived: Boolean,
         localSightings: Int,
         ssidHint: String?,
-        allowInvestigativeFlush: Boolean
+        allowInvestigativeFlush: Boolean,
+        adapterSource: String? = null,
+        obsTimestampMs: Long = 0L
     ) {
         val rId = roomId(app)
         val rKey = roomKey(app)
         val slot = sensorSlot(app)
+        val effectiveTsMs = if (obsTimestampMs > 0L) obsTimestampMs else System.currentTimeMillis()
+        val epochId = effectiveTsMs / 10_000L
+        val payload = mutableMapOf<String, Any>(
+            "room_id" to rId,
+            "sensor_slot" to slot,
+            "sensor_lat" to lat,
+            "sensor_lon" to lon,
+            "snr_db" to snrDb,
+            "modality" to modality,
+            "primary_facet" to primaryFacet,
+            "additional_facets" to additionalFacets,
+            "category" to agency.id,
+            "label" to label,
+            "propagation_class" to propagationClass,
+            "timestamp_ms" to effectiveTsMs,
+            "epoch_id" to epochId,
+            "is_derived" to isDerived,
+            "local_sightings" to localSightings
+        )
+        if (!adapterSource.isNullOrBlank()) {
+            payload["adapter_source"] = adapterSource
+        }
+        if (uncertaintyRadiusM != null) {
+            payload["uncertainty_radius_m"] = uncertaintyRadiusM
+        }
+        if (!ssidHint.isNullOrBlank()) {
+            payload["ssid_hint"] = ssidHint
+        }
+        val json = gson.toJson(payload)
+        lastPublishedSensorPayloadJsonForTest = json
         scope.launch {
             runCatching {
-                val payload = mutableMapOf<String, Any>(
-                    "room_id" to rId,
-                    "sensor_slot" to slot,
-                    "sensor_lat" to lat,
-                    "sensor_lon" to lon,
-                    "snr_db" to snrDb,
-                    "modality" to modality,
-                    "primary_facet" to primaryFacet,
-                    "additional_facets" to additionalFacets,
-                    "category" to agency.id,
-                    "label" to label,
-                    "propagation_class" to propagationClass,
-                    "timestamp_ms" to System.currentTimeMillis(),
-                    "is_derived" to isDerived,
-                    "local_sightings" to localSightings
-                )
-                if (uncertaintyRadiusM != null) {
-                    payload["uncertainty_radius_m"] = uncertaintyRadiusM
-                }
-                if (!ssidHint.isNullOrBlank()) {
-                    payload["ssid_hint"] = ssidHint
-                }
-                val json = gson.toJson(payload)
                 val headers = if (rKey.isNotEmpty()) mapOf("x-kokoho-room-key" to rKey) else emptyMap()
                 val envResp = DeviceTrustManager.executeEnvelopedPost(app, "/v1/room/ingest", json, extraHeaders = headers)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {

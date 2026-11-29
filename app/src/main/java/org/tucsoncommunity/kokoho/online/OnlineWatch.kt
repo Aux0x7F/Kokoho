@@ -47,7 +47,7 @@ class OnlineWatch(
     internal class HttpError(val code: Int) : Exception("HTTP $code")
 
     private var aircraftJob: Job? = null
-    private val loiter = PoliceAircraft.LoiterTracker()
+    private val loiter get() = PoliceAircraft.sharedOrbitTracker
     private val lastAircraftHit = HashMap<String, Long>()
     private val waze = WazeWatch(context, scope, location, onAlert, onCallout)
 
@@ -97,19 +97,78 @@ class OnlineWatch(
         val now = System.currentTimeMillis()
         var best: Hit? = null
         val seen = ArrayList<PoliceAircraft.Seen>(planes.size)
+        val cautionLevel = Prefs.flightCautionLevel(context)
+        val observerRadiusM = Prefs.aircraftAlertDistanceMeters(context)
+        val milAllowed = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(context)
         synchronized(loiter) {
             for (rawP in planes) {
                 val p = PoliceAircraft.enrichPlane(rawP)
                 val skip = PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)
-                val circling = if (skip) false else loiter.update(p, now)
+                val orbitEval = if (skip) PoliceAircraft.OrbitEvaluation() else loiter.evaluate(p, now)
+                val circling = orbitEval.isSustainedCircling || orbitEval.recentSustainedOrbitScore >= 0.65
                 val distanceM = PoliceAircraft.distance(p, me.latitude, me.longitude)
-                val effectiveAlertM = Prefs.aircraftAlertDistanceMeters(context)
-                val hit = if (skip) null else PoliceAircraft.classify(p, registry, circling, distanceM, alertM = effectiveAlertM)
-                seen += PoliceAircraft.Seen(p, hit)
-                if (hit == null) continue
-                val loud = PoliceAircraft.alerts(hit, distanceM, Prefs.aircraftCircling(context), effectiveAlertM)
-                if (loud && (best == null || hit.confidence > best!!.confidence)) best = hit
-                reportAircraft(hit, p.hex, p.lat, p.lon, loud, now, said(hit, distanceM, me, p))
+                val agency = if (skip) null else org.tucsoncommunity.kokoho.posture.KokohoSignatures.classifyAircraftAgency(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    hitLabel = if (circling) PoliceAircraft.CIRCLING else null,
+                    type = p.type,
+                    hex = p.hex,
+                    speedKt = p.speedKt,
+                    isCircling = circling,
+                    lat = p.lat,
+                    lon = p.lon
+                )
+                if (!milAllowed && (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military)) {
+                    continue
+                }
+                val hexUpper = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+                val uuid = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
+                val fbWeight = org.tucsoncommunity.kokoho.posture.KokohoSignatures.suspicionFeedbackWeight(
+                    context, uuid, hexUpper, listOf("adsb:icao:$hexUpper")
+                )
+                val fbMuted = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isEntityFeedbackMuted(
+                    context, uuid, hexUpper, listOf("adsb:icao:$hexUpper")
+                )
+                val assessment = if (skip) null else PoliceAircraft.evaluateFlightSuspicion(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    type = p.type,
+                    hex = hexUpper,
+                    label = p.owner,
+                    agency = agency,
+                    orbit = orbitEval,
+                    observerLat = me.latitude,
+                    observerLon = me.longitude,
+                    aircraftLat = p.lat,
+                    aircraftLon = p.lon,
+                    speedMps = p.speedKt?.let { it * 0.514444 },
+                    trackDeg = p.trackDeg,
+                    observerRadiusM = observerRadiusM,
+                    cautionLevel = cautionLevel,
+                    feedbackWeight = fbWeight,
+                    feedbackMuted = fbMuted
+                )
+                val rawHit = if (skip || assessment?.qualifiesForVisibility != true) {
+                    null
+                } else {
+                    PoliceAircraft.classify(p, registry, circling, distanceM, alertM = observerRadiusM)
+                        ?: if (cautionLevel == Prefs.FlightCautionLevel.PARANOID) {
+                            Hit(
+                                Category.AIRCRAFT,
+                                "Suspicious aircraft",
+                                52,
+                                "${p.registration ?: hexUpper} (${p.type ?: "aircraft"}). ${p.owner.orEmpty()}",
+                                PoliceAircraft.VIA_ONLINE
+                            )
+                        } else null
+                }
+                seen += PoliceAircraft.Seen(p, rawHit)
+                if (rawHit == null) continue
+                val loud = assessment?.qualifiesForAlert == true
+                if (loud && (best == null || rawHit.confidence > best!!.confidence)) best = rawHit
+                reportAircraft(rawHit, p.hex, p.lat, p.lon, loud, now, said(rawHit, distanceM, me, p))
             }
             loiter.prune(now)
             lastAircraftHit.entries.removeAll { now - it.value > AIRCRAFT_REPEAT_MS }
@@ -138,21 +197,73 @@ class OnlineWatch(
         val seen = ArrayList<PoliceAircraft.Seen>(planes.size)
         val unlocatedSeen = ArrayList<PoliceAircraft.Seen>()
         var best: Hit? = null
+        val cautionLevel = Prefs.flightCautionLevel(context)
+        val observerRadiusM = Prefs.aircraftAlertDistanceMeters(context)
+        val milAllowed = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(context)
         synchronized(loiter) {
             for (rawP in planes) {
                 val p = PoliceAircraft.enrichPlane(rawP)
                 val skip = PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)
-                val circling = if (skip) false else loiter.update(p, now)
+                val orbitEval = if (skip) PoliceAircraft.OrbitEvaluation() else loiter.evaluate(p, now)
+                val circling = orbitEval.isSustainedCircling || orbitEval.recentSustainedOrbitScore >= 0.65
                 val distanceM = me?.let { PoliceAircraft.distance(p, it.latitude, it.longitude) }
-                val effectiveAlertM = Prefs.aircraftAlertDistanceMeters(context)
-                val hit = if (skip) null else PoliceAircraft.classify(p, registry, circling, distanceM, PoliceAircraft.VIA_LOCAL, effectiveAlertM)
+                val agency = if (skip) null else org.tucsoncommunity.kokoho.posture.KokohoSignatures.classifyAircraftAgency(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    hitLabel = if (circling) PoliceAircraft.CIRCLING else null,
+                    type = p.type,
+                    hex = p.hex,
+                    speedKt = p.speedKt,
+                    isCircling = circling,
+                    lat = p.lat,
+                    lon = p.lon
+                )
+                if (!milAllowed && (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military)) {
+                    continue
+                }
+                val hexUpper = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+                val uuid = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
+                val fbWeight = org.tucsoncommunity.kokoho.posture.KokohoSignatures.suspicionFeedbackWeight(
+                    context, uuid, hexUpper, listOf("adsb:icao:$hexUpper")
+                )
+                val fbMuted = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isEntityFeedbackMuted(
+                    context, uuid, hexUpper, listOf("adsb:icao:$hexUpper")
+                )
+                val assessment = if (skip) null else PoliceAircraft.evaluateFlightSuspicion(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    type = p.type,
+                    hex = hexUpper,
+                    label = p.owner,
+                    agency = agency,
+                    orbit = orbitEval,
+                    observerLat = me?.latitude,
+                    observerLon = me?.longitude,
+                    aircraftLat = p.lat,
+                    aircraftLon = p.lon,
+                    speedMps = p.speedKt?.let { it * 0.514444 },
+                    trackDeg = p.trackDeg,
+                    observerRadiusM = observerRadiusM,
+                    cautionLevel = cautionLevel,
+                    feedbackWeight = fbWeight,
+                    feedbackMuted = fbMuted
+                )
+                val hit = if (skip || assessment?.qualifiesForVisibility != true) {
+                    null
+                } else {
+                    PoliceAircraft.classify(p, registry, circling, distanceM, PoliceAircraft.VIA_LOCAL, observerRadiusM)
+                }
                 seen += PoliceAircraft.Seen(p, hit)
                 if (hit == null) continue
-                val loud = PoliceAircraft.alerts(hit, distanceM, Prefs.aircraftCircling(context), effectiveAlertM)
+                val loud = assessment?.qualifiesForAlert == true
                 if (loud && (best == null || hit.confidence > best!!.confidence)) best = hit
                 reportAircraft(hit, p.hex, p.lat, p.lon, loud, now, said(hit, distanceM, me, p))
             }
-            // No position: logged where you are, which is where it was heard; its distance is unknown, so no alert.
+            val hasLocatedAirCandidates = seen.any { !PoliceAircraft.isGroundedOrParked(it.plane) } ||
+                PoliceAircraft.latest.any { now - PoliceAircraft.latestAt <= 3 * 60_000L }
+            // Unlocated Mode-S frames carry no GPS coordinates: keep as airborne side-input cues rather than plotting on self-position.
             for (hex in unlocated) {
                 val normHex = hex.lowercase()
                 val rawUnloc = PoliceAircraft.localUnlocatedFrames[normHex] ?: PoliceAircraft.Plane(
@@ -170,9 +281,10 @@ class OnlineWatch(
                 )
                 val enrichedUnloc = PoliceAircraft.enrichPlane(rawUnloc)
                 if (PoliceAircraft.isGroundedOrParked(enrichedUnloc) || PoliceAircraft.isGliderOrExcludedTrainer(enrichedUnloc)) continue
+                if (!milAllowed && enrichedUnloc.military) continue
                 val hit = PoliceAircraft.heardNearby(normHex, registry)
                 unlocatedSeen += PoliceAircraft.Seen(enrichedUnloc, hit)
-                if (me != null && hit != null) {
+                if (!hasLocatedAirCandidates && me != null && hit != null && cautionLevel == Prefs.FlightCautionLevel.PARANOID) {
                     reportAircraft(hit, normHex, me.latitude, me.longitude, false, now)
                 }
             }
@@ -197,19 +309,68 @@ class OnlineWatch(
         val now = System.currentTimeMillis()
         val registry = PoliceAircraft.load(context)
         val me = location()
-        val alertM = Prefs.aircraftAlertDistanceMeters(context)
         var best: Hit? = null
+        val cautionLevel = Prefs.flightCautionLevel(context)
+        val observerRadiusM = Prefs.aircraftAlertDistanceMeters(context)
+        val milAllowed = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(context)
         synchronized(loiter) {
             for (rawP in planes) {
                 val p = PoliceAircraft.enrichPlane(rawP)
                 val skip = PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)
-                val circling = if (skip) false else loiter.update(p, now)
+                val orbitEval = if (skip) PoliceAircraft.OrbitEvaluation() else loiter.evaluate(p, now)
+                val circling = orbitEval.isSustainedCircling || orbitEval.recentSustainedOrbitScore >= 0.65
                 val distanceM = me?.let { PoliceAircraft.distance(p, it.latitude, it.longitude) }
-                val effectiveAlertM = alertM
-                val hit = if (skip) null else PoliceAircraft.classify(p, registry, circling, distanceM, "ADS-B shared by $via", effectiveAlertM)
+                val agency = if (skip) null else org.tucsoncommunity.kokoho.posture.KokohoSignatures.classifyAircraftAgency(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    hitLabel = if (circling) PoliceAircraft.CIRCLING else null,
+                    type = p.type,
+                    hex = p.hex,
+                    speedKt = p.speedKt,
+                    isCircling = circling,
+                    lat = p.lat,
+                    lon = p.lon
+                )
+                if (!milAllowed && (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military)) {
+                    continue
+                }
+                val hexUpper = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+                val uuid = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
+                val fbWeight = org.tucsoncommunity.kokoho.posture.KokohoSignatures.suspicionFeedbackWeight(
+                    context, uuid, hexUpper, listOf("adsb:icao:$hexUpper")
+                )
+                val fbMuted = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isEntityFeedbackMuted(
+                    context, uuid, hexUpper, listOf("adsb:icao:$hexUpper")
+                )
+                val assessment = if (skip) null else PoliceAircraft.evaluateFlightSuspicion(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    type = p.type,
+                    hex = hexUpper,
+                    label = p.owner,
+                    agency = agency,
+                    orbit = orbitEval,
+                    observerLat = me?.latitude,
+                    observerLon = me?.longitude,
+                    aircraftLat = p.lat,
+                    aircraftLon = p.lon,
+                    speedMps = p.speedKt?.let { it * 0.514444 },
+                    trackDeg = p.trackDeg,
+                    observerRadiusM = observerRadiusM,
+                    cautionLevel = cautionLevel,
+                    feedbackWeight = fbWeight,
+                    feedbackMuted = fbMuted
+                )
+                val hit = if (skip || assessment?.qualifiesForVisibility != true) {
+                    null
+                } else {
+                    PoliceAircraft.classify(p, registry, circling, distanceM, "ADS-B shared by $via", observerRadiusM)
+                }
                 PoliceAircraft.shared[p.hex] = now to PoliceAircraft.Seen(p, hit)
                 if (hit == null) continue
-                val loud = !quiet && PoliceAircraft.alerts(hit, distanceM, Prefs.aircraftCircling(context), effectiveAlertM)
+                val loud = !quiet && assessment?.qualifiesForAlert == true
                 if (loud && (best == null || hit.confidence > best!!.confidence)) best = hit
                 reportAircraft(hit, p.hex, p.lat, p.lon, loud, now, said(hit, distanceM, me, p))
             }

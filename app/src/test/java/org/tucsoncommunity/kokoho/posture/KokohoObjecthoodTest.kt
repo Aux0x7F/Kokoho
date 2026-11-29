@@ -335,9 +335,13 @@ class KokohoObjecthoodTest {
             "Solo unverified PS-800-IN must be suppressed",
             KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555556", "rf:chan:807125000:ANY", "PS-800-IN", "RF_FM")
         )
-        assertFalse(
-            "NAC-verified 800 MHz P25 hit must NOT be suppressed",
+        assertTrue(
+            "Solo RF:CHAN:* row (even with P25 NAC) must be suppressed from durable ledger without vehicle/unit/witness anchor",
             KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555557", "rf:chan:807125000:293", "PS-800-IN", "rf:chan:807125000:293")
+        )
+        assertFalse(
+            "P25 unit RID / LRRP row must NOT be suppressed in ledger",
+            KokohoEntityLedger.isSuppressedFalsePositiveRow("11111111-2222-4333-8444-555555555559", "RID 4102", "P25 LRRP", "rf:rid:4102")
         )
         assertFalse(
             "Vehicle-colocated RF hit must NOT be suppressed",

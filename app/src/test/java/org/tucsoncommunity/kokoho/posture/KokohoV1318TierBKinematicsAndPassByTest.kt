@@ -346,6 +346,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         KinematicPrivacyGate.reset() // Observer stationary
 
         val poleMac = "00:30:44:B3:E7:08"
+        val poleGroupMac = KokohoSignatures.routerRadioGroupKey(poleMac)
         val poleUuid = KokohoPostureEngine.deterministicUuidV5("hw:mac:$poleMac")
         val poleSamples = listOf(
             0L to -60,
@@ -381,13 +382,15 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         assertTrue(poleDisambig.rssiVarianceDb <= 5.0)
 
         val snapPole = KokohoPostureEngine.evaluate(ctx, t0 + 296_500L)
-        val poleThreat = snapPole.mapThreats.firstOrNull { it.uuid == poleUuid || it.hardwareIdentifier == poleMac }
+        val poleThreat = snapPole.mapThreats.firstOrNull {
+            it.uuid == poleUuid || it.hardwareIdentifier == poleMac || it.hardwareIdentifier == poleGroupMac
+        }
         assertNotNull(poleThreat)
         assertTrue(
             "Expected Fixed / Pole Infrastructure capability, got ${poleThreat!!.capabilities}",
             "Fixed / Pole Infrastructure" in poleThreat.capabilities
         )
-        val rawPoleObs = KokohoPostureEngine.latestRawObservationsForTest().first { it.facetKey == "hw:mac:$poleMac" }
+        val rawPoleObs = KokohoPostureEngine.latestRawObservationsForTest().first { it.facetKey == "hw:mac:$poleGroupMac" }
         assertTrue("tpms:disambig:FIXED_INFRA" in rawPoleObs.additionalFacets)
     }
 

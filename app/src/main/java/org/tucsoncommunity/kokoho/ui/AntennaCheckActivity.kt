@@ -56,7 +56,7 @@ class AntennaCheckActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityAntennaCheckBinding.inflate(layoutInflater)
         val bg = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this)
-        binding.root.setBackgroundColor(bg)
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         val header = KokohoJourneyUi.wrapActivityWithSubjourneyHeader(
             activity = this,
             contentView = binding.root,

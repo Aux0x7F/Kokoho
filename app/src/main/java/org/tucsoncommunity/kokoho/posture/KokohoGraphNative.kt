@@ -132,4 +132,42 @@ object KokohoGraphNative {
 
     @JvmStatic
     external fun nativeHexRes5DiskCsv(lat: Double, lon: Double, radiusM: Double): String
+
+    @JvmStatic
+    external fun nativeReconcileCheckpointsJson(
+        handle: Long,
+        checkpointsJson: String,
+        unackedObsJson: String,
+        nowMs: Long
+    ): String
+
+    @JvmStatic
+    external fun nativeLoadClutterBin(handle: Long, bytes: ByteArray): Int
+
+    /**
+     * Graceful wrapper around [nativeReconcileCheckpointsJson] that catches [UnsatisfiedLinkError]
+     * against pre-staged host/device JNI binaries and automatically activates once rebuilt.
+     */
+    fun reconcileCheckpointsJsonSafe(
+        handle: Long,
+        checkpointsJson: String,
+        unackedObsJson: String,
+        nowMs: Long
+    ): String? {
+        if (handle == 0L || !ensureLoaded()) return null
+        return runCatching {
+            nativeReconcileCheckpointsJson(handle, checkpointsJson, unackedObsJson, nowMs)
+        }.getOrNull()
+    }
+
+    /**
+     * Graceful wrapper around [nativeLoadClutterBin] that catches [UnsatisfiedLinkError]
+     * against pre-staged host/device JNI binaries and automatically activates once rebuilt.
+     */
+    fun loadClutterBinSafe(handle: Long, bytes: ByteArray): Boolean {
+        if (handle == 0L || bytes.isEmpty() || !ensureLoaded()) return false
+        return runCatching {
+            nativeLoadClutterBin(handle, bytes) >= 0
+        }.getOrDefault(false)
+    }
 }

@@ -192,6 +192,11 @@ object RadioLog {
         return entries.values.sortedByDescending { it.lastSeen }
     }
 
+    /** Non-mutating read-only view of all currently buffered RF entries without pruning. */
+    @Synchronized
+    fun peekEntries(): List<Entry> =
+        entries.values.sortedByDescending { it.lastSeen }
+
     @Synchronized
     fun clear() {
         entries.clear()

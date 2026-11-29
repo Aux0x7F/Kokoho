@@ -873,6 +873,12 @@ object DeviceTrustManager {
                 null
             }
 
+            if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+                val host = runCatching { URL(base).host.lowercase(java.util.Locale.US) }.getOrNull()
+                if (host != "127.0.0.1" && host != "localhost") {
+                    return null
+                }
+            }
             val result = runCatching {
                 val conn = (URL("$base$cleanPath").openConnection() as HttpURLConnection).apply {
                     requestMethod = method

@@ -126,6 +126,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private var mapTargetTrackPoints: List<Pair<Double, Double>> = emptyList()
     private var unregisterTrustListener: (() -> Unit)? = null
     private var lastIntelAccess: Boolean = false
+    private var createdDarkUi: Boolean = true
 
     private var pendingPhotoCallback: ((String) -> Unit)? = null
     private val pickPhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -139,10 +140,11 @@ class DeviceDetailActivity : AppCompatActivity() {
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+        override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         KokohoSignatures.ensureLoaded(this)
         KokohoDirectory.ensureLoaded(this)
+        createdDarkUi = KokohoJourneyUi.isDarkUi(this)
 
         val rawKey = intent.getStringExtra(EXTRA_MAC)?.trim()
         if (rawKey.isNullOrEmpty()) {
@@ -215,7 +217,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 quarterScreenPx
             )
-            setBackgroundColor(0xFF0F172A.toInt())
+            setBackgroundColor(KokohoJourneyUi.surfaceBg(this@DeviceDetailActivity))
         }
         rootLayout.addView(mapContainer)
 
@@ -226,6 +228,35 @@ class DeviceDetailActivity : AppCompatActivity() {
                 0,
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             )
+            val openOnLiveMapOverlay = TextView(this).apply {
+                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    this@DeviceDetailActivity,
+                    "View on Map",
+                    "Ver en el Mapa"
+                )
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(KokohoJourneyUi.onAccentFill(this@DeviceDetailActivity))
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = KokohoJourneyUi.pillDrawable(
+                    this@DeviceDetailActivity,
+                    KokohoJourneyUi.accentFill(this@DeviceDetailActivity),
+                    if (KokohoJourneyUi.isDarkUi(this@DeviceDetailActivity)) 0xFFFDE68A.toInt() else 0xFFB45309.toInt()
+                )
+                elevation = dp(6).toFloat()
+                setOnClickListener { jumpToLiveMap() }
+            }
+            mapContainer.addView(
+                openOnLiveMapOverlay,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END
+                ).apply {
+                    rightMargin = dp(12)
+                    bottomMargin = dp(10)
+                }
+            )
             engine.onCreate(savedInstanceState)
             mapEngine = engine
             engine.whenReady {
@@ -233,7 +264,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                 engine.setMinZoom(2.0)
                 val map = RfMap(this, engine).also { rfMap = it }
                 engine.jumpTo(mapTargetLat, mapTargetLon, zoomForRadius(mapTargetRadiusM))
-                map.loadStyle(dark = true) {
+                map.loadStyle(dark = org.tucsoncommunity.kokoho.util.Prefs.resolveEffectiveDark(this)) {
                     if (!isFinishing && !isDestroyed) redrawMiniMap()
                 }
             }
@@ -282,6 +313,10 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (KokohoJourneyUi.isDarkUi(this) != createdDarkUi) {
+            recreate()
+            return
+        }
         runCatching { mapEngine?.onResume() }
     }
 
@@ -302,6 +337,29 @@ class DeviceDetailActivity : AppCompatActivity() {
         mapEngine = null
         rfMap = null
         super.onDestroy()
+    }
+
+    private fun jumpToLiveMap(explicitUuid: String? = null, explicitLat: Double? = null, explicitLon: Double? = null) {
+        val current = breadcrumbStack.peek()
+        val resolvedUuid = explicitUuid ?: when (current) {
+            is DetailNode.Entity -> current.uuid
+            is DetailNode.Location -> current.locationId
+            else -> intent.getStringExtra(EXTRA_MAC)?.let { KokohoSignatures.normalizeEntityId(it) }.orEmpty()
+        }
+        val lat = explicitLat ?: mapTargetLat
+        val lon = explicitLon ?: mapTargetLon
+        val launchIntent = android.content.Intent(this, org.tucsoncommunity.kokoho.MainActivity::class.java).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (resolvedUuid.isNotBlank()) {
+                putExtra(org.tucsoncommunity.kokoho.MainActivity.EXTRA_FOCUS_ENTITY_UUID, resolvedUuid)
+            }
+            if (lat.isFinite() && lon.isFinite()) {
+                putExtra(org.tucsoncommunity.kokoho.MainActivity.EXTRA_FOCUS_LAT, lat)
+                putExtra(org.tucsoncommunity.kokoho.MainActivity.EXTRA_FOCUS_LON, lon)
+            }
+        }
+        startActivity(launchIntent)
+        finish()
     }
 
     private fun parseInitialNode(rawKey: String): DetailNode = when {
@@ -402,6 +460,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         val isAirOrTrack = threat?.isAircraft == true || (threat == null && cachedTrack != null && agency != KokohoAgency.DRONE)
         val isDroneEntity = threat?.isDrone == true || agency == KokohoAgency.DRONE
         mapTargetIconKind = when {
+            threat?.whatCode.equals("FACILITY", ignoreCase = true) -> MapIcons.BadgeIconKind.CAR
             isDroneEntity -> MapIcons.BadgeIconKind.DRONE
             isAirOrTrack && (threat?.isHelicopter == true || KokohoSignatures.isHelicopterAirframe(null, agency.id, highestTitle, agency)) ->
                 MapIcons.BadgeIconKind.HELICOPTER
@@ -419,7 +478,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             mapTargetColorArgb = agency.mapColorArgb
             mapTargetAgencyId = agency.id
             mapTargetPinpointed = threat?.isPinpointed ?: (cachedTrack != null)
-            mapTargetIsFacility = false
+            mapTargetIsFacility = threat?.whatCode.equals("FACILITY", ignoreCase = true)
             mapTargetLabel = highestTitle
             redrawMiniMap()
         } else {
@@ -434,83 +493,28 @@ class DeviceDetailActivity : AppCompatActivity() {
             bodyContent.addView(photoHint)
         }
 
-        // Spatial & Epistemic Summary Card
-        val metaCard = buildCard()
-        addCardHeader(metaCard, "POSITION & CONFIDENCE")
-        val coordLine = if (lat != null && lon != null) {
-            String.format(Locale.US, "%.5f, %.5f  (Tap to copy)", lat, lon)
-        } else {
-            "Proximity only (awaiting GPS fix)"
-        }
-        val coordTv = TextView(this).apply {
-            text = coordLine
-            textSize = 14.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
-            setOnClickListener {
-                if (lat != null && lon != null) copyToClipboard("Coordinates", String.format(Locale.US, "%.5f, %.5f", lat, lon))
+        if (lat != null && lon != null) {
+            val viewOnMapBtn = KokohoJourneyUi.secondaryActionButton(
+                this,
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "View on Map", "Ver en el Mapa")
+            ) {
+                jumpToLiveMap(uuid, lat, lon)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
             }
+            bodyContent.addView(viewOnMapBtn)
         }
-        metaCard.addView(coordTv)
 
+        // Unified Entity Summary Card (joins Position & Confidence with Derived Entity Resolution)
         val updatedMs = threat?.updatedAtMs ?: witness?.updatedAtMs ?: cachedTrack?.endedAtMs?.takeIf { it > 0L } ?: nowMs
         val ageText = KokohoPostureEngine.formatStalenessAge(nowMs - updatedMs)
         val accText = KokohoPostureEngine.formatAccuracyRadius(this, threat?.uncertaintyRadiusM ?: if (cachedTrack != null) 25 else 40)
         val confPct = threat?.combinedConfidence ?: 90
-        addKeyValueRow(metaCard, "Agency", agency.fullName)
-        threat?.altitudeFtAgl?.let { altFt ->
-            addKeyValueRow(metaCard, "Altitude", if (isDroneEntity) "$altFt ft AGL" else "$altFt ft MSL")
-        }
-        addKeyValueRow(metaCard, "Accuracy", accText)
-        addKeyValueRow(metaCard, "Last Detected", ageText)
         val confirmedEvidence = threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
-        addKeyValueRow(metaCard, "Confidence", "$confPct% (${KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)})")
-        if (!threat?.capabilities.isNullOrEmpty()) {
-            addKeyValueRow(metaCard, "Capabilities", threat!!.capabilities.joinToString(" · "))
-        }
-        bodyContent.addView(metaCard)
 
-        // Witness / Report Card + Linked Person Record
-        if (witness != null) {
-            val repCard = buildCard()
-            val headerLabel = when (witness.reportKind) {
-                "FALSE_POSITIVE" -> "FALSE POSITIVE REPORT"
-                "BUG" -> "BUG REPORT"
-                else -> if (witness.isApproved) "CONFIRMED FIELD REPORT" else "FIELD REPORT (PENDING SYNC)"
-            }
-            addCardHeader(repCard, headerLabel)
-            if (witness.agentName.isNotBlank()) addKeyValueRow(repCard, "Agent", witness.agentName)
-            if (witness.titleOrRole.isNotBlank()) addKeyValueRow(repCard, "Title / Role", witness.titleOrRole)
-            if (witness.badgeNumber.isNotBlank()) addKeyValueRow(repCard, "Badge #", witness.badgeNumber)
-            if (witness.vehicleNumber.isNotBlank()) addKeyValueRow(repCard, "Vehicle / Fleet #", witness.vehicleNumber)
-            if (witness.plateNumber.isNotBlank()) addKeyValueRow(repCard, "Plate / Tail #", witness.plateNumber)
-            if (witness.accessoryKind.isNotBlank()) addKeyValueRow(repCard, "Accessory", witness.accessoryKind)
-            if (witness.notes.isNotBlank()) addKeyValueRow(repCard, "Notes", witness.notes)
-
-            val linkedPid = witness.personId
-            val linkedPerson = if (DeviceTrustManager.hasIntelligenceAccess(this)) {
-                linkedPid?.let { KokohoDirectory.personById(this, it) }
-            } else {
-                null
-            }
-            if (linkedPerson != null) {
-                val personBtn = KokohoJourneyUi.secondaryActionButton(
-                    this,
-                    "Open Person Profile: ${linkedPerson.fullName}  ▸"
-                ) {
-                    pushNode(DetailNode.Person(linkedPerson.personId))
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(8) }
-                }
-                repCard.addView(personBtn)
-            }
-            bodyContent.addView(repCard)
-        }
-
-        // Derived Entity Resolution Card (ALWAYS rendered directly above Submit Report, even when witness == null)
         val resolvedDerivedCard = threat?.derivedCard
             ?: graphEntity?.derivedCard
             ?: run {
@@ -550,17 +554,112 @@ class DeviceDetailActivity : AppCompatActivity() {
                     constituentEmitterKeys = threat?.evidenceSources?.map { it.facetKey }.orEmpty()
                 )
             }
+
         val derivedCardView = buildCard()
         addCardHeader(
             derivedCardView,
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 this,
-                "DERIVED ENTITY RESOLUTION",
-                "RESOLUCION DERIVADA DE ENTIDAD"
+                "ENTITY SUMMARY",
+                "RESUMEN DE ENTIDAD"
             )
         )
+        val coordLine = if (lat != null && lon != null) {
+            String.format(Locale.US, "%.5f, %.5f  (Tap to copy)", lat, lon)
+        } else {
+            "Proximity only (awaiting GPS fix)"
+        }
+        val coordTv = TextView(this).apply {
+            text = coordLine
+            textSize = 14.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+            setPadding(0, 0, 0, dp(6))
+            setOnClickListener {
+                if (lat != null && lon != null) copyToClipboard("Coordinates", String.format(Locale.US, "%.5f, %.5f", lat, lon))
+            }
+        }
+        derivedCardView.addView(coordTv)
+
         addKeyValueRow(derivedCardView, "Entity Type", resolvedDerivedCard.whatResolution.ifBlank { "Equipped Vehicle" })
-        addKeyValueRow(derivedCardView, "Affiliation", resolvedDerivedCard.whoResolution.ifBlank { agency.fullName })
+
+        val isUnconfirmedOrSuspicious = (witness == null || witness.reportKind != "LE") && (
+            agency == KokohoAgency.SUSPICIOUS ||
+                agency == KokohoAgency.UNKNOWN ||
+                resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) ||
+                !confirmedEvidence
+            )
+        val affiliationText = when {
+            agency == KokohoAgency.SUSPICIOUS ||
+                agency == KokohoAgency.UNKNOWN ||
+                resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) -> "Unattributed · Suspicious"
+            resolvedDerivedCard.whoResolution.isNotBlank() -> resolvedDerivedCard.whoResolution
+            else -> agency.fullName
+        }
+        val entityFacets = (threat?.evidenceSources?.map { it.facetKey }.orEmpty() + resolvedDerivedCard.constituentEmitterKeys).distinct()
+        val savedFeedback = KokohoSignatures.getSuspicionFeedback(this, uuid, threat?.aircraftHex, entityFacets)
+        val affiliationRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val affKeyTv = TextView(this).apply {
+            text = "Affiliation"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+            layoutParams = LinearLayout.LayoutParams(dp(132), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val affValWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val affValTv = TextView(this).apply {
+            text = if (savedFeedback != null) {
+                String.format(Locale.US, "%s (%+.1f)", affiliationText, savedFeedback.weight)
+            } else {
+                affiliationText
+            }
+            textSize = 14f
+            setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        affValWrap.addView(affValTv)
+        if (isUnconfirmedOrSuspicious || savedFeedback != null) {
+            val thumbsBubble = KokohoJourneyUi.buildThumbsSurveyBubbleButton(
+                context = this,
+                hasSavedFeedback = savedFeedback != null
+            ) {
+                KokohoReportWizard.openSuspicionSurveyModal(
+                    activity = this,
+                    entityUuid = uuid,
+                    initialAgency = agency,
+                    lat = lat,
+                    lon = lon,
+                    isAirborneHint = isAirOrTrack || isDroneEntity
+                ) {
+                    renderCurrentNode()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(8) }
+            }
+            affValWrap.addView(thumbsBubble)
+        }
+        affiliationRow.addView(affKeyTv)
+        affiliationRow.addView(affValWrap)
+        derivedCardView.addView(affiliationRow)
+
+        val makeModelJoined = listOfNotNull(resolvedDerivedCard.derivedMake, resolvedDerivedCard.derivedModel)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+        if (makeModelJoined.isNotBlank()) {
+            addKeyValueRow(derivedCardView, "Make / Model", makeModelJoined)
+        }
         val primaryIdent = threat?.activePlate?.takeIf { it.isNotBlank() }
             ?: graphEntity?.activePlate?.takeIf { it.isNotBlank() }
             ?: resolvedDerivedCard.derivedIdentifier?.takeIf { it.isNotBlank() }
@@ -574,27 +673,57 @@ class DeviceDetailActivity : AppCompatActivity() {
         if (priorPlatesList.isNotEmpty()) {
             addKeyValueRow(derivedCardView, "Prior Plates", priorPlatesList.joinToString(", "))
         }
-        val makeModelJoined = listOfNotNull(resolvedDerivedCard.derivedMake, resolvedDerivedCard.derivedModel)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString(" ")
-        if (makeModelJoined.isNotBlank()) {
-            addKeyValueRow(derivedCardView, "Make / Model", makeModelJoined)
+        threat?.altitudeFtAgl?.let { altFt ->
+            addKeyValueRow(derivedCardView, "Altitude", if (isDroneEntity) "$altFt ft AGL" else "$altFt ft MSL")
         }
-        if (resolvedDerivedCard.kinematicState.isNotBlank()) {
-            addKeyValueRow(derivedCardView, "Kinematics", resolvedDerivedCard.kinematicState)
+        addKeyValueRow(derivedCardView, "Accuracy", accText)
+        addKeyValueRow(derivedCardView, "Last Detected", ageText)
+        addKeyValueRow(derivedCardView, "Confidence", "$confPct% (${KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)})")
+        if (!threat?.capabilities.isNullOrEmpty()) {
+            addKeyValueRow(derivedCardView, "Capabilities", threat!!.capabilities.joinToString(" · "))
         }
-        val submergedCount = resolvedDerivedCard.affirmingEmittersCount.coerceAtLeast(1)
-        val submergedLabel = "$submergedCount submerged ${if (submergedCount == 1) "signal" else "signals"}"
-        val affirmingDisplay = if (resolvedDerivedCard.affirmingSummary.isNotBlank() &&
-            !resolvedDerivedCard.affirmingSummary.contains("submerged", ignoreCase = true)
-        ) {
-            "${resolvedDerivedCard.affirmingSummary} ($submergedLabel)"
-        } else {
-            submergedLabel
-        }
-        addKeyValueRow(derivedCardView, "Affirming Signals", affirmingDisplay)
         bodyContent.addView(derivedCardView)
+
+        // Witness / Report Card + Linked Person Record
+        if (witness != null) {
+            val repCard = buildCard()
+            val headerLabel = when (witness.reportKind) {
+                "FALSE_POSITIVE" -> "FALSE POSITIVE REPORT"
+                "SUSPICION_FEEDBACK" -> "SUSPICION FEEDBACK"
+                "BUG" -> "BUG REPORT"
+                else -> if (witness.isApproved) "CONFIRMED FIELD REPORT" else "FIELD REPORT (PENDING SYNC)"
+            }
+            addCardHeader(repCard, headerLabel)
+            if (witness.agentName.isNotBlank()) addKeyValueRow(repCard, "Agent", witness.agentName)
+            if (witness.titleOrRole.isNotBlank()) addKeyValueRow(repCard, "Title / Role", witness.titleOrRole)
+            if (witness.badgeNumber.isNotBlank()) addKeyValueRow(repCard, "Badge #", witness.badgeNumber)
+            if (witness.vehicleNumber.isNotBlank()) addKeyValueRow(repCard, "Vehicle / Fleet #", witness.vehicleNumber)
+            if (witness.plateNumber.isNotBlank()) addKeyValueRow(repCard, "Plate / Tail #", witness.plateNumber)
+            if (witness.accessoryKind.isNotBlank()) addKeyValueRow(repCard, "Accessory", witness.accessoryKind)
+            if (witness.notes.isNotBlank()) addKeyValueRow(repCard, "Notes", witness.notes)
+
+            val linkedPid = witness.personId
+            val linkedPerson = if (DeviceTrustManager.hasIntelligenceAccess(this)) {
+                linkedPid?.let { KokohoDirectory.personById(this, it) }
+            } else {
+                null
+            }
+            if (linkedPerson != null) {
+                val personBtn = KokohoJourneyUi.secondaryActionButton(
+                    this,
+                    "Open Person Profile: ${linkedPerson.fullName}  ▸"
+                ) {
+                    pushNode(DetailNode.Person(linkedPerson.personId))
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+                repCard.addView(personBtn)
+            }
+            bodyContent.addView(repCard)
+        }
 
         // Submit / Refine Report Action Button
         val submitReportBtn = KokohoJourneyUi.primaryActionButton(this, "Submit Report") {
@@ -621,7 +750,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(submitReportBtn)
 
-        // Constituent Devices Section - sectioned by Evidence Weight / Tier (Primary Anchor vs Secondary Co-Occurring)
+        // Contributing Evidence Section - rich ontological descriptors sectioned by Evidence Weight / Tier
         val devicesCard = buildCard()
         derivedCardView.setOnClickListener {
             devicesCard.parent?.requestChildFocus(devicesCard, devicesCard)
@@ -630,12 +759,59 @@ class DeviceDetailActivity : AppCompatActivity() {
             devicesCard,
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 this,
-                "EVIDENCE BY WEIGHT / TIER",
-                "EVIDENCIA POR PESO / NIVEL"
+                "CONTRIBUTING EVIDENCE",
+                "EVIDENCIA CONTRIBUYENTE"
             )
         )
         val badges = threat?.evidenceSources.orEmpty()
-        if (badges.isEmpty()) {
+        val cardDescriptors = resolvedDerivedCard.evidenceDescriptors
+        data class RenderedEvidenceRow(
+            val facetKey: String,
+            val headline: String,
+            val subtext: String,
+            val tier: Int,
+            val lastSeenMs: Long,
+            val badge: EvidenceBadge?
+        )
+        val renderedEvidence: List<RenderedEvidenceRow> = if (cardDescriptors.isNotEmpty()) {
+            cardDescriptors.map { d ->
+                val matchedBadge = badges.firstOrNull {
+                    it.facetKey.equals(d.facetKey, ignoreCase = true) ||
+                        org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(it.facetKey) ==
+                        org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(d.facetKey)
+                }
+                val fallbackOnto = if (d.headline.isBlank() || d.subtext.isBlank()) {
+                    KokohoSignatures.describeEvidenceOntologically(this, d.facetKey, matchedBadge, null)
+                } else null
+                RenderedEvidenceRow(
+                    facetKey = d.facetKey,
+                    headline = d.headline.ifBlank { fallbackOnto?.headline ?: d.facetKey },
+                    subtext = d.subtext.ifBlank { fallbackOnto?.subtext ?: d.facetKey },
+                    tier = if (d.tier >= 2 || d.facetKey.contains("tpms", ignoreCase = true)) 2 else 1,
+                    lastSeenMs = if (d.lastSeenMs > 0L) d.lastSeenMs else (matchedBadge?.lastSeenMs ?: updatedMs),
+                    badge = matchedBadge
+                )
+            }
+        } else {
+            badges.map { b ->
+                val onto = KokohoSignatures.describeEvidenceOntologically(this, b.facetKey, b, null)
+                val isSec = onto.tier >= 2 ||
+                    b.facetKey.contains("tpms", ignoreCase = true) ||
+                    b.kind.contains("tpms", ignoreCase = true) ||
+                    b.facetKey.contains("tisb_handoff", ignoreCase = true) ||
+                    b.facetKey.contains("tier_b", ignoreCase = true)
+                RenderedEvidenceRow(
+                    facetKey = b.facetKey,
+                    headline = onto.headline,
+                    subtext = onto.subtext,
+                    tier = if (isSec) 2 else 1,
+                    lastSeenMs = if (b.lastSeenMs > 0L) b.lastSeenMs else updatedMs,
+                    badge = b
+                )
+            }
+        }
+
+        if (renderedEvidence.isEmpty()) {
             devicesCard.addView(
                 TextView(this).apply {
                     text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
@@ -644,19 +820,14 @@ class DeviceDetailActivity : AppCompatActivity() {
                         "Reporte puntual (sin sensores RF/BLE/Wi-Fi secundarios adjuntos)."
                     )
                     textSize = 13.5f
-                    setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                    setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
                 }
             )
         } else {
-            val isSecondary = { b: EvidenceBadge ->
-                val fk = b.facetKey.lowercase()
-                val k = b.kind.lowercase()
-                fk.contains("tpms") || k.contains("tpms") || fk.contains("tisb_handoff") || fk.contains("tier_b")
-            }
-            val primaryBadges = badges.filterNot(isSecondary)
-            val secondaryBadges = badges.filter(isSecondary)
+            val primaryItems = renderedEvidence.filter { it.tier <= 1 }
+            val secondaryItems = renderedEvidence.filter { it.tier >= 2 }
 
-            fun addTierGroup(tierTitle: String, items: List<EvidenceBadge>, accentColor: Int) {
+            fun addTierGroup(tierTitle: String, items: List<RenderedEvidenceRow>, accentColor: Int) {
                 if (items.isEmpty()) return
                 devicesCard.addView(
                     TextView(this).apply {
@@ -667,18 +838,23 @@ class DeviceDetailActivity : AppCompatActivity() {
                         setPadding(0, dp(8), 0, dp(2))
                     }
                 )
-                for (badge in items) {
+                for (item in items) {
                     val devRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, KokohoJourneyUi.SURFACE_ELEVATED, 0x55FFFFFF, 10)
+                        background = KokohoJourneyUi.cardDrawable(
+                            this@DeviceDetailActivity,
+                            KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                            KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                            10
+                        )
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT
                         ).apply { topMargin = dp(6) }
                         setOnClickListener {
-                            pushNode(DetailNode.ConstituentDevice(badge.facetKey, badge))
+                            pushNode(DetailNode.ConstituentDevice(item.facetKey, item.badge))
                         }
                     }
                     val col = LinearLayout(this).apply {
@@ -686,14 +862,14 @@ class DeviceDetailActivity : AppCompatActivity() {
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     }
                     val dTitle = TextView(this).apply {
-                        text = badge.detail.ifBlank { badge.facetKey }
+                        text = item.headline
                         textSize = 14f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(Color.WHITE)
+                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
                     }
                     val dSub = TextView(this).apply {
-                        val age = KokohoPostureEngine.formatStalenessAge(nowMs - badge.lastSeenMs)
-                        text = "${badge.kind} · ${badge.facetKey} · $age"
+                        val age = KokohoPostureEngine.formatStalenessAge((nowMs - item.lastSeenMs).coerceAtLeast(0L))
+                        text = listOf(item.subtext, age).filter { it.isNotBlank() }.joinToString(" · ")
                         textSize = 12.5f
                         typeface = Typeface.MONOSPACE
                         setTextColor(accentColor)
@@ -716,60 +892,254 @@ class DeviceDetailActivity : AppCompatActivity() {
 
             addTierGroup(
                 org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "TIER 1 · PRIMARY / ATTRIBUTION ANCHORS", "NIVEL 1 · EVIDENCIA PRINCIPAL / ATRIBUCION"),
-                primaryBadges,
-                KokohoJourneyUi.HIGHLIGHT_AMBER
+                primaryItems,
+                KokohoJourneyUi.accentText(this)
             )
             addTierGroup(
                 org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "TIER 2 · SECONDARY / CO-OCCURRING SENSORS (TPMS / AUX)", "NIVEL 2 · SENSORES SECUNDARIOS / CO-OCURRENTES (TPMS / AUX)"),
-                secondaryBadges,
-                0xFF93C5FD.toInt()
+                secondaryItems,
+                if (KokohoJourneyUi.isDarkUi(this)) 0xFF93C5FD.toInt() else 0xFF1D4ED8.toInt()
             )
         }
         bodyContent.addView(devicesCard)
+
+        // Past Sightings Card (location-centric sightings from KokohoSightingsStore; tapping pans mini-map)
+        val storedSightings = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.sightingsForEntity(this, uuid)
+        val entitySightings = if (storedSightings.isNotEmpty()) {
+            storedSightings
+        } else if (lat != null && lon != null) {
+            listOf(
+                org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.LocationSightingRecord(
+                    sightingId = "live-$uuid",
+                    subjectKey = "entity:${KokohoSignatures.normalizeEntityId(uuid)}",
+                    entityUuid = KokohoSignatures.normalizeEntityId(uuid),
+                    h3Res8 = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.approxH3Res8(lat, lon),
+                    lat = lat,
+                    lon = lon,
+                    uncertaintyM = (threat?.uncertaintyRadiusM ?: 40).toDouble(),
+                    seenStartMs = updatedMs,
+                    seenEndMs = updatedMs,
+                    whatCode = threat?.whatCode ?: "EQUIPPED_VEHICLE",
+                    agencyCode = agency.id,
+                    suppositionPct = confPct,
+                    semanticSummary = renderedEvidence.joinToString(" + ") { it.headline }.ifBlank { highestTitle },
+                    coPresentFacets = renderedEvidence.map { it.facetKey }
+                )
+            )
+        } else emptyList()
+
+        if (entitySightings.isNotEmpty()) {
+            val sightingsCard = buildCard()
+            addCardHeader(
+                sightingsCard,
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    this,
+                    "PAST SIGHTINGS (${entitySightings.size})",
+                    "AVISTAMIENTOS PREVIOS (${entitySightings.size})"
+                )
+            )
+            val sightFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+            for (s in entitySightings.take(25)) {
+                val sRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = KokohoJourneyUi.cardDrawable(
+                        this@DeviceDetailActivity,
+                        KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                        KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                        10
+                    )
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnClickListener {
+                        mapContainer.visibility = View.VISIBLE
+                        mapTargetLat = s.lat
+                        mapTargetLon = s.lon
+                        mapTargetRadiusM = kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
+                        redrawMiniMap()
+                        bodyScroll.smoothScrollTo(0, 0)
+                    }
+                }
+                val topLine = TextView(this).apply {
+                    val tsStr = sightFmt.format(Date(s.seenEndMs.takeIf { it > 0L } ?: nowMs))
+                    text = "$tsStr · ${s.suppositionPct}% confidence"
+                    textSize = 13.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                }
+                val coordSub = TextView(this).apply {
+                    val accStr = KokohoPostureEngine.formatAccuracyRadius(
+                        this@DeviceDetailActivity,
+                        kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
+                    )
+                    text = String.format(Locale.US, "%.5f, %.5f · %s", s.lat, s.lon, accStr)
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+                    setPadding(0, dp(2), 0, 0)
+                }
+                sRow.addView(topLine)
+                sRow.addView(coordSub)
+                if (s.semanticSummary.isNotBlank()) {
+                    val sumTv = TextView(this).apply {
+                        text = s.semanticSummary
+                        textSize = 12.5f
+                        setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                    sRow.addView(sumTv)
+                }
+                sightingsCard.addView(sRow)
+            }
+            bodyContent.addView(sightingsCard)
+        }
+
+        // Related Neighborhood Section (1..2-hop co-observed hardware & entities)
+        val selfDirectFacets = renderedEvidence.mapTo(HashSet()) {
+            org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(it.facetKey)
+        }
+        val neighbors = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore
+            .relatedNeighborhood(this, "entity:${KokohoSignatures.normalizeEntityId(uuid)}", maxHops = 2)
+            .filterNot { n ->
+                (!n.isEntity && org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(n.targetId) in selfDirectFacets) ||
+                    (n.isEntity && n.targetId.equals(KokohoSignatures.normalizeEntityId(uuid), ignoreCase = true))
+            }
+        if (neighbors.isNotEmpty()) {
+            val relCard = buildCard()
+            addCardHeader(
+                relCard,
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    this,
+                    "RELATED NEIGHBORHOOD (${neighbors.size})",
+                    "VECINDARIO RELACIONADO (${neighbors.size})"
+                )
+            )
+            for (nb in neighbors.take(16)) {
+                val nbRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = KokohoJourneyUi.cardDrawable(
+                        this@DeviceDetailActivity,
+                        KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                        KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                        10
+                    )
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnClickListener {
+                        if (nb.isEntity) pushNode(DetailNode.Entity(nb.targetId))
+                        else pushNode(DetailNode.ConstituentDevice(nb.targetId))
+                    }
+                }
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(
+                    TextView(this).apply {
+                        text = nb.headline
+                        textSize = 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                    }
+                )
+                col.addView(
+                    TextView(this).apply {
+                        text = nb.subtext
+                        textSize = 12f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                )
+                nbRow.addView(col)
+                nbRow.addView(
+                    TextView(this).apply {
+                        text = "▸"
+                        textSize = 18f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+                        setPadding(dp(8), 0, 0, 0)
+                    }
+                )
+                relCard.addView(nbRow)
+            }
+            bodyContent.addView(relCard)
+        }
     }
 
     // -------------------------------------------------------------------------
     // 2. CONSTITUENT DEVICE DETAILS VIEW
     // -------------------------------------------------------------------------
     private fun renderDeviceNode(facetOrMac: String, badge: EvidenceBadge?) {
-        headerHandle.titleView.text = "Device Details"
+        headerHandle.titleView.text = if (breadcrumbStack.size > 1) "Device Details (${breadcrumbStack.size})" else "Device Details"
         avatarImageView.visibility = View.GONE
-        mapContainer.visibility = View.GONE
 
         val cleanMac = facetOrMac
             .removePrefix("hw:mac:")
             .removePrefix("hw:kit:bwc:")
             .removePrefix("hw:kit:printer:")
             .removePrefix("hw:kit:radio:")
+            .removePrefix("hw:kit:mdt:")
             .removePrefix("hw:kit:acc:")
             .removePrefix("hw:kit:")
             .removePrefix("uas:mac:")
             .trim()
 
         val snap = DeviceRegistry.get(cleanMac)
-            ?: DeviceRegistry.snapshot().firstOrNull { KokohoSignatures.normalizeMac(it.mac) == KokohoSignatures.normalizeMac(cleanMac) }
+            ?: DeviceRegistry.peekSnapshots().firstOrNull {
+                val nm = KokohoSignatures.normalizeMac(it.mac)
+                val targetNorm = KokohoSignatures.normalizeMac(cleanMac)
+                nm == targetNorm || (targetNorm.length == 17 && KokohoSignatures.routerRadioGroupKey(nm) == KokohoSignatures.routerRadioGroupKey(targetNorm))
+            }
 
-        val rfHz = if (facetOrMac.startsWith("rf:chan:")) {
-            facetOrMac.removePrefix("rf:chan:").substringBefore(':').toLongOrNull()
+        val rfHz = if (facetOrMac.startsWith("rf:chan:", ignoreCase = true)) {
+            facetOrMac.substring(8).substringBefore(':').toLongOrNull()
         } else {
             radioHz(facetOrMac)
         }
-        val rfEntry = rfHz?.let { hz -> RadioLog.current().firstOrNull { kotlin.math.abs(it.freqHz - hz) <= 6_250L } }
+        val rfEntry = rfHz?.let { hz -> RadioLog.peekEntries().firstOrNull { kotlin.math.abs(it.freqHz - hz) <= 6_250L } }
 
-        val displayTitle = when {
-            snap != null -> {
-                val n = snap.name?.takeIf { it.isNotBlank() }
-                val v = snap.vendor?.takeIf { it.isNotBlank() }
-                listOfNotNull(n, v).joinToString(" · ").ifBlank { cleanMac }
-            }
-            rfHz != null -> String.format(Locale.US, "%.4f MHz Radio Signal", rfHz / 1_000_000.0)
-            badge != null && badge.detail.isNotBlank() -> badge.detail
-            else -> facetOrMac
-        }
+        val catalogEntry = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.evidenceEntry(this, facetOrMac)
+        val onto = KokohoSignatures.describeEvidenceOntologically(this, facetOrMac, snap ?: badge, rfEntry)
+        val displayTitle = catalogEntry?.semanticTitle?.takeIf { it.isNotBlank() } ?: onto.headline
         classificationText.text = displayTitle
+
+        val facetSightings = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.sightingsForFacet(this, facetOrMac)
+        val latestSighting = facetSightings.firstOrNull()
+        val devLat = latestSighting?.lat ?: snap?.broadcast?.lat ?: snap?.located?.lat ?: snap?.lastPosition?.lat ?: snap?.place?.lat
+        val devLon = latestSighting?.lon ?: snap?.broadcast?.lon ?: snap?.located?.lon ?: snap?.lastPosition?.lon ?: snap?.place?.lon
+        if (devLat != null && devLon != null) {
+            val ag = (latestSighting?.agencyCode ?: onto.agencyHint)?.let { KokohoAgency.fromCode(it) } ?: KokohoAgency.SUSPICIOUS
+            mapContainer.visibility = View.VISIBLE
+            mapTargetLat = devLat
+            mapTargetLon = devLon
+            mapTargetRadiusM = latestSighting?.uncertaintyM?.let { kotlin.math.round(it).toInt() }?.coerceAtLeast(15)
+                ?: snap?.located?.radiusM?.toInt()?.coerceAtLeast(15)
+                ?: 60
+            mapTargetColorArgb = ag.mapColorArgb
+            mapTargetAgencyId = ag.id
+            mapTargetPinpointed = mapTargetRadiusM <= KokohoPostureEngine.PINPOINT_POINT_RADIUS_M
+            mapTargetIsFacility = false
+            mapTargetLabel = displayTitle
+            mapTargetIconKind = if (rfHz != null) MapIcons.BadgeIconKind.RADIO else MapIcons.BadgeIconKind.CAR
+            mapTargetTrackPoints = emptyList()
+            redrawMiniMap()
+        } else {
+            mapContainer.visibility = View.GONE
+        }
 
         val card = buildCard()
         addCardHeader(card, "CONSTITUENT DEVICE TELEMETRY")
+        addKeyValueRow(card, "Classification", displayTitle)
+        if ((catalogEntry?.semanticSubtitle ?: onto.subtext).isNotBlank()) {
+            addKeyValueRow(card, "Descriptor", catalogEntry?.semanticSubtitle ?: onto.subtext)
+        }
         addKeyValueRow(card, "Facet / Key", facetOrMac)
 
         if (snap != null) {
@@ -778,12 +1148,12 @@ class DeviceDetailActivity : AppCompatActivity() {
             addKeyValueRow(card, "MAC / BSSID", normMac)
             addKeyValueRow(card, "Radio Source", snap.source.name)
             addKeyValueRow(card, "SSID / BLE Name", snap.name ?: "-")
-            addKeyValueRow(card, "IEEE Vendor", subblock?.vendor ?: snap.vendor ?: "-")
+            addKeyValueRow(card, "IEEE Vendor", subblock?.vendor ?: snap.vendor ?: onto.vendor ?: "-")
             if (subblock != null) {
                 addKeyValueRow(card, "IEEE Sub-Block", "${subblock.prefixHex} (/${subblock.bitLen} · ${subblock.role})")
             }
             addKeyValueRow(card, "Signal Strength", "${snap.rssi} dBm (peak ${snap.bestRssi} dBm)")
-            addKeyValueRow(card, "Sightings", "${snap.sightings}")
+            addKeyValueRow(card, "Sightings", "${maxOf(snap.sightings, facetSightings.size)}")
 
             val wifi = snap.advert?.wifi
             if (wifi != null) {
@@ -835,7 +1205,177 @@ class DeviceDetailActivity : AppCompatActivity() {
             val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
             if (badge.lastSeenMs > 0L) addKeyValueRow(card, "Last Seen", fmt.format(Date(badge.lastSeenMs)))
         }
+        val tags = (catalogEntry?.ontologyTags.orEmpty() + onto.ontologyTags).distinct()
+        if (tags.isNotEmpty()) {
+            addKeyValueRow(card, "Ontology Tags", tags.joinToString(" · "))
+        }
         bodyContent.addView(card)
+
+        // Past Sightings for this exact piece of evidence
+        if (facetSightings.isNotEmpty()) {
+            val sCard = buildCard()
+            addCardHeader(
+                sCard,
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    this,
+                    "PAST SIGHTINGS (${facetSightings.size})",
+                    "AVISTAMIENTOS PREVIOS (${facetSightings.size})"
+                )
+            )
+            val sightFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+            for (s in facetSightings.take(25)) {
+                val sRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = KokohoJourneyUi.cardDrawable(
+                        this@DeviceDetailActivity,
+                        KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                        KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                        10
+                    )
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnClickListener {
+                        mapContainer.visibility = View.VISIBLE
+                        mapTargetLat = s.lat
+                        mapTargetLon = s.lon
+                        mapTargetRadiusM = kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
+                        redrawMiniMap()
+                        bodyScroll.smoothScrollTo(0, 0)
+                    }
+                }
+                val agLabel = KokohoAgency.fromCode(s.agencyCode)?.friendlyLabel ?: s.agencyCode
+                sRow.addView(
+                    TextView(this).apply {
+                        val tsStr = sightFmt.format(Date(s.seenEndMs.takeIf { it > 0L } ?: System.currentTimeMillis()))
+                        text = "$tsStr · $agLabel · ${s.suppositionPct}%"
+                        textSize = 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                    }
+                )
+                sRow.addView(
+                    TextView(this).apply {
+                        val accStr = KokohoPostureEngine.formatAccuracyRadius(
+                            this@DeviceDetailActivity,
+                            kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
+                        )
+                        val peakPart = s.peakSignalDb?.let { " · Peak $it dB" }.orEmpty()
+                        text = String.format(Locale.US, "%.5f, %.5f · %s%s", s.lat, s.lon, accStr, peakPart)
+                        textSize = 12.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                )
+                if (s.semanticSummary.isNotBlank()) {
+                    sRow.addView(
+                        TextView(this).apply {
+                            text = s.semanticSummary
+                            textSize = 12.5f
+                            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                            setPadding(0, dp(2), 0, 0)
+                        }
+                    )
+                }
+                sCard.addView(sRow)
+            }
+            bodyContent.addView(sCard)
+        }
+
+        // Seen With (Related Entities / Hardware) - pushes onto breadcrumbStack
+        val storeNeighbors = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.relatedNeighborhood(this, facetOrMac, maxHops = 2)
+        val canonTarget = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(facetOrMac)
+        val extraLinkedEntities = KokohoPostureEngine.allSearchableThreats(this)
+            .filter { t ->
+                storeNeighbors.none { it.isEntity && it.targetId.equals(t.uuid, ignoreCase = true) } &&
+                    t.evidenceSources.any { b ->
+                        b.facetKey.equals(facetOrMac, ignoreCase = true) ||
+                            org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(b.facetKey) == canonTarget
+                    }
+            }
+            .map { t ->
+                org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.RelatedNeighborItem(
+                    targetId = t.uuid,
+                    isEntity = true,
+                    headline = t.label.ifBlank { t.agency.friendlyLabel },
+                    subtext = "${t.agency.friendlyLabel} · ${t.sightingCount}x sightings",
+                    hopDistance = 1,
+                    relationKind = "CONSTITUENT_OF",
+                    sharedSightings = t.sightingCount,
+                    coPresenceLlr = 3.5f,
+                    kinematicCorr = 0.75f,
+                    lastSeenMs = t.updatedAtMs
+                )
+            }
+        val seenWith = (extraLinkedEntities + storeNeighbors).distinctBy { "${it.isEntity}:${it.targetId}" }
+        if (seenWith.isNotEmpty()) {
+            val seenCard = buildCard()
+            addCardHeader(
+                seenCard,
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    this,
+                    "SEEN WITH (RELATED ENTITIES / HARDWARE)",
+                    "VISTO CON (ENTIDADES / HARDWARE RELACIONADO)"
+                )
+            )
+            for (item in seenWith.take(16)) {
+                val linkRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = KokohoJourneyUi.cardDrawable(
+                        this@DeviceDetailActivity,
+                        KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                        KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                        10
+                    )
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnClickListener {
+                        if (item.isEntity) pushNode(DetailNode.Entity(item.targetId))
+                        else pushNode(DetailNode.ConstituentDevice(item.targetId))
+                    }
+                }
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(
+                    TextView(this).apply {
+                        text = item.headline
+                        textSize = 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                    }
+                )
+                col.addView(
+                    TextView(this).apply {
+                        text = item.subtext
+                        textSize = 12f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                )
+                linkRow.addView(col)
+                linkRow.addView(
+                    TextView(this).apply {
+                        text = "▸"
+                        textSize = 18f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+                        setPadding(dp(8), 0, 0, 0)
+                    }
+                )
+                seenCard.addView(linkRow)
+            }
+            bodyContent.addView(seenCard)
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -869,9 +1409,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(10))
         }
-        badgeRow.addView(buildTypeTag("Location", KokohoJourneyUi.HIGHLIGHT_AMBER, KokohoJourneyUi.SURFACE_DARK))
+        badgeRow.addView(buildTypeTag("Location", KokohoJourneyUi.accentFill(this), KokohoJourneyUi.onAccentFill(this)))
         badgeRow.addView(
-            buildTypeTag(loc.agency.friendlyLabel, KokohoJourneyUi.SURFACE_ELEVATED, Color.WHITE).apply {
+            buildTypeTag(loc.agency.friendlyLabel, KokohoJourneyUi.surfaceElevated(this), KokohoJourneyUi.inkPrimary(this)).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
             }
         )
@@ -886,7 +1426,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             text = "Coordinates: $coordStr  (Tap to copy)"
             textSize = 13.5f
             typeface = Typeface.MONOSPACE
-            setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
             setPadding(0, dp(4), 0, dp(6))
             setOnClickListener { copyToClipboard("Coordinates", coordStr) }
         }
@@ -896,7 +1436,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             val descTv = TextView(this).apply {
                 text = loc.description
                 textSize = 14f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
                 setPadding(0, dp(4), 0, 0)
             }
             infoCard.addView(descTv)
@@ -925,14 +1465,19 @@ class DeviceDetailActivity : AppCompatActivity() {
             pillsScroll.addView(pillsRow)
 
             val filterInput = EditText(this).apply {
-                hint = "Filter Name, Title, Agency, Suite (Tab / Enter adds pill)…"
+                hint = "Filter Name, Title, Agency, Suite (Tab / Enter adds pill)..."
                 textSize = 14f
                 setSingleLine(true)
                 imeOptions = EditorInfo.IME_ACTION_DONE
-                setTextColor(Color.WHITE)
-                setHintTextColor(KokohoJourneyUi.INK_MUTED)
+                setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                setHintTextColor(KokohoJourneyUi.inkMuted(this@DeviceDetailActivity))
                 setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, KokohoJourneyUi.SURFACE_DARK, KokohoJourneyUi.BORDER_SUBTLE, 10)
+                background = KokohoJourneyUi.cardDrawable(
+                    this@DeviceDetailActivity,
+                    KokohoJourneyUi.surfaceBg(this@DeviceDetailActivity),
+                    KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                    10
+                )
             }
 
             val suggestionsContainer = LinearLayout(this).apply {
@@ -949,14 +1494,17 @@ class DeviceDetailActivity : AppCompatActivity() {
                 // 1. Render active dismissible (✕) pills
                 pillsRow.removeAllViews()
                 pillsScroll.visibility = if (activePills.isEmpty()) View.GONE else View.VISIBLE
+                val darkUi = KokohoJourneyUi.isDarkUi(this@DeviceDetailActivity)
+                val pillStroke = if (darkUi) Color.WHITE else 0xFFB45309.toInt()
+                val pillInk = KokohoJourneyUi.onAccentFill(this@DeviceDetailActivity)
                 for (pillText in activePills.toList()) {
                     val pill = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         background = KokohoJourneyUi.pillDrawable(
                             this@DeviceDetailActivity,
-                            KokohoJourneyUi.HIGHLIGHT_AMBER,
-                            Color.WHITE
+                            KokohoJourneyUi.accentFill(this@DeviceDetailActivity),
+                            pillStroke
                         )
                         setPadding(dp(10), dp(5), dp(8), dp(5))
                         layoutParams = LinearLayout.LayoutParams(
@@ -968,13 +1516,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                         text = pillText
                         textSize = 12.5f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(KokohoJourneyUi.SURFACE_DARK)
+                        setTextColor(pillInk)
                     }
                     val pDismiss = TextView(this).apply {
                         text = "  ✕"
                         textSize = 12.5f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(KokohoJourneyUi.SURFACE_DARK)
+                        setTextColor(pillInk)
                         setOnClickListener {
                             activePills.remove(pillText)
                             rebuildTableAndSuggestions()
@@ -1001,11 +1549,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                             text = "+ $sug"
                             textSize = 12.5f
                             typeface = Typeface.DEFAULT_BOLD
-                            setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+                            setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
                             background = KokohoJourneyUi.pillDrawable(
                                 this@DeviceDetailActivity,
-                                KokohoJourneyUi.SURFACE_ELEVATED,
-                                KokohoJourneyUi.HIGHLIGHT_AMBER
+                                KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                                KokohoJourneyUi.accentText(this@DeviceDetailActivity)
                             )
                             setPadding(dp(10), dp(5), dp(10), dp(5))
                             layoutParams = LinearLayout.LayoutParams(
@@ -1037,13 +1585,18 @@ class DeviceDetailActivity : AppCompatActivity() {
                 val colHead = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, KokohoJourneyUi.SURFACE_DARK, 0x44FFFFFF, 8)
+                    background = KokohoJourneyUi.cardDrawable(
+                        this@DeviceDetailActivity,
+                        KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+                        KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                        8
+                    )
                 }
                 fun headCell(label: String, weight: Float): TextView = TextView(this).apply {
                     text = label
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+                    setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
                         marginEnd = dp(4)
                     }
@@ -1059,7 +1612,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                         TextView(this).apply {
                             text = "No personnel match active filters."
                             textSize = 13.5f
-                            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
                             setPadding(dp(8), dp(12), dp(8), dp(8))
                         }
                     )
@@ -1069,7 +1622,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
                             setPadding(dp(8), dp(9), dp(8), dp(9))
-                            setBackgroundColor(if (idx % 2 == 0) 0x22000000 else 0x44000000)
+                            setBackgroundColor(
+                                if (darkUi) {
+                                    if (idx % 2 == 0) 0x22000000 else 0x44000000
+                                } else {
+                                    if (idx % 2 == 0) 0x0A0F172A else 0x140F172A
+                                }
+                            )
                             setOnClickListener {
                                 pushNode(DetailNode.Person(p.personId))
                             }
@@ -1078,7 +1637,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                             text = value.ifBlank { "-" }
                             textSize = 12.5f
                             typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                            setTextColor(if (bold) Color.WHITE else KokohoJourneyUi.INK_SECONDARY)
+                            setTextColor(if (bold) KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity) else KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
                             maxLines = 2
                             ellipsize = TextUtils.TruncateAt.END
                             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
@@ -1168,9 +1727,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(10))
         }
-        badgeRow.addView(buildTypeTag("Person", KokohoJourneyUi.HIGHLIGHT_AMBER, KokohoJourneyUi.SURFACE_DARK))
+        badgeRow.addView(buildTypeTag("Person", KokohoJourneyUi.accentFill(this), KokohoJourneyUi.onAccentFill(this)))
         badgeRow.addView(
-            buildTypeTag(person.resolvedAgencyDisplay, KokohoJourneyUi.SURFACE_ELEVATED, Color.WHITE).apply {
+            buildTypeTag(person.resolvedAgencyDisplay, KokohoJourneyUi.surfaceElevated(this), KokohoJourneyUi.inkPrimary(this)).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
             }
         )
@@ -1257,7 +1816,12 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun buildPersonLinkRow(p: KokohoDirectory.PersonRecord): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, KokohoJourneyUi.SURFACE_ELEVATED, 0x55FFFFFF, 10)
+        background = KokohoJourneyUi.cardDrawable(
+            this@DeviceDetailActivity,
+            KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
+            KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+            10
+        )
         setPadding(dp(12), dp(10), dp(12), dp(10))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1273,18 +1837,18 @@ class DeviceDetailActivity : AppCompatActivity() {
             text = p.fullName
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
         }
         val subTv = TextView(this@DeviceDetailActivity).apply {
             text = listOf(p.title, p.resolvedAgencyDisplay, p.suite).filter { it.isNotBlank() }.joinToString(" · ")
             textSize = 12.5f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
         }
         val chev = TextView(this@DeviceDetailActivity).apply {
             text = "▸"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
         }
         col.addView(nameTv)
         if (subTv.text.isNotBlank()) col.addView(subTv)
@@ -1400,7 +1964,12 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun buildCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(14), dp(16), dp(14))
-        background = KokohoJourneyUi.cardDrawable(this@DeviceDetailActivity, 0x480B111E, 0x66FFFFFF, 14)
+        background = KokohoJourneyUi.cardDrawable(
+            this@DeviceDetailActivity,
+            if (KokohoJourneyUi.isDarkUi(this@DeviceDetailActivity)) 0xCC0F172A.toInt() else 0xF5FFFFFF.toInt(),
+            KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+            14
+        )
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1412,7 +1981,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         textSize = 12.5f
         letterSpacing = 0.08f
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
         setPadding(0, 0, 0, dp(6))
         card.addView(this)
     }
@@ -1426,13 +1995,13 @@ class DeviceDetailActivity : AppCompatActivity() {
             text = label
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
             layoutParams = LinearLayout.LayoutParams(dp(128), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val v = TextView(this).apply {
             text = value
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         row.addView(k)
@@ -1453,13 +2022,19 @@ class DeviceDetailActivity : AppCompatActivity() {
             text = label
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
             layoutParams = LinearLayout.LayoutParams(dp(132), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val v = TextView(this).apply {
             text = value // Intentionally blank ("") when empty
             textSize = 14f
-            setTextColor(if (copyable && value.isNotBlank()) KokohoJourneyUi.HIGHLIGHT_AMBER else Color.WHITE)
+            setTextColor(
+                if (copyable && value.isNotBlank()) {
+                    KokohoJourneyUi.accentText(this@DeviceDetailActivity)
+                } else {
+                    KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity)
+                }
+            )
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         row.addView(k)
@@ -1472,18 +2047,23 @@ class DeviceDetailActivity : AppCompatActivity() {
         textSize = 12.5f
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(inkArgb)
-        background = KokohoJourneyUi.pillDrawable(this@DeviceDetailActivity, bgArgb, Color.WHITE)
+        background = KokohoJourneyUi.pillDrawable(this@DeviceDetailActivity, bgArgb, KokohoJourneyUi.borderStrong(this@DeviceDetailActivity))
         setPadding(dp(12), dp(4), dp(12), dp(4))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
     private fun buildInfoBadgePill(textStr: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        val darkUi = KokohoJourneyUi.isDarkUi(this@DeviceDetailActivity)
         text = textStr
         textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
         gravity = Gravity.CENTER
-        background = KokohoJourneyUi.pillDrawable(this@DeviceDetailActivity, 0x550F172A, KokohoJourneyUi.HIGHLIGHT_AMBER)
+        background = KokohoJourneyUi.pillDrawable(
+            this@DeviceDetailActivity,
+            if (darkUi) 0x550F172A else 0xFFFEF3C7.toInt(),
+            KokohoJourneyUi.accentText(this@DeviceDetailActivity)
+        )
         setPadding(dp(14), dp(8), dp(14), dp(8))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,

@@ -136,6 +136,20 @@ object KokohoEntityLedger {
 
     private val verifiedP25NacFacetRegex = Regex("(?i)(?:\\brf:chan:\\d+:(?!ANY\\b)[0-9A-F]{1,4}\\b|\\bNAC[\\s:=]+0x?[0-9A-F]{1,4}\\b|\\bRF_P25\\b)")
     private val nonRfCorroboratingFacetRegex = Regex("(?i)\\b(?:hw:mac:|hw:kit:|plate:|witness:|p25:unit:|rf:rid:)")
+    private val witnessOrPlateBackingRegex = Regex("(?i)(?:\\bwitness:|\\bplate:|\\bWITNESS_REPORT\\b|\\bLICENSE_PLATE\\b)")
+    private val nonChanDurableFacetRegex = Regex("(?i)(?:\\bhw:mac:|\\bhw:kit:|\\bplate:|\\bwitness:|\\buas:|\\brf:rid:|\\bp25:unit:|\\badsb:)")
+    private val rfChanOrRadioMhzRegex = Regex("(?i)(?:\\brf:chan:\\d+|\\bfreq:\\d+|\\bradio\\s+[0-9.]+\\s*mhz\\b|\\b[0-9]{3}\\.[0-9]{3,4}\\s*mhz\\b)")
+    private val tierBInvestigativeOuiPrefixes = listOf(
+        "E4:3E:D7:", "00:1E:42:", "00:18:0A:", "00:0C:42:", "74:AC:B9:", "B4:FB:E4:", "DC:A6:32:"
+    )
+    private val oracleStaticSeedPrefixes = listOf(
+        "D4:13:F8:52:4B:",
+        "D4:13:F8:86:A2:",
+        "00:30:44:7B:F7:",
+        "00:14:3E:B9:65:F2",
+        "00:14:3E:B9:65:F0",
+        "00:30:44:5E:8B:80"
+    )
     private val soloBlockedAnyRfRegex = Regex("(?i)\\brf:chan:(?:806987500|808625000|171250000):ANY\\b|\\b171\\.2500?\\b")
     private val soloSuppressedRfRegex = Regex(
         "(?i)(?:\\b(?:806\\.9875|808\\.6250?)\\b|\\bPS-(?:700|800)-IN\\b|\\bPublic\\s+Safety\\s+(?:700|800)\\s+MHz\\s+Mobile\\s+Uplink\\b)"
@@ -151,7 +165,7 @@ object KokohoEntityLedger {
         if (isDrone) return false
         if (isAircraftFlag) return true
         val whatUp = whatCode?.trim()?.uppercase().orEmpty()
-        if (whatUp == "AIRCRAFT" || whatUp == "HELICOPTER" || whatUp == "FIXED_WING") return true
+        if (whatUp == "AIRCRAFT" || whatUp == "HELICOPTER" || whatUp == "FIXED_WING" || whatUp == "UAS") return true
         if (subjectKindHint?.trim().equals("AIRCRAFT", ignoreCase = true)) return true
         return facetKeys.any { fk ->
             val clean = fk.trim()
@@ -159,11 +173,31 @@ object KokohoEntityLedger {
         }
     }
 
+    private val attestedFacilityPrefixes = listOf(
+        "E4:55:A8:51:EF",
+        "E4:55:A8:52:2C",
+        "E6:55:B8:52:2C",
+        "F6:55:A8:52:2C",
+        "F6:55:B8:52:2C",
+        "E4:55:A8:05:D2",
+        "E4:55:A8:05:F6",
+        "E2:55:A8:05:D2",
+        "E2:55:A8:05:F6",
+        "9C:05:D6:37:6D",
+        "D8:B3:70:69:07",
+        "74:90:BC:52:A4",
+        "EA:CB:BC:8B:07"
+    )
+
     internal fun isSuppressedFalsePositiveRow(
         uuid: String,
         hwRaw: String?,
         summaryRaw: String?,
-        extraText: String = ""
+        extraText: String = "",
+        sightingCount: Int = 1,
+        activePlate: String? = null,
+        forLedgerPersistence: Boolean = true,
+        whatCode: String? = null
     ): Boolean {
         if (uuid.startsWith("3f7147ac", ignoreCase = true) ||
             uuid.startsWith("4fcf52c4", ignoreCase = true) ||
@@ -176,7 +210,42 @@ object KokohoEntityLedger {
         ) {
             return true
         }
-        val hwClean = hwRaw.orEmpty().trim().removePrefix("hw:mac:").removePrefix("OUI:").uppercase()
+        val hwClean = hwRaw.orEmpty().trim()
+            .removePrefix("hw:mac:").removePrefix("HW:MAC:")
+            .removePrefix("hw:kit:radio:").removePrefix("HW:KIT:RADIO:")
+            .removePrefix("hw:kit:bwc:").removePrefix("HW:KIT:BWC:")
+            .removePrefix("hw:kit:acc:").removePrefix("HW:KIT:ACC:")
+            .removePrefix("OUI:")
+            .uppercase()
+        val canonHwMac = KokohoSignatures.canonicalHardwareOuiMac(hwClean)
+        val combined = "${summaryRaw.orEmpty()} ${hwRaw.orEmpty()} $extraText"
+        val combinedUp = combined.uppercase()
+        val hasWitnessOrPlate = !activePlate.isNullOrBlank() || witnessOrPlateBackingRegex.containsMatchIn(combined)
+
+        // Purge commercial WatchGuard 00:01:21:* (e.g. CBCAlohaMobile / Aloha_POS)
+        if (hwClean.startsWith("00:01:21:") ||
+            canonHwMac.startsWith("00:01:21:") ||
+            combinedUp.contains("00:01:21:") ||
+            combinedUp.contains("CBCALOHA")
+        ) {
+            return true
+        }
+
+        // Suppress all unverified FACILITY / INFRASTRUCTURE RF detections from map/ledger persistence
+        if (!hasWitnessOrPlate) {
+            val matchesFacilitySubblock = attestedFacilityPrefixes.any { pfx ->
+                hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains(pfx)
+            }
+            val isFacilityOrInfra = matchesFacilitySubblock ||
+                whatCode.equals("FACILITY", ignoreCase = true) ||
+                whatCode.equals("INFRASTRUCTURE", ignoreCase = true) ||
+                KokohoSignatures.isFacilityCandidate(hwClean, summaryRaw) ||
+                summaryRaw.orEmpty().trim().endsWith(" Facility", ignoreCase = true)
+            if (isFacilityOrInfra) {
+                return true
+            }
+        }
+
         if (hwClean.startsWith("40:84:32:") ||
             hwClean.startsWith("24:79:2A:") ||
             hwClean.startsWith("AC:82:47:") ||
@@ -185,26 +254,64 @@ object KokohoEntityLedger {
             hwClean.startsWith("D8:12:65:") ||
             hwClean.startsWith("60:E3:27:") ||
             hwClean.startsWith("18:EE:86:41:88:") ||
-            hwClean.startsWith("00:01:21:1F:77:") ||
             hwClean.startsWith("D4:13:F8:18:DB:") ||
             hwClean.startsWith("D4:13:F8:04:AB:") ||
             hwClean.startsWith("D4:13:F8:05:F8:") ||
             hwClean.startsWith("10:56:CA:92:29:") ||
             hwClean.startsWith("RF:CHAN:167862500") ||
-            hwClean.startsWith("FREQ:167862500") ||
-            hwClean.startsWith("RF:CHAN:806987500:ANY") ||
-            hwClean.startsWith("RF:CHAN:808625000:ANY") ||
-            hwClean.startsWith("RF:CHAN:171250000:ANY")
+            hwClean.startsWith("FREQ:167862500")
         ) {
             return true
         }
-        val combined = "${summaryRaw.orEmpty()} ${hwRaw.orEmpty()} $extraText"
         if (combined.contains("167.8625", ignoreCase = true) ||
             combined.contains("167862500", ignoreCase = true) ||
             combined.contains("18:EE:86:41:88:", ignoreCase = true)
         ) {
             return true
         }
+
+        if (!hasWitnessOrPlate) {
+            // 7400 N Oracle static/seed routers
+            if (oracleStaticSeedPrefixes.any { pfx ->
+                    hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains(pfx)
+                }
+            ) {
+                return true
+            }
+
+            // Uncorroborated Tier-B investigative OUIs (E4:3E:D7, 00:1E:42, 00:18:0A, 00:0C:42, 74:AC:B9, B4:FB:E4, DC:A6:32)
+            val isTierBOui = tierBInvestigativeOuiPrefixes.any { pfx ->
+                hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains("HW:MAC:$pfx")
+            }
+            if (isTierBOui) {
+                val hasCorroboratingNonTierB = Regex("(?i)(?:\\bhw:kit:(?:bwc|printer|radio|mdt):|\\brf:rid:|\\bp25:unit:|\\buas:)").containsMatchIn(combined) ||
+                    KokohoSignatures.isExplicitAgencyOrTacticalSsid(summaryRaw)
+                if (!hasCorroboratingNonTierB) {
+                    return true
+                }
+            }
+
+            // Single-hit bare 10:74:6F (sighting_count <= 2) in ledger
+            if (forLedgerPersistence && sightingCount <= 2 &&
+                (hwClean.startsWith("10:74:6F:") || canonHwMac.startsWith("10:74:6F:") || combinedUp.contains("10:74:6F:"))
+            ) {
+                val hasNon10746fVehicleOrUnit = Regex("(?i)(?:\\bhw:mac:(?!10:74:6F)[0-9A-F]{2}:|\\brf:rid:|\\bp25:unit:|\\buas:)").containsMatchIn(combined)
+                if (!hasNon10746fVehicleOrUnit) {
+                    return true
+                }
+            }
+
+            // Exclusively RF:CHAN:* or RADIO * MHZ rows (no hw:mac:, hw:kit:, plate:, witness:, uas:, rf:rid:, p25:unit:)
+            val isMacHw = hwClean.length == 17 && hwClean.count { it == ':' } == 5 &&
+                hwClean.all { it == ':' || it in '0'..'9' || it in 'A'..'F' }
+            val hasDurableNonChanAnchor = isMacHw ||
+                hwClean.startsWith("RID ") ||
+                nonChanDurableFacetRegex.containsMatchIn(combined)
+            if (forLedgerPersistence && !hasDurableNonChanAnchor && rfChanOrRadioMhzRegex.containsMatchIn(combined)) {
+                return true
+            }
+        }
+
         val hasNonRfVehicleOrAgent = nonRfCorroboratingFacetRegex.containsMatchIn(combined)
         if (!hasNonRfVehicleOrAgent && soloBlockedAnyRfRegex.containsMatchIn(combined)) {
             return true
@@ -228,13 +335,20 @@ object KokohoEntityLedger {
         return suppressedLedgerTextRegex.containsMatchIn(combined)
     }
 
-    internal fun isSuppressedFalsePositiveThreat(t: EvaluatedThreat): Boolean {
-        val evText = t.evidenceSources.joinToString(" ") { "${it.facetKey} ${it.detail}" }
+    internal fun isSuppressedFalsePositiveThreat(
+        t: EvaluatedThreat,
+        forLedgerPersistence: Boolean = true
+    ): Boolean {
+        val evText = t.evidenceSources.joinToString(" ") { "${it.kind} ${it.facetKey} ${it.detail}" }
         return isSuppressedFalsePositiveRow(
             uuid = t.uuid,
             hwRaw = t.hardwareIdentifier,
             summaryRaw = "${t.label} ${t.recurrenceSummary}",
-            extraText = evText
+            extraText = evText,
+            sightingCount = t.sightingCount,
+            activePlate = t.activePlate,
+            forLedgerPersistence = forLedgerPersistence,
+            whatCode = t.whatCode
         )
     }
 
@@ -248,12 +362,26 @@ object KokohoEntityLedger {
             ).use { c ->
                 while (c.moveToNext()) {
                     val uuid = c.getString(0) ?: continue
+                    val rawLblForCheck = c.getString(2) ?: ""
                     val summaryRaw = c.getString(8) ?: ""
                     val hwRaw = if (c.isNull(19)) "" else (c.getString(19) ?: "")
+                    val rowSightings = c.getInt(20).coerceAtLeast(1)
                     val evRaw = if (c.isNull(22)) "" else (c.getString(22) ?: "")
-                    // Evict suppressed false-positive rows (KARR car alarms, consumer wearables/FWA CrystalMT, McDonald's Wi-Fi, 167.8625 MHz VA hospital paging)
+                    val rowActivePlate = if (c.columnCount > 24 && !c.isNull(24)) c.getString(24)?.takeIf { it.isNotBlank() } else null
+                    val rowWhatCode = if (c.columnCount > 26 && !c.isNull(26)) c.getString(26)?.takeIf { it.isNotBlank() } else null
+                    // Evict suppressed false-positive rows (solo RF:CHAN/RADIO MHZ, Tier-B investigative OUIs, 7400 N Oracle static seeds, single-hit 10:74:6F, KARR/retail/VAMC, WatchGuard 00:01:21, mis-typed facilities)
                     val hwClean = hwRaw.removePrefix("hw:mac:").uppercase()
-                    if (isSuppressedFalsePositiveRow(uuid, hwRaw, summaryRaw, evRaw)) {
+                    if (isSuppressedFalsePositiveRow(
+                            uuid = uuid,
+                            hwRaw = hwRaw,
+                            summaryRaw = "$rawLblForCheck $summaryRaw",
+                            extraText = evRaw,
+                            sightingCount = rowSightings,
+                            activePlate = rowActivePlate,
+                            forLedgerPersistence = true,
+                            whatCode = rowWhatCode
+                        )
+                    ) {
                         stalePoisonUuids += uuid
                         continue
                     }
@@ -275,7 +403,6 @@ object KokohoEntityLedger {
                     val rowDerivedCard = if (c.columnCount > 23 && !c.isNull(23)) {
                         runCatching { ledgerGson.fromJson(c.getString(23), DerivedEntityCardInfo::class.java)?.normalized() }.getOrNull()
                     } else null
-                    val rowWhatCode = if (c.columnCount > 26 && !c.isNull(26)) c.getString(26)?.takeIf { it.isNotBlank() } else null
                     if (isAircraftRow(c.getInt(14) != 0, rowWhatCode, rowDerivedCard?.subjectKindHint, isDroneFinal, badges.map { it.facetKey })) {
                         stalePoisonUuids += uuid
                         continue
@@ -331,14 +458,229 @@ object KokohoEntityLedger {
                         whatCode = rowWhatCode,
                         operationId = if (c.columnCount > 27 && !c.isNull(27)) c.getString(27)?.takeIf { it.isNotBlank() } else null
                     )
-                    memoryMirror[uuid] = threat
-                    persistedStampByUuid[uuid] = stampOf(threat)
+                    val mergedHydrated = resolveCanonicalMergedThreat(threat)
+                    if (mergedHydrated.uuid != uuid) {
+                        stalePoisonUuids += uuid
+                    }
+                    memoryMirror[mergedHydrated.uuid] = mergedHydrated
+                    persistedStampByUuid[mergedHydrated.uuid] = stampOf(mergedHydrated)
                 }
             }
-            for (badUuid in stalePoisonUuids) {
-                runCatching { database.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(badUuid)) }
+            if (stalePoisonUuids.isNotEmpty()) {
+                runCatching {
+                    database.beginTransaction()
+                    try {
+                        for (chunk in stalePoisonUuids.chunked(200)) {
+                            val placeholders = chunk.joinToString(",") { "?" }
+                            database.execSQL(
+                                "DELETE FROM local_entities WHERE uuid IN ($placeholders)",
+                                chunk.toTypedArray()
+                            )
+                        }
+                        database.setTransactionSuccessful()
+                    } finally {
+                        database.endTransaction()
+                    }
+                }
             }
         }.onFailure { lastDebugError = "hydrate: $it" }
+    }
+
+    private fun extractCanonicalWitnessKeys(t: EvaluatedThreat): Set<String> {
+        val out = LinkedHashSet<String>()
+        t.hardwareIdentifier?.takeIf { it.startsWith("witness:", ignoreCase = true) }?.let {
+            out += KokohoSignatures.canonicalWitnessFacetKey(it)
+        }
+        for (b in t.evidenceSources) {
+            if (b.facetKey.startsWith("witness:", ignoreCase = true)) {
+                out += KokohoSignatures.canonicalWitnessFacetKey(b.facetKey)
+            }
+        }
+        return out
+    }
+
+    internal fun extractCanonicalDroneKeys(t: EvaluatedThreat): Set<String> {
+        val isDroneLike = t.isDrone ||
+            t.agency == KokohoAgency.DRONE ||
+            t.whatCode.equals("DRONE", ignoreCase = true) ||
+            t.whatCode.equals("UAS", ignoreCase = true) ||
+            t.derivedCard?.subjectKindHint.equals("DRONE", ignoreCase = true) ||
+            t.evidenceSources.any {
+                it.facetKey.startsWith("uas:", ignoreCase = true) ||
+                    it.facetKey.startsWith("DRONE:", ignoreCase = true)
+            }
+        if (!isDroneLike || t.isAircraft) return emptySet()
+        if (KokohoPostureEngine.isStandaloneDroneOperator(t.evidenceSources, t.hardwareIdentifier)) return emptySet()
+        val out = LinkedHashSet<String>()
+        fun absorbDroneToken(raw: String?) {
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty()) return
+            when {
+                s.startsWith("uas:id:", ignoreCase = true) ||
+                    s.startsWith("uas:rid:", ignoreCase = true) ||
+                    s.startsWith("uas:sn:", ignoreCase = true) ||
+                    s.startsWith("uas:mac:id:", ignoreCase = true) -> {
+                    val sn = s.substringAfterLast(':').trim().filter { it.isLetterOrDigit() }.uppercase(java.util.Locale.US)
+                    if (sn.length >= 6) out += "uas:id:$sn"
+                }
+                s.startsWith("uas:mac:", ignoreCase = true) || s.startsWith("DRONE:", ignoreCase = true) -> {
+                    val rest = s.substringAfter(':')
+                    val subRest = if (rest.startsWith("mac:", ignoreCase = true)) rest.substring(4) else rest
+                    val mac = KokohoSignatures.normalizeMac(subRest)
+                    if (mac.length == 17 && mac.count { it == ':' } == 5) {
+                        out += "uas:mac:$mac"
+                    }
+                }
+                else -> {
+                    val maybeMac = KokohoSignatures.normalizeMac(s)
+                    if (maybeMac.length == 17 && maybeMac.count { it == ':' } == 5) {
+                        out += "uas:mac:$maybeMac"
+                    } else {
+                        val alnum = s.filter { it.isLetterOrDigit() }.uppercase(java.util.Locale.US)
+                        if (alnum.length in 10..24 && alnum.any { it.isDigit() } && alnum.any { it.isLetter() } &&
+                            !s.contains(':') && !s.contains(' ')
+                        ) {
+                            out += "uas:id:$alnum"
+                        }
+                    }
+                }
+            }
+        }
+        absorbDroneToken(t.hardwareIdentifier)
+        absorbDroneToken(t.derivedCard?.derivedIdentifier)
+        t.derivedCard?.constituentEmitterKeys?.forEach(::absorbDroneToken)
+        t.derivedCard?.evidenceDescriptors?.forEach { absorbDroneToken(it.facetKey) }
+        t.evidenceSources.forEach { absorbDroneToken(it.facetKey) }
+        return out
+    }
+
+    private fun extractCanonicalRouterGroups(t: EvaluatedThreat): Set<String> {
+        if (t.isDrone || t.isAircraft) return emptySet()
+        val out = LinkedHashSet<String>()
+        fun addCandidate(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val stripped = raw.trim().removePrefix("hw:mac:").removePrefix("HW:MAC:")
+            if (stripped.startsWith("witness:", true) || stripped.startsWith("rf:", true) ||
+                stripped.startsWith("hw:kit:", true) || stripped.startsWith("uas:", true) ||
+                stripped.startsWith("plate:", true)
+            ) return
+            val mac = KokohoSignatures.normalizeMac(stripped)
+            if (mac.length == 17 && mac.count { it == ':' } == 5 &&
+                mac.all { it == ':' || it in '0'..'9' || it in 'A'..'F' } &&
+                !KokohoSignatures.isCompanionKitDevice(mac, null, null)
+            ) {
+                out += KokohoSignatures.routerRadioGroupKey(mac)
+            }
+        }
+        addCandidate(t.hardwareIdentifier)
+        for (b in t.evidenceSources) {
+            if (b.facetKey.startsWith("hw:mac:", ignoreCase = true)) {
+                addCandidate(b.facetKey)
+            }
+        }
+        return out
+    }
+
+    private fun isGenericDroneLabel(lbl: String): Boolean {
+        val clean = lbl.trim()
+        return clean.isEmpty() ||
+            clean.equals("Drone", ignoreCase = true) ||
+            clean.equals("Tactical Drone", ignoreCase = true) ||
+            clean.equals("Tactical sUAS", ignoreCase = true) ||
+            clean.equals(KokohoAgency.DRONE.friendlyLabel, ignoreCase = true)
+    }
+
+    private fun resolveCanonicalMergedThreat(threat: EvaluatedThreat): EvaluatedThreat {
+        val directPrev = memoryMirror[threat.uuid]
+        if (directPrev != null) {
+            if (threat.isDrone || directPrev.isDrone) {
+                val mergedBadges = (directPrev.evidenceSources + threat.evidenceSources).distinctBy { b ->
+                    KokohoSightingsStore.canonicalFacetOrNodeKey(b.facetKey).ifEmpty { b.facetKey }
+                }
+                val base = if (directPrev.updatedAtMs > threat.updatedAtMs) directPrev else threat
+                val bestLbl = listOf(threat.label, directPrev.label).firstOrNull { !isGenericDroneLabel(it) } ?: base.label
+                return base.copy(
+                    label = bestLbl,
+                    evidenceSources = mergedBadges,
+                    derivedCard = threat.derivedCard ?: directPrev.derivedCard,
+                    operatorLat = threat.operatorLat ?: directPrev.operatorLat,
+                    operatorLon = threat.operatorLon ?: directPrev.operatorLon,
+                    altitudeFtAgl = threat.altitudeFtAgl ?: directPrev.altitudeFtAgl
+                )
+            }
+            return if (directPrev.updatedAtMs > threat.updatedAtMs) directPrev else threat
+        }
+        val incomingWitness = extractCanonicalWitnessKeys(threat)
+        val incomingDroneKeys = extractCanonicalDroneKeys(threat)
+        val incomingGroups = extractCanonicalRouterGroups(threat)
+        val hasDronePilot = (threat.isDrone || incomingDroneKeys.isNotEmpty()) &&
+            threat.operatorLat != null && threat.operatorLon != null
+        if (incomingWitness.isEmpty() && incomingDroneKeys.isEmpty() && incomingGroups.isEmpty() && !hasDronePilot) {
+            return threat
+        }
+
+        val matched = memoryMirror.values.firstOrNull { existing ->
+            if (incomingWitness.isNotEmpty()) {
+                val exW = extractCanonicalWitnessKeys(existing)
+                if (exW.any { it in incomingWitness }) return@firstOrNull true
+            }
+            if (incomingDroneKeys.isNotEmpty() || hasDronePilot) {
+                val exD = extractCanonicalDroneKeys(existing)
+                if (incomingDroneKeys.isNotEmpty() && exD.any { it in incomingDroneKeys }) {
+                    return@firstOrNull true
+                }
+                if (hasDronePilot && existing.operatorLat != null && existing.operatorLon != null &&
+                    existing.lat != null && existing.lon != null && threat.lat != null && threat.lon != null &&
+                    kotlin.math.abs(existing.updatedAtMs - threat.updatedAtMs) <= 15 * 60_000L &&
+                    KokohoPostureEngine.haversineMeters(existing.operatorLat, existing.operatorLon, threat.operatorLat!!, threat.operatorLon!!) <= 25.0 &&
+                    KokohoPostureEngine.haversineMeters(existing.lat, existing.lon, threat.lat, threat.lon) <= 150.0
+                ) {
+                    return@firstOrNull true
+                }
+            }
+            if (incomingGroups.isNotEmpty() &&
+                existing.lat != null && existing.lon != null &&
+                threat.lat != null && threat.lon != null
+            ) {
+                val exG = extractCanonicalRouterGroups(existing)
+                if (exG.any { it in incomingGroups } &&
+                    KokohoPostureEngine.haversineMeters(existing.lat, existing.lon, threat.lat, threat.lon) <= 300.0
+                ) {
+                    return@firstOrNull true
+                }
+            }
+            false
+        } ?: return threat
+
+        val primary = when {
+            matched.derivedCard != null && threat.derivedCard == null -> matched
+            threat.derivedCard != null && matched.derivedCard == null -> threat
+            matched.updatedAtMs >= threat.updatedAtMs -> matched
+            else -> threat
+        }
+        val richerLabel = if (matched.isDrone || threat.isDrone) {
+            listOf(threat.label, matched.label).firstOrNull { !isGenericDroneLabel(it) } ?: primary.label
+        } else {
+            listOf(matched.label, threat.label).firstOrNull { lbl ->
+                lbl.isNotBlank() && lbl != matched.agency.friendlyLabel && lbl != threat.agency.friendlyLabel
+            } ?: primary.label
+        }
+        val mergedBadges = (matched.evidenceSources + threat.evidenceSources).distinctBy { b ->
+            KokohoSightingsStore.canonicalFacetOrNodeKey(b.facetKey).ifEmpty { b.facetKey }
+        }
+        return primary.copy(
+            uuid = matched.uuid,
+            trackUuid = matched.trackUuid,
+            label = richerLabel,
+            updatedAtMs = max(matched.updatedAtMs, threat.updatedAtMs),
+            evidenceSources = mergedBadges,
+            derivedCard = threat.derivedCard ?: matched.derivedCard,
+            operatorLat = threat.operatorLat ?: matched.operatorLat,
+            operatorLon = threat.operatorLon ?: matched.operatorLon,
+            altitudeFtAgl = threat.altitudeFtAgl ?: matched.altitudeFtAgl,
+            sightingCount = max(matched.sightingCount, threat.sightingCount),
+            shouldPersistLedger = true
+        )
     }
 
     fun upsert(context: Context?, threat: EvaluatedThreat, nowMs: Long = System.currentTimeMillis()) {
@@ -350,13 +692,16 @@ object KokohoEntityLedger {
         if (appCtx != null && db == null) {
             ensureDb(appCtx)
         }
-        val prev = memoryMirror[threat.uuid]
-        val merged = if (prev != null && prev.updatedAtMs > threat.updatedAtMs) {
-            prev
-        } else {
-            threat
+        val merged = resolveCanonicalMergedThreat(threat)
+        if (merged.uuid != threat.uuid && memoryMirror.remove(threat.uuid) != null && appCtx != null) {
+            persistedStampByUuid.remove(threat.uuid)
+            ioExecutor.execute {
+                ensureDb(appCtx)?.let { database ->
+                    runCatching { database.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(threat.uuid)) }
+                }
+            }
         }
-        memoryMirror[threat.uuid] = merged
+        memoryMirror[merged.uuid] = merged
         if (appCtx == null) return
 
         val stamp = stampOf(merged)
@@ -435,9 +780,8 @@ object KokohoEntityLedger {
             if (threat.lat == null || threat.lon == null) continue
             if (isAircraftRow(threat.isAircraft, threat.whatCode, threat.derivedCard?.subjectKindHint, threat.isDrone, threat.evidenceSources.map { it.facetKey })) continue
             if (isSuppressedFalsePositiveThreat(threat)) continue
-            val prev = memoryMirror[threat.uuid]
-            val merged = if (prev != null && prev.updatedAtMs > threat.updatedAtMs) prev else threat
-            memoryMirror[threat.uuid] = merged
+            val merged = resolveCanonicalMergedThreat(threat)
+            memoryMirror[merged.uuid] = merged
             val stamp = stampOf(merged)
             if (persistedStampByUuid[merged.uuid] != stamp) {
                 persistedStampByUuid[merged.uuid] = stamp
@@ -605,14 +949,26 @@ object KokohoEntityLedger {
         }
     }
 
-    fun clearAll(context: Context? = null) {
+    fun clearAll(context: Context? = null, synchronous: Boolean = false) {
         memoryMirror.clear()
         persistedStampByUuid.clear()
         val appCtx = context?.applicationContext ?: context
-        ioExecutor.execute {
+        val clearTask = Runnable {
             val targetDb = if (appCtx != null) ensureDb(appCtx) else db
             runCatching { targetDb?.execSQL("DELETE FROM local_entities") }
+            memoryMirror.clear()
+            persistedStampByUuid.clear()
         }
+        if (synchronous) {
+            runCatching { ioExecutor.submit(clearTask).get(5, TimeUnit.SECONDS) }
+                .onFailure { clearTask.run() }
+        } else {
+            ioExecutor.execute(clearTask)
+        }
+    }
+
+    fun flushForTest() {
+        runCatching { ioExecutor.submit {}.get(5, TimeUnit.SECONDS) }
     }
 
     /** Drains queued async disk writes, wipes RAM mirror, and re-hydrates strictly from SQLite `local_entities`. */

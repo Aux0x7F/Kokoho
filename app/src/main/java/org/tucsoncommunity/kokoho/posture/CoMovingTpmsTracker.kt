@@ -155,7 +155,8 @@ object CoMovingTpmsTracker {
         context: Context?,
         emitterKey: String,
         nowMs: Long = System.currentTimeMillis(),
-        stationaryCentroidLocked: Boolean = false
+        stationaryCentroidLocked: Boolean = false,
+        isExplicitVehicleOrShiftFresh: Boolean = false
     ): EmitterDisambiguation {
         val eListRaw = emitterSeries[emitterKey.trim()]
         val eSamples = if (eListRaw != null) {
@@ -182,6 +183,7 @@ object CoMovingTpmsTracker {
         val observerSpreadM = computeObserverSpreadMeters(eSamples)
 
         val candidateMatches = ArrayList<CoMovingMatch>()
+        var activeAmbientTpmsSensors = 0
         for ((tpmsKey, tListRaw) in tpmsSeries) {
             if (KokohoSignatures.isOwnVehicleTpms(context, tpmsKey)) {
                 tpmsSeries.remove(tpmsKey)
@@ -190,6 +192,9 @@ object CoMovingTpmsTracker {
             val tSamples = synchronized(tListRaw) {
                 tListRaw.removeAll { nowMs - it.timestampMs > SERIES_WINDOW_MS }
                 tListRaw.toList()
+            }
+            if (tSamples.size >= 2) {
+                activeAmbientTpmsSensors++
             }
             if (tSamples.size < 2 || eSamples.size < 2) continue
             val match = scorePair(tpmsKey, eSamples, tSamples, observerSpreadM) ?: continue
@@ -201,8 +206,10 @@ object CoMovingTpmsTracker {
 
         val posture = when {
             sortedMatches.isNotEmpty() -> ChassisPosture.MOBILE_VEHICLE
+            isExplicitVehicleOrShiftFresh -> ChassisPosture.UNKNOWN
             eSamples.size >= FIXED_INFRA_MIN_SAMPLES && spanMs >= FIXED_INFRA_MIN_SPAN_MS -> {
-                val stationaryObserverSteady = eSamples.count { !it.observerMoving } >= FIXED_INFRA_MIN_SAMPLES &&
+                val stationaryObserverSteady = activeAmbientTpmsSensors >= 1 &&
+                    eSamples.count { !it.observerMoving } >= FIXED_INFRA_MIN_SAMPLES &&
                     varianceDb <= FIXED_INFRA_MAX_RSSI_VARIANCE_DB
                 val movingObserverFixedCentroid = stationaryCentroidLocked ||
                     (observerSpreadM >= 45.0 && isDriveByFixedProfile(eSamples))
@@ -301,7 +308,7 @@ object CoMovingTpmsTracker {
 
         val dedupedTimes = ArrayList<Long>(anchorTimes.size)
         for (ts in anchorTimes) {
-            if (dedupedTimes.isEmpty() || ts - dedupedTimes.last() >= 400L) {
+            if (dedupedTimes.isEmpty() || ts - dedupedTimes.last() >= 1_000L) {
                 dedupedTimes += ts
             }
         }

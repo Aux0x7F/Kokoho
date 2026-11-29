@@ -212,8 +212,13 @@ object FloatingMap {
         m.getMapAsync { lm ->
             main.postDelayed({ if (root != null) MapSafety.worked(context) }, MapSafety.SETTLE_MS) // its start-up is over
             map = lm
-            val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-            lm.setStyle(Style.Builder().fromUri(if (night) MapLibreEngine.DARK_STYLE else MapLibreEngine.LIGHT_STYLE)) { style ->
+            val night = org.tucsoncommunity.kokoho.util.Prefs.resolveEffectiveDark(context)
+            val styleUri = when {
+                org.tucsoncommunity.kokoho.util.Prefs.mapSatellite(context) -> MapLibreEngine.satelliteStyleUri(context)
+                night -> MapLibreEngine.darkStyleUri(context)
+                else -> MapLibreEngine.lightStyleUri(context)
+            }
+            lm.setStyle(Style.Builder().fromUri(styleUri)) { style ->
                 runCatching {
                     org.tucsoncommunity.kokoho.alpr.KnownCamera.Kind.entries.forEach { style.addImage("fm-cam-${it.name}", MapIcons.cameraIcon(d * 0.85f, it)) }
                     listOf(CAMS, DOTS, ME).forEach { style.addSource(GeoJsonSource(it)) }

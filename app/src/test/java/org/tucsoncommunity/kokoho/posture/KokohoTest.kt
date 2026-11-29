@@ -1801,26 +1801,29 @@ class KokohoTest {
                 KokohoSignatures.matchOuiOrSsid("00:30:44:AA:11:22", "McDonalds Free WiFi", "Cradlepoint")
             )
             assertEquals(
-                "Hidden-SSID Inseego router must still match CBP",
-                KokohoAgency.DHS_CBP,
+                "Hidden-SSID bare Inseego 24-bit OUI router resolves honestly to SUSPICIOUS (never flattened to CBP)",
+                KokohoAgency.SUSPICIOUS,
                 KokohoSignatures.matchOuiOrSsid("18:EE:86:AA:BB:CC", null, "Inseego")?.first
             )
             assertEquals(
-                "Real Cradlepoint R920-c02-5g from Valencia return leg must match CBP",
-                KokohoAgency.DHS_CBP,
+                "Bare Cradlepoint 00:30:44 R920-c02-5g without attested sub-block resolves honestly to SUSPICIOUS",
+                KokohoAgency.SUSPICIOUS,
                 KokohoSignatures.matchOuiOrSsid("00:30:44:D0:6C:04", "R920-c02-5g", "Cradlepoint")?.first
             )
 
-            // 4. Close-range Federal VHF bursts from CBP U-turn & Davis-Monthan Sector HQ (171.3500 MHz @ 49-66 dB, 169.5875 MHz @ 47-49 dB)
-            //    match DHS_INTEROP while VA hospital paging (167.8625 MHz) & DoD trunking (408.5750 MHz) stay suppressed!
+            // 4. Unlisted NTIA Federal VHF bursts require explicit P25 NAC 68F (NIFOG Federal LE Interop) to match DHS_INTEROP;
+            //    without NAC 68F they return null (falling through to TIER_B), while VA hospital paging & DoD trunking stay suppressed!
             val dhsSet = KokohoAgency.DHS_AGENCIES.toSet()
-            assertEquals(
-                KokohoAgency.DHS_INTEROP,
-                KokohoSignatures.matchCloseRangeFederalBand(171_350_000L, 49, enabledAgencies = dhsSet)?.agencyEnum
+            assertNull(
+                KokohoSignatures.matchCloseRangeFederalBand(171_350_000L, 49, enabledAgencies = dhsSet)
             )
             assertEquals(
                 KokohoAgency.DHS_INTEROP,
-                KokohoSignatures.matchCloseRangeFederalBand(169_587_500L, 47, enabledAgencies = dhsSet)?.agencyEnum
+                KokohoSignatures.matchCloseRangeFederalBand(171_350_000L, 49, enabledAgencies = dhsSet, nacHex = "68F")?.agencyEnum
+            )
+            assertEquals(
+                KokohoAgency.DHS_INTEROP,
+                KokohoSignatures.matchCloseRangeFederalBand(169_587_500L, 47, enabledAgencies = dhsSet, nacHex = "68F")?.agencyEnum
             )
             assertNull(
                 "Southern Arizona VA hospital paging 167.8625 MHz must stay suppressed even with DHS_INTEROP enabled",

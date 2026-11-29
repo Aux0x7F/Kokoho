@@ -127,8 +127,20 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
         if (mapShown && current == null) {
             fm.beginTransaction()
                 .replace(b.previewMapHolder.id, MapFragment.create(android.os.Bundle().apply { putBoolean(MapFragment.ARG_EMBEDDED, true) }), MAP_TAG)
-                .runOnCommit { mapFragment()?.setFilter(filter) }
+                .runOnCommit {
+                    val frag = mapFragment()
+                    frag?.setFilter(filter)
+                    pendingFocus?.let { (uuid, lat, lon) ->
+                        pendingFocus = null
+                        frag?.focusDetectionOnMap(uuid, lat, lon)
+                    }
+                }
                 .commitAllowingStateLoss()
+        } else if (mapShown && current != null) {
+            pendingFocus?.let { (uuid, lat, lon) ->
+                pendingFocus = null
+                current.focusDetectionOnMap(uuid, lat, lon)
+            }
         } else if (!mapShown && current != null) {
             // Hidden: the map goes away entirely, so its GPS and downloads stop with it.
             fm.beginTransaction().remove(current).commitAllowingStateLoss()
@@ -138,6 +150,22 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
     private fun mapFragment() = activity.supportFragmentManager.findFragmentByTag(MAP_TAG) as? MapFragment
 
     private var filter = DeviceFilter.ALL
+    private var pendingFocus: Triple<String, Double?, Double?>? = null
+
+    fun focusEntityOnMap(entityUuid: String, lat: Double?, lon: Double?) {
+        pendingFocus = Triple(entityUuid, lat, lon)
+        if (!mapShown) {
+            setPanes(setOf("map"))
+        } else {
+            val current = mapFragment()
+            if (current != null) {
+                pendingFocus = null
+                current.focusDetectionOnMap(entityUuid, lat, lon)
+            } else {
+                applyMap()
+            }
+        }
+    }
 
     /** The main screen's filter chip also picks what the map shows. */
     fun setFilter(f: DeviceFilter) {

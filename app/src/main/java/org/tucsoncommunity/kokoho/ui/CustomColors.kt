@@ -40,7 +40,7 @@ object CustomColors {
     }
 
     enum class Mode(val key: String, val label: String) {
-        SYSTEM("system", "Follow the phone"), LIGHT("light", "Light"), DARK("dark", "Dark"), BLACK("black", "Pure black (OLED)");
+        SYSTEM("system", "Follow the phone"), DAY_NIGHT("day_night", "Day/Night"), LIGHT("light", "Light"), DARK("dark", "Dark"), BLACK("black", "Pure black (OLED)");
 
         companion object { fun of(key: String?) = entries.firstOrNull { it.key == key } ?: SYSTEM }
     }
@@ -52,6 +52,7 @@ object CustomColors {
     fun isDark(context: Context, t: CustomTheme): Boolean = when (Mode.of(t.mode)) {
         Mode.LIGHT -> false
         Mode.DARK, Mode.BLACK -> true
+        Mode.DAY_NIGHT -> org.tucsoncommunity.kokoho.util.Prefs.isSolarNightNow()
         Mode.SYSTEM -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 

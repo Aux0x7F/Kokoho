@@ -86,6 +86,9 @@ class KokohoSearchView(
     private fun dp(v: Int): Int = (v * density).toInt()
 
     val root: LinearLayout
+    private val topCard: LinearLayout
+    private val inputBox: LinearLayout
+    private val searchGlyph: TextView
     val searchInput: EditText
     private val clearInputButton: ImageButton
     private val pillsScroll: HorizontalScrollView
@@ -120,13 +123,18 @@ class KokohoSearchView(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(KokohoJourneyUi.SURFACE_DARK)
+            setBackgroundColor(KokohoJourneyUi.surfaceBg(activity))
             visibility = View.GONE
         }
 
-        val topCard = LinearLayout(activity).apply {
+        topCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = KokohoJourneyUi.cardDrawable(activity, 0xFF0E1524.toInt(), KokohoJourneyUi.BORDER_SUBTLE, 0)
+            background = KokohoJourneyUi.cardDrawable(
+                activity,
+                if (KokohoJourneyUi.isDarkUi(activity)) 0xFF0E1524.toInt() else 0xFFF1F5F9.toInt(),
+                KokohoJourneyUi.borderSubtle(activity),
+                0
+            )
             setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -153,13 +161,13 @@ class KokohoSearchView(
         topCard.addView(pillsScroll)
 
         // 2. Search Input Box + Clear Button
-        val inputBox = LinearLayout(activity).apply {
+        inputBox = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = KokohoJourneyUi.cardDrawable(
                 activity,
-                KokohoJourneyUi.SURFACE_CARD,
-                KokohoJourneyUi.BORDER_STRONG,
+                KokohoJourneyUi.surfaceCard(activity),
+                KokohoJourneyUi.borderStrong(activity),
                 12
             )
             setPadding(dp(12), dp(4), dp(8), dp(4))
@@ -169,17 +177,17 @@ class KokohoSearchView(
             )
         }
 
-        val searchGlyph = TextView(activity).apply {
+        searchGlyph = TextView(activity).apply {
             text = "⌕"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(KokohoJourneyUi.accentText(activity))
             setPadding(0, 0, dp(8), 0)
         }
 
         searchInput = EditText(activity).apply {
-            setHintTextColor(KokohoJourneyUi.INK_MUTED)
-            setTextColor(Color.WHITE)
+            setHintTextColor(KokohoJourneyUi.inkMuted(activity))
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
             textSize = 15f
             background = null
             isSingleLine = true
@@ -192,8 +200,8 @@ class KokohoSearchView(
 
         clearInputButton = ImageButton(activity).apply {
             contentDescription = "Clear search text"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_ELEVATED, KokohoJourneyUi.BORDER_SUBTLE)
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X))
+            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
+            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
             setOnClickListener {
@@ -229,7 +237,7 @@ class KokohoSearchView(
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = 0.04f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
             setPadding(dp(2), dp(8), dp(2), 0)
             text = "ALL RECORDS"
         }
@@ -267,7 +275,7 @@ class KokohoSearchView(
             text = "No matching records found."
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
             gravity = Gravity.CENTER
             visibility = View.GONE
             setPadding(dp(24), dp(36), dp(24), dp(36))
@@ -319,6 +327,47 @@ class KokohoSearchView(
             clearInputButton.visibility = if (hasText) View.VISIBLE else View.GONE
             scheduleSearch()
         }
+        applyTheme()
+    }
+
+    @android.annotation.SuppressLint("NotifyDataSetChanged")
+    fun applyTheme() {
+        if (isDestroyed || activity.isDestroyed || activity.isFinishing) return
+        val darkUi = KokohoJourneyUi.isDarkUi(activity)
+        root.setBackgroundColor(KokohoJourneyUi.surfaceBg(activity))
+        topCard.background = KokohoJourneyUi.cardDrawable(
+            activity,
+            if (darkUi) 0xFF0E1524.toInt() else 0xFFF1F5F9.toInt(),
+            KokohoJourneyUi.borderSubtle(activity),
+            0
+        )
+        inputBox.background = KokohoJourneyUi.cardDrawable(
+            activity,
+            KokohoJourneyUi.surfaceCard(activity),
+            KokohoJourneyUi.borderStrong(activity),
+            12
+        )
+        searchGlyph.setTextColor(KokohoJourneyUi.accentText(activity))
+        searchInput.setTextColor(KokohoJourneyUi.inkPrimary(activity))
+        searchInput.setHintTextColor(KokohoJourneyUi.inkMuted(activity))
+        clearInputButton.background = KokohoJourneyUi.pillDrawable(
+            activity,
+            KokohoJourneyUi.surfaceElevated(activity),
+            KokohoJourneyUi.borderSubtle(activity)
+        )
+        clearInputButton.setImageDrawable(
+            KokohoJourneyUi.VectorIconDrawable(
+                activity,
+                KokohoJourneyUi.VectorIconKind.CLOSE_X,
+                strokeColor = KokohoJourneyUi.inkPrimary(activity)
+            )
+        )
+        summaryCountView.setTextColor(KokohoJourneyUi.inkSecondary(activity))
+        emptyStateView.setTextColor(KokohoJourneyUi.inkSecondary(activity))
+        renderPills()
+        renderSuggestions(currentSuggestions)
+        iconBitmapCache.clear()
+        adapter.notifyDataSetChanged()
     }
 
     /** Adds a filter pill programmatically (and clears matching input text). */
@@ -347,9 +396,9 @@ class KokohoSearchView(
 
     private fun updateSearchHint() {
         searchInput.hint = if (DeviceTrustManager.hasIntelligenceAccess(activity)) {
-            "Search detections, stations, personnel, devices…"
+            "Search detections, stations, personnel, devices..."
         } else {
-            "Search detections, stations, plates, devices…"
+            "Search detections, stations, plates, devices..."
         }
     }
 
@@ -399,7 +448,7 @@ class KokohoSearchView(
     /** Called when `Tab.SEARCH` becomes active: refreshes index and brings up the soft keyboard immediately. */
     fun onTabSelected() {
         updateSearchHint()
-        renderPills()
+        applyTheme()
         scheduleSearch()
         searchInput.isFocusable = true
         searchInput.isFocusableInTouchMode = true
@@ -453,14 +502,17 @@ class KokohoSearchView(
             return
         }
         pillsScroll.visibility = View.VISIBLE
+        val darkUi = KokohoJourneyUi.isDarkUi(activity)
+        val pillStroke = if (darkUi) Color.WHITE else 0xFFB45309.toInt()
+        val pillInk = KokohoJourneyUi.onAccentFill(activity)
         for (pill in activePills.toList()) {
             val chip = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = KokohoJourneyUi.pillDrawable(
                     activity,
-                    KokohoJourneyUi.HIGHLIGHT_AMBER,
-                    Color.WHITE,
+                    KokohoJourneyUi.accentFill(activity),
+                    pillStroke,
                     radiusDp = 999
                 )
                 setPadding(dp(12), dp(5), dp(10), dp(5))
@@ -474,13 +526,13 @@ class KokohoSearchView(
                     text = pill
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.SURFACE_DARK)
+                    setTextColor(pillInk)
                 }
                 val dismissTv = TextView(activity).apply {
                     text = "  ✕"
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.SURFACE_DARK)
+                    setTextColor(pillInk)
                     contentDescription = "Remove filter $pill"
                 }
                 addView(labelTv)
@@ -507,11 +559,11 @@ class KokohoSearchView(
                 text = "+ $sug"
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setTextColor(KokohoJourneyUi.inkPrimary(activity))
                 background = KokohoJourneyUi.pillDrawable(
                     activity,
-                    KokohoJourneyUi.SURFACE_ELEVATED,
-                    0x66FFFFFF,
+                    KokohoJourneyUi.surfaceElevated(activity),
+                    KokohoJourneyUi.borderStrong(activity),
                     radiusDp = 999
                 )
                 setPadding(dp(11), dp(5), dp(11), dp(5))
@@ -759,10 +811,67 @@ class KokohoSearchView(
             }
         }
 
-        // 4. Devices & Constituent Signatures (`DeviceRegistry.Snapshot` + Threat `EvidenceBadge`s)
+        // 4. Devices & Ontological Evidence Catalog (`KokohoSightingsStore` + `DeviceRegistry.Snapshot` + Threat `EvidenceBadge`s)
         if (includeDevices) {
             val seenDeviceKeys = HashSet<String>()
-            // 4a. Live observed snapshots
+
+            fun deviceDedupeKey(rawKey: String): String {
+                val canon = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(rawKey)
+                val macTail = canon.substringAfter("hw:mac:", "")
+                    .ifEmpty { canon.substringAfter("hw:kit:printer:", "") }
+                    .ifEmpty { canon.substringAfter("hw:kit:bwc:", "") }
+                    .ifEmpty { canon.substringAfter("hw:kit:radio:", "") }
+                    .ifEmpty { canon.substringAfter("hw:kit:mdt:", "") }
+                    .ifEmpty { canon.substringAfter("uas:mac:", "") }
+                if (macTail.length == 17 && macTail.count { it == ':' } == 5) {
+                    return org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(macTail)
+                }
+                return canon.uppercase(Locale.US)
+            }
+
+            // 4a. Ontological catalog entries from `KokohoSightingsStore` (`evidence_catalog` + `location_sightings`)
+            val catalogEntries = if (contentTokens.isEmpty()) {
+                org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.allCatalogEntries(activity)
+                    .take(if (requestedSchemas.size == 1) 50 else if (!hasAnyFilter) 10 else 25)
+            } else {
+                org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.searchCatalogAndSightings(activity, contentTokens)
+                    .take(50)
+            }
+            for (cat in catalogEntries) {
+                if (cat.facetKey.startsWith("witness:", ignoreCase = true)) continue
+                val dKey = deviceDedupeKey(cat.facetKey)
+                if (!seenDeviceKeys.add(dKey)) continue
+                val ag = cat.agencyHint?.let { KokohoAgency.fromCode(it) }
+                val latestSighting = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore
+                    .sightingsForFacet(activity, cat.facetKey)
+                    .firstOrNull()
+                val locPart = latestSighting?.let {
+                    String.format(Locale.US, "%.4f, %.4f", it.lat, it.lon)
+                }
+                val agePart = if (cat.lastSeenMs > 0L) KokohoPostureEngine.formatStaleness(nowMs, cat.lastSeenMs) else ""
+                val metaParts = listOfNotNull(
+                    "Device",
+                    ag?.friendlyLabel ?: cat.modality,
+                    "${cat.sightingCount}x",
+                    agePart.takeIf { it.isNotBlank() }
+                )
+                val detailParts = listOfNotNull(
+                    cat.semanticSubtitle.takeIf { it.isNotBlank() },
+                    locPart
+                )
+                rows += SearchResultRow(
+                    stableId = "dev-cat:$dKey",
+                    schema = SchemaKind.DEVICE,
+                    title = cat.semanticTitle,
+                    metaLine = metaParts.joinToString(" · "),
+                    detailLine = detailParts.joinToString(" · "),
+                    targetDetailKey = "device:${cat.facetKey}",
+                    agency = ag,
+                    detectionIconKind = if (cat.modality == "SDR_RF" || cat.facetKey.startsWith("rf:", true)) MapIcons.BadgeIconKind.RADIO else MapIcons.BadgeIconKind.CAR
+                )
+            }
+
+            // 4b. Live observed snapshots
             val candidateSnaps = liveSnapshots.sortedWith(
                 compareByDescending<DeviceRegistry.Snapshot> { it.hits.isNotEmpty() || !it.name.isNullOrBlank() }
                     .thenByDescending { it.lastSeen }
@@ -774,46 +883,48 @@ class KokohoSearchView(
                 candidateSnaps.filter { s -> contentTokens.all { tok -> snapshotMatchesToken(s, tok) } }.take(40)
             }
             for (s in matchedSnaps) {
-                val normKey = s.mac.uppercase(Locale.US)
-                if (seenDeviceKeys.add(normKey)) {
+                val dKey = deviceDedupeKey(s.mac)
+                if (seenDeviceKeys.add(dKey)) {
                     rows += toLiveDeviceRow(s, nowMs)
                 }
             }
 
-            // 4b. Constituent hardware/RF devices attached to detections (searchable even when offline/historical!)
+            // 4c. Constituent hardware/RF devices attached to detections (searchable even when offline/historical!)
             if (contentTokens.isNotEmpty() || requestedSchemas.contains(SchemaKind.DEVICE)) {
                 for (t in allThreats) {
                     for (b in t.evidenceSources) {
                         if (b.facetKey.isBlank() || b.facetKey.startsWith("witness:", true)) continue
-                        val rawMac = b.facetKey.substringAfter("hw:mac:", "")
-                            .ifEmpty { b.facetKey.substringAfter("hw:kit:", "") }
-                            .uppercase(Locale.US)
-                        val dedupeKey = rawMac.ifEmpty { b.facetKey.uppercase(Locale.US) }
-                        if (dedupeKey in seenDeviceKeys) continue
+                        val dKey = deviceDedupeKey(b.facetKey)
+                        if (dKey in seenDeviceKeys) continue
+                        val onto = org.tucsoncommunity.kokoho.posture.KokohoSignatures
+                            .describeEvidenceOntologically(activity, b.facetKey, b, null)
                         val matchesAll = contentTokens.isEmpty() || contentTokens.all { tok ->
                             val low = tok.trim().lowercase(Locale.US)
                             "device".contains(low) ||
+                                onto.headline.lowercase(Locale.US).contains(low) ||
+                                onto.subtext.lowercase(Locale.US).contains(low) ||
+                                onto.ontologyTags.any { it.lowercase(Locale.US).contains(low) } ||
                                 b.facetKey.lowercase(Locale.US).contains(low) ||
                                 b.detail.lowercase(Locale.US).contains(low) ||
                                 b.kind.lowercase(Locale.US).contains(low) ||
                                 t.agency.friendlyLabel.lowercase(Locale.US).contains(low) ||
                                 t.agency.id.lowercase(Locale.US).contains(low)
                         }
-                        if (matchesAll && seenDeviceKeys.add(dedupeKey)) {
+                        if (matchesAll && seenDeviceKeys.add(dKey)) {
                             rows += SearchResultRow(
-                                stableId = "dev-facet:$dedupeKey",
+                                stableId = "dev-facet:$dKey",
                                 schema = SchemaKind.DEVICE,
-                                title = b.detail.ifBlank { b.facetKey },
-                                metaLine = "Device · ${t.agency.friendlyLabel} · ${KokohoPostureEngine.formatStaleness(nowMs, b.lastSeenMs.takeIf { it > 0L } ?: t.updatedAtMs)}",
-                                detailLine = "${b.facetKey} · Linked to ${t.label.ifBlank { t.friendlyLabel }}",
+                                title = onto.headline,
+                                metaLine = "Device · ${t.agency.friendlyLabel} · ${t.sightingCount}x · ${KokohoPostureEngine.formatStaleness(nowMs, b.lastSeenMs.takeIf { it > 0L } ?: t.updatedAtMs)}",
+                                detailLine = "${onto.subtext} · Linked to ${t.label.ifBlank { t.friendlyLabel }}",
                                 targetDetailKey = "device:${b.facetKey}",
                                 agency = t.agency,
                                 detectionIconKind = if (b.facetKey.startsWith("rf:", true)) MapIcons.BadgeIconKind.RADIO else MapIcons.BadgeIconKind.CAR
                             )
-                            if (seenDeviceKeys.size >= 60) break
+                            if (seenDeviceKeys.size >= 80) break
                         }
                     }
-                    if (seenDeviceKeys.size >= 60) break
+                    if (seenDeviceKeys.size >= 80) break
                 }
             }
         }
@@ -846,10 +957,34 @@ class KokohoSearchView(
         "detection", "detections", "entity", "entities" -> SchemaKind.DETECTION
         "location", "locations", "station", "stations", "facility", "facilities" -> SchemaKind.LOCATION
         "person", "persons", "personnel", "people" -> if (allowPerson) SchemaKind.PERSON else null
-        "plate", "plates", "vehicle", "vehicles" -> SchemaKind.PLATE
+        "plate", "plates" -> SchemaKind.PLATE
         "device", "devices", "hardware" -> SchemaKind.DEVICE
         else -> null
     }
+
+    private val ONTOLOGICAL_SUGGESTION_VOCAB = listOf(
+        "Ford",
+        "Equipped Ford",
+        "Hyundai",
+        "Chevrolet",
+        "Tahoe",
+        "SUV",
+        "Pickup",
+        "TPMS",
+        "Cradlepoint",
+        "Peplink",
+        "Fleet Router",
+        "Zebra",
+        "Citation Printer",
+        "Axon",
+        "Bodycam",
+        "Motorola",
+        "Tactical Radio",
+        "Remote ID",
+        "PCSD",
+        "PCSD-Vehicle",
+        "ICE-ERO-OPS"
+    )
 
     private fun buildAutocompleteSuggestions(
         rawQuery: String,
@@ -874,6 +1009,7 @@ class KokohoSearchView(
             add("DHS Air")
             add("FPS")
             add("Police")
+            add("PCSD")
             add("Sheriff")
             add("Fire")
             add("Tactical Drone")
@@ -889,9 +1025,9 @@ class KokohoSearchView(
         val prefixMatches = LinkedHashSet<String>()
         val containsMatches = LinkedHashSet<String>()
 
-        fun consider(candidate: String) {
-            val clean = candidate.trim()
-            if (clean.isEmpty() || clean.length > 42) return
+        fun consider(candidate: String?) {
+            val clean = candidate?.trim().orEmpty()
+            if (clean.isEmpty() || clean.length > 48) return
             val low = clean.lowercase(Locale.US)
             if (low in existingLower) return
             if (low.startsWith(q)) {
@@ -902,12 +1038,46 @@ class KokohoSearchView(
         }
 
         baseFilters.forEach(::consider)
-        KokohoAgency.entries.forEach { consider(it.friendlyLabel) }
+        ONTOLOGICAL_SUGGESTION_VOCAB.forEach(::consider)
+        KokohoAgency.entries.forEach {
+            consider(it.friendlyLabel)
+            consider(it.shortName)
+        }
         for (loc in locations) {
             consider(loc.title)
         }
         for (t in threats) {
             for (cap in t.capabilities) consider(cap)
+            consider(t.activePlate)
+            t.derivedCard?.let { dc ->
+                consider(dc.whatResolution)
+                consider(dc.derivedMake)
+                dc.derivedMake?.takeIf { it.isNotBlank() }?.let { consider("Equipped $it") }
+                consider(dc.derivedModel)
+                for (tag in dc.ontologyTags) consider(tag)
+                for (ed in dc.evidenceDescriptors) {
+                    consider(ed.headline)
+                    consider(ed.vendor)
+                    consider(ed.ssidOrAlpha)
+                    consider(ed.makeModel)
+                    for (tag in ed.ontologyTags) consider(tag)
+                }
+            }
+            for (b in t.evidenceSources) {
+                val onto = org.tucsoncommunity.kokoho.posture.KokohoSignatures.describeEvidenceOntologically(activity, b.facetKey, b, null)
+                consider(onto.headline)
+                consider(onto.vendor)
+                consider(onto.ssidOrAlpha)
+                consider(onto.makeModel)
+                for (tag in onto.ontologyTags) consider(tag)
+            }
+        }
+        for (cat in org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.allCatalogEntries(activity)) {
+            consider(cat.semanticTitle)
+            consider(cat.vendor)
+            consider(cat.ssidOrAlpha)
+            consider(cat.makeModel)
+            for (tag in cat.ontologyTags) consider(tag)
         }
         if (hasIntel) {
             for (personSug in KokohoDirectory.suggestPersonPills(activity, q, existingLower, limit = 4)) {
@@ -925,21 +1095,49 @@ class KokohoSearchView(
         if (t.label.lowercase(Locale.US).contains(tok)) return true
         if (t.title.lowercase(Locale.US).contains(tok)) return true
         if (t.recurrenceSummary.lowercase(Locale.US).contains(tok)) return true
+        if (t.whatCode?.lowercase(Locale.US)?.contains(tok) == true) return true
+        if (t.activePlate?.lowercase(Locale.US)?.contains(tok) == true) return true
+        if (t.priorPlates.any { it.lowercase(Locale.US).contains(tok) }) return true
         if (t.agency.friendlyLabel.lowercase(Locale.US).contains(tok)) return true
+        if (t.agency.shortName.lowercase(Locale.US).contains(tok)) return true
         if (t.agency.id.lowercase(Locale.US).contains(tok)) return true
         if (tok == "police" && t.agency == KokohoAgency.POLICE) return true
-        if (tok == "sheriff" && t.agency == KokohoAgency.SHERIFF) return true
+        if ((tok == "sheriff" || tok == "pcsd") && t.agency == KokohoAgency.SHERIFF) return true
         if (tok == "fire" && t.agency == KokohoAgency.FIRE) return true
         if (tok == "drone" && (t.isDrone || t.agency == KokohoAgency.DRONE)) return true
         if (t.uuid.lowercase(Locale.US).contains(tok)) return true
         if (t.hardwareIdentifier?.lowercase(Locale.US)?.contains(tok) == true) return true
         if (t.capabilities.any { it.lowercase(Locale.US).contains(tok) }) return true
-        if (t.evidenceSources.any {
-                it.detail.lowercase(Locale.US).contains(tok) ||
-                    it.facetKey.lowercase(Locale.US).contains(tok) ||
-                    it.kind.lowercase(Locale.US).contains(tok)
-            }
-        ) return true
+        t.derivedCard?.let { dc ->
+            if (dc.whatResolution.lowercase(Locale.US).contains(tok)) return true
+            if (dc.whoResolution.lowercase(Locale.US).contains(tok)) return true
+            if (dc.derivedMake?.lowercase(Locale.US)?.contains(tok) == true) return true
+            if (dc.derivedMake != null && "equipped ${dc.derivedMake.lowercase(Locale.US)}".contains(tok)) return true
+            if (dc.derivedModel?.lowercase(Locale.US)?.contains(tok) == true) return true
+            if (dc.derivedIdentifier?.lowercase(Locale.US)?.contains(tok) == true) return true
+            if (dc.affirmingSummary.lowercase(Locale.US).contains(tok)) return true
+            if (dc.ontologyTags.any { it.lowercase(Locale.US).contains(tok) }) return true
+            if (dc.evidenceDescriptors.any { ed ->
+                    ed.headline.lowercase(Locale.US).contains(tok) ||
+                        ed.subtext.lowercase(Locale.US).contains(tok) ||
+                        ed.vendor?.lowercase(Locale.US)?.contains(tok) == true ||
+                        ed.ssidOrAlpha?.lowercase(Locale.US)?.contains(tok) == true ||
+                        ed.makeModel?.lowercase(Locale.US)?.contains(tok) == true ||
+                        ed.ontologyTags.any { it.lowercase(Locale.US).contains(tok) }
+                }
+            ) return true
+        }
+        for (b in t.evidenceSources) {
+            if (b.detail.lowercase(Locale.US).contains(tok) ||
+                b.facetKey.lowercase(Locale.US).contains(tok) ||
+                b.kind.lowercase(Locale.US).contains(tok)
+            ) return true
+            val onto = org.tucsoncommunity.kokoho.posture.KokohoSignatures.describeEvidenceOntologically(activity, b.facetKey, b, null)
+            if (onto.headline.lowercase(Locale.US).contains(tok) ||
+                onto.subtext.lowercase(Locale.US).contains(tok) ||
+                onto.ontologyTags.any { it.lowercase(Locale.US).contains(tok) }
+            ) return true
+        }
         return false
     }
 
@@ -954,7 +1152,7 @@ class KokohoSearchView(
         if (loc.agencyCode.lowercase(Locale.US).contains(tok)) return true
         if (loc.locationGroup.lowercase(Locale.US).contains(tok)) return true
         if (tok == "police" && loc.agency == KokohoAgency.POLICE) return true
-        if (tok == "sheriff" && loc.agency == KokohoAgency.SHERIFF) return true
+        if ((tok == "sheriff" || tok == "pcsd") && loc.agency == KokohoAgency.SHERIFF) return true
         if (tok == "fire" && (loc.locationGroup.equals("FIRE", true) || loc.agency == KokohoAgency.FIRE)) return true
         return false
     }
@@ -969,6 +1167,11 @@ class KokohoSearchView(
         if (s.deviceType.lowercase(Locale.US).contains(tok)) return true
         if (s.hits.any { it.label.lowercase(Locale.US).contains(tok) || it.evidence.lowercase(Locale.US).contains(tok) }) return true
         if (s.facts.any { it.first.lowercase(Locale.US).contains(tok) || it.second.lowercase(Locale.US).contains(tok) }) return true
+        val onto = org.tucsoncommunity.kokoho.posture.KokohoSignatures.describeEvidenceOntologically(activity, s.mac, s, null)
+        if (onto.headline.lowercase(Locale.US).contains(tok) ||
+            onto.subtext.lowercase(Locale.US).contains(tok) ||
+            onto.ontologyTags.any { it.lowercase(Locale.US).contains(tok) }
+        ) return true
         return false
     }
 
@@ -988,13 +1191,20 @@ class KokohoSearchView(
         }
         val radStr = KokohoPostureEngine.formatAccuracyRadius(activity, t.uncertaintyRadiusM)
         val ageStr = KokohoPostureEngine.formatStaleness(nowMs, t.updatedAtMs)
-        val hits = t.sightingCount.coerceAtLeast(1)
-        val detailParts = ArrayList<String>(3)
-        if (t.recurrenceSummary.isNotBlank() && !t.recurrenceSummary.equals(t.label, ignoreCase = true)) {
-            detailParts += t.recurrenceSummary
+        val storedSightingCount = org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.sightingsForEntity(activity, t.uuid).size
+        val hits = maxOf(t.sightingCount, storedSightingCount).coerceAtLeast(1)
+        val lastLocStr = if (t.lat != null && t.lon != null) {
+            String.format(Locale.US, "%.4f, %.4f", t.lat, t.lon)
+        } else null
+        val detailParts = ArrayList<String>(4)
+        if (lastLocStr != null) {
+            detailParts += lastLocStr
         }
-        t.evidenceSources.firstOrNull()?.detail?.takeIf { it.isNotBlank() && it !in detailParts }?.let {
-            detailParts += it
+        t.evidenceSources.firstOrNull()?.let { b ->
+            val onto = org.tucsoncommunity.kokoho.posture.KokohoSignatures.describeEvidenceOntologically(activity, b.facetKey, b, null)
+            if (onto.headline.isNotBlank() && !onto.headline.equals(t.label, ignoreCase = true)) {
+                detailParts += onto.headline
+            }
         }
         if (t.capabilities.isNotEmpty()) {
             detailParts += t.capabilities.joinToString(", ")
@@ -1060,25 +1270,29 @@ class KokohoSearchView(
     }
 
     private fun toLiveDeviceRow(s: DeviceRegistry.Snapshot, nowMs: Long): SearchResultRow {
-        val title = s.name?.takeIf { it.isNotBlank() }
-            ?: s.best?.label?.takeIf { it.isNotBlank() }
-            ?: s.mac
+        val onto = org.tucsoncommunity.kokoho.posture.KokohoSignatures.describeEvidenceOntologically(activity, s.mac, s, null)
+        val title = if (onto.headline.isNotBlank() && onto.headline != s.mac) {
+            onto.headline
+        } else {
+            s.name?.takeIf { it.isNotBlank() }
+                ?: s.best?.label?.takeIf { it.isNotBlank() }
+                ?: s.mac
+        }
         val srcLabel = s.sources.joinToString("/") { it.name }
         val ageStr = KokohoPostureEngine.formatStaleness(nowMs, s.lastSeen)
         val detail = listOfNotNull(
-            s.mac.takeIf { !it.equals(title, ignoreCase = true) },
-            s.vendor?.takeIf { it.isNotBlank() },
-            s.deviceType.takeIf { it.isNotBlank() && it != "Device" },
+            onto.subtext.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) },
+            s.vendor?.takeIf { it.isNotBlank() && !title.contains(it, ignoreCase = true) },
             "${s.rssi} dBm (${s.sightings}x)"
         ).joinToString(" · ")
         return SearchResultRow(
             stableId = "dev:${s.mac}",
             schema = SchemaKind.DEVICE,
             title = title,
-            metaLine = "Device · $srcLabel · $ageStr",
+            metaLine = "Device · $srcLabel · ${s.sightings}x · $ageStr",
             detailLine = detail,
             targetDetailKey = "device:${s.mac}",
-            agency = null,
+            agency = onto.agencyHint?.let { KokohoAgency.fromCode(it) },
             detectionIconKind = MapIcons.BadgeIconKind.RADIO
         )
     }
@@ -1088,7 +1302,8 @@ class KokohoSearchView(
         return when (row.schema) {
             SchemaKind.PERSON -> {
                 val seed = row.personAvatarSeed ?: row.stableId
-                iconBitmapCache.getOrPut("avatar:$seed:$sizePx") {
+                val darkUi = KokohoJourneyUi.isDarkUi(activity)
+                iconBitmapCache.getOrPut("avatar:$seed:$sizePx:$darkUi") {
                     org.tucsoncommunity.kokoho.posture.KokohoViews.renderAgentAvatarBitmap(activity, seed, null, sizePx)
                 }
             }
@@ -1200,7 +1415,8 @@ class KokohoSearchView(
             val iconView: ImageView,
             val titleView: TextView,
             val metaView: TextView,
-            val detailView: TextView
+            val detailView: TextView,
+            val chevron: TextView
         ) : RecyclerView.ViewHolder(card)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RowHolder {
@@ -1214,7 +1430,7 @@ class KokohoSearchView(
             val titleView = TextView(activity).apply {
                 textSize = 15.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(KokohoJourneyUi.inkPrimary(activity))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -1222,7 +1438,7 @@ class KokohoSearchView(
             val metaView = TextView(activity).apply {
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setTextColor(KokohoJourneyUi.accentText(activity))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(2), 0, 0)
@@ -1230,7 +1446,7 @@ class KokohoSearchView(
 
             val detailView = TextView(activity).apply {
                 textSize = 12.5f
-                setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                setTextColor(KokohoJourneyUi.inkSecondary(activity))
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(2), 0, 0)
@@ -1248,7 +1464,7 @@ class KokohoSearchView(
                 text = "›"
                 textSize = 22f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(KokohoJourneyUi.INK_MUTED)
+                setTextColor(KokohoJourneyUi.inkMuted(activity))
                 setPadding(dp(8), 0, 0, 0)
             }
 
@@ -1259,8 +1475,8 @@ class KokohoSearchView(
                 isFocusable = true
                 background = KokohoJourneyUi.cardDrawable(
                     activity,
-                    KokohoJourneyUi.SURFACE_CARD,
-                    KokohoJourneyUi.BORDER_SUBTLE,
+                    KokohoJourneyUi.surfaceCard(activity),
+                    KokohoJourneyUi.borderSubtle(activity),
                     14
                 )
                 setPadding(dp(12), dp(11), dp(12), dp(11))
@@ -1275,11 +1491,21 @@ class KokohoSearchView(
                 addView(chevron)
             }
 
-            return RowHolder(card, iconView, titleView, metaView, detailView)
+            return RowHolder(card, iconView, titleView, metaView, detailView, chevron)
         }
 
         override fun onBindViewHolder(holder: RowHolder, position: Int) {
             val row = currentList[position]
+            holder.card.background = KokohoJourneyUi.cardDrawable(
+                activity,
+                KokohoJourneyUi.surfaceCard(activity),
+                KokohoJourneyUi.borderSubtle(activity),
+                14
+            )
+            holder.titleView.setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            holder.metaView.setTextColor(KokohoJourneyUi.accentText(activity))
+            holder.detailView.setTextColor(KokohoJourneyUi.inkSecondary(activity))
+            holder.chevron.setTextColor(KokohoJourneyUi.inkMuted(activity))
             holder.iconView.setImageBitmap(resolveRowBitmap(row))
             holder.titleView.text = row.title
             holder.metaView.text = row.metaLine

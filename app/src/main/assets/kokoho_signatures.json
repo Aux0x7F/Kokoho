@@ -805,7 +805,7 @@
       "mode": "P25",
       "alpha": "AZDPS-METRO",
       "description": "AZ DPS Highway Patrol Metro UHF Repeater (Tucson)",
-      "agency": "POLICE",
+      "agency": "AZDPS",
       "role": "REPEATER"
     },
     {
@@ -814,7 +814,7 @@
       "mode": "P25",
       "alpha": "AZDPS-TUS",
       "description": "AZ DPS Highway Patrol District 8 Tucson Repeater",
-      "agency": "POLICE",
+      "agency": "AZDPS",
       "role": "REPEATER"
     },
     {
@@ -823,8 +823,17 @@
       "mode": "P25",
       "alpha": "AZDPS-TAC",
       "description": "AZ DPS / State Trooper UHF Repeater",
-      "agency": "POLICE",
+      "agency": "AZDPS",
       "role": "REPEATER"
+    },
+    {
+      "hz": 465325000,
+      "nac": null,
+      "mode": "FM",
+      "alpha": "DPS-EXT",
+      "description": "AZDPS Vehicular Mobile Extender (WBW923)",
+      "agency": "AZDPS",
+      "role": "MOBILE_INPUT"
     },
     {
       "hz": 154920000,
@@ -832,7 +841,7 @@
       "mode": "FM",
       "alpha": "AZDPS-VHF",
       "description": "AZ DPS Car-to-Car VHF Simplex",
-      "agency": "POLICE",
+      "agency": "AZDPS",
       "role": "DIRECT_TACTICAL"
     },
     {
@@ -1185,18 +1194,6 @@
       "confidence": 94
     },
     {
-      "prefix": "D4:13:F8:52:4B",
-      "agency": "DHS_HSI",
-      "label": "DHS HSI Unmarked Fleet Peplink Router (MAX BR1/BR2)",
-      "confidence": 90
-    },
-    {
-      "prefix": "D4:13:F8:86:A2",
-      "agency": "DHS_HSI",
-      "label": "DHS HSI Unmarked Fleet Peplink Router (MAX BR1/BR2)",
-      "confidence": 90
-    },
-    {
       "prefix": "D4:13:F8:61:29",
       "agency": "DHS_HSI",
       "label": "DHS HSI Unmarked Tactical Peplink Router (Unit 20)",
@@ -1263,40 +1260,52 @@
       "confidence": 90
     },
     {
+      "prefix": "74:90:BC:52:A4",
+      "agency": "DHS_CBP",
+      "label": "DHS CBP Tucson Facility AP (CBP_Home)",
+      "confidence": 90
+    },
+    {
+      "prefix": "EA:CB:BC:8B:07",
+      "agency": "DHS_CBP",
+      "label": "DHS CBP Tucson Facility Guest AP (CBP_GUEST_M)",
+      "confidence": 90
+    },
+    {
       "prefix": "D4:13:F8",
-      "agency": "DHS_HSI",
+      "agency": "SUSPICIOUS",
       "label": "Peplink Unmarked Fleet Vehicle Router (MAX BR1/BR2)",
-      "confidence": 84
+      "confidence": 58
     },
     {
       "prefix": "10:56:CA",
-      "agency": "DHS_HSI",
+      "agency": "SUSPICIOUS",
       "label": "Peplink Tactical / Fleet Vehicle Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "00:11:6E",
-      "agency": "DHS_HSI",
+      "agency": "SUSPICIOUS",
       "label": "Peplink Tactical / Fleet Vehicle Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "6C:A3:D3",
-      "agency": "DHS_HSI",
+      "agency": "SUSPICIOUS",
       "label": "Peplink Tactical / Fleet Vehicle Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "00:1A:DD",
-      "agency": "DHS_HSI",
+      "agency": "SUSPICIOUS",
       "label": "Pepwave Tactical / Fleet Vehicle Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "A8:C0:EA",
-      "agency": "DHS_HSI",
+      "agency": "SUSPICIOUS",
       "label": "Pepwave Tactical / Fleet Vehicle Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "00:30:44:74",
@@ -1365,12 +1374,6 @@
       "confidence": 88
     },
     {
-      "prefix": "00:30:44:7B:F7",
-      "agency": "DHS_CBP",
-      "label": "DHS CBP Hidden Fleet Cradlepoint Router",
-      "confidence": 88
-    },
-    {
       "prefix": "00:30:44:9C:36",
       "agency": "DHS_CBP",
       "label": "DHS CBP Hidden Fleet Cradlepoint Router",
@@ -1378,99 +1381,99 @@
     },
     {
       "prefix": "00:30:44",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Cradlepoint Fleet Vehicle Router (IBR900/IBR1700/R920/R1900)",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "00:E0:1C",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Ericsson / Cradlepoint Fleet Vehicle Router",
-      "confidence": 78
+      "confidence": 58
     },
     {
       "prefix": "00:14:3E",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink Fleet Telemetry Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "00:A0:D5",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink MG90/XR80 Vehicle Router",
-      "confidence": 80
+      "confidence": 58
     },
     {
       "prefix": "28:A3:31",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink Fleet Vehicle Router",
-      "confidence": 78
+      "confidence": 58
     },
     {
       "prefix": "50:13:9D",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink Fleet Vehicle Router",
-      "confidence": 78
+      "confidence": 58
     },
     {
       "prefix": "64:CE:6E",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink Fleet Vehicle Router",
-      "confidence": 78
+      "confidence": 58
     },
     {
       "prefix": "84:DB:2F",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink Fleet Vehicle Router",
-      "confidence": 78
+      "confidence": 58
     },
     {
       "prefix": "CC:93:4A",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Sierra Wireless AirLink Fleet Vehicle Router",
-      "confidence": 78
+      "confidence": 58
     },
     {
       "prefix": "00:16:C0",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Semtech / Sierra Wireless AirLink Vehicle Router",
-      "confidence": 76
+      "confidence": 58
     },
     {
       "prefix": "00:15:FF",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Inseego / Novatel Fleet Vehicle Telemetry Router",
-      "confidence": 74
+      "confidence": 58
     },
     {
       "prefix": "18:EE:86",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Inseego / Novatel Fleet Vehicle Telemetry Router",
-      "confidence": 74
+      "confidence": 58
     },
     {
       "prefix": "28:80:A2",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Inseego / Novatel Fleet Vehicle Telemetry Router",
-      "confidence": 74
+      "confidence": 58
     },
     {
       "prefix": "78:0C:71",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Inseego / Novatel Fleet Vehicle Telemetry Router",
-      "confidence": 74
+      "confidence": 58
     },
     {
       "prefix": "E0:86:14",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Inseego / Novatel Fleet Vehicle Telemetry Router",
-      "confidence": 74
+      "confidence": 58
     },
     {
       "prefix": "00:40:9D",
-      "agency": "DHS_CBP",
+      "agency": "SUSPICIOUS",
       "label": "Digi International TX54 / TX64 Public Safety Vehicle Router",
-      "confidence": 74
+      "confidence": 58
     },
     {
       "prefix": "1C:82:59:D",

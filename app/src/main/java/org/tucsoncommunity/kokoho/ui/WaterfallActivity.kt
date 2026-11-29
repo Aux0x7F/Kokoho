@@ -50,6 +50,7 @@ class WaterfallActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityWaterfallBinding.inflate(layoutInflater)
         val bg = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this)
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         val header = KokohoJourneyUi.wrapActivityWithSubjourneyHeader(
             activity = this,
             contentView = binding.root,

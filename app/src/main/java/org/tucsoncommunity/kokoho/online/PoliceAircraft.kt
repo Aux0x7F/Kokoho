@@ -280,61 +280,612 @@ object PoliceAircraft {
         else w.replaceFirstChar { it.uppercase() }
     }
 
+    enum class OrbitPattern {
+        NONE,
+        SUSTAINED_ORBIT,
+        TENTATIVE_LOITER,
+        FLIGHT_TRAINING,
+        GRID_SURVEY
+    }
+
+    data class OrbitEvaluation(
+        val pattern: OrbitPattern = OrbitPattern.NONE,
+        val orbitScore: Double = 0.0,
+        val recentSustainedOrbitScore: Double = 0.0,
+        val signedTurnDeg: Double = 0.0,
+        val absTurnDeg: Double = 0.0,
+        val turnConsistency: Double = 0.0,
+        val orbitCenterLat: Double? = null,
+        val orbitCenterLon: Double? = null,
+        val radialCv: Double = 1.0,
+        val terminalHeadingDeg: Double? = null
+    ) {
+        val isSustainedCircling: Boolean
+            get() = pattern == OrbitPattern.SUSTAINED_ORBIT
+    }
+
+    data class CpaProjection(
+        val currentDistM: Double,
+        val minOrbitOrPointDistM: Double,
+        val cpaDistM: Double,
+        val timeToCpaSec: Double,
+        val closingSpeedMps: Double,
+        val inObserverZone: Boolean,
+        val closingIntoObserverZone: Boolean
+    )
+
+    data class FlightSuspicionAssessment(
+        val totalScore: Double,
+        val wIdentity: Double,
+        val wOrbit: Double,
+        val wTrajectory: Double,
+        val wRfSide: Double,
+        val wFeedback: Double,
+        val bCaution: Double,
+        val orbit: OrbitEvaluation,
+        val cpa: CpaProjection?,
+        val cautionLevel: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel,
+        val observerRadiusM: Double,
+        val qualifiesForVisibility: Boolean,
+        val qualifiesForAlert: Boolean
+    )
+
+    private const val SUSTAINED_ORBIT_DECAY_TAU_MS = 20 * 60_000.0
+
+    fun evaluatePolylineOrbitKinematics(
+        points: List<Pair<Double, Double>>,
+        explicitLeOrGov: Boolean = false,
+        altitudeFt: Int? = null
+    ): OrbitEvaluation {
+        val clean = ArrayList<Pair<Double, Double>>(points.size)
+        for (pt in points) {
+            if (!pt.first.isFinite() || !pt.second.isFinite() || (abs(pt.first) < 1e-5 && abs(pt.second) < 1e-5)) continue
+            val prev = clean.lastOrNull()
+            if (prev == null || DeviceRegistry.metersBetween(prev.first, prev.second, pt.first, pt.second) >= 25.0) {
+                clean += pt
+            }
+        }
+        if (clean.size < 5) {
+            val termHdg = if (clean.size >= 2) {
+                val a = clean[clean.size - 2]
+                val b = clean.last()
+                sphericalBearingDeg(a.first, a.second, b.first, b.second)
+            } else null
+            return OrbitEvaluation(terminalHeadingDeg = termHdg)
+        }
+
+        fun analyzeSlice(slice: List<Pair<Double, Double>>): OrbitEvaluation {
+            if (slice.size < 5) return OrbitEvaluation()
+            val cLat = slice.sumOf { it.first } / slice.size
+            val cLon = slice.sumOf { it.second } / slice.size
+            if (isAirportTrafficPattern(cLat, cLon, altitudeFt, explicitLeOrGov)) {
+                return OrbitEvaluation(pattern = OrbitPattern.FLIGHT_TRAINING, orbitCenterLat = cLat, orbitCenterLon = cLon)
+            }
+            val segBearings = DoubleArray(slice.size - 1)
+            val segLengths = DoubleArray(slice.size - 1)
+            for (i in 0 until slice.size - 1) {
+                val a = slice[i]
+                val b = slice[i + 1]
+                segBearings[i] = sphericalBearingDeg(a.first, a.second, b.first, b.second)
+                segLengths[i] = DeviceRegistry.metersBetween(a.first, a.second, b.first, b.second)
+            }
+            var signedTurn = 0.0
+            var absTurn = 0.0
+            var straightLegCount = 0
+            var curStraightM = segLengths[0]
+            val turnaroundSigns = ArrayList<Int>()
+            var curTurnAccum = 0.0
+            for (i in 1 until segBearings.size) {
+                val dTheta = normalizeSignedAngleDeg(segBearings[i] - segBearings[i - 1])
+                signedTurn += dTheta
+                absTurn += abs(dTheta)
+                if (abs(dTheta) <= 14.0) {
+                    if (abs(curTurnAccum) in 125.0..235.0) {
+                        turnaroundSigns += if (curTurnAccum > 0) 1 else -1
+                    }
+                    curTurnAccum = 0.0
+                    curStraightM += segLengths[i]
+                } else {
+                    if (curStraightM >= 1_100.0) straightLegCount++
+                    curStraightM = 0.0
+                    curTurnAccum += dTheta
+                }
+            }
+            if (curStraightM >= 1_100.0) straightLegCount++
+            if (abs(curTurnAccum) in 125.0..235.0) {
+                turnaroundSigns += if (curTurnAccum > 0) 1 else -1
+            }
+
+            val consistency = if (absTurn > 1e-3) (abs(signedTurn) / absTurn).coerceIn(0.0, 1.0) else 0.0
+            val radii = slice.map { DeviceRegistry.metersBetween(cLat, cLon, it.first, it.second) }
+            val meanR = radii.average()
+            val maxR = radii.maxOrNull() ?: 0.0
+            val varianceR = radii.sumOf { (it - meanR) * (it - meanR) } / radii.size
+            val radialCv = if (meanR > 1.0) kotlin.math.sqrt(varianceR) / meanR else 1.0
+
+            var around = 0.0
+            for (i in 1 until slice.size) {
+                val bPrev = Math.toDegrees(kotlin.math.atan2((slice[i - 1].second - cLon) * kotlin.math.cos(Math.toRadians(cLat)), slice[i - 1].first - cLat))
+                val bCur = Math.toDegrees(kotlin.math.atan2((slice[i].second - cLon) * kotlin.math.cos(Math.toRadians(cLat)), slice[i].first - cLat))
+                var w = bCur - bPrev
+                if (w > 180.0) w -= 360.0
+                if (w < -180.0) w += 360.0
+                around += w
+            }
+            val termHdg = segBearings.lastOrNull()
+
+            // 1. Sustained monolithic surveillance orbit
+            if (abs(signedTurn) >= 300.0 &&
+                consistency >= 0.82 &&
+                abs(around) >= 270.0 &&
+                signedTurn * around > 0.0 &&
+                meanR in 150.0..4_200.0 &&
+                maxR <= 4_800.0 &&
+                radialCv <= 0.34
+            ) {
+                val turnFactor = ((abs(signedTurn) - 300.0) / 240.0).coerceIn(0.0, 1.0)
+                val tightFactor = (1.0 - (radialCv / 0.34) * 0.25).coerceIn(0.75, 1.0)
+                val score = (0.68 + 0.32 * turnFactor) * tightFactor
+                return OrbitEvaluation(
+                    pattern = OrbitPattern.SUSTAINED_ORBIT,
+                    orbitScore = score.coerceIn(0.65, 1.0),
+                    recentSustainedOrbitScore = score.coerceIn(0.65, 1.0),
+                    signedTurnDeg = signedTurn,
+                    absTurnDeg = absTurn,
+                    turnConsistency = consistency,
+                    orbitCenterLat = cLat,
+                    orbitCenterLon = cLon,
+                    radialCv = radialCv,
+                    terminalHeadingDeg = termHdg
+                )
+            }
+
+            // 2. Lawnmower / grid aerial survey: parallel long straight legs with alternating U-turns
+            val hasAlternatingTurnarounds = turnaroundSigns.size >= 2 &&
+                (1 until turnaroundSigns.size).any { turnaroundSigns[it] != turnaroundSigns[it - 1] }
+            if ((straightLegCount >= 2 && hasAlternatingTurnarounds) ||
+                (straightLegCount >= 3 && absTurn >= 280.0 && consistency <= 0.42 && maxR >= 1_100.0)
+            ) {
+                return OrbitEvaluation(
+                    pattern = OrbitPattern.GRID_SURVEY,
+                    orbitScore = 0.0,
+                    recentSustainedOrbitScore = 0.0,
+                    signedTurnDeg = signedTurn,
+                    absTurnDeg = absTurn,
+                    turnConsistency = consistency,
+                    orbitCenterLat = cLat,
+                    orbitCenterLon = cLon,
+                    radialCv = radialCv,
+                    terminalHeadingDeg = termHdg
+                )
+            }
+
+            // 3. Sporadic flight training / mixed S-turns
+            if (absTurn >= 280.0 && consistency < 0.58) {
+                return OrbitEvaluation(
+                    pattern = OrbitPattern.FLIGHT_TRAINING,
+                    orbitScore = 0.0,
+                    recentSustainedOrbitScore = 0.0,
+                    signedTurnDeg = signedTurn,
+                    absTurnDeg = absTurn,
+                    turnConsistency = consistency,
+                    orbitCenterLat = cLat,
+                    orbitCenterLon = cLon,
+                    radialCv = radialCv,
+                    terminalHeadingDeg = termHdg
+                )
+            }
+
+            // 4. Partial / tentative loiter arc (only surfaces in Paranoid)
+            if (abs(signedTurn) >= 210.0 && consistency >= 0.75 && meanR in 140.0..4_500.0 && radialCv <= 0.45) {
+                return OrbitEvaluation(
+                    pattern = OrbitPattern.TENTATIVE_LOITER,
+                    orbitScore = 0.35,
+                    recentSustainedOrbitScore = 0.0,
+                    signedTurnDeg = signedTurn,
+                    absTurnDeg = absTurn,
+                    turnConsistency = consistency,
+                    orbitCenterLat = cLat,
+                    orbitCenterLon = cLon,
+                    radialCv = radialCv,
+                    terminalHeadingDeg = termHdg
+                )
+            }
+
+            return OrbitEvaluation(
+                pattern = OrbitPattern.NONE,
+                signedTurnDeg = signedTurn,
+                absTurnDeg = absTurn,
+                turnConsistency = consistency,
+                orbitCenterLat = cLat,
+                orbitCenterLon = cLon,
+                radialCv = radialCv,
+                terminalHeadingDeg = termHdg
+            )
+        }
+
+        val fullEval = analyzeSlice(clean)
+        if (fullEval.pattern == OrbitPattern.SUSTAINED_ORBIT || fullEval.pattern == OrbitPattern.GRID_SURVEY) {
+            return fullEval
+        }
+
+        // Check whether an earlier contiguous sub-window completed a sustained orbit before rolling out onto a heading
+        var bestPriorOrbit: OrbitEvaluation? = null
+        val n = clean.size
+        if (n >= 7) {
+            val winSizes = listOf(8, 10, 12, 16, 20).filter { it < n }
+            for (w in winSizes) {
+                val step = maxOf(1, w / 4)
+                var start = 0
+                while (start + w <= n - 1) {
+                    val sub = analyzeSlice(clean.subList(start, start + w))
+                    if (sub.pattern == OrbitPattern.SUSTAINED_ORBIT &&
+                        (bestPriorOrbit == null || sub.orbitScore > bestPriorOrbit!!.orbitScore)
+                    ) {
+                        bestPriorOrbit = sub
+                    }
+                    start += step
+                }
+            }
+        }
+        if (bestPriorOrbit != null) {
+            val tailA = clean[clean.size - 2]
+            val tailB = clean.last()
+            val rolloutHdg = sphericalBearingDeg(tailA.first, tailA.second, tailB.first, tailB.second)
+            return OrbitEvaluation(
+                pattern = OrbitPattern.NONE,
+                orbitScore = 0.0,
+                recentSustainedOrbitScore = bestPriorOrbit.orbitScore,
+                signedTurnDeg = fullEval.signedTurnDeg,
+                absTurnDeg = fullEval.absTurnDeg,
+                turnConsistency = bestPriorOrbit.turnConsistency,
+                orbitCenterLat = bestPriorOrbit.orbitCenterLat,
+                orbitCenterLon = bestPriorOrbit.orbitCenterLon,
+                radialCv = bestPriorOrbit.radialCv,
+                terminalHeadingDeg = rolloutHdg
+            )
+        }
+        return fullEval
+    }
+
+    fun computeObserverCpa(
+        observerLat: Double,
+        observerLon: Double,
+        aircraftLat: Double,
+        aircraftLon: Double,
+        speedMps: Double?,
+        trackDeg: Double?,
+        observerRadiusM: Double,
+        orbitCenterLat: Double? = null,
+        orbitCenterLon: Double? = null,
+        horizonSec: Double = 600.0
+    ): CpaProjection {
+        val mPerDegLat = 111_132.0
+        val mPerDegLon = 111_320.0 * kotlin.math.cos(Math.toRadians(observerLat)).coerceAtLeast(0.1)
+        val x0 = (aircraftLon - observerLon) * mPerDegLon
+        val y0 = (aircraftLat - observerLat) * mPerDegLat
+        val d0 = kotlin.math.hypot(x0, y0)
+        val orbitDist = if (orbitCenterLat != null && orbitCenterLon != null) {
+            DeviceRegistry.metersBetween(observerLat, observerLon, orbitCenterLat, orbitCenterLon)
+        } else {
+            Double.POSITIVE_INFINITY
+        }
+        val minRefDist = minOf(d0, orbitDist)
+        val inZone = minRefDist <= observerRadiusM
+
+        val v = speedMps?.takeIf { it.isFinite() && it >= 5.0 }
+        val hdg = trackDeg?.takeIf { it.isFinite() }
+        if (v == null || hdg == null) {
+            return CpaProjection(
+                currentDistM = d0,
+                minOrbitOrPointDistM = minRefDist,
+                cpaDistM = minRefDist,
+                timeToCpaSec = 0.0,
+                closingSpeedMps = 0.0,
+                inObserverZone = inZone,
+                closingIntoObserverZone = inZone
+            )
+        }
+        val rad = Math.toRadians(hdg)
+        val vx = v * kotlin.math.sin(rad)
+        val vy = v * kotlin.math.cos(rad)
+        val v2 = vx * vx + vy * vy
+        val dot = x0 * vx + y0 * vy
+        val closingSpeed = if (d0 > 1.0) (-dot / d0) else 0.0
+        val tRaw = if (v2 > 1e-6) (-dot / v2) else 0.0
+        val tCpa = tRaw.coerceIn(0.0, horizonSec)
+        val xCpa = x0 + vx * tCpa
+        val yCpa = y0 + vy * tCpa
+        val dCpa = kotlin.math.hypot(xCpa, yCpa)
+        val closingIntoZone = inZone || (tRaw > 0.0 && tCpa <= horizonSec && closingSpeed >= 5.0 && dCpa <= observerRadiusM)
+        return CpaProjection(
+            currentDistM = d0,
+            minOrbitOrPointDistM = minRefDist,
+            cpaDistM = minOf(minRefDist, dCpa),
+            timeToCpaSec = tCpa,
+            closingSpeedMps = closingSpeed,
+            inObserverZone = inZone,
+            closingIntoObserverZone = closingIntoZone
+        )
+    }
+
     /**
-     * Spots aircraft orbiting over one area: in the last 12 minutes it turned through at least one and a half
-     * full circles while staying within 4 km of its own average position, below 8,000 ft and slower than 180 kt
-     * (airliners and passing traffic don't). Its positions must also go all the way around that average spot:
-     * the reported heading alone can't be trusted (a taxiing plane, a hovering helicopter or a jumpy heading
-     * adds up turns while flying straight). Fixes on the ground, slower than 30 kt or without a new position
-     * don't count.
+     * Evaluates the continuous additive Flight Suspicion Surface:
+     * `S = w_identity + w_orbit + w_trajectory + w_rf_side + w_feedback + b_caution`
+     * and determines both Map/Monitor visibility and alert qualification under [cautionLevel]
+     * relative to the single user-configured observer radius [observerRadiusM] (default 1.5 mi).
+     */
+    fun evaluateFlightSuspicion(
+        owner: String?,
+        registration: String?,
+        callsign: String?,
+        type: String?,
+        hex: String?,
+        label: String?,
+        agency: org.tucsoncommunity.kokoho.posture.KokohoAgency?,
+        orbit: OrbitEvaluation,
+        observerLat: Double?,
+        observerLon: Double?,
+        aircraftLat: Double?,
+        aircraftLon: Double?,
+        speedMps: Double?,
+        trackDeg: Double?,
+        observerRadiusM: Double,
+        cautionLevel: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel,
+        rfSideWeight: Double = 0.0,
+        feedbackWeight: Double = 0.0,
+        feedbackMuted: Boolean = false,
+        polylineMinDistM: Double? = null
+    ): FlightSuspicionAssessment {
+        val wIdentity = org.tucsoncommunity.kokoho.posture.KokohoSignatures.flightIdentitySuspicionWeight(
+            owner = owner,
+            registration = registration,
+            callsign = callsign,
+            type = type,
+            hex = hex,
+            label = label,
+            agency = agency
+        )
+        val isConfirmedAgency = wIdentity >= 0.78
+
+        val wOrbit = when {
+            orbit.pattern == OrbitPattern.SUSTAINED_ORBIT -> 0.50 + 0.35 * orbit.orbitScore.coerceIn(0.0, 1.0)
+            orbit.recentSustainedOrbitScore >= 0.65 -> 0.45 * orbit.recentSustainedOrbitScore.coerceIn(0.0, 1.0)
+            orbit.pattern == OrbitPattern.TENTATIVE_LOITER -> 0.20
+            orbit.pattern == OrbitPattern.GRID_SURVEY -> -0.15
+            orbit.pattern == OrbitPattern.FLIGHT_TRAINING -> -0.20
+            else -> 0.0
+        }
+
+        val effTrackDeg = trackDeg ?: orbit.terminalHeadingDeg
+        val cpa = if (observerLat != null && observerLon != null && aircraftLat != null && aircraftLon != null &&
+            aircraftLat.isFinite() && aircraftLon.isFinite()
+        ) {
+            val rawCpa = computeObserverCpa(
+                observerLat = observerLat,
+                observerLon = observerLon,
+                aircraftLat = aircraftLat,
+                aircraftLon = aircraftLon,
+                speedMps = speedMps,
+                trackDeg = effTrackDeg,
+                observerRadiusM = observerRadiusM,
+                orbitCenterLat = orbit.orbitCenterLat,
+                orbitCenterLon = orbit.orbitCenterLon
+            )
+            if (polylineMinDistM != null && polylineMinDistM < rawCpa.minOrbitOrPointDistM) {
+                val inZonePoly = polylineMinDistM <= observerRadiusM
+                rawCpa.copy(
+                    minOrbitOrPointDistM = polylineMinDistM,
+                    cpaDistM = minOf(rawCpa.cpaDistM, polylineMinDistM),
+                    inObserverZone = rawCpa.inObserverZone || inZonePoly,
+                    closingIntoObserverZone = rawCpa.closingIntoObserverZone || inZonePoly
+                )
+            } else {
+                rawCpa
+            }
+        } else {
+            null
+        }
+
+        val hasPriorSustainedOrbit = orbit.pattern == OrbitPattern.SUSTAINED_ORBIT ||
+            (orbit.recentSustainedOrbitScore >= 0.65 &&
+                orbit.pattern != OrbitPattern.FLIGHT_TRAINING &&
+                orbit.pattern != OrbitPattern.GRID_SURVEY)
+        val postOrbitClosingToObserver = hasPriorSustainedOrbit && cpa?.closingIntoObserverZone == true
+
+        val wTrajectory = when {
+            cpa == null -> 0.0
+            orbit.pattern == OrbitPattern.SUSTAINED_ORBIT && cpa.inObserverZone -> 0.35
+            postOrbitClosingToObserver -> 0.45
+            isConfirmedAgency && cpa.closingIntoObserverZone -> 0.25
+            cpa.inObserverZone -> 0.15
+            else -> 0.0
+        }
+
+        val wRfSide = rfSideWeight.coerceIn(0.0, 0.40)
+        val wFeedback = (feedbackWeight.coerceIn(-1.0, 1.0) * 1.15)
+        val bCaution = when (cautionLevel) {
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> 0.35
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> 0.0
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> -0.15
+        }
+
+        val totalScore = wIdentity + wOrbit + wTrajectory + wRfSide + wFeedback + bCaution
+        val isThreateningOrSustainedCircling = (isConfirmedAgency && totalScore >= 0.65) ||
+            (orbit.pattern == OrbitPattern.SUSTAINED_ORBIT && totalScore >= 0.50)
+
+        val (visOk, alertOk) = if (cpa == null) {
+            // No observer GPS fix available: show confirmed/orbiting aircraft on map, never fire proximity alert
+            val fallbackVis = when (cautionLevel) {
+                org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> totalScore >= 0.25
+                org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> isThreateningOrSustainedCircling
+                org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> isConfirmedAgency && orbit.isSustainedCircling
+            }
+            fallbackVis to false
+        } else {
+            when (cautionLevel) {
+                org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> {
+                    val ok = cpa.inObserverZone && isThreateningOrSustainedCircling && totalScore >= 0.65
+                    ok to (ok && !feedbackMuted)
+                }
+                org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> {
+                    val inZoneHit = cpa.inObserverZone && isThreateningOrSustainedCircling && totalScore >= 0.55
+                    val closingAfterOrbitHit = postOrbitClosingToObserver && totalScore >= 0.55
+                    val confirmedClosingHit = isConfirmedAgency && cpa.closingIntoObserverZone && totalScore >= 0.75
+                    val ok = inZoneHit || closingAfterOrbitHit || confirmedClosingHit
+                    ok to (ok && !feedbackMuted)
+                }
+                org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> {
+                    val vis = totalScore >= 0.25 &&
+                        orbit.pattern != OrbitPattern.FLIGHT_TRAINING &&
+                        orbit.pattern != OrbitPattern.GRID_SURVEY
+                    val alrt = vis && !feedbackMuted && (cpa.inObserverZone || cpa.closingIntoObserverZone)
+                    vis to alrt
+                }
+            }
+        }
+
+        return FlightSuspicionAssessment(
+            totalScore = totalScore,
+            wIdentity = wIdentity,
+            wOrbit = wOrbit,
+            wTrajectory = wTrajectory,
+            wRfSide = wRfSide,
+            wFeedback = wFeedback,
+            bCaution = bCaution,
+            orbit = orbit,
+            cpa = cpa,
+            cautionLevel = cautionLevel,
+            observerRadiusM = observerRadiusM,
+            qualifiesForVisibility = visOk,
+            qualifiesForAlert = alertOk
+        )
+    }
+
+    /**
+     * Spots aircraft orbiting over one area while rejecting sporadic flight training and parallel
+     * grid/aerial survey legs, and retains decaying memory (`recentSustainedOrbitScore`) when an
+     * orbiting aircraft rolls out onto a linear trajectory.
      */
     class LoiterTracker {
-        private data class Fix(val time: Long, val lat: Double, val lon: Double, val track: Double)
+        private data class Fix(val time: Long, val lat: Double, val lon: Double, val track: Double, val altFt: Int?)
+        private data class LatchedOrbit(val score: Double, val atMs: Long, val cLat: Double?, val cLon: Double?)
         private val tracks = HashMap<String, ArrayDeque<Fix>>()
+        private val latchedOrbits = HashMap<String, LatchedOrbit>()
 
-        fun update(p: Plane, now: Long): Boolean {
-            val q = tracks.getOrPut(p.hex) { ArrayDeque() }
+        fun evaluate(p: Plane, now: Long): OrbitEvaluation {
+            val normHex = p.hex.lowercase(java.util.Locale.US)
+            val q = tracks.getOrPut(normHex) { ArrayDeque() }
             val airborne = !isGroundedOrParked(p) && !isGliderOrExcludedTrainer(p) && (p.speedKt ?: MIN_SPEED_KT) >= MIN_SPEED_KT
             val last = q.lastOrNull()
-            // The RTL-SDR's list repeats the last position every couple of seconds until a new one is decoded.
             val fresh = last == null || (now - last.time >= MIN_GAP_MS && (last.lat != p.lat || last.lon != p.lon))
-            if (airborne && fresh) p.trackDeg?.let { q.addLast(Fix(now, p.lat, p.lon, it)) }
+            if (airborne && fresh) p.trackDeg?.let { q.addLast(Fix(now, p.lat, p.lon, it, p.altitudeFt)) }
             while (q.isNotEmpty() && now - q.first().time > WINDOW_MS) q.removeFirst()
-            if (!airborne || q.size < 6 || now - q.first().time < 5 * 60_000L) return false
-            if ((p.altitudeFt ?: 0) > 8_000 || (p.speedKt ?: 0.0) > 180) return false
-            var turned = 0.0
-            for (i in 1 until q.size) turned += wrap(q[i].track - q[i - 1].track)
-            val cLat = q.sumOf { it.lat } / q.size
-            val cLon = q.sumOf { it.lon } / q.size
+
+            val decayedLatch = latchedOrbits[normHex]?.let { lo ->
+                val dt = (now - lo.atMs).coerceAtLeast(0L)
+                if (dt <= 35 * 60_000L) {
+                    val s = lo.score * kotlin.math.exp(-dt.toDouble() / SUSTAINED_ORBIT_DECAY_TAU_MS)
+                    if (s >= 0.20) lo.copy(score = s) else null
+                } else null
+            }
+
+            if (!airborne || q.size < 6 || now - q.first().time < 4 * 60_000L) {
+                return OrbitEvaluation(
+                    recentSustainedOrbitScore = decayedLatch?.score ?: 0.0,
+                    orbitCenterLat = decayedLatch?.cLat,
+                    orbitCenterLon = decayedLatch?.cLon,
+                    terminalHeadingDeg = p.trackDeg
+                )
+            }
+            if ((p.altitudeFt ?: 0) > 9_500 || (p.speedKt ?: 0.0) > 195.0) {
+                return OrbitEvaluation(
+                    recentSustainedOrbitScore = decayedLatch?.score ?: 0.0,
+                    orbitCenterLat = decayedLatch?.cLat,
+                    orbitCenterLon = decayedLatch?.cLon,
+                    terminalHeadingDeg = p.trackDeg
+                )
+            }
             val ownerTxt = listOfNotNull(p.owner, p.callsign, p.type).joinToString(" ")
             val explicitLeOrGov = LE_OWNER.containsMatchIn(ownerTxt) || GOV_OWNER.containsMatchIn(ownerTxt)
-            if (isAirportTrafficPattern(cLat, cLon, p.altitudeFt, explicitLeOrGov)) return false
-            val dist = q.map { DeviceRegistry.metersBetween(cLat, cLon, it.lat, it.lon) }
-            if (dist.max() > 4_000 || dist.average() < MIN_RADIUS_M) return false
-            // How far the positions went around the average spot (a straight pass sweeps under 180 degrees).
-            var around = 0.0
-            for (i in 1 until q.size) around += wrap(bearing(cLat, cLon, q[i]) - bearing(cLat, cLon, q[i - 1]))
-            return abs(turned) >= 540 && abs(around) >= 360 && turned * around > 0
+            val polyEval = evaluatePolylineOrbitKinematics(
+                points = q.map { it.lat to it.lon },
+                explicitLeOrGov = explicitLeOrGov,
+                altitudeFt = p.altitudeFt
+            )
+
+            // Also verify heading-delta consistency on recent active orbit fixes to guard against stationary radar jitter
+            var signedTrackTurn = 0.0
+            for (i in 1 until q.size) signedTrackTurn += wrap(q[i].track - q[i - 1].track)
+            val verifiedSustained = polyEval.pattern == OrbitPattern.SUSTAINED_ORBIT && abs(signedTrackTurn) >= 360.0
+            if (verifiedSustained) {
+                latchedOrbits[normHex] = LatchedOrbit(
+                    score = polyEval.orbitScore,
+                    atMs = now,
+                    cLat = polyEval.orbitCenterLat,
+                    cLon = polyEval.orbitCenterLon
+                )
+                return polyEval.copy(terminalHeadingDeg = p.trackDeg ?: polyEval.terminalHeadingDeg)
+            }
+
+            val bestRecent = maxOf(polyEval.recentSustainedOrbitScore, decayedLatch?.score ?: 0.0)
+            return polyEval.copy(
+                pattern = if (polyEval.pattern == OrbitPattern.SUSTAINED_ORBIT) OrbitPattern.TENTATIVE_LOITER else polyEval.pattern,
+                orbitScore = if (polyEval.pattern == OrbitPattern.SUSTAINED_ORBIT) 0.35 else polyEval.orbitScore,
+                recentSustainedOrbitScore = if (polyEval.pattern == OrbitPattern.GRID_SURVEY || polyEval.pattern == OrbitPattern.FLIGHT_TRAINING) 0.0 else bestRecent,
+                orbitCenterLat = polyEval.orbitCenterLat ?: decayedLatch?.cLat,
+                orbitCenterLon = polyEval.orbitCenterLon ?: decayedLatch?.cLon,
+                terminalHeadingDeg = p.trackDeg ?: polyEval.terminalHeadingDeg
+            )
+        }
+
+        fun update(p: Plane, now: Long): Boolean = evaluate(p, now).isSustainedCircling
+
+        fun peekOrbit(hex: String, now: Long): OrbitEvaluation? {
+            val normHex = hex.trim().removePrefix("~").lowercase(java.util.Locale.US)
+            val q = tracks[normHex]
+            val latch = latchedOrbits[normHex]?.let { lo ->
+                val dt = (now - lo.atMs).coerceAtLeast(0L)
+                if (dt <= 35 * 60_000L) lo.copy(score = lo.score * kotlin.math.exp(-dt.toDouble() / SUSTAINED_ORBIT_DECAY_TAU_MS)) else null
+            }
+            if (q == null || q.size < 5) {
+                return latch?.takeIf { it.score >= 0.20 }?.let {
+                    OrbitEvaluation(
+                        recentSustainedOrbitScore = it.score,
+                        orbitCenterLat = it.cLat,
+                        orbitCenterLon = it.cLon
+                    )
+                }
+            }
+            val polyEval = evaluatePolylineOrbitKinematics(q.map { it.lat to it.lon }, altitudeFt = q.lastOrNull()?.altFt)
+            return polyEval.copy(
+                recentSustainedOrbitScore = maxOf(polyEval.recentSustainedOrbitScore, latch?.score ?: 0.0),
+                orbitCenterLat = polyEval.orbitCenterLat ?: latch?.cLat,
+                orbitCenterLon = polyEval.orbitCenterLon ?: latch?.cLon
+            )
         }
 
         private fun wrap(d: Double): Double = when { d > 180 -> d - 360; d < -180 -> d + 360; else -> d }
 
-        private fun bearing(lat: Double, lon: Double, f: Fix): Double =
-            Math.toDegrees(kotlin.math.atan2((f.lon - lon) * kotlin.math.cos(Math.toRadians(lat)), f.lat - lat))
-
         /** Forgets aircraft not heard for a while. */
         fun prune(now: Long) {
             tracks.entries.removeAll { (_, q) -> q.isEmpty() || now - q.last().time > WINDOW_MS }
+            latchedOrbits.entries.removeAll { (_, lo) -> now - lo.atMs > 35 * 60_000L }
+        }
+
+        fun clear() {
+            tracks.clear()
+            latchedOrbits.clear()
         }
 
         companion object {
             private const val WINDOW_MS = 12 * 60_000L
             private const val MIN_GAP_MS = 5_000L
             private const val MIN_SPEED_KT = 30.0
-            /** Average distance from the middle of the orbit: a real one is wider than this. */
-            private const val MIN_RADIUS_M = 150.0
         }
     }
+
+    val sharedOrbitTracker = LoiterTracker()
 
     /** Ground distance in metres. */
     fun distance(p: Plane, lat: Double, lon: Double): Double = DeviceRegistry.metersBetween(lat, lon, p.lat, p.lon)
@@ -387,9 +938,19 @@ object PoliceAircraft {
 
     private fun normalizeTrailKey(raw: String): String {
         val stripped = raw.trim()
-            .replace(Regex("^(?i)(adsb:icao:|uas:mac:|hw:mac:)"), "")
-            .uppercase()
+            .replace(Regex("^(?i)(adsb:icao:|icao:|uas:mac:|hw:mac:)"), "")
+            .trim()
+            .removePrefix("~")
+            .uppercase(java.util.Locale.US)
         return trailAliases[stripped] ?: stripped
+    }
+
+    fun registerTrailAlias(entityUuid: String, rawKey: String) {
+        val normKey = normalizeTrailKey(rawKey)
+        val cleanUuid = entityUuid.trim().uppercase()
+        if (cleanUuid.isNotEmpty() && normKey.isNotEmpty() && cleanUuid != normKey) {
+            trailAliases[cleanUuid] = normKey
+        }
     }
 
     /**
@@ -582,8 +1143,31 @@ object PoliceAircraft {
         droneTrails.clear()
         trailAliases.clear()
         groundedAtByHex.clear()
+        synchronized(sharedOrbitTracker) { sharedOrbitTracker.clear() }
         localUnlocated = emptyList()
         localUnlocatedFrames = emptyMap()
+    }
+
+    fun purgeMilitaryTrails() {
+        latest = latest.filterNot { seen ->
+            seen.plane.military || org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryOrPmcLabelOrCategory(
+                seen.plane.category,
+                "${seen.plane.owner.orEmpty()} ${seen.plane.callsign.orEmpty()} ${seen.plane.type.orEmpty()} ${seen.hit?.label.orEmpty()}"
+            )
+        }
+        local = local.filterNot { seen ->
+            seen.plane.military || org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryOrPmcLabelOrCategory(
+                seen.plane.category,
+                "${seen.plane.owner.orEmpty()} ${seen.plane.callsign.orEmpty()} ${seen.plane.type.orEmpty()} ${seen.hit?.label.orEmpty()}"
+            )
+        }
+        shared.entries.removeIf { (_, pair) ->
+            val seen = pair.second
+            seen.plane.military || org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryOrPmcLabelOrCategory(
+                seen.plane.category,
+                "${seen.plane.owner.orEmpty()} ${seen.plane.callsign.orEmpty()} ${seen.plane.type.orEmpty()} ${seen.hit?.label.orEmpty()}"
+            )
+        }
     }
 
     fun recentFlightFixes4D(
@@ -664,7 +1248,7 @@ object PoliceAircraft {
         lon: Double,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val normHex = hex.trim().uppercase()
+        val normHex = hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
         if (normHex.isEmpty()) return
         groundedAtByHex[normHex] = nowMs
         airborneTrails.remove(normHex)
@@ -728,6 +1312,232 @@ object PoliceAircraft {
         return cur
     }
 
+    /**
+     * Merges 4D trajectory fixes from complimentary sources (e.g. gate-smoothed Hub track + local RTL-SDR / online ADS-B),
+     * preferring [primaryFixes] when timestamps collide within 2.5s and filtering single-frame radar teleportation spikes.
+     */
+    fun mergeMultiSourceFlightFixes(
+        primaryFixes: List<FlightFix>,
+        secondaryFixes: List<FlightFix>,
+        nowMs: Long,
+        windowMs: Long = 120_000L
+    ): List<FlightFix> {
+        val minTs = nowMs - windowMs
+        val maxTs = nowMs + 5_000L
+        fun valid(f: FlightFix): Boolean =
+            f.lat.isFinite() && f.lon.isFinite() &&
+                f.lat in -90.0..90.0 && f.lon in -180.0..180.0 &&
+                !(abs(f.lat) < 1e-5 && abs(f.lon) < 1e-5) &&
+                f.timeMs in minTs..maxTs
+
+        val tagged = ArrayList<Pair<FlightFix, Boolean>>(primaryFixes.size + secondaryFixes.size)
+        for (f in primaryFixes) if (valid(f)) tagged += f to true
+        for (f in secondaryFixes) if (valid(f)) tagged += f to false
+        if (tagged.isEmpty()) return emptyList()
+
+        tagged.sortWith(compareBy<Pair<FlightFix, Boolean>> { it.first.timeMs }.thenByDescending { it.second })
+        val deduped = ArrayList<Pair<FlightFix, Boolean>>(tagged.size)
+        for (item in tagged) {
+            val prev = deduped.lastOrNull()
+            if (prev == null) {
+                deduped += item
+            } else if (item.first.timeMs - prev.first.timeMs >= 2_500L) {
+                deduped += item
+            } else if (item.second && !prev.second) {
+                deduped[deduped.lastIndex] = item
+            }
+        }
+        if (deduped.size < 3) return deduped.map { it.first }
+
+        val cleaned = ArrayList<FlightFix>(deduped.size)
+        for (i in deduped.indices) {
+            val cur = deduped[i].first
+            if (i > 0 && i < deduped.lastIndex) {
+                val prev = cleaned.lastOrNull() ?: deduped[i - 1].first
+                val next = deduped[i + 1].first
+                val dt1 = (cur.timeMs - prev.timeMs) / 1000.0
+                val dt2 = (next.timeMs - cur.timeMs) / 1000.0
+                val dtSpan = (next.timeMs - prev.timeMs) / 1000.0
+                if (dt1 > 0.2 && dt2 > 0.2 && dtSpan <= 50.0) {
+                    val v1 = DeviceRegistry.metersBetween(prev.lat, prev.lon, cur.lat, cur.lon) / dt1
+                    val v2 = DeviceRegistry.metersBetween(cur.lat, cur.lon, next.lat, next.lon) / dt2
+                    val vBridge = DeviceRegistry.metersBetween(prev.lat, prev.lon, next.lat, next.lon) / dtSpan
+                    if (v1 > 165.0 && v2 > 165.0 && vBridge <= 130.0) {
+                        continue
+                    }
+                }
+            }
+            cleaned += cur
+        }
+        return cleaned
+    }
+
+    private fun sphericalBearingDeg(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val phi1 = Math.toRadians(lat1)
+        val phi2 = Math.toRadians(lat2)
+        val dLam = Math.toRadians(lon2 - lon1)
+        val y = kotlin.math.sin(dLam) * kotlin.math.cos(phi2)
+        val x = kotlin.math.cos(phi1) * kotlin.math.sin(phi2) -
+            kotlin.math.sin(phi1) * kotlin.math.cos(phi2) * kotlin.math.cos(dLam)
+        return ((Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0)
+    }
+
+    private fun normalizeSignedAngleDeg(deg: Double): Double {
+        var d = (deg + 180.0) % 360.0
+        if (d < 0.0) d += 360.0
+        return d - 180.0
+    }
+
+    private fun stepSphericalMeters(lat: Double, lon: Double, bearingDeg: Double, distM: Double): Pair<Double, Double> {
+        val rad = Math.toRadians(bearingDeg)
+        val dLat = (distM * kotlin.math.cos(rad)) / 111_132.0
+        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1)
+        val dLon = (distM * kotlin.math.sin(rad)) / (111_320.0 * cosLat)
+        return (lat + dLat) to (lon + dLon)
+    }
+
+    /**
+     * Projects a curvature-aware forward kinematic trend path from `(anchorLat, anchorLon)` over [horizonSec]
+     * without moving the observed aircraft puck itself. Curves smoothly along active orbits (`|omega| >= 0.6 deg/s`),
+     * projects a straight course vector during linear transit, and suppresses projections when primary radar / TIS-B
+     * fixes exhibit wild alternating-sign position jitter around one spot.
+     */
+    fun projectKinematicTrendPath(
+        anchorLat: Double,
+        anchorLon: Double,
+        recentFixes: List<FlightFix>,
+        nowMs: Long,
+        fallbackTrackDeg: Double? = null,
+        fallbackSpeedMps: Double? = null,
+        horizonSec: Double = 45.0
+    ): List<Pair<Double, Double>> {
+        if (!anchorLat.isFinite() || !anchorLon.isFinite() || horizonSec <= 2.0) return emptyList()
+        val windowStart = nowMs - 105_000L
+        val windowEnd = nowMs + 5_000L
+        val sorted = recentFixes
+            .filter {
+                it.lat.isFinite() && it.lon.isFinite() &&
+                    it.timeMs in windowStart..windowEnd &&
+                    !(abs(it.lat) < 1e-5 && abs(it.lon) < 1e-5)
+            }
+            .sortedBy { it.timeMs }
+
+        val clean = ArrayList<FlightFix>(sorted.size + 1)
+        for (f in sorted) {
+            val prev = clean.lastOrNull()
+            if (prev == null) {
+                clean += f
+                continue
+            }
+            val dtSec = (f.timeMs - prev.timeMs) / 1000.0
+            if (dtSec < 2.5) continue
+            val distM = DeviceRegistry.metersBetween(prev.lat, prev.lon, f.lat, f.lon)
+            val spd = distM / dtSec
+            if (distM >= 12.0 && spd in 8.0..165.0) {
+                clean += f
+            }
+        }
+        val tail = clean.lastOrNull()
+        if (tail != null) {
+            val dtAnchor = (nowMs - tail.timeMs) / 1000.0
+            val dAnchor = DeviceRegistry.metersBetween(tail.lat, tail.lon, anchorLat, anchorLon)
+            if (dtAnchor in 2.5..45.0 && dAnchor >= 12.0 && (dAnchor / dtAnchor) in 8.0..165.0) {
+                clean += FlightFix(nowMs, anchorLat, anchorLon, tail.altM)
+            }
+        }
+        val newest = clean.lastOrNull()
+        if (newest != null && nowMs - newest.timeMs > 75_000L) return emptyList()
+
+        data class KinSeg(val dtSec: Double, val distM: Double, val speedMps: Double, val bearingDeg: Double, val endMs: Long)
+
+        if (clean.size >= 3 && (clean.last().timeMs - clean.first().timeMs) >= 8_000L) {
+            val segs = ArrayList<KinSeg>(clean.size - 1)
+            for (i in 1 until clean.size) {
+                val a = clean[i - 1]
+                val b = clean[i]
+                val dt = (b.timeMs - a.timeMs) / 1000.0
+                if (dt <= 0.2) continue
+                val d = DeviceRegistry.metersBetween(a.lat, a.lon, b.lat, b.lon)
+                val spd = d / dt
+                if (spd in 8.0..165.0) {
+                    segs += KinSeg(dt, d, spd, sphericalBearingDeg(a.lat, a.lon, b.lat, b.lon), b.timeMs)
+                }
+            }
+            if (segs.size >= 2) {
+                val recentCutoff = segs.last().endMs - 65_000L
+                val turnSegs = segs.filter { it.endMs >= recentCutoff }.let { if (it.size >= 2) it else segs.takeLast(minOf(6, segs.size)) }
+                var sumSignedTurn = 0.0
+                var sumAbsTurn = 0.0
+                var turnDtSum = 0.0
+                var turnCount = 0
+                for (i in 1 until turnSegs.size) {
+                    val prevSeg = turnSegs[i - 1]
+                    val curSeg = turnSegs[i]
+                    val delta = normalizeSignedAngleDeg(curSeg.bearingDeg - prevSeg.bearingDeg)
+                    sumSignedTurn += delta
+                    sumAbsTurn += abs(delta)
+                    turnDtSum += 0.5 * (prevSeg.dtSec + curSeg.dtSec)
+                    turnCount++
+                }
+                val meanAbsTurn = if (turnCount > 0) sumAbsTurn / turnCount else 0.0
+                val isAlternatingJitter = turnCount >= 2 && meanAbsTurn > 48.0 && abs(sumSignedTurn) < 0.38 * sumAbsTurn
+                val netDispM = DeviceRegistry.metersBetween(clean.first().lat, clean.first().lon, clean.last().lat, clean.last().lon)
+                val totalSpanSec = ((clean.last().timeMs - clean.first().timeMs) / 1000.0).coerceAtLeast(1.0)
+                if (isAlternatingJitter && netDispM < 160.0) {
+                    return emptyList()
+                }
+                val speedSamples = turnSegs.map { it.speedMps }.sorted()
+                val medianSpd = speedSamples[speedSamples.size / 2]
+                val vMps = (if (isAlternatingJitter) (netDispM / totalSpanSec) else medianSpd).coerceIn(12.0, 145.0)
+                val rawOmega = if (isAlternatingJitter || turnDtSum < 4.0) 0.0 else (sumSignedTurn / turnDtSum)
+                val omegaDegPerSec = if (abs(rawOmega) < 0.60) 0.0 else rawOmega.coerceIn(-8.5, 8.5)
+                val lastSeg = turnSegs.last()
+                val theta0Deg = if (isAlternatingJitter) {
+                    sphericalBearingDeg(clean.first().lat, clean.first().lon, clean.last().lat, clean.last().lon)
+                } else {
+                    ((lastSeg.bearingDeg + 0.5 * omegaDegPerSec * lastSeg.dtSec.coerceAtMost(12.0)) % 360.0 + 360.0) % 360.0
+                }
+                val steps = 10
+                val dtStep = horizonSec / steps.toDouble()
+                val pts = ArrayList<Pair<Double, Double>>(steps + 1)
+                var curLat = anchorLat
+                var curLon = anchorLon
+                pts += curLat to curLon
+                for (s in 1..steps) {
+                    val midHdg = theta0Deg + omegaDegPerSec * ((s - 0.5) * dtStep)
+                    val next = stepSphericalMeters(curLat, curLon, midHdg, vMps * dtStep)
+                    curLat = next.first
+                    curLon = next.second
+                    pts += curLat to curLon
+                }
+                return pts
+            }
+        }
+
+        if (clean.size == 2) {
+            val a = clean[0]
+            val b = clean[1]
+            val dt = (b.timeMs - a.timeMs) / 1000.0
+            val d = DeviceRegistry.metersBetween(a.lat, a.lon, b.lat, b.lon)
+            val spd = if (dt > 0.2) d / dt else 0.0
+            if (dt in 3.0..45.0 && spd in 12.0..145.0) {
+                val hdg = sphericalBearingDeg(a.lat, a.lon, b.lat, b.lon)
+                val shortHorizon = minOf(horizonSec, 30.0)
+                val end = stepSphericalMeters(anchorLat, anchorLon, hdg, spd * shortHorizon)
+                return listOf(anchorLat to anchorLon, end)
+            }
+        }
+
+        if (sorted.size < 3 && fallbackTrackDeg != null && fallbackTrackDeg.isFinite() &&
+            fallbackSpeedMps != null && fallbackSpeedMps.isFinite() && fallbackSpeedMps in 12.0..145.0
+        ) {
+            val shortHorizon = minOf(horizonSec, 30.0)
+            val end = stepSphericalMeters(anchorLat, anchorLon, fallbackTrackDeg, fallbackSpeedMps * shortHorizon)
+            return listOf(anchorLat to anchorLon, end)
+        }
+        return emptyList()
+    }
+
     /** Every aircraft from the latest poll, for the map; empty when the source is off. */
     @Volatile var latest: List<Seen> = emptyList()
     @Volatile var latestAt = 0L
@@ -761,8 +1571,10 @@ object PoliceAircraft {
     }
 
     /** Aircraft [hex] (ICAO address) as the map draws it, or null. */
-    fun current(hex: String, now: Long = System.currentTimeMillis()): Seen? =
-        all(now).firstOrNull { it.plane.hex.equals(hex, ignoreCase = true) }
+    fun current(hex: String, now: Long = System.currentTimeMillis()): Seen? {
+        val clean = hex.trim().removePrefix("~")
+        return all(now).firstOrNull { it.plane.hex.removePrefix("~").equals(clean, ignoreCase = true) }
+    }
 
     fun feedUrls(lat: Double, lon: Double, radiusKm: Int): List<String> {
         val nm = Math.round(radiusKm / 1.852).toInt().coerceIn(1, 250)

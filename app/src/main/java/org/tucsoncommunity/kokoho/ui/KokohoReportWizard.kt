@@ -65,13 +65,13 @@ object KokohoReportWizard {
         targetUuid: String,
         threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat?,
         derivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo?,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        suspicionWeight: Double? = null,
+        suspicionReasonTags: List<String> = emptyList()
     ): String {
         val normUuid = KokohoSignatures.normalizeEntityId(targetUuid)
         val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(normUuid)
-        val allDevicesByMac = org.tucsoncommunity.kokoho.service.DeviceRegistry.snapshot(nowMs)
-            .associateBy { KokohoSignatures.normalizeMac(it.mac) }
-        val allRfByHz = org.tucsoncommunity.kokoho.sdr.RadioLog.current(nowMs)
+        val allRfByHz = org.tucsoncommunity.kokoho.sdr.RadioLog.peekEntries()
             .associateBy { it.freqHz }
 
         val facetKeys = LinkedHashSet<String>()
@@ -90,7 +90,9 @@ object KokohoReportWizard {
                 .substringAfterLast("kit:mdt:", "").trim()
                 .takeIf { it.length == 17 && it.count { c -> c == ':' } == 5 }
                 ?.let { KokohoSignatures.normalizeMac(it) }
-            val devSnap = macCandidate?.let { allDevicesByMac[it] }
+            val devSnap = macCandidate?.let {
+                org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(it)
+            }
             val rfHz = if (fk.startsWith("rf:chan:", ignoreCase = true)) {
                 fk.removePrefix("rf:chan:").removePrefix("RF:CHAN:").substringBefore(':').toLongOrNull()
             } else {
@@ -153,7 +155,387 @@ object KokohoReportWizard {
         if (slicesArr.length() > 0) {
             root.put("recent_slices", slicesArr)
         }
+        if (suspicionWeight != null && suspicionWeight.isFinite()) {
+            root.put("suspicion_weight", suspicionWeight.coerceIn(-1.0, 1.0))
+        }
+        if (suspicionReasonTags.isNotEmpty()) {
+            val tagsArr = org.json.JSONArray()
+            suspicionReasonTags.forEach { tagsArr.put(it) }
+            root.put("suspicion_reason_tags", tagsArr)
+        }
         return root.toString()
+    }
+
+    data class SuspicionWeightChoice(
+        val weight: Double,
+        val enLabel: String,
+        val esLabel: String
+    )
+
+    val SUSPICION_WEIGHT_CHOICES = listOf(
+        SuspicionWeightChoice(1.0, "Confirmed Tactical (+1.0)", "Táctico Confirmado (+1.0)"),
+        SuspicionWeightChoice(0.5, "Likely Suspicious (+0.5)", "Probable Sospechoso (+0.5)"),
+        SuspicionWeightChoice(0.0, "Unsure (0.0)", "Incierto (0.0)"),
+        SuspicionWeightChoice(-0.5, "Likely Benign (-0.5)", "Probable Benigno (-0.5)"),
+        SuspicionWeightChoice(-1.0, "Clearly Benign (-1.0)", "Claramente Benigno (-1.0)")
+    )
+
+    private val AIRBORNE_SURVEY_TAGS = listOf(
+        "Flight Training",
+        "Grid / Survey",
+        "Private / Charter",
+        "Medevac / News",
+        "Sustained Orbit / ISR"
+    )
+
+    private val GROUND_SURVEY_TAGS = listOf(
+        "Retail / POS",
+        "Home / Business Wi-Fi",
+        "Static Utility / Repeater",
+        "Commercial Fleet",
+        "Unmarked / Tactical"
+    )
+
+    internal class SuspicionSurveyController(
+        val container: LinearLayout,
+        val getSelectedWeight: () -> Double?,
+        val getSelectedTags: () -> List<String>,
+        val isMuteAlertsChecked: () -> Boolean
+    )
+
+    /**
+     * Reusable Suspicion Feedback Survey widget shared between the standalone `(thumbs-up / thumbs-down)`
+     * modal on Entity Details and the False Positive report modal.
+     * Starts with NOTHING pre-selected (`selectedWeight == null`, `selectedTags == empty`) unless [existingFeedback] is supplied.
+     */
+    internal fun buildSuspicionSurveyWidget(
+        activity: AppCompatActivity,
+        isAirborne: Boolean,
+        existingFeedback: KokohoSignatures.SuspicionFeedbackRecord? = null
+    ): SuspicionSurveyController {
+        var selectedWeight: Double? = existingFeedback?.weight
+        val selectedTags = LinkedHashSet<String>().apply {
+            existingFeedback?.reasonTags?.let { addAll(it) }
+        }
+
+        val wrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(activity, 4), 0, dp(activity, 6))
+        }
+
+        val ratingHeader = TextView(activity).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Suspicion Rating (select to weight classification)",
+                "Nivel de Sospecha (selecciona para ajustar peso)"
+            )
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.accentText(activity))
+            setPadding(dp(activity, 2), dp(activity, 4), 0, dp(activity, 6))
+        }
+        wrap.addView(ratingHeader)
+
+        val weightListCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val weightButtons = LinkedHashMap<Double, TextView>()
+        fun syncWeightButtons() {
+            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
+            for ((wVal, tv) in weightButtons) {
+                val active = selectedWeight != null && kotlin.math.abs(selectedWeight!! - wVal) < 0.05
+                tv.background = KokohoJourneyUi.pillDrawable(
+                    activity,
+                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
+                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
+                    radiusDp = 12
+                )
+                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
+            }
+        }
+        for (choice in SUSPICION_WEIGHT_CHOICES) {
+            val btn = TextView(activity).apply {
+                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, choice.enLabel, choice.esLabel)
+                tag = "suspicion_weight:${choice.weight}"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(activity, 12), dp(activity, 9), dp(activity, 12), dp(activity, 9))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(activity, 6)
+                }
+                setOnClickListener {
+                    selectedWeight = if (selectedWeight != null && kotlin.math.abs(selectedWeight!! - choice.weight) < 0.05) {
+                        null
+                    } else {
+                        choice.weight
+                    }
+                    syncWeightButtons()
+                }
+            }
+            weightButtons[choice.weight] = btn
+            weightListCol.addView(btn)
+        }
+        syncWeightButtons()
+        wrap.addView(weightListCol)
+
+        val contextHeader = TextView(activity).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Observed Context (optional)",
+                "Contexto Observado (opcional)"
+            )
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.accentText(activity))
+            setPadding(dp(activity, 2), dp(activity, 8), 0, dp(activity, 6))
+        }
+        wrap.addView(contextHeader)
+
+        val chipPool = if (isAirborne) AIRBORNE_SURVEY_TAGS else GROUND_SURVEY_TAGS
+        val chipsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(activity, 2), 0, dp(activity, 4))
+        }
+        val chipsScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipsRow)
+        }
+        val chipViews = LinkedHashMap<String, TextView>()
+        fun syncChipViews() {
+            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
+            for ((lbl, tv) in chipViews) {
+                val active = lbl in selectedTags
+                tv.background = KokohoJourneyUi.pillDrawable(
+                    activity,
+                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
+                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
+                    radiusDp = 999
+                )
+                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
+            }
+        }
+        for (lbl in chipPool) {
+            val chip = TextView(activity).apply {
+                text = lbl
+                tag = "suspicion_tag:$lbl"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(activity, 12), dp(activity, 7), dp(activity, 12), dp(activity, 7))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(activity, 6) }
+                setOnClickListener {
+                    if (!selectedTags.remove(lbl)) selectedTags.add(lbl)
+                    syncChipViews()
+                }
+            }
+            chipViews[lbl] = chip
+            chipsRow.addView(chip)
+        }
+        syncChipViews()
+        wrap.addView(chipsScroll)
+
+        val muteCheck = CheckBox(activity).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Mute alerts for this specific entity",
+                "Silenciar alertas para esta entidad específica"
+            )
+            textSize = 13.5f
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            isChecked = existingFeedback?.muteAlerts == true
+            setPadding(dp(activity, 6), dp(activity, 6), 0, dp(activity, 2))
+        }
+        wrap.addView(muteCheck)
+
+        return SuspicionSurveyController(
+            container = wrap,
+            getSelectedWeight = { selectedWeight },
+            getSelectedTags = { selectedTags.toList() },
+            isMuteAlertsChecked = { muteCheck.isChecked }
+        )
+    }
+
+    /**
+     * Opens the standalone Suspicion Feedback Survey modal from the single `(thumbs-up / thumbs-down)`
+     * pill button next to Affiliation on Entity Details. Nothing is pre-selected unless already rated.
+     * Dismisses on completion or via the top-right `X` button.
+     */
+    fun openSuspicionSurveyModal(
+        activity: AppCompatActivity,
+        entityUuid: String,
+        initialAgency: KokohoAgency = KokohoAgency.SUSPICIOUS,
+        lat: Double? = null,
+        lon: Double? = null,
+        isAirborneHint: Boolean = false,
+        onSaved: () -> Unit = {}
+    ): android.app.Dialog {
+        val targetUuid = KokohoSignatures.normalizeEntityId(entityUuid)
+        val threat = KokohoPostureEngine.findThreatByUuid(activity, targetUuid)
+        val derivedCard = threat?.derivedCard
+            ?: org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(targetUuid)?.derivedCard
+        val facets = buildList {
+            threat?.evidenceSources?.forEach { if (it.facetKey.isNotBlank()) add(it.facetKey) }
+            derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) add(it) }
+            threat?.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.distinct()
+        val airHex = threat?.aircraftHex ?: facets.firstNotNullOfOrNull { fk ->
+            if (fk.startsWith("adsb:icao:", ignoreCase = true) || fk.startsWith("ICAO:", ignoreCase = true)) {
+                fk.substringAfterLast(':').trim().removePrefix("~").uppercase(java.util.Locale.US).takeIf { it.length == 6 }
+            } else null
+        }
+        val isAirborne = isAirborneHint || threat?.isAircraft == true || threat?.isDrone == true || airHex != null
+        val existingFb = KokohoSignatures.getSuspicionFeedback(activity, targetUuid, airHex, facets)
+
+        val modalW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
+        val dialog = KokohoJourneyUi.createCustomModal(activity)
+        val outer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumWidth = modalW
+            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
+            setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
+        }
+
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(activity, 8))
+        }
+        val titleTv = TextView(activity).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Suspicion Feedback",
+                "Evaluación de Sospecha"
+            )
+            textSize = 17.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = ImageButton(activity).apply {
+            contentDescription = "Close"
+            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
+            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
+            setOnClickListener { dialog.dismiss() }
+        }
+        headerRow.addView(titleTv)
+        headerRow.addView(closeBtn)
+        outer.addView(headerRow)
+
+        val scroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val survey = buildSuspicionSurveyWidget(activity, isAirborne = isAirborne, existingFeedback = existingFb)
+        body.addView(survey.container)
+
+        val noteInput = EditText(activity).apply {
+            hint = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Optional note (what you observed)...",
+                "Nota opcional (lo que observaste)..."
+            )
+            setText(existingFb?.notes.orEmpty())
+            textSize = 14f
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            setHintTextColor(KokohoJourneyUi.inkMuted(activity))
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
+            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), 10)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(activity, 6)
+            }
+        }
+        body.addView(noteInput)
+        scroll.addView(body)
+        outer.addView(scroll)
+
+        val saveBtn = KokohoJourneyUi.primaryActionButton(
+            activity,
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "Save Feedback", "Guardar Evaluación")
+        ) {
+            val chosenWeight = survey.getSelectedWeight()
+            val chosenTags = survey.getSelectedTags()
+            val noteText = noteInput.text?.toString()?.trim().orEmpty()
+            if (chosenWeight == null && chosenTags.isEmpty() && !survey.isMuteAlertsChecked()) {
+                Toast.makeText(activity, "Select a suspicion rating or context tag first", Toast.LENGTH_SHORT).show()
+                return@primaryActionButton
+            }
+            val effWeight = chosenWeight ?: when {
+                chosenTags.any { it.contains("Tactical", true) || it.contains("Orbit", true) } -> 0.5
+                chosenTags.isNotEmpty() -> -0.5
+                else -> 0.0
+            }
+            val nowMs = System.currentTimeMillis()
+            KokohoSignatures.saveSuspicionFeedback(
+                activity,
+                KokohoSignatures.SuspicionFeedbackRecord(
+                    targetKey = targetUuid,
+                    entityUuid = targetUuid,
+                    aircraftHex = airHex,
+                    facetKeys = facets,
+                    weight = effWeight,
+                    reasonTags = chosenTags,
+                    muteAlerts = survey.isMuteAlertsChecked(),
+                    notes = noteText,
+                    updatedAtMs = nowMs
+                )
+            )
+            val summaryNotes = buildList {
+                add(String.format(java.util.Locale.US, "Suspicion weight %+.1f", effWeight))
+                if (chosenTags.isNotEmpty()) add(chosenTags.joinToString(", "))
+                if (noteText.isNotEmpty()) add(noteText)
+            }.joinToString(" · ")
+            val packetJson = buildPacketSnapshotJson(
+                context = activity,
+                targetUuid = targetUuid,
+                threat = threat,
+                derivedCard = derivedCard,
+                nowMs = nowMs,
+                suspicionWeight = effWeight,
+                suspicionReasonTags = chosenTags
+            )
+            val rec = WitnessReportRecord(
+                targetKey = targetUuid,
+                entityUuid = targetUuid,
+                agencyCode = if (effWeight < 0.0) "Civilian" else initialAgency.id,
+                notes = summaryNotes,
+                reportKind = if (effWeight <= -0.5) "FALSE_POSITIVE" else "SUSPICION_FEEDBACK",
+                subjectKind = if (isAirborne) "AIRCRAFT" else "DEVICE",
+                confidencePct = ((kotlin.math.abs(effWeight) * 50.0) + 50.0).toInt().coerceIn(50, 100),
+                lat = lat ?: threat?.lat,
+                lon = lon ?: threat?.lon,
+                verificationBasis = if (isAirborne) VerificationBasis.COWITNESSED_FLIGHT_TRACK.code else VerificationBasis.VISUAL_ID.code,
+                packetSnapshotJson = packetJson
+            )
+            KokohoSignatures.saveWitnessReport(activity, rec, syncRemote = true)
+            org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordUserInteraction(
+                context = activity,
+                action = "SUSPICION_SURVEY",
+                targetKey = targetUuid,
+                detail = "w=$effWeight;tags=${chosenTags.joinToString("|")}"
+            )
+            dialog.dismiss()
+            onSaved()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(activity, 12)
+            }
+        }
+        outer.addView(saveBtn)
+
+        dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
+        dialog.show()
+        dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        KokohoJourneyUi.attachKeyboardScrollPadding(dialog, outer)
+        return dialog
     }
 
     private data class CraftSpec(val make: String, val model: String, val bodyOrAirframe: String)
@@ -311,7 +693,7 @@ object KokohoReportWizard {
         val dialog = KokohoJourneyUi.createCustomModal(activity)
         val outer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.SURFACE_DARK, KokohoJourneyUi.BORDER_STRONG, 18)
+            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
             setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
         }
 
@@ -325,13 +707,13 @@ object KokohoReportWizard {
             text = mode.headerTitle
             textSize = 17.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.INK_PRIMARY)
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Cancel"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_ELEVATED, KokohoJourneyUi.BORDER_SUBTLE)
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X))
+            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
+            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
             setOnClickListener { dialog.dismiss() }
         }
@@ -357,15 +739,15 @@ object KokohoReportWizard {
                 hint = hintText
                 setText(initialValue)
                 textSize = 14.5f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
-                setHintTextColor(KokohoJourneyUi.INK_MUTED)
+                setTextColor(KokohoJourneyUi.inkPrimary(activity))
+                setHintTextColor(KokohoJourneyUi.inkMuted(activity))
                 setSingleLine(!multiLine)
                 if (multiLine) {
                     minLines = 3
                     gravity = Gravity.TOP or Gravity.START
                 }
                 setPadding(dp(activity, 14), dp(activity, 11), dp(activity, 14), dp(activity, 11))
-                background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.SURFACE_CARD, KokohoJourneyUi.BORDER_SUBTLE, 10)
+                background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), 10)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -378,7 +760,7 @@ object KokohoReportWizard {
             text = textStr
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(KokohoJourneyUi.accentText(activity))
             setPadding(dp(activity, 2), dp(activity, 10), 0, dp(activity, 4))
         }
 
@@ -391,15 +773,15 @@ object KokohoReportWizard {
             val shareAllCheck = CheckBox(activity).apply {
                 text = "Share all nearby signals from the last $windowMin min"
                 textSize = 13.5f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
-                buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setTextColor(KokohoJourneyUi.inkPrimary(activity))
+                buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
                 isChecked = false
                 setPadding(dp(activity, 6), dp(activity, 4), 0, dp(activity, 2))
             }
             val disclosureTv = TextView(activity).apply {
                 text = "Flagged and candidate vehicle signals from the last 10 min are attached automatically. Checking this box also includes ordinary nearby Wi-Fi and Bluetooth signals heard along your path over the last $windowMin min, which may reveal the blocks you traveled."
                 textSize = 12f
-                setTextColor(KokohoJourneyUi.INK_MUTED)
+                setTextColor(KokohoJourneyUi.inkMuted(activity))
                 setPadding(dp(activity, 8), 0, dp(activity, 4), dp(activity, 4))
             }
             wrap.addView(shareAllCheck)
@@ -430,15 +812,16 @@ object KokohoReportWizard {
             }
             val basisViews = LinkedHashMap<VerificationBasis, TextView>()
             fun syncBasisChips() {
+                val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
                 for ((basis, tv) in basisViews) {
                     val active = basis == selectedVerificationBasis
                     tv.background = KokohoJourneyUi.pillDrawable(
                         activity,
-                        if (active) KokohoJourneyUi.HIGHLIGHT_AMBER else KokohoJourneyUi.SURFACE_CARD,
-                        if (active) KokohoJourneyUi.INK_PRIMARY else KokohoJourneyUi.BORDER_SUBTLE,
+                        if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
+                        if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
                         radiusDp = 999
                     )
-                    tv.setTextColor(if (active) KokohoJourneyUi.SURFACE_DARK else KokohoJourneyUi.INK_PRIMARY)
+                    tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
                 }
             }
             for (basis in VerificationBasis.entries) {
@@ -469,58 +852,102 @@ object KokohoReportWizard {
 
         // ---- Mode-Specific Form Construction ----
         if (mode == Mode.FALSE_POSITIVE) {
+            val fpFacets = buildList {
+                threat?.evidenceSources?.forEach { if (it.facetKey.isNotBlank()) add(it.facetKey) }
+                derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) add(it) }
+                threat?.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.distinct()
+            val fpHex = threat?.aircraftHex
+            val existingFb = KokohoSignatures.getSuspicionFeedback(activity, targetUuid, fpHex, fpFacets)
+            val isAirborneFp = selectedSubject == SubjectKind.AIRCRAFT || threat?.isAircraft == true || threat?.isDrone == true
             val infoTv = TextView(activity).apply {
                 text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                     activity,
-                    "Describe the verified non-law-enforcement device or stationary source so signatures can be refined:",
-                    "Describe el dispositivo verificado o fuente fija para refinar las firmas:"
+                    "Rate suspicion weight and select context (or describe the verified source) to refine classification:",
+                    "Califica el peso de sospecha y selecciona el contexto (o describe la fuente) para refinar firmas:"
                 )
                 textSize = 13.5f
-                setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                setTextColor(KokohoJourneyUi.inkSecondary(activity))
             }
+            val fpSurvey = buildSuspicionSurveyWidget(
+                activity = activity,
+                isAirborne = isAirborneFp,
+                existingFeedback = existingFb
+            )
             val fpBasisSection = buildVerificationBasisSection()
             val verifiedDetailsInput = styledInput(
-                "Verified device details (e.g. Apartment Room 101 wall AP, retail POS router)...",
+                "Optional details (e.g. flight training plane, retail POS router, apartment AP)...",
                 existing?.takeIf { it.reportKind == "FALSE_POSITIVE" }?.notes.orEmpty(),
                 multiLine = true
             )
             val suppressCheckbox = CheckBox(activity).apply {
                 text = "Suppress / hide this detection on my map & monitor"
                 textSize = 14f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
-                buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setTextColor(KokohoJourneyUi.inkPrimary(activity))
+                buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
                 isChecked = false
-                setPadding(dp(activity, 6), dp(activity, 10), 0, dp(activity, 6))
+                setPadding(dp(activity, 6), dp(activity, 8), 0, dp(activity, 6))
             }
             val (fpSignalsWrap, fpShareAllCheck) = buildNearbySignalsOptInSection()
             form.addView(infoTv)
+            form.addView(fpSurvey.container)
             form.addView(fpBasisSection)
             form.addView(verifiedDetailsInput)
             form.addView(suppressCheckbox)
             form.addView(fpSignalsWrap)
 
             val submitBtn = KokohoJourneyUi.primaryActionButton(activity, "Submit False Positive") {
-                val detail = verifiedDetailsInput.text?.toString()?.trim().orEmpty()
-                if (detail.isEmpty()) {
-                    Toast.makeText(activity, "Please enter verified device details", Toast.LENGTH_SHORT).show()
+                val chosenWeight = fpSurvey.getSelectedWeight()
+                val chosenTags = fpSurvey.getSelectedTags()
+                val rawDetail = verifiedDetailsInput.text?.toString()?.trim().orEmpty()
+                if (chosenWeight == null && chosenTags.isEmpty() && rawDetail.isEmpty()) {
+                    Toast.makeText(activity, "Select a suspicion rating, context tag, or enter details", Toast.LENGTH_SHORT).show()
                     return@primaryActionButton
                 }
+                val effWeight = chosenWeight ?: -1.0
+                val detail = buildList {
+                    if (chosenTags.isNotEmpty()) add(chosenTags.joinToString(", "))
+                    if (rawDetail.isNotEmpty()) add(rawDetail)
+                    if (isEmpty()) add(String.format(java.util.Locale.US, "False positive (weight %+.1f)", effWeight))
+                }.joinToString(" · ")
                 val submitNowMs = System.currentTimeMillis()
+                KokohoSignatures.saveSuspicionFeedback(
+                    activity,
+                    KokohoSignatures.SuspicionFeedbackRecord(
+                        targetKey = targetUuid,
+                        entityUuid = targetUuid,
+                        aircraftHex = fpHex,
+                        facetKeys = fpFacets,
+                        weight = effWeight,
+                        reasonTags = chosenTags,
+                        muteAlerts = fpSurvey.isMuteAlertsChecked() || suppressCheckbox.isChecked,
+                        notes = rawDetail,
+                        updatedAtMs = submitNowMs
+                    )
+                )
                 val attachedSignals = RecentSignalRingBuffer.snapshotDtosForReport(
                     context = activity,
                     nowMs = submitNowMs,
                     includeAmbient = fpShareAllCheck.isChecked
                 )
-                val packetJson = buildPacketSnapshotJson(activity, targetUuid, threat, derivedCard, submitNowMs)
+                val packetJson = buildPacketSnapshotJson(
+                    context = activity,
+                    targetUuid = targetUuid,
+                    threat = threat,
+                    derivedCard = derivedCard,
+                    nowMs = submitNowMs,
+                    suspicionWeight = effWeight,
+                    suspicionReasonTags = chosenTags
+                )
                 val rec = WitnessReportRecord(
                     targetKey = targetUuid,
                     entityUuid = targetUuid,
                     agencyCode = selectedAgency.id,
                     notes = detail,
                     reportKind = "FALSE_POSITIVE",
-                    subjectKind = "DEVICE",
-                    lat = droppedLat,
-                    lon = droppedLon,
+                    subjectKind = if (isAirborneFp) "AIRCRAFT" else "DEVICE",
+                    lat = droppedLat ?: threat?.lat,
+                    lon = droppedLon ?: threat?.lon,
                     nearbySignals = attachedSignals,
                     verificationBasis = selectedVerificationBasis.code,
                     packetSnapshotJson = packetJson
@@ -533,7 +960,7 @@ object KokohoReportWizard {
                     context = activity,
                     action = "REPORT_FALSE_POSITIVE",
                     targetKey = targetUuid,
-                    detail = detail
+                    detail = "w=$effWeight;$detail"
                 )
                 dialog.dismiss()
                 onSubmitted("kokoho:$targetUuid")
@@ -556,7 +983,7 @@ object KokohoReportWizard {
                 val infoTv = TextView(activity).apply {
                     text = "Describe what happened or behaved unexpectedly (local telemetry context is attached automatically):"
                     textSize = 13.5f
-                    setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                    setTextColor(KokohoJourneyUi.inkSecondary(activity))
                 }
                 val bugInput = styledInput("Bug report details…", multiLine = true)
                 form.addView(infoTv)
@@ -665,7 +1092,7 @@ object KokohoReportWizard {
                 "Afiliacion no policial: se guardara como Falso Positivo."
             )
             textSize = 12f
-            setTextColor(0xFFBBF7D0.toInt())
+            setTextColor(if (KokohoJourneyUi.isDarkUi(activity)) 0xFFBBF7D0.toInt() else 0xFF166534.toInt())
             setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
             background = KokohoJourneyUi.pillDrawable(activity, 0x3322C55E, 0x8822C55E.toInt(), radiusDp = 8)
             visibility = View.GONE
@@ -683,26 +1110,27 @@ object KokohoReportWizard {
                 "USMS" in joined -> KokohoAgency.USMS
                 "ATF" in joined || "DOJ" in joined -> KokohoAgency.DOJ
                 "MILITARY" in joined || "ARMY" in joined || "AIR FORCE" in joined || "NAVY" in joined || "NATIONAL GUARD" in joined -> KokohoAgency.MILITARY
-                "DHS" in joined -> KokohoAgency.DHS_INTEROP
-                "FEDERAL" in joined || "OCCUPYING FORCE" in joined -> KokohoAgency.FEDERAL
-                "AZDPS" in joined -> KokohoAgency.AZDPS
-                "PCSD" in joined || "SHERIFF" in joined -> KokohoAgency.SHERIFF
+                "AZDPS" in joined || "STATE" in joined -> KokohoAgency.AZDPS
+                "PCSD" in joined || "PCSO" in joined || "SHERIFF" in joined -> KokohoAgency.SHERIFF
                 "SAR" in joined -> KokohoAgency.SAR
                 "TPD" in joined || "OVPD" in joined || "MPD" in joined || "SPPD" in joined || "UAPD" in joined || "LOCAL" in joined -> KokohoAgency.POLICE
                 "FIRE" in joined || "EMS" in joined -> KokohoAgency.FIRE
+                "DHS" in joined -> KokohoAgency.DHS_INTEROP
+                "FEDERAL" in joined || "OCCUPYING FORCE" in joined -> KokohoAgency.FEDERAL
                 else -> selectedAgency
             }
         }
         fun renderAgencyPills() {
             selectedPillsWrap.removeAllViews()
+            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
             for (pill in selectedAgencyPills.toList()) {
                 val tv = TextView(activity).apply {
                     text = "$pill  ×"
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.SURFACE_DARK)
+                    setTextColor(KokohoJourneyUi.onAccentFill(activity))
                     setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
-                    background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.HIGHLIGHT_AMBER, KokohoJourneyUi.INK_PRIMARY, radiusDp = 999)
+                    background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.accentFill(activity), activeStroke, radiusDp = 999)
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(activity, 6)
                     }
@@ -736,9 +1164,9 @@ object KokohoReportWizard {
                     text = "+ $cand"
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                    setTextColor(KokohoJourneyUi.inkPrimary(activity))
                     setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
-                    background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_CARD, KokohoJourneyUi.BORDER_SUBTLE, radiusDp = 999)
+                    background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), radiusDp = 999)
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(activity, 6)
                     }
@@ -772,8 +1200,9 @@ object KokohoReportWizard {
         val confSeekBar = SeekBar(activity).apply {
             max = 100
             progress = confidencePctVal
-            progressTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
-            thumbTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            progressTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            thumbTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            progressBackgroundTintList = ColorStateList.valueOf(KokohoJourneyUi.borderSubtle(activity))
             setPadding(dp(activity, 8), dp(activity, 6), dp(activity, 8), dp(activity, 6))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -813,15 +1242,16 @@ object KokohoReportWizard {
 
         val subjectButtons = LinkedHashMap<SubjectKind, TextView>()
         fun syncSubjectTabs() {
+            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
             for ((kind, tv) in subjectButtons) {
                 val active = kind == selectedSubject
                 tv.background = KokohoJourneyUi.pillDrawable(
                     activity,
-                    if (active) KokohoJourneyUi.HIGHLIGHT_AMBER else KokohoJourneyUi.SURFACE_CARD,
-                    if (active) KokohoJourneyUi.INK_PRIMARY else KokohoJourneyUi.BORDER_SUBTLE,
+                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
+                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
                     radiusDp = 10
                 )
-                tv.setTextColor(if (active) KokohoJourneyUi.SURFACE_DARK else KokohoJourneyUi.INK_PRIMARY)
+                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
             }
             agentSection.visibility = if (selectedSubject == SubjectKind.AGENT) View.VISIBLE else View.GONE
             vehicleSection.visibility = if (selectedSubject == SubjectKind.VEHICLE) View.VISIBLE else View.GONE
@@ -930,7 +1360,7 @@ object KokohoReportWizard {
             for (person in matches) {
                 val chip = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.SURFACE_ELEVATED, KokohoJourneyUi.HIGHLIGHT_AMBER, 8)
+                    background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.accentFill(activity), 8)
                     setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -974,12 +1404,12 @@ object KokohoReportWizard {
                     text = "${person.fullName} (${person.resolvedAgencyDisplay})"
                     textSize = 13.5f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                    setTextColor(KokohoJourneyUi.inkPrimary(activity))
                 }
                 val line2 = TextView(activity).apply {
                     text = listOf(person.title, person.suite).filter { it.isNotBlank() }.joinToString(" · ")
                     textSize = 12f
-                    setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                    setTextColor(KokohoJourneyUi.inkSecondary(activity))
                     visibility = if (text.isBlank()) View.GONE else View.VISIBLE
                 }
                 chip.addView(line1)
@@ -1050,9 +1480,9 @@ object KokohoReportWizard {
                         text = "${spec.make} ${spec.model} (${spec.bodyOrAirframe})"
                         textSize = 11.5f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                        setTextColor(KokohoJourneyUi.inkPrimary(activity))
                         setPadding(dp(activity, 9), dp(activity, 5), dp(activity, 9), dp(activity, 5))
-                        background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_CARD, KokohoJourneyUi.BORDER_SUBTLE, radiusDp = 999)
+                        background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), radiusDp = 999)
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                             marginEnd = dp(activity, 6)
                         }
@@ -1103,8 +1533,8 @@ object KokohoReportWizard {
         val partialPlateCheck = CheckBox(activity).apply {
             text = T("Partial plate", "Placa parcial")
             textSize = 13.5f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
-            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
+            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
             isChecked = existing?.partialPlate == true
             setPadding(dp(activity, 4), dp(activity, 4), 0, dp(activity, 2))
         }
@@ -1190,7 +1620,7 @@ object KokohoReportWizard {
         fun rebuildPhotosRow() {
             photosRow.removeAllViews()
             for ((idx, url) in attachedPhotos.withIndex()) {
-                val bmp = KokohoJourneyUi.decodeDataUrlBitmap(url, maxSidePx = 256) ?: continue
+                val bmp = KokohoJourneyUi.decodeDataUrlBitmap(url, maxSidePx = 256, context = activity) ?: continue
                 val cell = FrameLayout(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(activity, 64), dp(activity, 64)).apply {
                         marginEnd = dp(activity, 8)
@@ -1433,7 +1863,7 @@ object KokohoReportWizard {
         val outer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = modalWidthPx
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.SURFACE_DARK, KokohoJourneyUi.BORDER_STRONG, 18)
+            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
             setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
         }
 
@@ -1446,13 +1876,13 @@ object KokohoReportWizard {
             text = "Submit Bug Report"
             textSize = 17.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.INK_PRIMARY)
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Cancel"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_ELEVATED, KokohoJourneyUi.BORDER_SUBTLE)
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X))
+            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
+            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
             setOnClickListener { dialog.dismiss() }
         }
@@ -1463,7 +1893,7 @@ object KokohoReportWizard {
         val subtitleTv = TextView(activity).apply {
             text = "Pick an area and describe what happened so we can review and fix it:"
             textSize = 13.5f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
             setPadding(0, 0, 0, dp(activity, 8))
         }
         outer.addView(subtitleTv)
@@ -1484,15 +1914,16 @@ object KokohoReportWizard {
         }
 
         fun syncCategoryPills() {
+            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
             for ((cat, tv) in catButtons) {
                 val active = cat == selectedCategory
                 tv.background = KokohoJourneyUi.pillDrawable(
                     activity,
-                    if (active) KokohoJourneyUi.HIGHLIGHT_AMBER else KokohoJourneyUi.SURFACE_CARD,
-                    if (active) KokohoJourneyUi.INK_PRIMARY else KokohoJourneyUi.BORDER_SUBTLE,
+                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
+                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
                     radiusDp = 999
                 )
-                tv.setTextColor(if (active) KokohoJourneyUi.SURFACE_DARK else KokohoJourneyUi.INK_PRIMARY)
+                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
             }
         }
 
@@ -1520,12 +1951,12 @@ object KokohoReportWizard {
         val detailsInput = EditText(activity).apply {
             hint = "What happened? (e.g. screen you were on, what you tapped, or what looked wrong)…"
             textSize = 14.5f
-            setTextColor(KokohoJourneyUi.INK_PRIMARY)
-            setHintTextColor(KokohoJourneyUi.INK_MUTED)
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            setHintTextColor(KokohoJourneyUi.inkMuted(activity))
             minLines = 4
             gravity = Gravity.TOP or Gravity.START
             setPadding(dp(activity, 14), dp(activity, 11), dp(activity, 14), dp(activity, 11))
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.SURFACE_CARD, KokohoJourneyUi.BORDER_SUBTLE, 10)
+            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), 10)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1536,8 +1967,8 @@ object KokohoReportWizard {
         val diagCheck = CheckBox(activity).apply {
             text = "Include app version, sensor status & crash log (no GPS location)"
             textSize = 13f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
-            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
+            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
             isChecked = true
             setPadding(dp(activity, 4), dp(activity, 8), 0, dp(activity, 4))
         }

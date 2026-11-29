@@ -32,12 +32,131 @@ object KokohoReferenceTables {
         /** "LE", "GOV", "MED", "TRN", "AIR", "MIL", or "CIV" */
         val disposition: String,
         val agencyHint: KokohoAgency?,
-        val owner: String
+        val owner: String,
+        val make: String = resolveIcaoTypeMakeModel(icaoType)?.first.orEmpty(),
+        val model: String = resolveIcaoTypeMakeModel(icaoType)?.second.orEmpty()
     ) {
         val isExcludedNonThreat: Boolean
             get() = disposition == "MED" || disposition == "TRN" || disposition == "AIR" || disposition == "MIL"
         val isExplicitLeOrGov: Boolean
             get() = disposition == "LE" || disposition == "GOV"
+    }
+
+    private val ICAO_TYPE_MAKE_MODEL: Map<String, Pair<String, String>> = mapOf(
+        "AS50" to ("Airbus Helicopters" to "H125 / AS350B3"),
+        "AS55" to ("Airbus Helicopters" to "AS355 TwinStar"),
+        "AS32" to ("Airbus Helicopters" to "AS332 Super Puma"),
+        "AS65" to ("Airbus Helicopters" to "HH-65 Dolphin"),
+        "EC20" to ("Airbus Helicopters" to "EC120 Colibri"),
+        "EC25" to ("Airbus Helicopters" to "EC225 Super Puma"),
+        "EC30" to ("Airbus Helicopters" to "H130 / EC130"),
+        "EC35" to ("Airbus Helicopters" to "H135 / EC135"),
+        "EC45" to ("Airbus Helicopters" to "UH-72A Lakota"),
+        "H145" to ("Airbus Helicopters" to "H145"),
+        "B429" to ("Bell" to "429 GlobalRanger"),
+        "B407" to ("Bell" to "407"),
+        "B06" to ("Bell" to "206 JetRanger"),
+        "B206" to ("Bell" to "206 JetRanger"),
+        "B412" to ("Bell" to "412EP"),
+        "B212" to ("Bell" to "212"),
+        "UH1" to ("Bell" to "UH-1H Huey"),
+        "OH58" to ("Bell" to "OH-58 Kiowa"),
+        "C182" to ("Cessna" to "182 Skylane"),
+        "C172" to ("Cessna" to "172 Skyhawk"),
+        "C206" to ("Cessna" to "206 Stationair"),
+        "T206" to ("Cessna" to "T206H Turbo Stationair"),
+        "C208" to ("Cessna" to "208B Grand Caravan"),
+        "C210" to ("Cessna" to "210 Centurion"),
+        "C550" to ("Cessna" to "Citation II"),
+        "C560" to ("Cessna" to "Citation V"),
+        "PC12" to ("Pilatus" to "PC-12"),
+        "U28" to ("Pilatus" to "U-28A Draco"),
+        "H60" to ("Sikorsky" to "UH-60 Black Hawk"),
+        "UH60" to ("Sikorsky" to "UH-60 Black Hawk"),
+        "S70" to ("Sikorsky" to "S-70 Black Hawk"),
+        "S76" to ("Sikorsky" to "S-76"),
+        "DH8A" to ("De Havilland Canada" to "Dash 8-100"),
+        "DH8B" to ("De Havilland Canada" to "Dash 8-200"),
+        "DH8C" to ("De Havilland Canada" to "Dash 8-300"),
+        "DH8D" to ("De Havilland Canada" to "Dash 8-400"),
+        "DHC6" to ("De Havilland Canada" to "DHC-6 Twin Otter"),
+        "B350" to ("Beechcraft" to "Super King Air 350"),
+        "B300" to ("Beechcraft" to "Super King Air 350"),
+        "BE20" to ("Beechcraft" to "Super King Air 200"),
+        "BE30" to ("Beechcraft" to "Super King Air 300"),
+        "MC12" to ("Beechcraft" to "MC-12W Liberty"),
+        "G120" to ("Grob" to "G 120TP"),
+        "MRF1" to ("Dassault" to "Mirage F1"),
+        "KFIR" to ("IAI" to "Kfir"),
+        "TWEN" to ("Tecnam" to "P2012 Traveller"),
+        "P68" to ("Vulcanair" to "P.68 Observer"),
+        "K35R" to ("Boeing" to "KC-135R"),
+        "P8" to ("Boeing" to "P-8A Poseidon"),
+        "Q9" to ("General Atomics" to "MQ-9 Reaper"),
+        "MQ9" to ("General Atomics" to "MQ-9 Reaper"),
+        "Q4" to ("Northrop Grumman" to "RQ-4 Global Hawk"),
+        "P3" to ("Lockheed" to "P-3 Orion"),
+        "C130" to ("Lockheed" to "C-130 Hercules"),
+        "C30J" to ("Lockheed Martin" to "C-130J Super Hercules"),
+        "MD50" to ("MD Helicopters" to "MD 500E"),
+        "H500" to ("MD Helicopters" to "MD 500"),
+        "MD52" to ("MD Helicopters" to "MD 520N"),
+        "MD60" to ("MD Helicopters" to "MD 600N"),
+        "EXPL" to ("MD Helicopters" to "MD 902 Explorer"),
+        "A109" to ("Leonardo" to "AW109"),
+        "A119" to ("Leonardo" to "AW119 Koala"),
+        "A139" to ("Leonardo" to "AW139"),
+        "AW39" to ("Leonardo" to "AW139"),
+        "R44" to ("Robinson" to "R44 Raven"),
+        "R66" to ("Robinson" to "R66 Turbine"),
+        "DA42" to ("Diamond" to "DA42 Twin Star"),
+        "DA62" to ("Diamond" to "DA62"),
+        "SR22" to ("Cirrus" to "SR22"),
+        "AT8T" to ("Air Tractor" to "AT-802"),
+        "OV10" to ("North American Rockwell" to "OV-10 Bronco")
+    )
+
+    fun resolveIcaoTypeMakeModel(icaoType: String?): Pair<String, String>? {
+        val code = icaoType?.trim()?.uppercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+        return ICAO_TYPE_MAKE_MODEL[code] ?: ICAO_TYPE_MAKE_MODEL[code.replace("-", "")]
+    }
+
+    private val aircraftDeltaByHex = java.util.concurrent.ConcurrentHashMap<String, AircraftRef>()
+    private val aircraftDeltaByReg = java.util.concurrent.ConcurrentHashMap<String, AircraftRef>()
+    @Volatile
+    var lastAircraftDeltaSyncMs: Long = 0L
+        internal set
+
+    fun applyAircraftDelta(entries: Collection<AircraftRef>, syncedAtMs: Long = System.currentTimeMillis()) {
+        for (raw in entries) {
+            val cleanHex = raw.hex.trim().removePrefix("~").lowercase(java.util.Locale.US)
+            if (cleanHex.length != 6 || cleanHex.toIntOrNull(16) == null) continue
+            val fallbackMm = resolveIcaoTypeMakeModel(raw.icaoType)
+            val resolvedMake = raw.make.ifBlank { fallbackMm?.first.orEmpty() }
+            val resolvedModel = raw.model.ifBlank { fallbackMm?.second.orEmpty() }
+            val normalized = raw.copy(
+                hex = cleanHex,
+                registration = raw.registration.trim().uppercase(java.util.Locale.US),
+                icaoType = raw.icaoType.trim().uppercase(java.util.Locale.US),
+                make = resolvedMake,
+                model = resolvedModel
+            )
+            aircraftDeltaByHex[cleanHex] = normalized
+            val cleanReg = normalized.registration
+            if (cleanReg.isNotEmpty() && cleanReg != "PIA") {
+                aircraftDeltaByReg[cleanReg] = normalized
+                aircraftDeltaByReg[cleanReg.replace("-", "")] = normalized
+            }
+        }
+        if (syncedAtMs > lastAircraftDeltaSyncMs) {
+            lastAircraftDeltaSyncMs = syncedAtMs
+        }
+    }
+
+    fun clearAircraftDeltaForTest() {
+        aircraftDeltaByHex.clear()
+        aircraftDeltaByReg.clear()
+        lastAircraftDeltaSyncMs = 0L
     }
 
     data class AirfieldRef(
@@ -463,24 +582,41 @@ object KokohoReferenceTables {
         )
     }
 
-    /** O(log N) lookup of Mode-S 24-bit ICAO hex (e.g. `"a25082"` -> `N2483K`, `PA38`, `'F'`, `"TRN"`). */
-    fun lookupAircraft(hex: String?): AircraftRef? {
-        if (!aircraftLoaded && !jvmFallbackAttempted) ensureAircraftLoadedJvmFallback()
-        if (!aircraftLoaded || hex.isNullOrBlank()) return null
-        val clean = hex.trim().removePrefix("~").lowercase()
+    private val hotAircraftLookupCache = java.util.concurrent.ConcurrentHashMap<String, AircraftRef>(256)
+
+    /** O(log N) lookup of Mode-S 24-bit ICAO hex (e.g. `"a25082"` -> `N2483K`, `PA38`, `'F'`, `"TRN"`), checking Hub delta overlay first. */
+    fun lookupAircraft(hex: String?, allowJvmFallbackLoad: Boolean = true): AircraftRef? {
+        if (hex.isNullOrBlank()) return null
+        val clean = hex.trim().removePrefix("~").lowercase(java.util.Locale.US)
         if (clean.length != 6) return null
+        aircraftDeltaByHex[clean]?.let { return it }
+        hotAircraftLookupCache[clean]?.let { return it }
+        val onMainUi = runCatching {
+            val main = android.os.Looper.getMainLooper()
+            main != null && android.os.Looper.myLooper() == main
+        }.getOrDefault(false)
+        if (!aircraftLoaded && allowJvmFallbackLoad && !jvmFallbackAttempted && !onMainUi) {
+            ensureAircraftLoadedJvmFallback()
+        }
+        if (!aircraftLoaded) return null
         val hxInt = clean.toIntOrNull(16) ?: return null
         val idx = Arrays.binarySearch(aircraftHexSorted, hxInt)
         if (idx < 0) return null
-        return aircraftRefAt(idx)
+        val resolved = aircraftRefAt(idx)
+        if (hotAircraftLookupCache.size > 1024) hotAircraftLookupCache.clear()
+        hotAircraftLookupCache[clean] = resolved
+        return resolved
     }
 
-    /** O(1) exact tail/registration lookup against verified LE / GOV entries in `aircraft_meta.tsv.gz`. */
+    /** O(1) exact tail/registration lookup against Hub delta overlay and verified LE / GOV entries in `aircraft_meta.tsv.gz`. */
     fun lookupAgencyAircraftByRegistration(registration: String?): AircraftRef? {
-        if (!aircraftLoaded && !jvmFallbackAttempted) ensureAircraftLoadedJvmFallback()
-        if (!aircraftLoaded || registration.isNullOrBlank()) return null
-        val clean = registration.trim().uppercase()
+        if (registration.isNullOrBlank()) return null
+        val clean = registration.trim().uppercase(java.util.Locale.US)
         if (clean.isEmpty() || clean == "PIA") return null
+        aircraftDeltaByReg[clean]?.takeIf { it.isExplicitLeOrGov }?.let { return it }
+        aircraftDeltaByReg[clean.replace("-", "")]?.takeIf { it.isExplicitLeOrGov }?.let { return it }
+        if (!aircraftLoaded && !jvmFallbackAttempted) ensureAircraftLoadedJvmFallback()
+        if (!aircraftLoaded) return null
         val idx = agencyAircraftByReg[clean] ?: agencyAircraftByReg[clean.replace("-", "")] ?: return null
         return aircraftRefAt(idx)
     }

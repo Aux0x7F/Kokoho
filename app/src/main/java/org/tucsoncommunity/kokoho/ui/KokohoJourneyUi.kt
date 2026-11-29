@@ -63,6 +63,37 @@ object KokohoJourneyUi {
     const val HIGHLIGHT_AMBER_BG = 0xFF423310.toInt()
     const val DANGER_RED_BG = 0xFF7F1D1D.toInt()
 
+    // Theme-aware surface & ink helpers (Monitor background & top header stay posture status color)
+    fun isDarkUi(context: Context): Boolean = org.tucsoncommunity.kokoho.util.Prefs.resolveEffectiveDark(context)
+    fun surfaceBg(context: Context): Int = if (isDarkUi(context)) SURFACE_DARK else 0xFFF8FAFC.toInt()
+    fun surfaceCard(context: Context): Int = if (isDarkUi(context)) SURFACE_CARD else 0xFFFFFFFF.toInt()
+    fun surfaceElevated(context: Context): Int = if (isDarkUi(context)) SURFACE_ELEVATED else 0xFFE2E8F0.toInt()
+    fun submenuBg(context: Context): Int = if (isDarkUi(context)) 0xFF131D2E.toInt() else 0xFFF1F5F9.toInt()
+    fun borderSubtle(context: Context): Int = if (isDarkUi(context)) BORDER_SUBTLE else 0x2E0F172A
+    fun borderStrong(context: Context): Int = if (isDarkUi(context)) BORDER_STRONG else 0x4D0F172A
+    fun inkPrimary(context: Context): Int = if (isDarkUi(context)) INK_PRIMARY else 0xFF0F172A.toInt()
+    fun inkSecondary(context: Context): Int = if (isDarkUi(context)) INK_SECONDARY else 0xFF334155.toInt()
+    fun inkMuted(context: Context): Int = if (isDarkUi(context)) INK_MUTED else 0xFF64748B.toInt()
+    fun accentText(context: Context): Int = if (isDarkUi(context)) HIGHLIGHT_AMBER else 0xFFB45309.toInt()
+    fun accentFill(context: Context): Int = if (isDarkUi(context)) HIGHLIGHT_AMBER else 0xFFF59E0B.toInt()
+    fun onAccentFill(context: Context): Int = if (isDarkUi(context)) SURFACE_DARK else 0xFFFFFFFF.toInt()
+    fun accentCardBg(context: Context): Int = if (isDarkUi(context)) HIGHLIGHT_AMBER_BG else 0xFFFEF3C7.toInt()
+
+    /** Styles an ImageView as the rounded Kokoho light/dark brand icon badge. */
+    fun applyThemedBrandIcon(context: Context, imageView: ImageView, radiusDp: Int = 7, padDp: Int = 4) {
+        val dark = isDarkUi(context)
+        imageView.setImageResource(org.tucsoncommunity.kokoho.R.drawable.ic_kokoho_logo)
+        imageView.scaleType = ImageView.ScaleType.FIT_CENTER
+        val p = dp(context, padDp)
+        imageView.setPadding(p, p, p, p)
+        imageView.background = GradientDrawable().apply {
+            cornerRadius = dp(context, radiusDp).toFloat()
+            setColor(if (dark) 0xFF0B0F14.toInt() else 0xFFFFFFFF.toInt())
+            setStroke(dp(context, 1).coerceAtLeast(1), if (dark) 0x55FFFFFF else 0x330F172A)
+        }
+        imageView.imageTintList = ColorStateList.valueOf(if (dark) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt())
+    }
+
     // Semantic aliases used across Map footer & group modals
     const val COLOR_SURFACE = SURFACE_DARK
     const val COLOR_SURFACE_ELEVATED = SURFACE_ELEVATED
@@ -116,7 +147,7 @@ object KokohoJourneyUi {
         val backBtn = ImageButton(activity).apply {
             contentDescription = "Back"
             background = pillDrawable(activity, 0x33000000, BORDER_SUBTLE)
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.BACK_ARROW))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.BACK_ARROW, strokeColor = INK_PRIMARY))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)).apply {
                 marginEnd = dp(activity, 10)
             }
@@ -136,7 +167,7 @@ object KokohoJourneyUi {
         val moreBtn = ImageButton(activity).apply {
             contentDescription = "More options"
             background = pillDrawable(activity, 0x33000000, BORDER_SUBTLE)
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.MORE_DOTS))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.MORE_DOTS, strokeColor = INK_PRIMARY))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)).apply {
                 marginStart = dp(activity, 6)
             }
@@ -152,7 +183,7 @@ object KokohoJourneyUi {
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Dismiss to Map"
             background = pillDrawable(activity, 0x33000000, BORDER_SUBTLE)
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X, strokeColor = INK_PRIMARY))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)).apply {
                 marginStart = dp(activity, 6)
             }
@@ -209,7 +240,7 @@ object KokohoJourneyUi {
             if (strokeDp > 0) setStroke(dp(context, strokeDp).coerceAtLeast(1), strokeArgb)
         }
 
-    fun cardDrawable(context: Context, fillArgb: Int = SURFACE_CARD, strokeArgb: Int = BORDER_SUBTLE, radiusDp: Int = 14): GradientDrawable =
+    fun cardDrawable(context: Context, fillArgb: Int = surfaceCard(context), strokeArgb: Int = borderSubtle(context), radiusDp: Int = 14): GradientDrawable =
         GradientDrawable().apply {
             cornerRadius = dp(context, radiusDp).toFloat()
             setColor(fillArgb)
@@ -227,9 +258,9 @@ object KokohoJourneyUi {
             insetTop = 0
             insetBottom = 0
             cornerRadius = dp(context, 12)
-            backgroundTintList = ColorStateList.valueOf(HIGHLIGHT_AMBER)
-            setTextColor(SURFACE_DARK)
-            strokeColor = ColorStateList.valueOf(INK_PRIMARY)
+            backgroundTintList = ColorStateList.valueOf(accentFill(context))
+            setTextColor(onAccentFill(context))
+            strokeColor = ColorStateList.valueOf(if (isDarkUi(context)) INK_PRIMARY else 0xFFB45309.toInt())
             strokeWidth = dp(context, 1)
             setPadding(dp(context, 16), 0, dp(context, 16), 0)
             setOnClickListener { onClick() }
@@ -246,9 +277,9 @@ object KokohoJourneyUi {
             insetTop = 0
             insetBottom = 0
             cornerRadius = dp(context, 12)
-            backgroundTintList = ColorStateList.valueOf(SURFACE_ELEVATED)
-            setTextColor(INK_PRIMARY)
-            strokeColor = ColorStateList.valueOf(BORDER_STRONG)
+            backgroundTintList = ColorStateList.valueOf(surfaceElevated(context))
+            setTextColor(inkPrimary(context))
+            strokeColor = ColorStateList.valueOf(borderStrong(context))
             strokeWidth = dp(context, 1)
             setPadding(dp(context, 16), 0, dp(context, 16), 0)
             setOnClickListener { onClick() }
@@ -312,7 +343,7 @@ object KokohoJourneyUi {
         val dialog = createCustomModal(activity)
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardDrawable(activity, SURFACE_DARK, BORDER_STRONG, 18)
+            background = cardDrawable(activity, surfaceBg(activity), borderStrong(activity), 18)
             setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
         }
         val headerRow = LinearLayout(activity).apply {
@@ -324,13 +355,13 @@ object KokohoJourneyUi {
             text = title
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK_PRIMARY)
+            setTextColor(inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Close"
-            background = pillDrawable(activity, SURFACE_ELEVATED, BORDER_SUBTLE)
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X))
+            background = pillDrawable(activity, surfaceElevated(activity), borderSubtle(activity))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X, strokeColor = inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
             setOnClickListener { dialog.dismiss() }
         }
@@ -375,11 +406,12 @@ object KokohoJourneyUi {
         val menuWidthPx = (dm.widthPixels * 0.90f).toInt()
         val maxScrollHeightPx = (dm.heightPixels * 0.72f).toInt()
         val dialog = createCustomModal(activity)
+        val themeRestyleHooks = ArrayList<() -> Unit>()
         val outer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = menuWidthPx
             layoutParams = ViewGroup.LayoutParams(menuWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
-            background = cardDrawable(activity, SURFACE_DARK, BORDER_STRONG, 18)
+            background = cardDrawable(activity, surfaceBg(activity), borderStrong(activity), 18)
             setPadding(dp(activity, 16), dp(activity, 14), dp(activity, 16), dp(activity, 16))
         }
 
@@ -388,24 +420,36 @@ object KokohoJourneyUi {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(activity, 4), 0, 0, dp(activity, 10))
         }
+        val menuLogo = ImageView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 26), dp(activity, 26)).apply {
+                marginEnd = dp(activity, 10)
+            }
+            applyThemedBrandIcon(activity, this, radiusDp = 7, padDp = 4)
+        }
         val menuTitle = TextView(activity).apply {
             text = "KOKOHO MENU"
             textSize = 16f
             letterSpacing = 0.06f
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            setTextColor(INK_PRIMARY)
+            setTextColor(inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Close menu"
-            background = pillDrawable(activity, SURFACE_ELEVATED, BORDER_SUBTLE)
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X))
+            background = pillDrawable(activity, surfaceElevated(activity), borderSubtle(activity))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X, strokeColor = inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 38), dp(activity, 38))
             setOnClickListener { dialog.dismiss() }
         }
+        headerRow.addView(menuLogo)
         headerRow.addView(menuTitle)
         headerRow.addView(closeBtn)
         outer.addView(headerRow)
+        themeRestyleHooks += {
+            applyThemedBrandIcon(activity, menuLogo, radiusDp = 7, padDp = 4)
+            closeBtn.background = pillDrawable(activity, surfaceElevated(activity), borderSubtle(activity))
+            closeBtn.setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X, strokeColor = inkPrimary(activity)))
+        }
 
         val scroll = object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -428,19 +472,9 @@ object KokohoJourneyUi {
             iconKind: VectorIconKind,
             titleText: String,
             chevronView: TextView?
-        ): LinearLayout = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = cardDrawable(activity, SURFACE_CARD, BORDER_SUBTLE, 14)
-            setPadding(dp(activity, 14), dp(activity, 14), dp(activity, 14), dp(activity, 14))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(activity, 8)
-            }
+        ): LinearLayout {
             val icon = ImageView(activity).apply {
-                setImageDrawable(VectorIconDrawable(activity, iconKind))
+                setImageDrawable(VectorIconDrawable(activity, iconKind, strokeColor = inkPrimary(activity)))
                 layoutParams = LinearLayout.LayoutParams(dp(activity, 22), dp(activity, 22)).apply {
                     marginEnd = dp(activity, 12)
                 }
@@ -449,12 +483,31 @@ object KokohoJourneyUi {
                 text = titleText
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(INK_PRIMARY)
+                setTextColor(inkPrimary(activity))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            addView(icon)
-            addView(label)
-            if (chevronView != null) addView(chevronView)
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = cardDrawable(activity, surfaceCard(activity), borderSubtle(activity), 14)
+                setPadding(dp(activity, 14), dp(activity, 14), dp(activity, 14), dp(activity, 14))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(activity, 8)
+                }
+                addView(icon)
+                addView(label)
+                if (chevronView != null) addView(chevronView)
+            }
+            themeRestyleHooks += {
+                card.background = cardDrawable(activity, surfaceCard(activity), borderSubtle(activity), 14)
+                icon.setImageDrawable(VectorIconDrawable(activity, iconKind, strokeColor = inkPrimary(activity)))
+                label.setTextColor(inkPrimary(activity))
+                chevronView?.setTextColor(accentText(activity))
+            }
+            return card
         }
 
         // ---- Entry 1: FILTERS (Default Collapsed, Alarm + Eye Toggles) ----
@@ -462,12 +515,12 @@ object KokohoJourneyUi {
             text = "▸"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(HIGHLIGHT_AMBER)
+            setTextColor(accentText(activity))
         }
         val filtersHeader = buildMenuSectionButton(VectorIconKind.FILTER_FUNNEL, "Filters", filtersChevron)
         val filtersSubmenu = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardDrawable(activity, 0xFF131D2E.toInt(), BORDER_SUBTLE, 12)
+            background = cardDrawable(activity, submenuBg(activity), borderSubtle(activity), 12)
             setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -487,18 +540,23 @@ object KokohoJourneyUi {
             text = "Category"
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK_MUTED)
+            setTextColor(inkMuted(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val legendRight = TextView(activity).apply {
             text = "Alert  ·  Map"
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(HIGHLIGHT_AMBER)
+            setTextColor(accentText(activity))
         }
         legendRow.addView(legendText)
         legendRow.addView(legendRight)
         filtersSubmenu.addView(legendRow)
+        themeRestyleHooks += {
+            filtersSubmenu.background = cardDrawable(activity, submenuBg(activity), borderSubtle(activity), 12)
+            legendText.setTextColor(inkMuted(activity))
+            legendRight.setTextColor(accentText(activity))
+        }
 
         val refreshCallbacks = ArrayList<() -> Unit>()
         fun notifyAllFilterRows() {
@@ -533,7 +591,7 @@ object KokohoJourneyUi {
                 text = label
                 textSize = if (isBold) 14f else 13f
                 typeface = if (isBold) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(INK_PRIMARY)
+                setTextColor(inkPrimary(activity))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 if (onLabelClick != null) {
                     setOnClickListener { onLabelClick() }
@@ -560,23 +618,26 @@ object KokohoJourneyUi {
             } else null
 
             fun styleFilterBtn(btn: ImageButton, kind: VectorIconKind, active: Boolean, desc: String) {
+                val darkNow = isDarkUi(activity)
                 btn.contentDescription = desc
                 btn.background = pillDrawable(
                     activity,
-                    if (active) HIGHLIGHT_AMBER else SURFACE_ELEVATED,
-                    if (active) INK_PRIMARY else 0x44FFFFFF,
+                    if (active) accentFill(activity) else surfaceElevated(activity),
+                    if (active) (if (darkNow) INK_PRIMARY else 0xFFB45309.toInt()) else borderSubtle(activity),
                     radiusDp = 10
                 )
                 btn.setImageDrawable(
                     VectorIconDrawable(
                         activity,
                         kind,
-                        strokeColor = if (active) SURFACE_DARK else INK_MUTED
+                        strokeColor = if (active) onAccentFill(activity) else inkMuted(activity)
                     )
                 )
             }
 
             val syncRow = {
+                tv.setTextColor(inkPrimary(activity))
+                chevronView?.setTextColor(accentText(activity))
                 if (alarmBtn != null) {
                     val aOn = isAlarmOn()
                     styleFilterBtn(alarmBtn, VectorIconKind.BELL_ALARM, aOn, "$label monitor alert ${if (aOn) "on" else "off"}")
@@ -604,6 +665,7 @@ object KokohoJourneyUi {
             }
             syncRow()
             refreshCallbacks += syncRow
+            themeRestyleHooks += syncRow
 
             row.addView(tv)
             if (alarmBtn != null) row.addView(alarmBtn)
@@ -753,9 +815,9 @@ object KokohoJourneyUi {
             onToggleEye = { KokohoSignatures.setMapLocationsVisible(activity, !KokohoSignatures.isMapLocationsVisible(activity)) }
         )
 
-        // ---- Aircraft Alert Distance Slider (inside Filters expandable, at bottom: 1-25 mi, default 3 mi) ----
-        filtersSubmenu.addView(View(activity).apply {
-            setBackgroundColor(0x33FFFFFF)
+        // ---- Flight Caution Level Toggle + Configurable Observer Flight Radius Slider ----
+        val airDivider = View(activity).apply {
+            setBackgroundColor(borderSubtle(activity))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(activity, 1)
@@ -763,7 +825,8 @@ object KokohoJourneyUi {
                 topMargin = dp(activity, 8)
                 bottomMargin = dp(activity, 10)
             }
-        })
+        }
+        filtersSubmenu.addView(airDivider)
         val airAlertCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(activity, 4), dp(activity, 2), dp(activity, 4), dp(activity, 4))
@@ -772,15 +835,94 @@ object KokohoJourneyUi {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+
+        fun cautionDesc(level: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel): String = when (level) {
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Shows all flights of any suspicion; alerts when interacting with observer radius",
+                "Muestra todo vuelo sospechoso; alerta al interactuar con tu radio"
+            )
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Threatening/circling flights in radius + circling aircraft now inbound to you",
+                "Vuelos amenazantes/en orbita en tu radio + aeronaves en orbita dirigiendose hacia ti"
+            )
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Only threatening or sustained-circling aircraft inside observer radius",
+                "Solo aeronaves amenazantes o en orbita sostenida dentro de tu radio"
+            )
+        }
+        fun cautionName(level: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel): String =
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, level.label, level.esLabel)
+
+        val cautionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable(activity, surfaceCard(activity), borderSubtle(activity), 10)
+            setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 10)
+            }
+        }
+        val cautionTop = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val cautionLabelTv = TextView(activity).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                activity,
+                "Flight caution level:",
+                "Nivel de precaución aérea:"
+            )
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(inkPrimary(activity))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val curCautionInit = org.tucsoncommunity.kokoho.util.Prefs.flightCautionLevel(activity)
+        val cautionPillTv = TextView(activity).apply {
+            text = cautionName(curCautionInit)
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onAccentFill(activity))
+            background = pillDrawable(activity, accentFill(activity), borderStrong(activity), radiusDp = 999)
+            setPadding(dp(activity, 12), dp(activity, 5), dp(activity, 12), dp(activity, 5))
+        }
+        val cautionSubTv = TextView(activity).apply {
+            text = cautionDesc(curCautionInit)
+            textSize = 11.5f
+            setTextColor(inkSecondary(activity))
+            setPadding(0, dp(activity, 4), 0, 0)
+        }
+        cautionTop.addView(cautionLabelTv)
+        cautionTop.addView(cautionPillTv)
+        cautionRow.addView(cautionTop)
+        cautionRow.addView(cautionSubTv)
+        cautionRow.setOnClickListener {
+            val nextLevel = org.tucsoncommunity.kokoho.util.Prefs.cycleFlightCautionLevel(activity)
+            cautionPillTv.text = cautionName(nextLevel)
+            cautionSubTv.text = cautionDesc(nextLevel)
+            onFiltersChanged()
+        }
+        airAlertCard.addView(cautionRow)
+
         val useMetric = org.tucsoncommunity.kokoho.posture.KokohoLocale.isMetric(activity)
-        fun formatAirAlertMiles(miles: Int): String = if (useMetric) {
-            val km = miles * 1.609344
-            if (km < 10.0) String.format(java.util.Locale.US, "%.1f km", km)
+        fun formatAirAlertMiles(miles: Float): String = if (useMetric) {
+            val km = miles * 1.609344f
+            if (km < 10f) String.format(java.util.Locale.US, "%.1f km", km)
             else "${kotlin.math.round(km).toInt()} km"
         } else {
-            "$miles mi"
+            val roundedHalf = kotlin.math.round(miles * 2f) / 2f
+            if (kotlin.math.abs(roundedHalf - kotlin.math.round(roundedHalf)) < 0.01f) {
+                "${kotlin.math.round(roundedHalf).toInt()} mi"
+            } else {
+                String.format(java.util.Locale.US, "%.1f mi", roundedHalf)
+            }
         }
-        val currentAirMiles = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertMiles(activity)
+        val currentAirMiles = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertMilesFloat(activity)
         val airHeaderRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -790,7 +932,7 @@ object KokohoJourneyUi {
             )
         }
         val airIcon = ImageView(activity).apply {
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = HIGHLIGHT_AMBER))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = accentText(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 18), dp(activity, 18)).apply {
                 marginEnd = dp(activity, 8)
             }
@@ -798,33 +940,34 @@ object KokohoJourneyUi {
         val airTitle = TextView(activity).apply {
             text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Aircraft Alert Distance",
-                "Distancia de Alerta Aerea"
+                "Flight Radius (Observer Zone)",
+                "Radio de Vuelo (Zona del Observador)"
             )
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK_PRIMARY)
+            setTextColor(inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val airValueBadge = TextView(activity).apply {
             text = formatAirAlertMiles(currentAirMiles)
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(HIGHLIGHT_AMBER)
+            setTextColor(accentText(activity))
         }
         airHeaderRow.addView(airIcon)
         airHeaderRow.addView(airTitle)
         airHeaderRow.addView(airValueBadge)
         airAlertCard.addView(airHeaderRow)
 
+        val minHalfSteps = org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI * 2
+        val maxHalfSteps = org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI * 2
         val airSeek = SeekBar(activity).apply {
-            max = org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI -
-                org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI
-            progress = (currentAirMiles - org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI)
+            max = maxHalfSteps - minHalfSteps
+            progress = (kotlin.math.round(currentAirMiles * 2f).toInt() - minHalfSteps)
                 .coerceIn(0, max)
-            progressTintList = ColorStateList.valueOf(HIGHLIGHT_AMBER)
-            thumbTintList = ColorStateList.valueOf(HIGHLIGHT_AMBER)
-            progressBackgroundTintList = ColorStateList.valueOf(BORDER_SUBTLE)
+            progressTintList = ColorStateList.valueOf(accentFill(activity))
+            thumbTintList = ColorStateList.valueOf(accentFill(activity))
+            progressBackgroundTintList = ColorStateList.valueOf(borderSubtle(activity))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -833,10 +976,10 @@ object KokohoJourneyUi {
             }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val miles = p + org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI
+                    val miles = (p + minHalfSteps) / 2f
                     airValueBadge.text = formatAirAlertMiles(miles)
                     if (fromUser) {
-                        org.tucsoncommunity.kokoho.util.Prefs.setAircraftAlertMiles(activity, miles)
+                        org.tucsoncommunity.kokoho.util.Prefs.setAircraftAlertMilesFloat(activity, miles)
                     }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -854,20 +997,33 @@ object KokohoJourneyUi {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        airScaleRow.addView(TextView(activity).apply {
-            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI)
+        val airMinTv = TextView(activity).apply {
+            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI.toFloat())
             textSize = 11f
-            setTextColor(INK_MUTED)
+            setTextColor(inkMuted(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        airScaleRow.addView(TextView(activity).apply {
-            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI)
+        }
+        val airMaxTv = TextView(activity).apply {
+            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI.toFloat())
             textSize = 11f
-            setTextColor(INK_MUTED)
+            setTextColor(inkMuted(activity))
             gravity = Gravity.END
-        })
+        }
+        airScaleRow.addView(airMinTv)
+        airScaleRow.addView(airMaxTv)
         airAlertCard.addView(airScaleRow)
         filtersSubmenu.addView(airAlertCard)
+        themeRestyleHooks += {
+            airDivider.setBackgroundColor(borderSubtle(activity))
+            airIcon.setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = accentText(activity)))
+            airTitle.setTextColor(inkPrimary(activity))
+            airValueBadge.setTextColor(accentText(activity))
+            airSeek.progressTintList = ColorStateList.valueOf(accentFill(activity))
+            airSeek.thumbTintList = ColorStateList.valueOf(accentFill(activity))
+            airSeek.progressBackgroundTintList = ColorStateList.valueOf(borderSubtle(activity))
+            airMinTv.setTextColor(inkMuted(activity))
+            airMaxTv.setTextColor(inkMuted(activity))
+        }
 
         filtersHeader.setOnClickListener {
             val expand = filtersSubmenu.visibility != View.VISIBLE
@@ -882,12 +1038,12 @@ object KokohoJourneyUi {
             text = "▸"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(HIGHLIGHT_AMBER)
+            setTextColor(accentText(activity))
         }
         val utilsHeader = buildMenuSectionButton(VectorIconKind.TOOLBOX, "Utilities", utilsChevron)
         val utilsSubmenu = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardDrawable(activity, 0xFF131D2E.toInt(), BORDER_SUBTLE, 12)
+            background = cardDrawable(activity, submenuBg(activity), borderSubtle(activity), 12)
             setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -897,14 +1053,29 @@ object KokohoJourneyUi {
                 bottomMargin = dp(activity, 10)
             }
         }
+        themeRestyleHooks += {
+            utilsSubmenu.background = cardDrawable(activity, submenuBg(activity), borderSubtle(activity), 12)
+        }
 
         fun addUtilEntry(title: String, subtitle: String, highlight: Boolean = false, onOpen: () -> Unit) {
+            val t = TextView(activity).apply {
+                text = title
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (highlight) accentText(activity) else inkPrimary(activity))
+            }
+            val s = TextView(activity).apply {
+                text = subtitle
+                textSize = 12.5f
+                setTextColor(inkSecondary(activity))
+                setPadding(0, dp(activity, 2), 0, 0)
+            }
             val itemCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 background = cardDrawable(
                     activity,
-                    if (highlight) HIGHLIGHT_AMBER_BG else SURFACE_CARD,
-                    if (highlight) HIGHLIGHT_AMBER else 0x44FFFFFF,
+                    if (highlight) accentCardBg(activity) else surfaceCard(activity),
+                    if (highlight) accentFill(activity) else borderSubtle(activity),
                     10
                 )
                 setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
@@ -918,21 +1089,19 @@ object KokohoJourneyUi {
                     dialog.dismiss()
                     onOpen()
                 }
+                addView(t)
+                addView(s)
             }
-            val t = TextView(activity).apply {
-                text = title
-                textSize = 14.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(if (highlight) HIGHLIGHT_AMBER else INK_PRIMARY)
+            themeRestyleHooks += {
+                itemCard.background = cardDrawable(
+                    activity,
+                    if (highlight) accentCardBg(activity) else surfaceCard(activity),
+                    if (highlight) accentFill(activity) else borderSubtle(activity),
+                    10
+                )
+                t.setTextColor(if (highlight) accentText(activity) else inkPrimary(activity))
+                s.setTextColor(inkSecondary(activity))
             }
-            val s = TextView(activity).apply {
-                text = subtitle
-                textSize = 12.5f
-                setTextColor(INK_SECONDARY)
-                setPadding(0, dp(activity, 2), 0, 0)
-            }
-            itemCard.addView(t)
-            itemCard.addView(s)
             utilsSubmenu.addView(itemCard)
         }
 
@@ -994,7 +1163,7 @@ object KokohoJourneyUi {
         }
         body.addView(settingsHeader)
 
-        // ---- Entry 4: BUG REPORT ----
+        // ---- Entry 5: BUG REPORT ----
         val bugReportHeader = buildMenuSectionButton(VectorIconKind.BUG_REPORT, "Bug Report", null).apply {
             setOnClickListener {
                 dialog.dismiss()
@@ -1002,6 +1171,7 @@ object KokohoJourneyUi {
             }
         }
         body.addView(bugReportHeader)
+        themeRestyleHooks.forEach { it.invoke() }
 
         org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(activity, outer)
         dialog.setContentView(outer, ViewGroup.LayoutParams(menuWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1019,7 +1189,7 @@ object KokohoJourneyUi {
         photoDataUrls: List<String>,
         initialIndex: Int = 0
     ) {
-        val decodedBitmaps = photoDataUrls.mapNotNull { decodeDataUrlBitmap(it) }
+        val decodedBitmaps = photoDataUrls.mapNotNull { decodeDataUrlBitmap(it, context = context) }
         if (decodedBitmaps.isEmpty()) return
 
         val dialog = createCustomModal(context, fullscreen = true)
@@ -1094,7 +1264,7 @@ object KokohoJourneyUi {
         val closeBtn = ImageButton(context).apply {
             contentDescription = "Close photo"
             background = pillDrawable(context, 0xDD0F172A.toInt(), BORDER_STRONG)
-            setImageDrawable(VectorIconDrawable(context, VectorIconKind.CLOSE_X))
+            setImageDrawable(VectorIconDrawable(context, VectorIconKind.CLOSE_X, strokeColor = INK_PRIMARY))
             layoutParams = FrameLayout.LayoutParams(dp(context, 42), dp(context, 42), Gravity.TOP or Gravity.END).apply {
                 topMargin = dp(context, 10)
                 marginEnd = dp(context, 10)
@@ -1108,10 +1278,16 @@ object KokohoJourneyUi {
         dialog.show()
     }
 
-    fun decodeDataUrlBitmap(dataUrl: String?, maxSidePx: Int = 2048): Bitmap? {
-        if (dataUrl.isNullOrBlank()) return null
+    fun decodeDataUrlBitmap(dataUrl: String?, maxSidePx: Int = 2048, context: Context? = null): Bitmap? {
+        val effectiveContext = context ?: org.tucsoncommunity.kokoho.KokohoApp.appContext
+        val resolved = if (effectiveContext != null) {
+            org.tucsoncommunity.kokoho.posture.KokohoSignatures.resolveWitnessPhotoDataUrl(effectiveContext, dataUrl)
+        } else {
+            dataUrl
+        }
+        if (resolved.isNullOrBlank()) return null
         return runCatching {
-            val b64 = dataUrl.substringAfter("base64,", dataUrl)
+            val b64 = resolved.substringAfter("base64,", resolved)
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             if (maxSidePx <= 0) {
                 return@runCatching BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -1145,13 +1321,55 @@ object KokohoJourneyUi {
         TOOLBOX,
         GEAR_SETTINGS,
         BUG_REPORT,
-        QR_SCAN
+        QR_SCAN,
+        MAP_VECTOR,
+        MAP_SATELLITE,
+        THUMB_UP,
+        THUMB_DOWN
+    }
+
+    /**
+     * Single unified `(thumbs-up / thumbs-down)` rounded pill button placed next to unconfirmed
+     * Affiliation labels. Opens the Suspicion Survey modal without pre-selecting either polarity.
+     */
+    fun buildThumbsSurveyBubbleButton(
+        context: Context,
+        hasSavedFeedback: Boolean = false,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val iconTint = if (hasSavedFeedback) accentText(context) else inkPrimary(context)
+        val fill = if (hasSavedFeedback) accentCardBg(context) else surfaceElevated(context)
+        val stroke = if (hasSavedFeedback) accentFill(context) else borderStrong(context)
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Rate suspicion"
+            background = pillDrawable(context, fill, stroke, radiusDp = 999, strokeDp = 1)
+            setPadding(dp(context, 10), dp(context, 5), dp(context, 10), dp(context, 5))
+            addView(ImageView(context).apply {
+                setImageDrawable(VectorIconDrawable(context, VectorIconKind.THUMB_UP, strokeColor = iconTint))
+                layoutParams = LinearLayout.LayoutParams(dp(context, 15), dp(context, 15))
+            })
+            addView(TextView(context).apply {
+                text = " / "
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(inkMuted(context))
+            })
+            addView(ImageView(context).apply {
+                setImageDrawable(VectorIconDrawable(context, VectorIconKind.THUMB_DOWN, strokeColor = iconTint))
+                layoutParams = LinearLayout.LayoutParams(dp(context, 15), dp(context, 15))
+            })
+            setOnClickListener { onClick() }
+        }
     }
 
     class VectorIconDrawable(
         context: Context,
         private val kind: VectorIconKind,
-        private val strokeColor: Int = INK_PRIMARY
+        private val strokeColor: Int = inkPrimary(context)
     ) : Drawable() {
         private val density = context.resources.displayMetrics.density
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1296,6 +1514,87 @@ object KokohoJourneyUi {
                     canvas.drawCircle(l + w * 0.78f, t + h * 0.62f, w * 0.05f, fillPaint)
                     canvas.drawCircle(l + w * 0.62f, t + h * 0.78f, w * 0.05f, fillPaint)
                 }
+                VectorIconKind.MAP_VECTOR,
+                VectorIconKind.MAP_SATELLITE -> {
+                    val x0 = l + w * 0.10f
+                    val x1 = l + w * 0.36f
+                    val x2 = l + w * 0.64f
+                    val x3 = l + w * 0.90f
+                    val yTopLow = t + h * 0.27f
+                    val yTopHigh = t + h * 0.15f
+                    val yBotLow = t + h * 0.85f
+                    val yBotHigh = t + h * 0.73f
+
+                    if (kind == VectorIconKind.MAP_SATELLITE) {
+                        val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = strokeColor
+                            style = Paint.Style.FILL
+                        }
+                        shadePaint.alpha = 88
+                        canvas.drawPath(Path().apply {
+                            moveTo(x0, yTopLow); lineTo(x1, yTopHigh); lineTo(x1, yBotHigh); lineTo(x0, yBotLow); close()
+                        }, shadePaint)
+                        shadePaint.alpha = 42
+                        canvas.drawPath(Path().apply {
+                            moveTo(x1, yTopHigh); lineTo(x2, yTopLow); lineTo(x2, yBotLow); lineTo(x1, yBotHigh); close()
+                        }, shadePaint)
+                        shadePaint.alpha = 110
+                        canvas.drawPath(Path().apply {
+                            moveTo(x2, yTopLow); lineTo(x3, yTopHigh); lineTo(x3, yBotHigh); lineTo(x2, yBotLow); close()
+                        }, shadePaint)
+                        val swathPaint = Paint(paint).apply { strokeWidth = 1.4f * density }
+                        canvas.drawPath(Path().apply {
+                            moveTo(x0, t + h * 0.57f)
+                            lineTo(x1, t + h * 0.45f)
+                            lineTo(x2, t + h * 0.57f)
+                            lineTo(x3, t + h * 0.45f)
+                        }, swathPaint)
+                        canvas.drawCircle(l + w * 0.77f, t + h * 0.35f, w * 0.055f, fillPaint)
+                    }
+
+                    val outline = Path().apply {
+                        moveTo(x0, yTopLow)
+                        lineTo(x1, yTopHigh)
+                        lineTo(x2, yTopLow)
+                        lineTo(x3, yTopHigh)
+                        lineTo(x3, yBotHigh)
+                        lineTo(x2, yBotLow)
+                        lineTo(x1, yBotHigh)
+                        lineTo(x0, yBotLow)
+                        close()
+                    }
+                    canvas.drawPath(outline, paint)
+                    canvas.drawLine(x1, yTopHigh, x1, yBotHigh, paint)
+                    canvas.drawLine(x2, yTopLow, x2, yBotLow, paint)
+                }
+                VectorIconKind.THUMB_UP -> {
+                    val thin = Paint(paint).apply { strokeWidth = 1.9f * density }
+                    canvas.drawRoundRect(RectF(l + w * 0.16f, t + h * 0.44f, l + w * 0.34f, t + h * 0.82f), 2f * density, 2f * density, thin)
+                    val p = Path().apply {
+                        moveTo(l + w * 0.34f, t + h * 0.46f)
+                        lineTo(l + w * 0.52f, t + h * 0.18f)
+                        quadTo(l + w * 0.62f, t + h * 0.18f, l + w * 0.60f, t + h * 0.38f)
+                        lineTo(l + w * 0.82f, t + h * 0.38f)
+                        quadTo(l + w * 0.88f, t + h * 0.56f, l + w * 0.78f, t + h * 0.82f)
+                        lineTo(l + w * 0.34f, t + h * 0.82f)
+                        close()
+                    }
+                    canvas.drawPath(p, thin)
+                }
+                VectorIconKind.THUMB_DOWN -> {
+                    val thin = Paint(paint).apply { strokeWidth = 1.9f * density }
+                    canvas.drawRoundRect(RectF(l + w * 0.16f, t + h * 0.18f, l + w * 0.34f, t + h * 0.56f), 2f * density, 2f * density, thin)
+                    val p = Path().apply {
+                        moveTo(l + w * 0.34f, t + h * 0.54f)
+                        lineTo(l + w * 0.52f, t + h * 0.82f)
+                        quadTo(l + w * 0.62f, t + h * 0.82f, l + w * 0.60f, t + h * 0.62f)
+                        lineTo(l + w * 0.82f, t + h * 0.62f)
+                        quadTo(l + w * 0.88f, t + h * 0.44f, l + w * 0.78f, t + h * 0.18f)
+                        lineTo(l + w * 0.34f, t + h * 0.18f)
+                        close()
+                    }
+                    canvas.drawPath(p, thin)
+                }
             }
         }
 
@@ -1346,7 +1645,7 @@ object KokohoJourneyUi {
         val dialog = createCustomModal(activity)
         val outer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardDrawable(activity, SURFACE_DARK, BORDER_STRONG, 18)
+            background = cardDrawable(activity, surfaceBg(activity), borderStrong(activity), 18)
             setPadding(dp(activity, 16), dp(activity, 14), dp(activity, 16), dp(activity, 16))
         }
         val headerRow = LinearLayout(activity).apply {
@@ -1362,19 +1661,19 @@ object KokohoJourneyUi {
             text = title
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK_PRIMARY)
+            setTextColor(inkPrimary(activity))
         })
         if (!subtitle.isNullOrBlank()) {
             titleCol.addView(TextView(activity).apply {
                 text = subtitle
                 textSize = 12.5f
-                setTextColor(INK_SECONDARY)
+                setTextColor(inkSecondary(activity))
             })
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Close"
-            background = pillDrawable(activity, SURFACE_ELEVATED, BORDER_SUBTLE)
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X))
+            background = pillDrawable(activity, surfaceElevated(activity), borderSubtle(activity))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CLOSE_X, strokeColor = inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
             setOnClickListener { dialog.dismiss() }
         }
@@ -1409,7 +1708,7 @@ object KokohoJourneyUi {
         onClick: () -> Unit
     ): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = cardDrawable(ctx, SURFACE_CARD, BORDER_SUBTLE, 12)
+        background = cardDrawable(ctx, surfaceCard(ctx), borderSubtle(ctx), 12)
         setPadding(dp(ctx, 14), dp(ctx, 11), dp(ctx, 14), dp(ctx, 11))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1421,13 +1720,13 @@ object KokohoJourneyUi {
             text = title
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK_PRIMARY)
+            setTextColor(inkPrimary(ctx))
         })
         if (!subtitle.isNullOrBlank()) {
             addView(TextView(ctx).apply {
                 text = subtitle
                 textSize = 12.5f
-                setTextColor(INK_SECONDARY)
+                setTextColor(inkSecondary(ctx))
                 setPadding(0, dp(ctx, 2), 0, 0)
             })
         }

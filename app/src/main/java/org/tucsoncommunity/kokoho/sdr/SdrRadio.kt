@@ -65,6 +65,53 @@ object SdrRadio {
     private const val INBOUND_S = 1.5          // each that long: the control channel misses ~7% of its messages
     private const val IDENTIFY_S = 0.6         // sweep: listening this long to a transmission tells P25 from other radios
     private const val IDENTIFY_GAP_MS = 3_000L // at most one such check this often, so the sweep keeps its pace
+    internal const val PRIORITY_P25_NAC_CACHE_MS = 45_000L
+    internal const val PRIORITY_P25_ATTEMPT_COOLDOWN_MS = 6_000L
+    private val recentPriorityP25NacBySlot = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Long>>()
+    private val lastPriorityP25AttemptBySlot = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    internal fun clearPriorityP25CacheForTest() {
+        recentPriorityP25NacBySlot.clear()
+        lastPriorityP25AttemptBySlot.clear()
+    }
+
+    internal fun recordDecodedPriorityP25(freqHz: Long, nac: Int, nowMs: Long) {
+        recentPriorityP25NacBySlot[freqHz / 12_500L] = nac to nowMs
+    }
+
+    internal fun applyCachedPriorityP25(e: RadioWatch.Event, nowMs: Long): RadioWatch.Event {
+        if (e.p25Nac != null) return e
+        val cached = recentPriorityP25NacBySlot[e.freqHz / 12_500L] ?: return e
+        if (nowMs - cached.second >= PRIORITY_P25_NAC_CACHE_MS) {
+            recentPriorityP25NacBySlot.remove(e.freqHz / 12_500L, cached)
+            return e
+        }
+        return e.copy(
+            p25Nac = cached.first,
+            confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE)
+        )
+    }
+
+    internal fun shouldPriorityIdentifyP25(
+        freqHz: Long,
+        snrDb: Int,
+        minSnrDb: Int,
+        lastDecodedAtMs: Long?,
+        lastAttemptAtMs: Long?,
+        nowMs: Long
+    ): Boolean {
+        if (snrDb < maxOf(minSnrDb, 16)) return false
+        if (kotlin.math.abs(freqHz - 171_250_000L) <= 6_250L) return false
+        if (freqHz in 407_800_000L..410_300_000L) return false
+        if (lastDecodedAtMs != null && nowMs - lastDecodedAtMs < PRIORITY_P25_NAC_CACHE_MS) return false
+        if (lastAttemptAtMs != null && nowMs - lastAttemptAtMs < PRIORITY_P25_ATTEMPT_COOLDOWN_MS) return false
+        val inPriorityBlock = (freqHz in 162_000_000L..174_000_000L) ||
+            (freqHz in 406_000_000L..420_000_000L) ||
+            (freqHz in 769_000_000L..775_000_000L) ||
+            (freqHz in 799_000_000L..816_000_000L) ||
+            (org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(freqHz, includeRepeaters = false) != null)
+        return inPriorityBlock
+    }
     private const val P25_BONUS = 15           // decoded as P25: that much surer it's a public-safety radio
     private const val P25_MAX_CONFIDENCE = 85
     private const val KNOWN_PPM = 100e-6       // a heard / announced frequency pair further apart than this is a different channel
@@ -144,8 +191,21 @@ object SdrRadio {
     private val turnLock = Any()
     /** Numbers each sweep's waterfall line, unique across turns (the screen redraws a line while its number repeats). */
     private var sweepLines = 0L
-    /** The scans that get turns: P25 alone while a talkgroup is held ([p25Hold]). */
-    private val active get() = if (p25Hold != null) setOf(Mode.P25) else modes
+    /** True while P25Activity is visible on screen, temporarily enabling Mode.P25 even when sdrP25 is off in Settings. */
+    @Volatile var p25ScreenOpen: Boolean = false
+        set(value) {
+            field = value
+            if (value && Mode.P25 !in modes) {
+                turnEnd = 0L
+            }
+        }
+    /** The scans that get turns: P25 alone while a talkgroup is held ([p25Hold]), plus P25 while [p25ScreenOpen]. */
+    internal val activeModesForTest: Set<Mode> get() = active
+    private val active get() = when {
+        p25Hold != null -> setOf(Mode.P25)
+        p25ScreenOpen -> modes + Mode.P25
+        else -> modes
+    }
     /** The waterfall screen is open: the sweep keeps the SDR so it always draws (a held P25 talkgroup still wins). */
     private val sweepHeld get() = SdrWaterfall.listening && p25Hold == null
     /** [m] keeps the SDR: its turn, still ticked (or the waterfall holds the sweep), and the waterfall not zoomed in. */
@@ -1027,22 +1087,45 @@ object SdrRadio {
                             continue
                         }
                     }
+                    val slot = e.freqHz / 12_500L
+                    val eventNow = System.currentTimeMillis()
+                    e = applyCachedPriorityP25(e, eventNow)
+                    val lastDecodedAt = recentPriorityP25NacBySlot[slot]?.second
+                    val lastAttemptAt = lastPriorityP25AttemptBySlot[slot]
+                    val wantPriorityP25 = identifies(e) && (
+                        (!e.repeat && playable(e)) ||
+                            (toPlay == null && shouldPriorityIdentifyP25(
+                                freqHz = e.freqHz,
+                                snrDb = e.snrDb,
+                                minSnrDb = cfg.minSnrDb,
+                                lastDecodedAtMs = lastDecodedAt,
+                                lastAttemptAtMs = lastAttemptAt,
+                                nowMs = eventNow
+                            ))
+                        )
+                    var newlyDecodedOnRepeat = false
+                    if (wantPriorityP25) {
+                        val attemptTs = System.currentTimeMillis()
+                        lastIdentify = attemptTs
+                        lastPriorityP25AttemptBySlot[slot] = attemptTs
+                        identified++
+                        identifyP25(sdr, e, center, psd)?.let { h ->
+                            p25Found++; activity(Mode.SWEEP)
+                            recordDecodedPriorityP25(e.freqHz, h.nac, System.currentTimeMillis())
+                            e = e.copy(p25Nac = h.nac, confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE))
+                            if (e.repeat) newlyDecodedOnRepeat = true
+                        }
+                    }
                     if (!e.repeat) {
                         events++
-                        // A new transmission: listen for a moment to tell a P25 radio (conventional, which no control channel lists) from the rest.
-                        // Always when it's to be played: analog and P25 voice are played differently.
-                        // Not once one is picked to play: the check would hold it back, and a short transmission be over.
-                        if (identifies(e) && (playable(e) || System.currentTimeMillis() - lastIdentify >= IDENTIFY_GAP_MS && toPlay == null)) {
-                            lastIdentify = System.currentTimeMillis()
-                            identified++
-                            identifyP25(sdr, e, center, psd)?.let { h ->
-                                p25Found++; activity(Mode.SWEEP)
-                                e = e.copy(p25Nac = h.nac, confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE))
-                            }
-                        }
                         org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: transmission ${e.mhz} MHz, ${e.snrDb} dB above the noise (${e.band.label})" +
                             (e.slots?.let { ", $it time slots" } ?: "") + (if (e.p25Nac != null) ", P25" + (if (logAll) " NAC %03X".format(e.p25Nac) else "") else ""))
                         if (playable(e) && identifies(e)) toPlay = e to peakHz(e, center, psd, sdr.sampleRate)
+                    } else if (newlyDecodedOnRepeat && e.p25Nac != null) {
+                        org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                            "$deviceLabel: priority P25 lock on active ${e.mhz} MHz (${e.snrDb} dB)" +
+                                (if (logAll) " NAC %03X".format(e.p25Nac) else "")
+                        )
                     }
                     onEvent?.invoke(e)
                 }

@@ -1,7 +1,6 @@
 package org.tucsoncommunity.kokoho.posture
 
 import android.animation.ValueAnimator
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -173,6 +172,7 @@ class KokohoViews(
     var searchView: org.tucsoncommunity.kokoho.ui.KokohoSearchView? = null
         private set
     private var unregisterTrustListener: (() -> Unit)? = null
+    private var unregisterThemeListener: (() -> Unit)? = null
     @Volatile
     private var destroyed = false
     internal val initialSyncCompleted = AtomicBoolean(false)
@@ -224,11 +224,11 @@ class KokohoViews(
         // 1. Unified Top Header Bar
         val isDebugBuild = org.tucsoncommunity.kokoho.BuildConfig.DEBUG
         headerLogo = ImageView(activity).apply {
-            setImageResource(if (isDebugBuild) R.drawable.ic_tile_scan else R.drawable.ic_kokoho_logo)
             contentDescription = activity.getString(R.string.app_name)
             layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                 marginEnd = dp(10)
             }
+            org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.applyThemedBrandIcon(activity, this, radiusDp = 7, padDp = 4)
         }
 
         headerTitle = TextView(activity).apply {
@@ -317,7 +317,8 @@ class KokohoViews(
             setPadding(dp(11), 0, dp(11), 0)
             icon = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.SANDWICH_MENU
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.SANDWICH_MENU,
+                strokeColor = Color.WHITE
             )
             iconTint = null
             iconSize = dp(20)
@@ -444,11 +445,31 @@ class KokohoViews(
             strokeWidth = dp(2)
             visibility = View.GONE
             setOnClickListener {
-                AlertDialog.Builder(activity)
-                    .setTitle(KokohoLocale.kyrTitle(activity))
-                    .setMessage(KokohoLocale.kyrBody(activity))
-                    .setPositiveButton(KokohoLocale.t(activity, "Close", "Cerrar"), null)
-                    .show()
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
+                    activity = activity,
+                    title = KokohoLocale.kyrTitle(activity)
+                ) { body, dismiss ->
+                    val msgTv = TextView(activity).apply {
+                        text = KokohoLocale.kyrBody(activity)
+                        textSize = 14.5f
+                        setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
+                        setLineSpacing(0f, 1.3f)
+                        setPadding(0, dp(2), 0, dp(14))
+                    }
+                    body.addView(msgTv)
+                    val btnRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    val closeBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(
+                        activity,
+                        KokohoLocale.t(activity, "Close", "Cerrar")
+                    ) {
+                        dismiss()
+                    }
+                    btnRow.addView(closeBtn)
+                    body.addView(btnRow)
+                }
             }
         }
 
@@ -754,6 +775,22 @@ class KokohoViews(
         unregisterRef.set(unreg)
         unregisterTrustListener = unreg
 
+        val themeUnregRef = AtomicReference<(() -> Unit)?>(null)
+        val themeUnreg = org.tucsoncommunity.kokoho.util.Prefs.addThemeListener {
+            val v = selfRef.get()
+            if (v == null || v.destroyed || v.activity.isDestroyed || v.activity.isFinishing) {
+                themeUnregRef.getAndSet(null)?.invoke()
+            } else {
+                v.activity.runOnUiThread {
+                    if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                        v.applySurfaceThemeColors()
+                    }
+                }
+            }
+        }
+        themeUnregRef.set(themeUnreg)
+        unregisterThemeListener = themeUnreg
+
         val observer = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
                 selfRef.get()?.destroy()
@@ -783,6 +820,8 @@ class KokohoViews(
         destroyed = true
         unregisterTrustListener?.invoke()
         unregisterTrustListener = null
+        unregisterThemeListener?.invoke()
+        unregisterThemeListener = null
         lifecycleObserver?.let { obs ->
             runCatching { activity.lifecycle.removeObserver(obs) }
         }
@@ -1012,16 +1051,18 @@ class KokohoViews(
 
     private fun applySurfaceThemeColors() {
         val snapColor = (latestSnapshot?.color ?: PostureColor.GREEN).colorArgb
-        val themeKey = "$snapColor|${currentTab.name}"
+        val darkUi = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.isDarkUi(activity)
+        val themeKey = "$snapColor|${currentTab.name}|$darkUi"
         if (themeKey == lastAppliedThemeKey) return
         lastAppliedThemeKey = themeKey
 
         binding.root.setBackgroundColor(snapColor)
         monitorContainer.setBackgroundColor(snapColor)
         binding.listFrame.setBackgroundColor(snapColor)
-        headerLogo.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.applyThemedBrandIcon(activity, headerLogo, radiusDp = 7, padDp = 4)
         headerTitle.setTextColor(Color.WHITE)
         headerSubtitle.setTextColor(0xEEFFFFFF.toInt())
+        searchView?.applyTheme()
 
         for ((t, btn) in tabButtons) {
             val selected = t == currentTab
@@ -1051,7 +1092,9 @@ class KokohoViews(
         if (ScanForegroundService.isRunning && KokohoSignatures.isAuxnetEnabled(activity)) {
             KokohoHubClient.start(activity)
         }
-        val snap = precomputed ?: KokohoPostureEngine.evaluate(activity, nowMs)
+        val snap = precomputed ?: KokohoPostureEngine.peekImmediateMapSnapshot(activity, nowMs).also {
+            KokohoPostureEngine.requestEvaluationAsync(activity)
+        }
         latestSnapshot = snap
         if (ScanForegroundService.isRunning && !snap.sectorTempoText.isNullOrBlank()) {
             val baseSub = headerSubtitle.text?.toString()?.substringBefore(" · Sector Tempo").orEmpty()
@@ -1309,11 +1352,20 @@ class KokohoViews(
         postureDistance.setTextColor(0xEEFFFFFF.toInt())
     }
 
+    fun openDetectionOnMap(unit: EvaluatedThreat) {
+        val main = activity as? org.tucsoncommunity.kokoho.MainActivity
+        if (main != null) {
+            main.focusEntityOnMap(unit.uuid, unit.lat, unit.lon)
+        } else {
+            selectTab(Tab.MAP)
+        }
+    }
+
     /**
      * Opens the Distinct Agents List modal for a tapped [AgencyMonitorGroup] (#25):
      * Shows each distinct agent/unit with its photo or deterministic Gravatar/Identicon avatar,
      * verified Name/Badge/Vehicle or RID/OUI/UAS ID/ICAO Hex, accuracy radius, and staleness time.
-     * Tapping an agent opens [DeviceDetailActivity].
+     * Tapping an agent opens [DeviceDetailActivity], or tapping "View on Map" jumps directly to the Map.
      */
     fun showDistinctAgentsDialog(group: AgencyMonitorGroup, nowMs: Long = System.currentTimeMillis()) {
         if (group.distinctUnits.size == 1) {
@@ -1329,8 +1381,8 @@ class KokohoViews(
             orientation = LinearLayout.VERTICAL
             background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_DARK,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_STRONG,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceBg(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity),
                 18
             )
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -1344,20 +1396,21 @@ class KokohoViews(
             text = "${group.agency.friendlyLabel}: ${group.totalDistinctCount} Distinct ${if (group.totalDistinctCount == 1) "Detection" else "Detections"}"
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = android.widget.ImageButton(activity).apply {
             contentDescription = "Close"
             background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_ELEVATED,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_SUBTLE
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceElevated(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity)
             )
             setImageDrawable(
                 org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
                     activity,
-                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X,
+                    strokeColor = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity)
                 )
             )
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
@@ -1381,11 +1434,12 @@ class KokohoViews(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_CARD)
-                    setStroke(dp(1), 0x66FFFFFF)
-                }
+                background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
+                    activity,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceCard(activity),
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity),
+                    10
+                )
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1427,19 +1481,19 @@ class KokohoViews(
                 text = primaryTitle
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
             }
             val idTv = TextView(activity).apply {
                 text = hwLine
                 textSize = 13f
                 typeface = Typeface.MONOSPACE
-                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
                 setPadding(0, dp(2), 0, 0)
             }
             val metaTv = TextView(activity).apply {
                 text = "$accStr$altExtra · $ageStr · ${unit.combinedConfidence}% conf"
                 textSize = 13f
-                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.INK_SECONDARY)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkSecondary(activity))
                 setPadding(0, dp(2), 0, 0)
             }
 
@@ -1449,6 +1503,29 @@ class KokohoViews(
 
             row.addView(avatarView)
             row.addView(textCol)
+            if (unit.lat != null && unit.lon != null) {
+                val mapBtn = TextView(activity).apply {
+                    text = KokohoLocale.t(activity, "View on Map", "Ver Mapa")
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.onAccentFill(activity))
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
+                        activity,
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentFill(activity),
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity)
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        openDetectionOnMap(unit)
+                    }
+                }
+                row.addView(mapBtn)
+            }
             container.addView(row)
         }
 
@@ -1484,8 +1561,8 @@ class KokohoViews(
             orientation = LinearLayout.VERTICAL
             background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_DARK,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_STRONG,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceBg(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity),
                 18
             )
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -1503,12 +1580,12 @@ class KokohoViews(
             text = op.headline
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
         }
         val tallyTv = TextView(activity).apply {
             text = op.tallyLine
             textSize = 13f
-            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
             setPadding(0, dp(2), 0, 0)
         }
         headerCol.addView(headerTv)
@@ -1517,13 +1594,14 @@ class KokohoViews(
             contentDescription = "Close"
             background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_ELEVATED,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_SUBTLE
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceElevated(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity)
             )
             setImageDrawable(
                 org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
                     activity,
-                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X,
+                    strokeColor = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity)
                 )
             )
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
@@ -1554,8 +1632,8 @@ class KokohoViews(
                 gravity = Gravity.CENTER_VERTICAL
                 background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
                     activity,
-                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_CARD,
-                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_SUBTLE,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceCard(activity),
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity),
                     12
                 )
                 setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -1593,22 +1671,45 @@ class KokohoViews(
                 text = primaryTitle
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
             })
             textCol.addView(TextView(activity).apply {
                 text = subLine
                 textSize = 13f
-                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
                 setPadding(0, dp(2), 0, 0)
             })
             textCol.addView(TextView(activity).apply {
                 text = "$accStr · $ageStr · ${unit.combinedConfidence}% conf"
                 textSize = 13f
-                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.INK_SECONDARY)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkSecondary(activity))
                 setPadding(0, dp(2), 0, 0)
             })
             row.addView(avatarView)
             row.addView(textCol)
+            if (unit.lat != null && unit.lon != null) {
+                val mapBtn = TextView(activity).apply {
+                    text = KokohoLocale.t(activity, "View on Map", "Ver Mapa")
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.onAccentFill(activity))
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
+                        activity,
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentFill(activity),
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity)
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        openDetectionOnMap(unit)
+                    }
+                }
+                row.addView(mapBtn)
+            }
             container.addView(row)
         }
         dialog.setContentView(outer)
@@ -1803,7 +1904,7 @@ class KokohoViews(
                         "2. Enable Always-On VPN and Kill-Switch protection in your VPN settings.\n" +
                         "3. Tap Re-Check VPN below once connected."
                     textSize = 14f
-                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.INK_PRIMARY)
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
                     setLineSpacing(0f, 1.28f)
                     setPadding(0, dp(2), 0, dp(14))
                 }
@@ -1811,7 +1912,7 @@ class KokohoViews(
 
                 val statusTv = TextView(activity).apply {
                     textSize = 13f
-                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
                     setPadding(0, 0, 0, dp(10))
                     visibility = View.GONE
                 }
@@ -1863,9 +1964,10 @@ class KokohoViews(
             photoDataUrl: String?,
             sizePx: Int
         ): Bitmap {
-            if (!photoDataUrl.isNullOrBlank()) {
+            val resolvedDataUrl = KokohoSignatures.resolveWitnessPhotoDataUrl(context, photoDataUrl)
+            if (!resolvedDataUrl.isNullOrBlank()) {
                 runCatching {
-                    val base64 = photoDataUrl.substringAfter("base64,", photoDataUrl)
+                    val base64 = resolvedDataUrl.substringAfter("base64,", resolvedDataUrl)
                     val bytes = Base64.decode(base64, Base64.DEFAULT)
                     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (decoded != null) {
@@ -1876,15 +1978,16 @@ class KokohoViews(
             val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val hash = entityUuid.hashCode()
+            val darkUi = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.isDarkUi(context)
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF0F172A.toInt()
+                color = if (darkUi) 0xFF0F172A.toInt() else 0xFFE2E8F0.toInt()
             }
             val r = sizePx / 8f
             canvas.drawRoundRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), r, r, bgPaint)
 
             val hue = ((hash and 0x7FFFFFFF) % 360).toFloat()
             val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.HSVToColor(floatArrayOf(hue, 0.72f, 0.92f))
+                color = Color.HSVToColor(floatArrayOf(hue, 0.72f, if (darkUi) 0.92f else 0.78f))
             }
             val pad = sizePx * 0.14f
             val cell = (sizePx - pad * 2f) / 5f

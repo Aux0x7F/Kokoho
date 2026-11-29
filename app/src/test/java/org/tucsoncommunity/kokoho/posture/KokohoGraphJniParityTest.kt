@@ -497,11 +497,11 @@ class KokohoGraphJniParityTest {
         }
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(userLoc)
 
-        // 1. Coarse air_hexes sector query parameter on /v1/trends
+        // 1. Unclamped /v1/trends request loads all flights in sector view (alerts stay gated separately)
         val trendsPath = KokohoHubClient.buildTrendsRequestPath(ctx, userLoc)
-        assertTrue("Expected &air_hexes= in /v1/trends path, got $trendsPath", trendsPath.contains("&air_hexes="))
-        val hexCsv = trendsPath.substringAfter("&air_hexes=").substringBefore('&')
-        assertTrue(hexCsv.split(',').all { it.toLongOrNull() != null })
+        assertFalse("Map /v1/trends must not clip visible flights by air_hexes, got $trendsPath", trendsPath.contains("&air_hexes="))
+        val hexCsv = KokohoGraphBridge.hexRes5DiskCsv(userLoc.latitude, userLoc.longitude, 45_000.0).trim()
+        assertTrue(hexCsv.isNotEmpty() && hexCsv.split(',').all { it.toLongOrNull() != null })
 
         // 2. Single-brain Zebra + Cradlepoint fusion WITHOUT legacy v5 duplicate minting!
         val geo = DeviceRegistry.GeoSample(nowMs, 32.2228, -110.9745)

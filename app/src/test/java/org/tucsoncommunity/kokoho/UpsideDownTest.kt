@@ -35,7 +35,10 @@ class UpsideDownTest {
     @Test
     fun theEarlierSwitchCarriesOver() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        assertEquals("nothing set: normal", Prefs.Rotation.NORMAL, Prefs.rotation(activity))
+        val app = KokohoApp()
+        assertEquals("nothing set: all-ways 180-deg default", Prefs.Rotation.ALL_WAYS, Prefs.rotation(activity))
+        app.applyOrientation(activity)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_USER, activity.requestedOrientation)
         // Someone who turned on the earlier "Upside down" switch keeps it.
         activity.getSharedPreferences("rf_sentinel_prefs", 0).edit().putBoolean("upside_down", true).commit()
         assertEquals(Prefs.Rotation.UPSIDE_DOWN, Prefs.rotation(activity))

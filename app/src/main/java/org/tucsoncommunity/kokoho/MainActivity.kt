@@ -65,6 +65,9 @@ class MainActivity : AppCompatActivity() {
         private const val REFRESH_MS = 1_000L
         private const val WEAK_COLOR = 0xFFB26A00.toInt()
         private const val WHITELIST_COLOR = 0xFF6B7B80.toInt()
+        const val EXTRA_FOCUS_ENTITY_UUID = "kokoho_focus_entity_uuid"
+        const val EXTRA_FOCUS_LAT = "kokoho_focus_lat"
+        const val EXTRA_FOCUS_LON = "kokoho_focus_lon"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -332,6 +335,7 @@ class MainActivity : AppCompatActivity() {
         if (org.tucsoncommunity.kokoho.ui.WebAuthQrDialog.handleDeepLinkUri(this, intent?.data)) {
             intent?.data = null
         }
+        consumeFocusMapIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -340,6 +344,27 @@ class MainActivity : AppCompatActivity() {
             intent.data = null
         }
         setIntent(intent)
+        consumeFocusMapIntent(intent)
+    }
+
+    fun focusEntityOnMap(entityUuid: String, lat: Double?, lon: Double?) {
+        val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeEntityId(entityUuid)
+        if (::kokohoViews.isInitialized) {
+            kokohoViews.selectTab(org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP)
+        }
+        if (::panes.isInitialized) {
+            panes.focusEntityOnMap(norm, lat, lon)
+        }
+    }
+
+    private fun consumeFocusMapIntent(src: Intent?) {
+        val focusUuid = src?.getStringExtra(EXTRA_FOCUS_ENTITY_UUID)?.takeIf { it.isNotBlank() } ?: return
+        val lat = if (src.hasExtra(EXTRA_FOCUS_LAT)) src.getDoubleExtra(EXTRA_FOCUS_LAT, Double.NaN).takeIf { !it.isNaN() } else null
+        val lon = if (src.hasExtra(EXTRA_FOCUS_LON)) src.getDoubleExtra(EXTRA_FOCUS_LON, Double.NaN).takeIf { !it.isNaN() } else null
+        src.removeExtra(EXTRA_FOCUS_ENTITY_UUID)
+        src.removeExtra(EXTRA_FOCUS_LAT)
+        src.removeExtra(EXTRA_FOCUS_LON)
+        focusEntityOnMap(focusUuid, lat, lon)
     }
 
     override fun onRequestPermissionsResult(
@@ -772,6 +797,13 @@ class MainActivity : AppCompatActivity() {
     private fun observeDevices() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.snapshotFlow.collect { snap ->
+                        if (snap != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            render(precomputedSnap = snap, now = System.currentTimeMillis())
+                        }
+                    }
+                }
                 val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
                     runOnUiThread {
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread
@@ -783,13 +815,14 @@ class MainActivity : AppCompatActivity() {
                     while (true) {
                         val now = System.currentTimeMillis()
                         val appCtx = applicationContext
-                        val snap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx, now)
+                        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx)
+                        val immediate = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekLatestSnapshot()
+                        if (immediate != null) {
+                            render(precomputedSnap = immediate, now = now)
                         }
-                        render(precomputedSnap = snap, now = now)
                         val onMap = ::kokohoViews.isInitialized &&
                             kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
-                        delay(if (onMap) 2_000L else REFRESH_MS)
+                        delay(if (onMap) 4_000L else 2_500L)
                     }
                 } finally {
                     stopWaze()
@@ -805,8 +838,9 @@ class MainActivity : AppCompatActivity() {
         asyncRenderJob = lifecycleScope.launch {
             val now = System.currentTimeMillis()
             val appCtx = applicationContext
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx, urgent = true)
             val snap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx, now)
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.latestOrEvaluate(appCtx, maxAgeMs = 500L)
             }
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 render(precomputedSnap = snap, now = now)
@@ -820,7 +854,8 @@ class MainActivity : AppCompatActivity() {
     ) {
         val onMapTab = ::kokohoViews.isInitialized &&
             kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
-        val kokohoSnap = precomputedSnap ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this, now)
+        val kokohoSnap = precomputedSnap
+            ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(this, now)
 
         if (onMapTab) {
             updateStatus()

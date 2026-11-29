@@ -41,7 +41,7 @@ class DetectionLogActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityLogBinding.inflate(layoutInflater)
         val bg = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this)
-        binding.root.setBackgroundColor(bg)
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         (binding.filterChips.parent as? View)?.visibility = View.GONE
         val headerTitle = if (falseAlerts) "False alerts" else "Logs"
         val header = KokohoJourneyUi.wrapActivityWithSubjourneyHeader(
@@ -79,7 +79,7 @@ class DetectionLogActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        binding.root.setBackgroundColor(org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this))
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         search(now = true)
     }
 

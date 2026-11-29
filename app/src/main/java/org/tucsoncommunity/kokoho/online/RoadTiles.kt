@@ -18,7 +18,8 @@ import java.util.concurrent.Executors
 object RoadTiles {
 
     const val Z = 14
-    private const val TILEJSON = "https://tiles.openfreemap.org/planet"
+    private fun tileJsonUrl(context: Context): String =
+        "${org.tucsoncommunity.kokoho.posture.KokohoHubClient.hubUrl(context).trimEnd('/')}/tiles/planet.json"
     private const val MEMORY_TILES = 24
     private const val DISK_TILES = 400
     private const val MAX_TILE_BYTES = 64L * 1024 * 1024
@@ -183,7 +184,7 @@ object RoadTiles {
     private fun load(context: Context, t: Tile) {
         if (failedAt.size > 500) failedAt.entries.removeAll { System.currentTimeMillis() - it.value >= 60_000 } // offline all day
         val url = tileUrl(context) ?: run { failedAt[t] = System.currentTimeMillis(); return }
-        val version = url.substringAfter("/planet/").substringBefore('/').ifEmpty { "x" }
+        val version = "hub_v1"
         val dir = File(context.cacheDir, "road-tiles/$version")
         val file = File(dir, "${Z}_${t.x}_${t.y}.pbf")
         val bytes = runCatching { if (file.exists()) file.readBytes() else null }.getOrNull()
@@ -195,18 +196,14 @@ object RoadTiles {
         synchronized(memory) { memory[t] = roads }
     }
 
-    /** The tile address of the current OpenFreeMap map (asked once a day). */
+    /** The tile address of the self-hosted Kokoho Hub vector map. */
     private fun tileUrl(context: Context): String? {
         val now = System.currentTimeMillis()
         template?.takeIf { now - templateAt < 24 * 3_600_000L }?.let { return it }
-        val json = download(TILEJSON)?.toString(Charsets.UTF_8) ?: return template
+        val json = download(tileJsonUrl(context))?.toString(Charsets.UTF_8)
+            ?: return "${org.tucsoncommunity.kokoho.posture.KokohoHubClient.hubUrl(context).trimEnd('/')}/tiles/vector/{z}/{x}/{y}.pbf"
         val url = runCatching { org.json.JSONObject(json).getJSONArray("tiles").getString(0) }.getOrNull() ?: return template
         template = url; templateAt = now
-        // An older map's tiles aren't needed any more.
-        runCatching {
-            val version = url.substringAfter("/planet/").substringBefore('/')
-            File(context.cacheDir, "road-tiles").listFiles()?.filter { it.name != version }?.forEach { it.deleteRecursively() }
-        }
         return url
     }
 

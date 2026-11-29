@@ -16,8 +16,8 @@ node tools/kokoho_wallet.mjs request GET "/v1/bugs?status=ALL&limit=50"
 
 # Staging (kokoho-next)
 node tools/kokoho_wallet.mjs request GET "/v1/issues?limit=50" --base-url https://kokoho-next.tucsoncommunity.online
-node tools/kokoho_wallet.mjs request POST "/v1/issues/<ISSUE_ID>" --body '{"status":"CLOSED"}'
-node tools/kokoho_wallet.mjs request POST "/v1/bugs/review" --body '{"report_id":"<BUG_ID>","status":"DISMISSED"}'
+node tools/kokoho_wallet.mjs request PATCH "/v1/issues/<ISSUE_ID>" --body '{"status":"CLOSED"}'
+node tools/kokoho_wallet.mjs request POST "/v1/bugs/review" --body '{"report_ids":["<BUG_ID>"],"status":"DISMISSED"}'
 ```
 
 Wallet path: `C:\projects\TCO-guests\kokoho-hub\.secrets\kokoho-agent-seat.json.dpapi` (`seat-006`, `Automation`, `OWNER`).
@@ -32,7 +32,7 @@ Wallet path: `C:\projects\TCO-guests\kokoho-hub\.secrets\kokoho-agent-seat.json.
 ### Static-Only Hot Deploy (~10s)
 ```powershell
 scp static/hub_portal.html 15.204.80.63:/tmp/kh_patch/
-ssh 15.204.80.63 'sudo install -o root -g tc-kokoho -m 0640 /tmp/kh_patch/hub_portal.html /srv/tucsoncommunity/kokoho/hub/next/static/hub_portal.html && sudo systemctl restart tucsoncommunity-kokoho-hub-next.service && sleep 2 && systemctl is-active tucsoncommunity-kokoho-hub-next.service'
+ssh 15.204.80.63 'sudo install -o root -g root -m 0644 /tmp/kh_patch/hub_portal.html /srv/tucsoncommunity/kokoho/hub/next/static/hub_portal.html && sudo chcon -t usr_t /srv/tucsoncommunity/kokoho/hub/next/static/hub_portal.html && sudo systemctl restart tucsoncommunity-kokoho-hub-next.service && sleep 2 && systemctl is-active tucsoncommunity-kokoho-hub-next.service'
 ```
 
 ### Rust Binary Build + `reconsider-v2` + SELinux `bin_t` (~3m incremental)

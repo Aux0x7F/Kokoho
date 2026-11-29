@@ -53,7 +53,7 @@ class WifiAnalyzerActivity : AppCompatActivity() {
         val spectrum = intent.getBooleanExtra(EXTRA_SPECTRUM, false)
         val headerTitle = if (spectrum) "WiFi spectrum" else "WiFi channels"
         val bg = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this)
-        binding.root.setBackgroundColor(bg)
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         val header = KokohoJourneyUi.wrapActivityWithSubjourneyHeader(
             activity = this,
             contentView = binding.root,

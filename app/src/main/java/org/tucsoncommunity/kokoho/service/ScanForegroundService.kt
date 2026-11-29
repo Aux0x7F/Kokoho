@@ -537,11 +537,15 @@ class ScanForegroundService : Service() {
             if (org.tucsoncommunity.kokoho.link.PhoneLink.onScanResult(r)) return@BleScanEngine
             pipeline.post { AdvertFactory.fromBle(r)?.let(::processPhone) }
         }
-        wifiEngine = WifiScanEngine(this) { results ->
+        wifiEngine = WifiScanEngine(this, callbackHandler = pipeline) { results ->
             val t = System.currentTimeMillis()
             lastWifiResultAt = t
             wifiWatchdogRestartAt?.let { onRecovered("WiFi", it, t); wifiWatchdogRestartAt = null; wifiSilenceMs = WIFI_SILENCE_MS }
-            pipeline.post { results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) } }
+            if (android.os.Looper.myLooper() == pipeline.looper) {
+                results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) }
+            } else {
+                pipeline.post { results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) } }
+            }
         }
 
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -1571,7 +1575,9 @@ class ScanForegroundService : Service() {
         }
         val serviceVendors = a.serviceUuids.mapNotNull { uuid ->
             when (Advert.shortOf(uuid)) {
-                0xFE6C -> "Axon Enterprise"
+                0xFE6C, 0xFC81, 0xFE6B -> "Axon Enterprise"
+                0xFE79, 0xFD66 -> "Zebra Technologies"
+                0xFD8E, 0xFE04 -> "Motorola Solutions"
                 else -> null
             }
         }
@@ -1650,10 +1656,10 @@ class ScanForegroundService : Service() {
         Prefs.categoryAlertsOff(this, category) + (if (mac != null) OuiWatchlist.alertsOff(mac, hits) else emptySet())
 
     private fun maybeAlert(a: Advert, best: Hit, hits: List<Hit>, now: Long, via: String? = null) {
-        // Someone else's tracker nearby is normal; trackers only alert when they follow you.
+        // Single-brain Monitor parity: raw sensor hits NEVER fire AlertPlayer or NotificationHelper directly.
+        // Instead, trigger KokohoPostureEngine.evaluate so PostureAlertSubscriber alerts strictly on Monitor surface/escalation.
         if (best.category == Category.TRACKER) return
         if (best.listOnly || best.confidence < Prefs.alertThreshold(this, best.category)) return
-        // Traffic cabinets, fixed routers (>48h TSF uptime), and open guest Wi-Fi VAPs: collected and logged, never alerted.
         if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isIgnoredInfrastructureOrRetail(a.mac, a.name)) return
         val wifi = a.wifi
         if (wifi != null && !wifi.client && !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(a.name)) {
@@ -1661,22 +1667,16 @@ class ScanForegroundService : Service() {
             if (upSince != null && now > upSince && (now - upSince) > org.tucsoncommunity.kokoho.posture.KokohoSignatures.MAX_MOBILE_BEACON_UPTIME_MS) return
             if (!a.name.isNullOrBlank() && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isOpenPublicWifiCapabilities(wifi.capabilities)) return
         }
-        // A shop's router you pass every day near its home spot: listed and logged, no alert (re-alerts if it moves!).
         val alertPos = lastLocation ?: lastFix
         if (org.tucsoncommunity.kokoho.detect.FixedRouter.quiet(
                 a.mac, hits, a.name, a.wifi?.capabilities, alertPos?.latitude, alertPos?.longitude
             )
         ) return
-        // Acknowledged from the list: listed and logged, no alert.
         if (org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, a.mac, now)) return
-        val window = Prefs.dedupeWindowMs(this)
-        val last = lastAlerted[a.mac] ?: 0L
-        if (now - last <= window) return
         lastAlerted[a.mac] = now
-        // The ways your watchlist entry for it says not to alert.
-        val off = alertsOff(best.category, a.mac, hits)
-        NotificationHelper.sendAlert(this, a.mac, best, a.rssi, via = via, banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, best.tier, org.tucsoncommunity.kokoho.util.Spoken.device(this, best, via = via), off = off)
+        if (via == null) {
+            requestImmediatePostureEvaluation(now)
+        }
     }
 
     private fun knownAlprActive() = (Prefs.knownAlprAlerts(this) || Prefs.speedCameraAlerts(this)) &&
@@ -1729,17 +1729,13 @@ class ScanForegroundService : Service() {
         }
     }
 
-    /** Remote ID puts the drone within ~200 m of you: alert once per drone per 5 minutes. */
+    /** Remote ID drone proximity triggers immediate single-brain Monitor evaluation rather than a separate out-of-band beep. */
     private fun maybeAlertDroneOverhead(a: Advert, info: RemoteId.Info, loc: Location, now: Long) {
         if (!Prefs.categoryEnabled(this, Category.DRONE) || WhitelistCache.contains(a.mac)) return
         if (org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, a.mac, now)) return
-        val hit = DroneProximity.overheadHit(info, loc.latitude, loc.longitude) ?: return
-        val last = lastDroneOverhead[a.mac] ?: 0L
-        if (now - last < DRONE_OVERHEAD_REPEAT_MS) return
+        DroneProximity.overheadHit(info, loc.latitude, loc.longitude) ?: return
         lastDroneOverhead[a.mac] = now
-        val off = alertsOff(hit.category, a.mac)
-        NotificationHelper.sendAlert(this, a.mac, hit, a.rssi, banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, hit.tier, "Drone overhead", off = off)
+        requestImmediatePostureEvaluation(now)
     }
 
     // ---- History & housekeeping -----------------------------------------------
@@ -2113,12 +2109,8 @@ class ScanForegroundService : Service() {
         if (via == null && sharing()) linkOutbox?.addRadio(LinkCodec.Radio(e.freqHz, e.snrDb, e.band.label, e.band.startHz, e.band.endHz,
             e.band.kind.name, e.confidence, e.target?.label, e.repeat, e.tdma, now))
 
-        if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
-            maybeEvaluatePostureForSharing(now)
-        }
-        if (trend != null && e.confidence >= threshold && via == null) {
-            AlertPlayer.callout(this, "Radio ${spokenMhz(e.freqHz)} " +
-                if (trend == org.tucsoncommunity.kokoho.sdr.RadioLog.Trend.CLOSER) "getting closer" else "moving away")
+        if (via == null) {
+            requestImmediatePostureEvaluation(now)
         }
         if (e.repeat) {
             return
@@ -2128,7 +2120,7 @@ class ScanForegroundService : Service() {
         val label = "${resolvedAgency.friendlyLabel}: ${kokohoFreq.alpha}" + (via?.let { " · via $it" } ?: "")
         val hit = Hit(Category.RADIO, label, e.confidence, detail, "SDR direct/mobile tactical signature")
         val spoken = if (Prefs.radioSpeakFreq(this)) "Radio ${spokenMhz(e.freqHz)}, $name" else "${resolvedAgency.friendlyLabel} radio nearby"
-        radioDetection(hit, "RADIO " + e.mhz + " MHz", e.snrDb, now, "radio:" + e.freqHz, spoken, e.confidence >= threshold && !quiet, via)
+        radioDetection(hit, "RADIO " + e.mhz + " MHz", e.snrDb, now, "radio:" + e.freqHz, spoken, false, via)
     }
 
     /**
@@ -2174,36 +2166,36 @@ class ScanForegroundService : Service() {
         triggerPassByWifiCue("TPMS_PASS_BY_CUE", now)
         val verified = org.tucsoncommunity.kokoho.posture.KokohoSignatures.lookupVerifiedAgentTpms(this, reading.canonicalFacetKey)
         if (verified != null) {
-            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this, now)
-            NotificationHelper.updateServiceNotification(this)
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
         } else if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
             maybeEvaluatePostureForSharing(now)
         }
     }
 
     @Volatile private var lastPostureShareEvalAt = 0L
+    @Volatile private var lastImmediatePostureEvalAt = 0L
+
+    private fun requestImmediatePostureEvaluation(now: Long) {
+        if (now - lastImmediatePostureEvalAt < 250L) return
+        lastImmediatePostureEvalAt = now
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
+    }
 
     private fun maybeEvaluatePostureForSharing(now: Long) {
         if (now - lastPostureShareEvalAt < 15_000L) return
         lastPostureShareEvalAt = now
-        serviceScope.launch {
-            runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this@ScanForegroundService, now) }
-        }
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = false)
     }
 
-    /** A radio [hit] into the detection history (tagged with where you are), and alerted when [alert]. [talkgroup]: a P25
-     *  alert, which also follows Settings › RTL-SDR radio › Talkgroup alerts. */
-    private fun radioDetection(hit: Hit, mac: String, rssi: Int, now: Long, key: String, spoken: String, alert: Boolean,
-                               via: String? = null, talkgroup: Boolean = false) {
+    /** Logs a radio [hit] into detection history and delegates alerting strictly to single-brain [KokohoPostureEngine]. */
+    private fun radioDetection(hit: Hit, mac: String, rssi: Int, now: Long, @Suppress("UNUSED_PARAMETER") key: String, @Suppress("UNUSED_PARAMETER") spoken: String, @Suppress("UNUSED_PARAMETER") alert: Boolean,
+                               via: String? = null, @Suppress("UNUSED_PARAMETER") talkgroup: Boolean = false) {
         val loc = lastLocation ?: lastFix
         if (via == null || Prefs.saveLinked(this))
             logDetection(mac, "SDR", hit, now, loc?.latitude, loc?.longitude, rssi = rssi, heardBy = via?.let { "via $it" })
-        // Dismissed from the list (swiped left): logged, no alert.
-        if (!alert || org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, key, now)) return
-        val off = alertsOff(hit.category) + (if (talkgroup) Prefs.p25AlertsOff(this) else emptySet())
-        NotificationHelper.sendMapAlert(this, key, hit, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java,
-            banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, hit.tier, spoken, off = off)
+        if (via == null) {
+            requestImmediatePostureEvaluation(now)
+        }
     }
 
     /** A call started on a P25 talkgroup: reported when it is one you watch (Settings > RTL-SDR radio). */
@@ -2306,9 +2298,7 @@ class ScanForegroundService : Service() {
             lastPostureShareEvalAt = 0L // evaluate immediately for an exact radio GPS fix
             maybeEvaluatePostureForSharing(now)
         } else {
-            serviceScope.launch {
-                runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this@ScanForegroundService, now) }
-            }
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
         }
         if (!Prefs.categoryEnabled(this, Category.RADIO)) return
         val tg = org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Log.talkgroupOf(pos.radio)
@@ -2512,32 +2502,12 @@ class ScanForegroundService : Service() {
     }
 
     /**
-     * Radar-detector beeps: after a device alert, tick faster as the flagged device's
-     * signal gets stronger and stop when it's gone. Each alerted device beeps for at
-     * most [RADAR_HOLD_MS], so one parked next to you doesn't beep forever; it starts
-     * again when the device re-alerts.
+     * Single-brain Monitor audio parity: raw DeviceRegistry radar-beep ticks are disabled so
+     * zero phantom ticks fire without a surfaced Monitor entity or escalation.
      */
     private fun startRadarBeep() {
         radarJob?.cancel()
-        radarJob = serviceScope.launch {
-            while (isActive) {
-                val ctx = this@ScanForegroundService
-                val now = System.currentTimeMillis()
-                // Silent while Locate beeps, so the two never play over each other.
-                val target = if (!Prefs.radarBeep(ctx) || org.tucsoncommunity.kokoho.ui.LiveRead.locating != null) null else lastAlerted.entries
-                    .filter { now - it.value in RADAR_QUIET_MS..RADAR_HOLD_MS && !WhitelistCache.contains(it.key) &&
-                        !org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(ctx, it.key, now) }
-                    .mapNotNull { DeviceRegistry.get(it.key) }
-                    .filter { s -> org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(s, now) &&
-                        AlertKind.BEEP !in (s.best?.let { alertsOff(it.category, s.mac, s.hits) } ?: OuiWatchlist.alertsOff(s.mac, s.hits)) }
-                    .maxByOrNull { it.rssi }
-                if (target == null) delay(1_000L)
-                else {
-                    AlertPlayer.tick(ctx)
-                    delay(org.tucsoncommunity.kokoho.util.Beeper.tickIntervalMs(target.rssi))
-                }
-            }
-        }
+        radarJob = null
     }
 
     /**

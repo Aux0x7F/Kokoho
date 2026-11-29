@@ -66,7 +66,15 @@ class KokohoV130FieldReplayAndHygieneTest {
         val broadwayKolbLon = -110.84100 // East of Craycroft (-110.8752)!
         val band850 = RadioWatch.Band("800", 806_000_000L, 860_000_000L, RadioWatch.Kind.SHARED)
         RadioLog.observe(
-            RadioWatch.Event(851_012_500L, 48, band850, 90),
+            RadioWatch.Event(851_012_500L, 48, band850, 90, p25Nac = 0x293),
+            "8CALL90",
+            3,
+            t0 - 1_000L,
+            broadwayKolbLat,
+            broadwayKolbLon
+        )
+        RadioLog.observe(
+            RadioWatch.Event(851_012_500L, 49, band850, 92, p25Nac = 0x293),
             "8CALL90",
             3,
             t0,
@@ -75,10 +83,23 @@ class KokohoV130FieldReplayAndHygieneTest {
         )
         val snapT0 = KokohoPostureEngine.evaluate(ctx, t0)
         val broadwayHit = snapT0.mapThreats.firstOrNull { it.agency == KokohoAgency.POLICE }
-        assertNotNull("Broadway & Kolb TPD detection east of Craycroft must appear on map", broadwayHit)
+        assertNotNull("Broadway & Kolb P25-verified TPD detection east of Craycroft must appear on map", broadwayHit)
+        assertFalse("Solo rf:chan:* threat must NOT persist to durable ledger", broadwayHit!!.shouldPersistLedger)
 
-        // Simulate 10 minutes passing + full process restart where volatile 3m RadioLog & RAM caches cleared:
-        // Durable KokohoEntityLedger MUST re-hydrate from SQLite and keep the detection visible across rolling 30m / 3h / 24h windows!
+        // Also seed a physical TPD patrol router at Broadway & Kolb to verify durable KokohoEntityLedger survives 10m + restart:
+        val broadwayGeo = DeviceRegistry.GeoSample(t0, broadwayKolbLat, broadwayKolbLon)
+        DeviceRegistry.report(
+            Advert("00:30:44:6B:5F:10", Advert.Source.WIFI, -61, "TPD-Unit", timestamp = t0),
+            emptyList(),
+            DeviceIntel.Identity("WiFi access point", emptyList()),
+            "Cradlepoint",
+            null,
+            broadwayGeo,
+            t0,
+            here = broadwayGeo
+        )
+        val snapWithVehicle = KokohoPostureEngine.evaluate(ctx, t0 + 500L)
+        val broadwayVehicle = snapWithVehicle.mapThreats.first { it.hardwareIdentifier?.startsWith("00:30:44:6B:5F") == true }
         RadioLog.clear()
         DeviceRegistry.clear()
         KokohoPostureEngine.clearRamOnlyForTest()
@@ -86,8 +107,8 @@ class KokohoV130FieldReplayAndHygieneTest {
         KokohoSignatures.setMapTimeWindow(ctx, KokohoSignatures.MapTimeWindow.MIN_30)
         val snapAfter10m = KokohoPostureEngine.evaluate(ctx, t0 + 10 * 60_000L)
         assertTrue(
-            "Durable KokohoEntityLedger must retain Broadway & Kolb hit after 10 minutes & process restart (err=${KokohoEntityLedger.lastDebugError}, ledger=${KokohoEntityLedger.getWithinRollingWindow(ctx, t0 + 10 * 60_000L, 30 * 60_000L)})",
-            snapAfter10m.mapThreats.any { it.uuid == broadwayHit!!.uuid }
+            "Durable KokohoEntityLedger must retain Broadway & Kolb vehicle hit after 10 minutes & process restart",
+            snapAfter10m.mapThreats.any { it.uuid == broadwayVehicle.uuid }
         )
 
         // Also verify Hub east-side object (`lon = -110.8410 > -110.8752`) is NEVER dropped by KokohoHubClient!
@@ -415,12 +436,13 @@ class KokohoV130FieldReplayAndHygieneTest {
             bearingDeg = null,
             closingVelocityMps = null,
             recurrenceSummary = "East Broadway Historical ($ageDays d)",
-            evidenceSources = listOf(EvidenceBadge("RF_P25", "rf:chan:807450000:ANY", "807.4500 MHz", 0.9, nowMs - ageDays * dayMs)),
+            evidenceSources = listOf(EvidenceBadge("P25_UNIT", "rf:rid:19001", "TPD Unit 19001", 0.9, nowMs - ageDays * dayMs)),
             updatedAtMs = nowMs - ageDays * dayMs,
             lat = lat,
             lon = lon,
             isApproximatedPosition = true,
             isPinpointed = false,
+            hardwareIdentifier = "RID 19001",
             sightingCount = 8
         )
         KokohoEntityLedger.upsertBatch(
@@ -992,13 +1014,13 @@ class KokohoV130FieldReplayAndHygieneTest {
             notifDrawable!!.setBounds(0, 0, 96, 96)
             notifDrawable.draw(iconCanvas)
             assertTrue(
-                "Inverted debug notification badge rim at (12, 48) must be solid opaque",
-                android.graphics.Color.alpha(iconBmp.getPixel(12, 48)) > 200
+                "Notification Kokoho stroke at (48, 16) must be solid opaque",
+                android.graphics.Color.alpha(iconBmp.getPixel(48, 16)) > 200
             )
             assertEquals(
-                "Inverted debug notification Kokoho stroke at (48, 16) must be cut out (transparent negative space)",
+                "Notification outer corner at (4, 4) must be transparent",
                 0,
-                android.graphics.Color.alpha(iconBmp.getPixel(48, 16))
+                android.graphics.Color.alpha(iconBmp.getPixel(4, 4))
             )
         }
 

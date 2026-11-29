@@ -20,17 +20,21 @@ data class DerivedEntityCardInfo(
     @SerializedName("kinematic_state") val kinematicState: String = "Active",
     @SerializedName("affirming_emitters_count") val affirmingEmittersCount: Int = 1,
     @SerializedName("affirming_summary") val affirmingSummary: String = "",
-    @SerializedName("constituent_emitter_keys") val constituentEmitterKeys: List<String> = emptyList()
+    @SerializedName("constituent_emitter_keys") val constituentEmitterKeys: List<String> = emptyList(),
+    @SerializedName("evidence_descriptors") val evidenceDescriptors: List<KokohoGraphBridge.EvidenceDescriptor> = emptyList(),
+    @SerializedName("ontology_tags") val ontologyTags: List<String> = emptyList()
 ) {
     fun normalized(): DerivedEntityCardInfo = copy(
-        whatResolution = whatResolution,
-        whoResolution = whoResolution,
-        subjectKindHint = subjectKindHint.ifBlank { "VEHICLE" },
+        whatResolution = (whatResolution as String?) ?: "",
+        whoResolution = (whoResolution as String?) ?: "",
+        subjectKindHint = ((subjectKindHint as String?) ?: "").ifBlank { "VEHICLE" },
         agencyPillsHint = agencyPillsHint ?: emptyList(),
-        kinematicState = kinematicState.ifBlank { "Active" },
+        kinematicState = ((kinematicState as String?) ?: "").ifBlank { "Active" },
         affirmingEmittersCount = affirmingEmittersCount.coerceAtLeast(1),
-        affirmingSummary = affirmingSummary,
-        constituentEmitterKeys = constituentEmitterKeys ?: emptyList()
+        affirmingSummary = (affirmingSummary as String?) ?: "",
+        constituentEmitterKeys = constituentEmitterKeys ?: emptyList(),
+        evidenceDescriptors = (evidenceDescriptors ?: emptyList()).map { it.normalized() },
+        ontologyTags = ontologyTags ?: emptyList()
     )
 }
 
@@ -115,8 +119,59 @@ object KokohoGraphBridge {
         @SerializedName("rf_repeat_flag") val rfRepeatFlag: Boolean = false,
         @SerializedName("rf_span_m") val rfSpanM: Double? = null,
         @SerializedName("rf_dynamic_range_db") val rfDynamicRangeDb: Int? = null,
-        @SerializedName("rf_p25_verified") val rfP25Verified: Boolean? = null
+        @SerializedName("rf_p25_verified") val rfP25Verified: Boolean? = null,
+        @SerializedName("adapter_source") val adapterSource: String? = null,
+        @SerializedName("epoch_id") val epochId: Long? = if (timestampMs > 0L) timestampMs / 10_000L else null,
+        @SerializedName("aircraft_tail") val aircraftTail: String? = null,
+        @SerializedName("aircraft_hex") val aircraftHex: String? = null,
+        @SerializedName("aircraft_icao_type") val aircraftIcaoType: String? = null,
+        @SerializedName("aircraft_make") val aircraftMake: String? = null,
+        @SerializedName("aircraft_model") val aircraftModel: String? = null,
+        @SerializedName("aircraft_owner") val aircraftOwner: String? = null
     )
+
+    data class EpochCheckpoint(
+        @SerializedName("checkpoint_id") val checkpointId: String = "",
+        @SerializedName("entity_uuid") val entityUuid: String = "",
+        @SerializedName("epoch_id") val epochId: Long = 0L,
+        @SerializedName("what_code") val whatCode: String = "EQUIPPED_VEHICLE",
+        @SerializedName("agency_code") val agencyCode: String = "UNKNOWN",
+        @SerializedName("category") val category: String = "",
+        @SerializedName("display_title") val displayTitle: String = "",
+        @SerializedName("label") val label: String = "",
+        @SerializedName("lat") val lat: Double? = null,
+        @SerializedName("lon") val lon: Double? = null,
+        @SerializedName("sigma_m") val sigmaM: Double? = null,
+        @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double? = null,
+        @SerializedName("observer_count") val observerCount: Int = 1,
+        @SerializedName("external_observer_count") val externalObserverCount: Int? = null,
+        @SerializedName("primary_facet_key") val primaryFacetKey: String = "",
+        @SerializedName("constituent_emitter_keys") val constituentEmitterKeys: List<String> = emptyList(),
+        @SerializedName("facets") val facets: List<String> = emptyList(),
+        @SerializedName("active_plate") val activePlate: String? = null,
+        @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
+        @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null
+    ) {
+        val resolvedUuid: String
+            get() = entityUuid.ifBlank { checkpointId }
+        val resolvedAgencyCode: String
+            get() = agencyCode.takeIf { it.isNotBlank() && !it.equals("UNKNOWN", ignoreCase = true) }
+                ?: category.ifBlank { agencyCode }
+        val resolvedTitle: String
+            get() = displayTitle.ifBlank { label }
+        val resolvedSigmaM: Double
+            get() = (sigmaM ?: uncertaintyRadiusM ?: 180.0).coerceAtLeast(10.0)
+        val resolvedTimestampMs: Long
+            get() = maxOf(updatedAtMs, lastSeenMs, epochId * 10_000L)
+        val resolvedExternalObserverCount: Int
+            get() = externalObserverCount ?: (observerCount - 1).coerceAtLeast(0)
+        fun allFacetKeys(): List<String> =
+            (listOf(primaryFacetKey) + (constituentEmitterKeys ?: emptyList()) + (facets ?: emptyList()))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+    }
 
     data class EncounterSlice(
         @SerializedName("slice_start_ms") val sliceStartMs: Long = 0L,
@@ -251,15 +306,125 @@ object KokohoGraphBridge {
         @SerializedName("encounter_id") val encounterId: String? = null
     )
 
+    data class EvidenceDescriptor(
+        @SerializedName("facet_key") val facetKey: String = "",
+        @SerializedName("headline") val headline: String = "",
+        @SerializedName("subtext") val subtext: String = "",
+        @SerializedName("modality") val modality: String = "",
+        @SerializedName("tier") val tier: Int = 1,
+        @SerializedName("vendor") val vendor: String? = null,
+        @SerializedName("ssid_or_alpha") val ssidOrAlpha: String? = null,
+        @SerializedName("make_model") val makeModel: String? = null,
+        @SerializedName("agency_hint") val agencyHint: String? = null,
+        @SerializedName("weight") val weight: Float = 0.5f,
+        @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
+        @SerializedName("peak_signal_db") val peakSignalDb: Int? = null,
+        @SerializedName("ontology_tags") val ontologyTags: List<String> = emptyList()
+    ) {
+        val facet_key: String get() = facetKey
+        val ssid_or_alpha: String? get() = ssidOrAlpha
+        val make_model: String? get() = makeModel
+        val agency_hint: String? get() = agencyHint
+        val last_seen_ms: Long get() = lastSeenMs
+        val peak_signal_db: Int? get() = peakSignalDb
+        val ontology_tags: List<String> get() = ontologyTags
+
+        fun normalized(): EvidenceDescriptor = copy(
+            facetKey = (facetKey as String?) ?: "",
+            headline = (headline as String?) ?: "",
+            subtext = (subtext as String?) ?: "",
+            modality = (modality as String?) ?: "",
+            tier = if (tier <= 0) 1 else tier,
+            ontologyTags = ontologyTags ?: emptyList()
+        )
+    }
+
+    data class LocationSightingRecord(
+        @SerializedName("sighting_id") val sightingId: String = "",
+        @SerializedName("subject_key") val subjectKey: String = "",
+        @SerializedName("entity_uuid") val entityUuid: String? = null,
+        @SerializedName("facet_key") val facetKey: String? = null,
+        @SerializedName("h3_res8") val h3Res8: Long = 0L,
+        @SerializedName("lat") val lat: Double = 0.0,
+        @SerializedName("lon") val lon: Double = 0.0,
+        @SerializedName("uncertainty_m") val uncertaintyM: Double = 60.0,
+        @SerializedName("seen_start_ms") val seenStartMs: Long = 0L,
+        @SerializedName("seen_end_ms") val seenEndMs: Long = 0L,
+        @SerializedName("peak_signal_db") val peakSignalDb: Int? = null,
+        @SerializedName("what_code") val whatCode: String = "UNKNOWN",
+        @SerializedName("agency_code") val agencyCode: String = "UNKNOWN",
+        @SerializedName("supposition_pct") val suppositionPct: Int = 50,
+        @SerializedName("semantic_summary") val semanticSummary: String = "",
+        @SerializedName("co_present_facets") val coPresentFacets: List<String> = emptyList(),
+        @SerializedName("ontology_tags") val ontologyTags: List<String> = emptyList()
+    ) {
+        val sighting_id: String get() = sightingId
+        val subject_key: String get() = subjectKey
+        val entity_uuid: String? get() = entityUuid
+        val facet_key: String? get() = facetKey
+        val h3_res8: Long get() = h3Res8
+        val uncertainty_m: Double get() = uncertaintyM
+        val seen_start_ms: Long get() = seenStartMs
+        val seen_end_ms: Long get() = seenEndMs
+        val peak_signal_db: Int? get() = peakSignalDb
+        val what_code: String get() = whatCode
+        val agency_code: String get() = agencyCode
+        val supposition_pct: Int get() = suppositionPct
+        val semantic_summary: String get() = semanticSummary
+        val co_present_facets: List<String> get() = coPresentFacets
+        val ontology_tags: List<String> get() = ontologyTags
+
+        fun normalized(): LocationSightingRecord = copy(
+            sightingId = (sightingId as String?) ?: "",
+            subjectKey = (subjectKey as String?) ?: "",
+            whatCode = ((whatCode as String?) ?: "").ifBlank { "UNKNOWN" },
+            agencyCode = ((agencyCode as String?) ?: "").ifBlank { "UNKNOWN" },
+            semanticSummary = (semanticSummary as String?) ?: "",
+            coPresentFacets = coPresentFacets ?: emptyList(),
+            ontologyTags = ontologyTags ?: emptyList()
+        )
+    }
+
+    data class RelationEdgeRecord(
+        @SerializedName("id_a") val idA: String = "",
+        @SerializedName("id_b") val idB: String = "",
+        @SerializedName("co_presence_llr") val coPresenceLlr: Float = 0f,
+        @SerializedName("kinematic_corr") val kinematicCorr: Float = 0f,
+        @SerializedName("shared_sightings") val sharedSightings: Int = 1,
+        @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
+        @SerializedName("last_h3_res8") val lastH3Res8: Long = 0L,
+        @SerializedName("relation_kind") val relationKind: String = "CO_PRESENT"
+    ) {
+        val id_a: String get() = idA
+        val id_b: String get() = idB
+        val co_presence_llr: Float get() = coPresenceLlr
+        val kinematic_corr: Float get() = kinematicCorr
+        val shared_sightings: Int get() = sharedSightings
+        val last_seen_ms: Long get() = lastSeenMs
+        val last_h3_res8: Long get() = lastH3Res8
+        val relation_kind: String get() = relationKind
+
+        fun normalized(): RelationEdgeRecord = copy(
+            idA = (idA as String?) ?: "",
+            idB = (idB as String?) ?: "",
+            sharedSightings = sharedSightings.coerceAtLeast(1),
+            relationKind = ((relationKind as String?) ?: "").ifBlank { "CO_PRESENT" }
+        )
+    }
+
     data class GraphDelta(
         @SerializedName("events") val events: List<GraphEvent> = emptyList(),
         @SerializedName("disconfirmed_entity_uuids") val disconfirmedEntityUuids: List<String> = emptyList(),
-        @SerializedName("sealed_encounters") val sealedEncounters: List<EncounterRecord> = emptyList()
+        @SerializedName("sealed_encounters") val sealedEncounters: List<EncounterRecord> = emptyList(),
+        @SerializedName("baked_sightings") val bakedSightings: List<LocationSightingRecord> = emptyList(),
+        @SerializedName("baked_relations") val bakedRelations: List<RelationEdgeRecord> = emptyList()
     ) {
         fun normalized(): GraphDelta = copy(
             events = events ?: emptyList(),
             disconfirmedEntityUuids = disconfirmedEntityUuids ?: emptyList(),
-            sealedEncounters = (sealedEncounters ?: emptyList()).map { it.normalized() }
+            sealedEncounters = (sealedEncounters ?: emptyList()).map { it.normalized() },
+            bakedSightings = (bakedSightings ?: emptyList()).map { it.normalized() },
+            bakedRelations = (bakedRelations ?: emptyList()).map { it.normalized() }
         )
     }
 
@@ -322,6 +487,24 @@ object KokohoGraphBridge {
         }
 
         @Synchronized
+        fun reconcileCheckpoints(
+            checkpointsJson: String,
+            unackedObsJson: String = "[]",
+            nowMs: Long = System.currentTimeMillis()
+        ): GraphDelta? {
+            if (handle == 0L) return null
+            val raw = KokohoGraphNative.reconcileCheckpointsJsonSafe(handle, checkpointsJson, unackedObsJson, nowMs)
+                ?: return null
+            return parseDelta(raw)
+        }
+
+        @Synchronized
+        fun loadClutterBin(bytes: ByteArray): Boolean {
+            if (handle == 0L || bytes.isEmpty()) return false
+            return KokohoGraphNative.loadClutterBinSafe(handle, bytes)
+        }
+
+        @Synchronized
         override fun close() {
             val h = handle
             if (h != 0L) {
@@ -365,9 +548,17 @@ object KokohoGraphBridge {
         return singletonHandle
     }
 
+    @Volatile
+    private var clutterSeedAttempted = false
+
+    @Volatile
+    internal var lastIngestedBatchForTest: List<Observation> = emptyList()
+
     fun reset() {
         synchronized(lock) {
             ingestedStamps.clear()
+            clutterSeedAttempted = false
+            lastIngestedBatchForTest = emptyList()
             val h = singletonHandle
             if (h != 0L) {
                 KokohoGraphNative.nativeReset(h)
@@ -378,6 +569,8 @@ object KokohoGraphBridge {
     fun destroySingleton() {
         synchronized(lock) {
             ingestedStamps.clear()
+            clutterSeedAttempted = false
+            lastIngestedBatchForTest = emptyList()
             val h = singletonHandle
             if (h != 0L) {
                 singletonHandle = 0L
@@ -391,6 +584,7 @@ object KokohoGraphBridge {
 
     fun ingestBatch(observations: List<Observation>, nowMs: Long): GraphDelta {
         if (observations.isEmpty()) return GraphDelta()
+        lastIngestedBatchForTest = observations.toList()
         synchronized(lock) {
             val h = ensureSingletonHandleLocked()
             if (h == 0L) return GraphDelta()
@@ -427,6 +621,11 @@ object KokohoGraphBridge {
                 append(obs.rfRole.orEmpty()).append('|')
                 append(obs.rfRepeatFlag).append('|')
                 append(obs.rfP25Verified).append('|')
+                append(obs.adapterSource.orEmpty()).append('|')
+                append(obs.aircraftTail.orEmpty()).append('|')
+                append(obs.aircraftIcaoType.orEmpty()).append('|')
+                append(obs.aircraftMake.orEmpty()).append('|')
+                append(obs.aircraftModel.orEmpty()).append('|')
                 if (obs.observerLat != null && obs.observerLon != null) {
                     append((obs.observerLat * 2000.0).toLong()).append(',')
                     append((obs.observerLon * 2000.0).toLong())
@@ -455,6 +654,59 @@ object KokohoGraphBridge {
             }
         }
         return if (fresh.isEmpty()) GraphDelta() else ingestBatch(fresh, nowMs)
+    }
+
+    fun reconcileCheckpoints(
+        checkpoints: List<EpochCheckpoint>,
+        unackedObs: List<Observation> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
+    ): GraphDelta? {
+        if (checkpoints.isEmpty()) return null
+        return reconcileCheckpoints(gson.toJson(checkpoints), gson.toJson(unackedObs), nowMs)
+    }
+
+    fun reconcileCheckpoints(
+        checkpointsJson: String,
+        unackedObsJson: String = "[]",
+        nowMs: Long = System.currentTimeMillis()
+    ): GraphDelta? {
+        if (checkpointsJson.isBlank()) return null
+        synchronized(lock) {
+            val h = ensureSingletonHandleLocked()
+            if (h == 0L) return null
+            val raw = KokohoGraphNative.reconcileCheckpointsJsonSafe(h, checkpointsJson, unackedObsJson, nowMs)
+                ?: return null
+            return parseDelta(raw)
+        }
+    }
+
+    fun loadClutterBin(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        synchronized(lock) {
+            val h = ensureSingletonHandleLocked()
+            if (h == 0L) return false
+            return KokohoGraphNative.loadClutterBinSafe(h, bytes)
+        }
+    }
+
+    fun ensureClutterSeedLoaded(context: android.content.Context): Boolean {
+        if (clutterSeedAttempted) return false
+        clutterSeedAttempted = true
+        val gzBytes = runCatching {
+            context.assets.open("reference/clutter_seed.bin.gz").use { raw ->
+                java.util.zip.GZIPInputStream(raw).use { it.readBytes() }
+            }
+        }.getOrNull()
+        if (gzBytes != null && gzBytes.isNotEmpty()) {
+            return loadClutterBin(gzBytes)
+        }
+        val rawBytes = runCatching {
+            context.assets.open("reference/clutter_seed.bin").use { it.readBytes() }
+        }.getOrNull()
+        if (rawBytes != null && rawBytes.isNotEmpty()) {
+            return loadClutterBin(rawBytes)
+        }
+        return false
     }
 
     fun tick(nowMs: Long): GraphDelta {

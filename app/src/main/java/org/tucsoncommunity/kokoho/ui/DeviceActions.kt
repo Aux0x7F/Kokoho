@@ -86,7 +86,8 @@ object DeviceActions {
     /** Long-press menu for list/log items: aligned with Kokoho Entity Details menu. */
     fun showQuickActions(activity: AppCompatActivity, mac: String, onChanged: (() -> Unit)? = null) {
         org.tucsoncommunity.kokoho.posture.KokohoSignatures.ensureLoaded(activity)
-        val postureSnap = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(activity)
+        val postureSnap = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(activity)
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(activity)
         val matchedThreat = postureSnap.activeThreats.firstOrNull {
             it.uuid.equals(mac, ignoreCase = true) || mac.endsWith(it.uuid, ignoreCase = true)
         }

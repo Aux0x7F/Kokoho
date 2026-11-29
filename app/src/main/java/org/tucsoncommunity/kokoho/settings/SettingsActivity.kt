@@ -67,6 +67,7 @@ class SettingsActivity : AppCompatActivity() {
     private val sections = mutableListOf<SearchableSection>()
     private var bgPermSubView: TextView? = null
     private var batterySubView: TextView? = null
+    private var createdDarkUi: Boolean = true
 
     private val bgLocationLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -84,11 +85,13 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         KokohoSignatures.ensureLoaded(this)
 
+        val darkUi = KokohoJourneyUi.isDarkUi(this)
+        createdDarkUi = darkUi
         val bgColor = KokohoPostureEngine.currentPostureColorArgb(this)
-        val cardBg = 0x44000000
-        val cardStroke = 0x66FFFFFF
-        val primaryInk = Color.WHITE
-        val secondaryInk = KokohoJourneyUi.INK_SECONDARY
+        val cardBg = if (darkUi) 0xCC0F172A.toInt() else 0xF5FFFFFF.toInt()
+        val cardStroke = KokohoJourneyUi.borderSubtle(this)
+        val primaryInk = KokohoJourneyUi.inkPrimary(this)
+        val secondaryInk = KokohoJourneyUi.inkSecondary(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -126,7 +129,7 @@ class SettingsActivity : AppCompatActivity() {
             setSingleLine(true)
             textSize = 14.5f
             setTextColor(primaryInk)
-            setHintTextColor(KokohoJourneyUi.INK_MUTED)
+            setHintTextColor(KokohoJourneyUi.inkMuted(this@SettingsActivity))
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
@@ -266,9 +269,9 @@ class SettingsActivity : AppCompatActivity() {
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 cornerRadius = dp(10)
-                backgroundTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.SURFACE_ELEVATED)
-                setTextColor(Color.WHITE)
-                strokeColor = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.BORDER_STRONG)
+                backgroundTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.surfaceElevated(this@SettingsActivity))
+                setTextColor(primaryInk)
+                strokeColor = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.borderStrong(this@SettingsActivity))
                 strokeWidth = dp(1)
                 setOnClickListener { onClick(s) }
             }
@@ -390,7 +393,7 @@ class SettingsActivity : AppCompatActivity() {
                 text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this@SettingsActivity, "Localization", "Idioma")
                 textSize = 14.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setTextColor(primaryInk)
             })
             addView(TextView(this@SettingsActivity).apply {
                 text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
@@ -399,7 +402,7 @@ class SettingsActivity : AppCompatActivity() {
                     "Detecta el idioma del sistema; toca una bandera para cambiar."
                 )
                 textSize = 12f
-                setTextColor(KokohoJourneyUi.INK_SECONDARY)
+                setTextColor(secondaryInk)
             })
         }
         val locRadioGroup = android.widget.RadioGroup(this).apply {
@@ -408,14 +411,16 @@ class SettingsActivity : AppCompatActivity() {
                 id = View.generateViewId()
                 text = "\uD83C\uDDFA\uD83C\uDDF8"
                 textSize = 18f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setTextColor(primaryInk)
+                buttonTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.accentFill(this@SettingsActivity))
                 setPadding(dp(4), 0, dp(10), 0)
             }
             val rbMx = android.widget.RadioButton(this@SettingsActivity).apply {
                 id = View.generateViewId()
                 text = "\uD83C\uDDF2\uD83C\uDDFD"
                 textSize = 18f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setTextColor(primaryInk)
+                buttonTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.accentFill(this@SettingsActivity))
                 setPadding(dp(4), 0, dp(4), 0)
             }
             addView(rbUs)
@@ -458,6 +463,122 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 )
             )
+        }
+
+        fun themeModeLabel(mode: String): String = when (mode) {
+            Prefs.THEME_DAY_NIGHT -> T("Day/Night (Solar Cycle)", "Dia/Noche (Ciclo Solar)")
+            Prefs.THEME_LIGHT -> T("Light", "Claro")
+            Prefs.THEME_DARK -> T("Dark", "Oscuro")
+            else -> T("System (Default)", "Sistema (Por defecto)")
+        }
+
+        addActionRow(
+            section = secDisplay,
+            titleText = T("Map & Surface Theme", "Tema de Mapa e Interfaz"),
+            subtitleText = themeModeLabel(Prefs.themeMode(this)),
+            buttonLabel = T("Change", "Cambiar"),
+            keywords = "theme dark light day night solar system map appearance tema oscuro claro"
+        ) { subTv ->
+            KokohoJourneyUi.showActionSheetModal(
+                this,
+                T("Map & Surface Theme", "Tema de Mapa e Interfaz"),
+                listOf(
+                    KokohoJourneyUi.SubjourneyMenuItem(themeModeLabel(Prefs.THEME_SYSTEM)) {
+                        Prefs.setThemeMode(this, Prefs.THEME_SYSTEM)
+                        subTv.text = themeModeLabel(Prefs.THEME_SYSTEM)
+                        recreate()
+                    },
+                    KokohoJourneyUi.SubjourneyMenuItem(themeModeLabel(Prefs.THEME_DAY_NIGHT)) {
+                        Prefs.setThemeMode(this, Prefs.THEME_DAY_NIGHT)
+                        subTv.text = themeModeLabel(Prefs.THEME_DAY_NIGHT)
+                        recreate()
+                    },
+                    KokohoJourneyUi.SubjourneyMenuItem(themeModeLabel(Prefs.THEME_LIGHT)) {
+                        Prefs.setThemeMode(this, Prefs.THEME_LIGHT)
+                        subTv.text = themeModeLabel(Prefs.THEME_LIGHT)
+                        recreate()
+                    },
+                    KokohoJourneyUi.SubjourneyMenuItem(themeModeLabel(Prefs.THEME_DARK)) {
+                        Prefs.setThemeMode(this, Prefs.THEME_DARK)
+                        subTv.text = themeModeLabel(Prefs.THEME_DARK)
+                        recreate()
+                    }
+                )
+            )
+        }
+
+        fun screenModeShortLabel(mode: Prefs.ScreenMode): String = when (mode) {
+            Prefs.ScreenMode.ALWAYS_ON -> T("Always awake", "Siempre encendida")
+            Prefs.ScreenMode.ON_WHILE_CHARGING -> T("While charging (Default)", "Mientras carga (Por defecto)")
+            Prefs.ScreenMode.NORMAL -> T("Normal system timeout", "Tiempo de espera normal")
+        }
+        fun screenModeSubtitle(mode: Prefs.ScreenMode): String {
+            val modeName = screenModeShortLabel(mode)
+            val opsecNote = T(
+                "Press your phone's physical power button to lock the screen before stowing or setting down your device, and never leave an unlocked phone unattended. Background scanning stays active while locked.",
+                "Presiona el botón físico de encendido para bloquear la pantalla antes de guardar o dejar tu teléfono, y nunca dejes el dispositivo desbloqueado sin supervisión. El escaneo continúa en segundo plano."
+            )
+            return "$modeName. $opsecNote"
+        }
+
+        addActionRow(
+            section = secDisplay,
+            titleText = T("Keep Screen Awake (Wakelock)", "Mantener Pantalla Activa"),
+            subtitleText = screenModeSubtitle(Prefs.screenMode(this)),
+            buttonLabel = T("Change", "Cambiar"),
+            keywords = "wakelock screen awake keep on timeout lock power button display pantalla activa bloqueo"
+        ) { subTv ->
+            KokohoJourneyUi.showActionSheetModal(
+                this,
+                T("Keep Screen Awake (Wakelock)", "Mantener Pantalla Activa"),
+                listOf(
+                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(Prefs.ScreenMode.ON_WHILE_CHARGING)) {
+                        Prefs.setScreenMode(this, Prefs.ScreenMode.ON_WHILE_CHARGING)
+                        org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
+                        subTv.text = screenModeSubtitle(Prefs.ScreenMode.ON_WHILE_CHARGING)
+                    },
+                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(Prefs.ScreenMode.ALWAYS_ON)) {
+                        Prefs.setScreenMode(this, Prefs.ScreenMode.ALWAYS_ON)
+                        org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
+                        subTv.text = screenModeSubtitle(Prefs.ScreenMode.ALWAYS_ON)
+                    },
+                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(Prefs.ScreenMode.NORMAL)) {
+                        Prefs.setScreenMode(this, Prefs.ScreenMode.NORMAL)
+                        org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
+                        subTv.text = screenModeSubtitle(Prefs.ScreenMode.NORMAL)
+                    }
+                )
+            )
+        }
+
+        fun cautionRowSubtitle(level: Prefs.FlightCautionLevel): String {
+            val rMi = Prefs.aircraftAlertMilesFloat(this)
+            val rStr = if (kotlin.math.abs(rMi - kotlin.math.round(rMi)) < 0.01f) "${kotlin.math.round(rMi).toInt()} mi" else String.format(java.util.Locale.US, "%.1f mi", rMi)
+            return when (level) {
+                Prefs.FlightCautionLevel.PARANOID -> T(
+                    "Paranoid: shows all flights of any suspicion; alerts on interaction with $rStr observer zone",
+                    "Paranoico: muestra todo vuelo sospechoso; alerta al interactuar con tu zona de $rStr"
+                )
+                Prefs.FlightCautionLevel.ATTENTIVE -> T(
+                    "Attentive (Default): threatening/circling flights in $rStr zone + circling aircraft now inbound to you",
+                    "Atento (Por defecto): vuelos amenazantes/en órbita en $rStr + aeronaves en órbita dirigiéndose hacia ti"
+                )
+                Prefs.FlightCautionLevel.CASUAL -> T(
+                    "Casual: only threatening or sustained-circling aircraft inside $rStr observer zone",
+                    "Casual: solo aeronaves amenazantes o en órbita sostenida dentro de $rStr"
+                )
+            }
+        }
+
+        addActionRow(
+            section = secDisplay,
+            titleText = T("Flight Caution Level", "Nivel de Precaución Aérea"),
+            subtitleText = cautionRowSubtitle(Prefs.flightCautionLevel(this)),
+            buttonLabel = T("Cycle", "Cambiar"),
+            keywords = "flight aircraft caution level paranoid attentive casual circling alert visibility vuelo aeronave orbita"
+        ) { subTv ->
+            val next = Prefs.cycleFlightCautionLevel(this)
+            subTv.text = cautionRowSubtitle(next)
         }
 
         addSwitchRow(
@@ -536,6 +657,10 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (KokohoJourneyUi.isDarkUi(this) != createdDarkUi) {
+            recreate()
+            return
+        }
         bgPermSubView?.text = if (Permissions.hasBackgroundLocation(this)) {
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
         } else {
