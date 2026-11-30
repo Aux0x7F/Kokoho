@@ -1,6 +1,6 @@
 ---
 name: kokoho-ops
-description: Operational recipes for Kokoho Hub (Auxnet immutable-ref staging/prod deploy, off-host DPAPI backup, reconsider-v2, Seat-006 authenticated API via kokoho_wallet.mjs) and Kokoho Android (JNI cross-compile, fossDebug build, selective cache purge, adb install, taxonomy verification). Use whenever deploying, debugging, triaging issues/bugs, scrubbing persisted data, or verifying attribution across Hub and Android.
+description: Operational recipes for Kokoho Hub (Auxnet immutable-ref staging/prod deploy, off-host DPAPI backup, single-source reconsider-v2 reclassification, Seat-006 authenticated API via kokoho_wallet.mjs) and Kokoho Android (JNI cross-compile, fossDebug build, selective cache reset, adb install, taxonomy verification). Use whenever deploying, debugging, triaging issues/bugs, reclassifying persisted collaborative data, or verifying attribution across Hub and Android.
 ---
 
 # Kokoho Hub & Android Operations Skill
