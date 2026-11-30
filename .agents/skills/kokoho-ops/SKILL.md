@@ -1,12 +1,14 @@
 ---
 name: kokoho-ops
-description: Operational recipes for Kokoho Hub (staging/prod deploy, reconsider-v2, Seat-006 authenticated API via kokoho_wallet.mjs) and Kokoho Android (fossDebug build, selective cache purge, adb install, taxonomy verification). Use whenever deploying, debugging, triaging issues/bugs, or verifying attribution across Hub and Android.
+description: Operational recipes for Kokoho Hub (Auxnet immutable-ref staging/prod deploy, off-host DPAPI backup, reconsider-v2, Seat-006 authenticated API via kokoho_wallet.mjs) and Kokoho Android (JNI cross-compile, fossDebug build, selective cache purge, adb install, taxonomy verification). Use whenever deploying, debugging, triaging issues/bugs, scrubbing persisted data, or verifying attribution across Hub and Android.
 ---
 
 # Kokoho Hub & Android Operations Skill
 
+Always follow `C:\projects\Kokoho\CONTRACT.md`, `C:\projects\tucsoncommunity.online\CONTRACT.md`, and `C:\projects\auxnet\skills\manage-auxnet\SKILL.md`.
+
 ## 1. Seat-006 Authenticated Hub API (Issues, Bugs, Admin, Witness)
-Always use the official DPAPI wallet CLI for authenticated Hub requests (never bypass auth or manually decrypt SRK rows, and never print raw tokens):
+Always use the official DPAPI wallet CLI for authenticated Hub requests (never bypass auth, never manually decrypt SRK rows, and never print raw tokens):
 
 ```powershell
 cd C:\projects\TCO-guests\kokoho-hub
@@ -16,51 +18,63 @@ node tools/kokoho_wallet.mjs request GET "/v1/bugs?status=ALL&limit=50"
 
 # Staging (kokoho-next)
 node tools/kokoho_wallet.mjs request GET "/v1/issues?limit=50" --base-url https://kokoho-next.tucsoncommunity.online
+node tools/kokoho_wallet.mjs request GET "/v1/update/next" --base-url https://kokoho-next.tucsoncommunity.online
 node tools/kokoho_wallet.mjs request PATCH "/v1/issues/<ISSUE_ID>" --body '{"status":"CLOSED"}'
 node tools/kokoho_wallet.mjs request POST "/v1/bugs/review" --body '{"report_ids":["<BUG_ID>"],"status":"DISMISSED"}'
 ```
 
 Wallet path: `C:\projects\TCO-guests\kokoho-hub\.secrets\kokoho-agent-seat.json.dpapi` (`seat-006`, `Automation`, `OWNER`).
 
-## 2. VPS Staging Deploy (`kokoho-next` on `15.204.80.63`)
-- SSH alias: `ssh 15.204.80.63` (configured in `~/.ssh/config` as `aux-automation` on port `48222`).
-- Staging source dir: `/srv/tucsoncommunity/kokoho/hub/next`
-- Staging DB: `/var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3` (owner `tc-kokoho-hub:root`)
-- Service: `tucsoncommunity-kokoho-hub-next.service` (`127.0.0.1:18086`)
-- Production (untouched unless explicitly releasing): `:18085`, `/var/lib/tucsoncommunity/kokoho/hub/kokoho.sqlite3`
+## 2. Auxnet Immutable-Ref Staging Deploy (`kokoho-next` on `15.204.80.63`)
+- SSH alias: `ssh 15.204.80.63` (`aux-automation` on port `48222`).
+- Gitolite remote: `gitolite3@15.204.80.63:kokoho/hub` (push staging to `next/v*`, NEVER mutate `main`).
+- Immutable release root: `/srv/tucsoncommunity/kokoho/hub/releases/<40-char-SHA>` (`root:tc-kokoho`, `0750`).
+- Staging symlink: `/srv/tucsoncommunity/kokoho/hub/next` -> `/srv/tucsoncommunity/kokoho/hub/releases/<40-char-SHA>`.
+- Staging DB: `/var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3` (`0600 tc-kokoho-hub:root`).
+- Service: `tucsoncommunity-kokoho-hub-next.service` (`127.0.0.1:18086`).
+- Production (untouched unless explicitly releasing): `:18085`, `current`, `kokoho.sqlite3`, `releases/latest.json`, `releases/kokoho-latest.apk`.
 
-### Static-Only Hot Deploy (~10s)
-```powershell
-scp static/hub_portal.html 15.204.80.63:/tmp/kh_patch/
-ssh 15.204.80.63 'sudo install -o root -g root -m 0644 /tmp/kh_patch/hub_portal.html /srv/tucsoncommunity/kokoho/hub/next/static/hub_portal.html && sudo chcon -t usr_t /srv/tucsoncommunity/kokoho/hub/next/static/hub_portal.html && sudo systemctl restart tucsoncommunity-kokoho-hub-next.service && sleep 2 && systemctl is-active tucsoncommunity-kokoho-hub-next.service'
+### Mandatory Sequence (Never Mutate an Existing Release Dir In Place)
+1. Commit on `next/v*` and push to Gitolite `origin`. Capture the 40-char `<SHA>`.
+2. Archive `<SHA>` from `/var/lib/gitolite3/repositories/kokoho/hub.git` into `/srv/tucsoncommunity/kokoho/hub/releases/<SHA>` (`root:tc-kokoho`, `0750`), build with `cargo build --release --locked --bin kokoho-hub`, set `0750 root:tc-kokoho` on the binary, `chcon -t bin_t` on the binary, and `chcon -R -t usr_t` on `static/`.
+3. Stop `tucsoncommunity-kokoho-hub-next.service`, stream a compressed backup of `kokoho-next-v2.sqlite3` off-host and DPAPI-seal it to `C:\projects\tucsoncommunity.online\.state\backups\` (leave zero ad-hoc backups on the VPS).
+4. Run `reconsider-v2`:
+```bash
+sudo /srv/tucsoncommunity/kokoho/hub/releases/<SHA>/target/release/kokoho-hub reconsider-v2 \
+  --data /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3 \
+  --srk-file /etc/tucsoncommunity/credentials/tc-kokoho-hub-srk-v1
+sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3* && chmod 0600 /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3*"
 ```
+5. Stage debug APK + `next.json` (`0600 tc-kokoho-hub:root`) under `/var/lib/tucsoncommunity/kokoho/hub/next/`.
+6. Atomically flip `/srv/tucsoncommunity/kokoho/hub/next` -> `/srv/tucsoncommunity/kokoho/hub/releases/<SHA>` (`ln -sfn`, `chown -h root:tc-kokoho`), start `tucsoncommunity-kokoho-hub-next.service`, and verify `active`, `NoNewPrivs: 1`, and `VmLck: 4 kB`.
+7. Record proof in `C:\projects\tucsoncommunity.online\CONTRACT.md`.
 
-### Rust Binary Build + `reconsider-v2` + SELinux `bin_t` (~3m incremental)
-```powershell
-ssh 15.204.80.63 'sudo bash -c "cd /srv/tucsoncommunity/kokoho/hub/next && export PATH=\$HOME/.cargo/bin:/usr/local/cargo/bin:\$PATH && cargo build --release --bin kokoho-hub" && sudo chmod a+rx /srv/tucsoncommunity/kokoho/hub/next/target/release/kokoho-hub && sudo chcon -t bin_t /srv/tucsoncommunity/kokoho/hub/next/target/release/kokoho-hub && sudo systemctl stop tucsoncommunity-kokoho-hub-next.service && sudo /srv/tucsoncommunity/kokoho/hub/next/target/release/kokoho-hub reconsider-v2 --data /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3 --srk-file /etc/tucsoncommunity/credentials/tc-kokoho-hub-srk-v1 && sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3*" && sudo systemctl start tucsoncommunity-kokoho-hub-next.service && sleep 2 && systemctl is-active tucsoncommunity-kokoho-hub-next.service'
-```
-- **Always** restore SELinux `chcon -t bin_t` on newly compiled binaries (otherwise systemd fails with `203/EXEC Permission denied`).
-- **Always** `chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3*` after running `reconsider-v2` as root.
+## 3. Verification (Positive, Negative, Data & Host Hygiene)
+- Always include `&include_military=1` when checking `/v1/trends`.
+- Verify `200` on `kokoho-next` `/`, `/healthz`, `/guide`, `/v1/sync/p1-plates`, `/v1/trends?hours=168&include_military=1` (plus `min_threat=4` filter and `spatial_resolution`/`threat_level` coverage).
+- Verify `401` unauthenticated on `/v1/update/next`, `/v1/issues`, `/v1/bugs`, `/v1/sync/tier/p2_sector_dir`, and `200` with `seat-006` wallet on `/v1/update/next`.
+- Verify `200` on untouched production `kokoho.tucsoncommunity.online` and sibling tenants (`tucsoncommunity.online`, `foodarmy.tucsoncommunity.online/privacy`, `kindragon.tucsoncommunity.online`).
+- Run `sudo /usr/local/libexec/tucsoncommunity/auxnet-maintenance --mode inspect --instance tucsoncommunity` and confirm `selinux: "Enforcing"`, `localPermissiveTypes: []`, `adHocBackupCount: 0`, `worldAccessibleCount: 0`, `failedUnits: []`.
 
-## 3. Verification (Always Include `&include_military=1`)
+## 4. Android JNI Cross-Compile, Debug Build, Install & Selective Cache Purge (`C:\projects\Kokoho`)
 ```powershell
-ssh 15.204.80.63 'curl -fsS "http://127.0.0.1:18086/v1/trends?hours=168&include_military=1" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get(\"entities\",[])), len(d.get(\"tracks\",[])), len(d.get(\"heatmap_cells\",[])))"'
-```
-- Targeted Hub unit tests: `cargo test --offline --bin kokoho-hub -- flight_intel adsb_poller objecthood`
+# 1. Rebuild Android JNI libraries + host JVM DLL whenever crates/kokoho-graph changes
+& 'C:\projects\Kokoho\scripts\build_kokoho_graph_jni.ps1'
 
-## 4. Android Debug Build, Selective Purge & Install (`C:\projects\Kokoho`)
-```powershell
+# 2. Bump baseVersionCode + nextIteration in app/build.gradle.kts, test, and assemble fossDebug
 cd C:\projects\Kokoho
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-23'
 $env:ANDROID_HOME = 'C:\Users\Kylec\AppData\Local\Android\Sdk'
-.\gradlew.bat testFossDebugUnitTest --tests "org.tucsoncommunity.kokoho.posture.KokohoObjecthoodTest" assembleFossDebug --no-daemon
+.\gradlew.bat :app:testFossDebugUnitTest --tests "org.tucsoncommunity.kokoho.posture.CautionPolicyGoldenTest" --tests "org.tucsoncommunity.kokoho.posture.Slice23AndroidDataRecoveryTest" --tests "org.tucsoncommunity.kokoho.posture.Slice45UiAndSensorsTest" :app:assembleFossDebug --no-daemon
 
+# 3. Install to USB-connected device
 $adb = 'C:\Users\Kylec\AppData\Local\Android\Sdk\platform-tools\adb.exe'
-$apk = (Get-ChildItem app\build\outputs\apk\foss\debug\*.apk | Select-Object -First 1).FullName
-& $adb -s 39091FDJG000LV install -r $apk
+$apk = (Get-ChildItem app\build\outputs\apk\foss\debug\*.apk | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+& $adb install -r $apk
 ```
 
-### Selective Cache Purge & Resync (Preserves Auth, Trust & Locale Prefs)
+### Selective Cache Purge & Clean Resync (Preserves Auth, Trust & Locale Prefs)
+Run after any Hub `reconsider-v2` data scrub or DB schema/attribution fix so stale device cache is replaced cleanly:
 ```powershell
 $adb = 'C:\Users\Kylec\AppData\Local\Android\Sdk\platform-tools\adb.exe'
 & $adb shell am force-stop org.tucsoncommunity.kokoho.debug

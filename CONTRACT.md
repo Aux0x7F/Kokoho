@@ -1,0 +1,66 @@
+# Kokoho Engineering & Operational Contract
+
+## 1. Identity & Repository Ownership
+
+Kokoho spans three tightly coupled components with one shared semantic brain:
+
+- **Shared Graph & Ontology Core**: `C:\projects\TCO-guests\kokoho-hub\crates\kokoho-graph` (Rust). Single source of truth for ontology (`kokoho_ontology.json`), emitter normalization, encounter tracking, kinematics, `SpatialResolution`, `ThreatLevel`, and `CautionPolicy`.
+- **Kokoho Hub**: `C:\projects\TCO-guests\kokoho-hub` (Rust/Axum + SQLite SRK-sealed store + `/app` & `/dashboard` & `/guide`). Private Gitolite remote `gitolite3@15.204.80.63:kokoho/hub`.
+  - Production (`main`): `https://kokoho.tucsoncommunity.online` (`127.0.0.1:18085`, `tucsoncommunity-kokoho-hub.service`, `/srv/tucsoncommunity/kokoho/hub/current`, `kokoho.sqlite3`). Untouched unless explicitly releasing to production.
+  - Staging (`next/v*`): `https://kokoho-next.tucsoncommunity.online` (`127.0.0.1:18086`, `tucsoncommunity-kokoho-hub-next.service`, `/srv/tucsoncommunity/kokoho/hub/next`, `kokoho-next-v2.sqlite3`).
+- **Kokoho Android**: `C:\projects\Kokoho` (Kotlin + JNI `libkokoho_graph.so` + MapLibre). Staging work lives on `next/v*` locally (do not push staging branches to public GitHub unless explicitly requested).
+
+Host authority, identities, permissions, routes, immutable releases, backups, and proof belong to Tucson Community Online (`C:\projects\tucsoncommunity.online\CONTRACT.md`, `auxnet.json`) under Auxnet (`C:\projects\auxnet\skills\manage-auxnet\SKILL.md`).
+
+## 2. Five Highest-Order Primitives (Non-Negotiable Invariants)
+
+1. **`CanonicalEmitterRef`**:
+   - Kit facets use lowercase single subkinds (`hw:kit:printer:`, `hw:kit:bwc:`, `hw:kit:radio:`, `hw:kit:mdt:`, `hw:kit:acc:`, `hw:kit:tpms:`). Normalization is idempotent (zero doubled prefixes, zero bare duplicate MACs alongside `hw:mac:`).
+   - Ephemeral telemetry (`uas:alt_ft_agl:*`, `uas:alt_m_agl:*`, `uas:op:*`, `uas:hdg:*`, `air:alt_ft_msl:*`, `air:hdg:*`) is NEVER cataloged as persistent emitter identity in `evidence_catalog`, `location_sightings`, or entity facet sets.
+2. **`AttentionEncounter` / `EncounterWindowRef`**:
+   - Hub `UUIDv7` is a store-local index ID, NEVER cross-node identity.
+   - Hub echoes of local sightings are dropped; overlapping peer detections absorb strictly as `PeerWindowCorroboration` (`0` self-echo clone entities).
+3. **Orthogonal Reduced Posture (Reduced Once in `kokoho-graph`, Dumb Projections Elsewhere)**:
+   - `ThreatLevel` (`1..=5`: `VERY_LOW`, `LOW`, `MEDIUM`, `HIGH`, `VERY_HIGH`).
+   - `SpatialResolution` (`OBSERVER_RING`, `SHIFTED_AREA`, `PINPOINT`). `OBSERVER_RING` MUST render as a translucent puckless ring across Android (`RfMap.kt`), `/app` (`static/app.js`), and Portal (`static/hub_portal.html`) with zero center puck at any zoom. Protocol-GPS sources (`adsb:*`, `witness:*`, `loc:*`, RemoteID `uas:*`) resolve to `PINPOINT`.
+   - `CautionPolicy` (`Casual`, `Attentive`, `Paranoid`, global default radius `1.5 mi / 2,414 m`): pure function identical across Rust (`caution.rs`), Kotlin (`CautionPolicy.kt`), and JS (`static/app.js`), verified against golden vectors. `Casual` alerts ONLY on confirmed reports (`threat_level == 5`) within radius while quietly showing `MEDIUM+` (`3..5`) on the map.
+4. **`ScopedSyncMatrix` & Public Plates**:
+   - Server-side `min_threat` filtering before serialization on `/v1/stream`, `/v1/checkin`, `/v1/state`, and `/v1/trends`, paired with persisted `server_time_ms` incremental cursors.
+   - `/v1/sync/p1-plates` and `/v1/sync/tier/1` are public (`EnvelopeMode::PublicOptional`); `Monitor | Map | Search` and `/app` `Search` work without an invite.
+5. **Single-Custody Android `kokoho_v2.db`**:
+   - Zero legacy Room (`AppDatabase`, `androidx.room`, `TripRecorder`, `TripsActivity`, `SnapshotActivity`, `HistoryActivity`, `DeviceHistoryActivity`) in `app/src/main`.
+   - `stationary_clutter` hydrates `FixedRouter` on startup; `location_sightings` writes are throttled (`60 s` / `50 m`) with a `2,500`-row RAM cap; `MapSurfaceLease` tears down MapLibre surfaces deterministically before finalizers can ANR.
+
+## 3. UI, Sensor & Copy Invariants
+
+- **VPN Notice**: Exact copy `"VPN needed for elevated features"` (Spanish: `"Se requiere VPN para funciones elevadas"`), shown strictly to elevated roles (`VALIDATOR`, `MANAGER`, `ADMIN`, `DEV`, `INTELLIGENCE`, `OWNER`) on local-metro IP; hidden for unseated and `RESPONDER`-only users.
+- **Header Sensor Status & USB Audio**: `"Onboard scanning"` | `"USB scanning"` | red `"USB Dropped!"` (`#FF5252` held `10 s`, then `"Onboard scanning"`), removing `"Monitoring · Local private"` / `"Sharing live"`, with synthesized plug-in and unplugged cues.
+- **Sensor Resilience**: `BulkRx` `6 s` stall auto-reset / `8 s` drop escalation, `4:1` patrol Wi-Fi hop schedule, `18 s` moving (`30 s` stationary) BLE stall watchdog, `1.5 s` narrowband P25/TDMA verification dwell on `>= 28 dB` `806-815 MHz` bursts.
+- **Copy & Privacy Hygiene**: Plain `"Spanish"` (never `"Sonoran Spanish"`), zero em-dashes (`\u2014`) or en-dashes (`\u2013`), `"PCSD"` short form, and never print ADB serials, personal device models, VPN vendor names, or raw tokens.
+
+## 4. Standard Engineering & Release Processes
+
+1. **Quantitative Replay Gate**:
+   - Run `cargo test --release --workspace` (including `replay_scorecard`, `field_20261129_replay`, `slice1_recovery_gates`, `benchmark_20261124_harness`, `nov26_playback_validation`) and `node tests/js/caution_policy.test.mjs` in `C:\projects\TCO-guests\kokoho-hub`.
+   - Compare Prior vs New across every recorded corpus (`11/24`, `11/22-23` holdout, `11/25`, `11/26`, `11/29`, and future drives). Zero regressions allowed.
+2. **Android Native JNI + Unit Tests + Debug APK**:
+   - Cross-compile `libkokoho_graph.so` (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and host JVM DLL via `C:\projects\Kokoho\scripts\build_kokoho_graph_jni.ps1`.
+   - Run Gradle unit tests (`JAVA_HOME='C:\Program Files\Java\jdk-23'`, `ANDROID_HOME='C:\Users\Kylec\AppData\Local\Android\Sdk'`) and bump `baseVersionCode` + `nextIteration` in `app/build.gradle.kts` before `:app:assembleFossDebug`.
+   - Install via `adb install -r`. When Hub data was scrubbed or schema/attribution changed, also run the selective cache purge (`am force-stop`, `rm -f databases/kokoho_v2.db* shared_prefs/kokoho_landed_air.xml`, relaunch) to preserve auth/trust/locale while forcing a clean resync.
+3. **Tucson Community Online Staging (`kokoho-next`) Deployment (Auxnet Immutable Release)**:
+   - Commit on `next/v*` in `C:\projects\TCO-guests\kokoho-hub` and push to Gitolite `origin` (`kokoho/hub`). Never touch `main`.
+   - Create a brand-new immutable release checkout `/srv/tucsoncommunity/kokoho/hub/releases/<40-char-SHA>` from `/var/lib/gitolite3/repositories/kokoho/hub.git` (`root:tc-kokoho`, `0750`). Never mutate an existing release directory in place.
+   - Build inside that release with `cargo build --release --locked --bin kokoho-hub`; set `0750` `root:tc-kokoho` and SELinux `chcon -t bin_t` on the binary and `chcon -R -t usr_t` on `static/`.
+   - Stop `tucsoncommunity-kokoho-hub-next.service`, stream a compressed backup of `kokoho-next-v2.sqlite3` off-host and DPAPI-seal it to `C:\projects\tucsoncommunity.online\.state\backups\` (zero ad-hoc backup files left on VPS).
+   - Run `reconsider-v2` against `kokoho-next-v2.sqlite3` with `--srk-file /etc/tucsoncommunity/credentials/tc-kokoho-hub-srk-v1`, restore `0600 tc-kokoho-hub:root` on `kokoho-next-v2.sqlite3*`.
+   - Stage `kokoho-next-debug.apk` and `next.json` (`0600 tc-kokoho-hub:root`) under `/var/lib/tucsoncommunity/kokoho/hub/next/` (leaving production `releases/latest.json` and `releases/kokoho-latest.apk` untouched).
+   - Atomically switch `/srv/tucsoncommunity/kokoho/hub/next` -> `/srv/tucsoncommunity/kokoho/hub/releases/<40-char-SHA>`, start `tucsoncommunity-kokoho-hub-next.service`, and verify `NoNewPrivs: 1` and `VmLck: 4 kB`.
+   - Execute positive + negative external HTTPS proof (`200` on public/health/trends/plates, `401` unauthenticated on `/v1/update/next`, `/v1/issues`, `/v1/bugs`, `/v1/sync/tier/p2_sector_dir`, `200` via `seat-006` wallet on `/v1/update/next`, untouched production & sibling tenants), run `auxnet-maintenance --mode inspect --instance tucsoncommunity`, and record the proof in `C:\projects\tucsoncommunity.online\CONTRACT.md`.
+
+## 5. Learned Lessons & Living Ledger
+
+Agents MUST append newly discovered failure modes and durable fixes here:
+
+- **2026-11-29 (Immutable Release vs In-Place Patch)**: Never `scp`/`tar` into `/srv/tucsoncommunity/kokoho/hub/next` (which symlinks to an immutable release dir). Always commit + push to Gitolite and build in a fresh `/srv/tucsoncommunity/kokoho/hub/releases/<40-char-SHA>` so rollback remains atomic and intact.
+- **2026-11-29 (Post-Fix Data Scrub)**: Fixing ingest/graph code alone does NOT clean already-persisted rows in `kokoho-next-v2.sqlite3` or the phone's `kokoho_v2.db`. Every schema addition (such as `spatial_resolution` / `threat_level` columns) and every newly solved FP class (solo retail Zebra printers, unpaired transit Cradlepoints, consumer drones mislabeled as Tactical, ephemeral telemetry facets) MUST have a deterministic `reconsider-v2` backfill/purge pass AND a selective Android cache purge after deploy.
+- **2026-11-29 (Real Telemetry Replay)**: `EVAL_PASS.raw_observations` records Hub upload candidates, not all raw graph inputs; debug `GRAPH_INGEST` records capture 1:1 graph inputs for future deterministic field replays.
