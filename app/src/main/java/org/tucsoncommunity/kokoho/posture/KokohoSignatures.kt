@@ -15,14 +15,17 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Hierarchical agency taxonomy for Kokoho, ordered by strict alerting priority:
+ * Hierarchical agency taxonomy for Kokoho Ontology v2 (`2.0.0`), ordered by alerting priority:
  *  1. [DHS_ICE] ("ICE")
  *  2. [DHS_AMO] ("DHS Air": AMO & circling unlisted spy planes)
  *  3. [DHS_CBP] ("CBP")
  *  4. [DHS_HSI] ("HSI")
- *  5. Other Federal ([DHS_FPS], [DHS_INTEROP]: OFF by default)
- *  6. Local & Tactical ([SHERIFF], [POLICE], [DRONE])
+ *  5. Other Federal ([DHS_FPS] opt-in, [FBI], [DEA], [USMS], [DOJ], [FEDERAL], [DHS_INTEROP])
+ *  6. State, County & Municipal ([STATE_POLICE], [COUNTY_SHERIFF], [CITY_POLICE], [DRONE])
  *  7. Emergency ([FIRE], [SAR])
+ *
+ * Detection, alert, map, and aircraft defaults derive strictly from `kokoho_ontology.json`
+ * (`who_nodes[].threat_leaning`), never hardcoded per-agency booleans.
  */
 enum class KokohoAgency(
     val id: String,
@@ -30,40 +33,49 @@ enum class KokohoAgency(
     val friendlyLabel: String,
     val fullName: String,
     val isDhs: Boolean,
-    val defaultEnabled: Boolean,
+    private val fallbackThreatLeaning: Boolean,
     val priorityRank: Int,
     val mapColorArgb: Int,
     val mapColorHex: String
 ) {
-    DHS_ICE("DHS_ICE", "ICE", "ICE", "ICE (ERO Tactical)", isDhs = true, defaultEnabled = true, priorityRank = 1, mapColorArgb = 0xFFEF4444.toInt(), mapColorHex = "#EF4444"),
-    DHS_AMO("DHS_AMO", "DHS Air", "DHS Air", "DHS Air (AMO & Spy Planes)", isDhs = true, defaultEnabled = true, priorityRank = 2, mapColorArgb = 0xFFEC4899.toInt(), mapColorHex = "#EC4899"),
-    DHS_CBP("DHS_CBP", "CBP", "CBP", "CBP (Border Patrol)", isDhs = true, defaultEnabled = true, priorityRank = 3, mapColorArgb = 0xFFF97316.toInt(), mapColorHex = "#F97316"),
-    DHS_HSI("DHS_HSI", "HSI", "HSI", "HSI (Investigations)", isDhs = true, defaultEnabled = true, priorityRank = 4, mapColorArgb = 0xFFEAB308.toInt(), mapColorHex = "#EAB308"),
-    DHS_FPS("DHS_FPS", "FPS", "FPS", "FPS (Federal Protective)", isDhs = true, defaultEnabled = false, priorityRank = 5, mapColorArgb = 0xFFA855F7.toInt(), mapColorHex = "#A855F7"),
-    FBI("FBI", "FBI", "FBI", "FBI (Federal Bureau of Investigation)", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFF43F5E.toInt(), mapColorHex = "#F43F5E"),
-    DEA("DEA", "DEA", "DEA", "DEA (Drug Enforcement)", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFFB923C.toInt(), mapColorHex = "#FB923C"),
-    USMS("USMS", "USMS", "U.S. Marshals", "U.S. Marshals Service", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFF59E0B.toInt(), mapColorHex = "#F59E0B"),
-    DOJ("DOJ", "DOJ", "DOJ", "DOJ / ATF", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFE879F9.toInt(), mapColorHex = "#E879F9"),
-    FEDERAL("FEDERAL", "Federal", "Federal", "Federal (Other)", isDhs = true, defaultEnabled = true, priorityRank = 5, mapColorArgb = 0xFFFF7043.toInt(), mapColorHex = "#FF7043"),
-    DHS_INTEROP("DHS_INTEROP", "Federal Interop", "Federal Interop", "Federal Interop", isDhs = true, defaultEnabled = true, priorityRank = 8, mapColorArgb = 0xFFFF7043.toInt(), mapColorHex = "#FF7043"),
+    DHS_ICE("DHS_ICE", "ICE", "ICE", "ICE (ERO Tactical)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 1, mapColorArgb = 0xFFEF4444.toInt(), mapColorHex = "#EF4444"),
+    DHS_AMO("DHS_AMO", "DHS Air", "DHS Air", "DHS Air (AMO & Spy Planes)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 2, mapColorArgb = 0xFFEC4899.toInt(), mapColorHex = "#EC4899"),
+    DHS_CBP("DHS_CBP", "CBP", "CBP", "CBP (Border Patrol)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 3, mapColorArgb = 0xFFF97316.toInt(), mapColorHex = "#F97316"),
+    DHS_HSI("DHS_HSI", "HSI", "HSI", "HSI (Investigations)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 4, mapColorArgb = 0xFFEAB308.toInt(), mapColorHex = "#EAB308"),
+    DHS_FPS("DHS_FPS", "FPS", "FPS", "FPS (Federal Protective)", isDhs = true, fallbackThreatLeaning = false, priorityRank = 5, mapColorArgb = 0xFFA855F7.toInt(), mapColorHex = "#A855F7"),
+    FBI("FBI", "FBI", "FBI", "FBI (Federal Bureau of Investigation)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 5, mapColorArgb = 0xFFF43F5E.toInt(), mapColorHex = "#F43F5E"),
+    DEA("DEA", "DEA", "DEA", "DEA (Drug Enforcement)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 5, mapColorArgb = 0xFFFB923C.toInt(), mapColorHex = "#FB923C"),
+    USMS("USMS", "USMS", "U.S. Marshals", "U.S. Marshals Service", isDhs = true, fallbackThreatLeaning = true, priorityRank = 5, mapColorArgb = 0xFFF59E0B.toInt(), mapColorHex = "#F59E0B"),
+    DOJ("DOJ", "DOJ", "DOJ", "DOJ / ATF", isDhs = true, fallbackThreatLeaning = true, priorityRank = 5, mapColorArgb = 0xFFE879F9.toInt(), mapColorHex = "#E879F9"),
+    FEDERAL("FEDERAL", "Federal", "Federal", "Federal (Other)", isDhs = true, fallbackThreatLeaning = true, priorityRank = 5, mapColorArgb = 0xFFFF7043.toInt(), mapColorHex = "#FF7043"),
+    DHS_INTEROP("DHS_INTEROP", "Federal Interop", "Federal Interop", "Federal Interop", isDhs = true, fallbackThreatLeaning = true, priorityRank = 8, mapColorArgb = 0xFFFF7043.toInt(), mapColorHex = "#FF7043"),
 
-    AZDPS("AZDPS", "AZDPS", "AZDPS", "AZDPS (State Troopers)", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF60A5FA.toInt(), mapColorHex = "#60A5FA"),
-    SHERIFF("SHERIFF", "Sheriff", "Sheriff", "Sheriff (County)", isDhs = false, defaultEnabled = false, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
-    POLICE("POLICE", "Police", "Police", "Police (Municipal)", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
-    DRONE("DRONE", "Drone", "Tactical Drone", "Agency Tactical Drone Accessory", isDhs = false, defaultEnabled = true, priorityRank = 6, mapColorArgb = 0xFF06B6D4.toInt(), mapColorHex = "#06B6D4"),
-    FIRE("FIRE", "Fire", "Fire", "Fire (TFD / Wildland)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
-    SAR("SAR", "SAR", "SAR", "SAR (Search & Rescue)", isDhs = false, defaultEnabled = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
-    MILITARY("MILITARY", "Military", "Military", "U.S. Military (DoD)", isDhs = false, defaultEnabled = false, priorityRank = 8, mapColorArgb = 0xFF94A3B8.toInt(), mapColorHex = "#94A3B8"),
-    SUSPICIOUS("SUSPICIOUS", "Suspicious", "Suspicious", "Suspicious / Unattributed Activity", isDhs = false, defaultEnabled = true, priorityRank = 9, mapColorArgb = 0xFFFACC15.toInt(), mapColorHex = "#FACC15"),
-    UNKNOWN("UNKNOWN", "Unknown", "Unknown", "Unknown / Unclassified", isDhs = false, defaultEnabled = false, priorityRank = 10, mapColorArgb = 0xFFCBD5E1.toInt(), mapColorHex = "#CBD5E1");
+    STATE_POLICE("STATE_POLICE", "State Police", "State Police", "State Police / Highway Patrol", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF60A5FA.toInt(), mapColorHex = "#60A5FA"),
+    COUNTY_SHERIFF("COUNTY_SHERIFF", "Sheriff", "Sheriff", "Sheriff (County)", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
+    CITY_POLICE("CITY_POLICE", "Police", "Police", "Police (Municipal)", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
+    DRONE("DRONE", "Drone", "Tactical Drone", "Agency Tactical Drone Accessory", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF06B6D4.toInt(), mapColorHex = "#06B6D4"),
+    FIRE("FIRE", "Fire", "Fire", "Fire / EMS", isDhs = false, fallbackThreatLeaning = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
+    SAR("SAR", "SAR", "SAR", "SAR (Search & Rescue)", isDhs = false, fallbackThreatLeaning = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
+    MILITARY("MILITARY", "Military", "Military", "U.S. Military (DoD)", isDhs = false, fallbackThreatLeaning = false, priorityRank = 8, mapColorArgb = 0xFF94A3B8.toInt(), mapColorHex = "#94A3B8"),
+    SUSPICIOUS("SUSPICIOUS", "Suspicious", "Suspicious", "Suspicious / Unattributed Activity", isDhs = false, fallbackThreatLeaning = true, priorityRank = 9, mapColorArgb = 0xFFFACC15.toInt(), mapColorHex = "#FACC15"),
+    UNKNOWN("UNKNOWN", "Unknown", "Unknown", "Unknown / Unclassified", isDhs = false, fallbackThreatLeaning = false, priorityRank = 10, mapColorArgb = 0xFFCBD5E1.toInt(), mapColorHex = "#CBD5E1");
+
+    /** Driven directly by `kokoho_ontology.json` `who_nodes[].threat_leaning`. */
+    val defaultEnabled: Boolean
+        get() = KokohoSignatures.isOntologyThreatLeaning(id, fallbackThreatLeaning)
 
     companion object {
+        /** Compatibility property aliases resolving to Ontology v2 canonical enum entries. */
+        val AZDPS: KokohoAgency get() = STATE_POLICE
+        val SHERIFF: KokohoAgency get() = COUNTY_SHERIFF
+        val POLICE: KokohoAgency get() = CITY_POLICE
+
         val DHS_AGENCIES = entries.filter { it.isDhs }
         val OPTIONAL_AGENCIES = entries.filter { !it.isDhs }
 
         /**
-         * Single canonical normalizer matching Hub `domain.rs::AgencyCategory::from_code` 1:1.
-         * Never coerces military or unrecognized codes into `DHS_INTEROP` or `POLICE`.
+         * Single canonical normalizer matching Hub `domain.rs::AgencyCategory::from_code` and Ontology v2 1:1.
+         * Never coerces military or unrecognized codes into `DHS_INTEROP` or `CITY_POLICE`.
          */
         fun fromCode(code: String?): KokohoAgency? {
             if (code.isNullOrBlank()) return null
@@ -80,9 +92,13 @@ enum class KokohoAgency(
                 "DOJ", "ATF" -> DOJ
                 "FEDERAL", "OCCUPYING FORCE" -> FEDERAL
                 "DHS", "DHS_INTEROP", "FEDERAL INTEROP", "OTHER_GOV" -> DHS_INTEROP
-                "AZDPS", "ARIZONA DPS", "ARIZONA DEPT OF PUBLIC SAFETY", "ARIZONA DEPARTMENT OF PUBLIC SAFETY" -> AZDPS
-                "SHERIFF", "PCSO", "PCSD", "MCSO", "SHERRIF" -> SHERIFF
-                "POLICE", "TPD", "MUNICIPAL_POLICE" -> POLICE
+                "STATE_POLICE", "STATE POLICE", "HIGHWAY PATROL", "TROOPER", "STATE TROOPER",
+                "AZDPS", "ARIZONA DPS", "ARIZONA DEPT OF PUBLIC SAFETY", "ARIZONA DEPARTMENT OF PUBLIC SAFETY" -> STATE_POLICE
+                "COUNTY_SHERIFF", "COUNTY SHERIFF", "SHERIFF", "PCSO", "PCSD", "MCSO", "SHERRIF",
+                "PIMA COUNTY SHERIFF", "PINAL COUNTY SHERIFF", "MARICOPA COUNTY SHERIFF" -> COUNTY_SHERIFF
+                "CITY_POLICE", "CITY POLICE", "POLICE", "TPD", "MUNICIPAL_POLICE", "MUNICIPAL POLICE",
+                "TUCSON POLICE", "PHOENIX POLICE", "FLORENCE POLICE", "CASA GRANDE POLICE",
+                "OVPD", "MARANA PD", "UAPD", "CSO" -> CITY_POLICE
                 "DRONE", "UAS", "TACTICAL_DRONE", "TACTICAL DRONE" -> DRONE
                 "FIRE", "TFD" -> FIRE
                 "SAR", "CIVIL_AIR_PATROL" -> SAR
@@ -117,9 +133,9 @@ data class WitnessReportRecord(
     val photoDataUrl: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
     val status: String = "APPROVED",
-    /** "LE", "FALSE_POSITIVE", or "BUG" */
-    val reportKind: String = "LE",
-    /** "AGENT", "VEHICLE", "ACCESSORY", "DEVICE", or "BUG" */
+    /** Canonical v2: `"SIGHTING"`, `"FALSE_POSITIVE"`, or `"FEEDBACK"` (accepts legacy `"LE"` / `"BUG"`). */
+    val reportKind: String = "SIGHTING",
+    /** `"AGENT"`, `"VEHICLE"`, `"ACCESSORY"`, `"DEVICE"`, or `"FEEDBACK"` */
     val subjectKind: String = "AGENT",
     val personId: String? = null,
     val titleOrRole: String = "",
@@ -146,6 +162,12 @@ data class WitnessReportRecord(
 ) {
     val isApproved: Boolean
         get() = status.isBlank() || status.equals("APPROVED", ignoreCase = true)
+
+    val isSighting: Boolean
+        get() = reportKind.equals("SIGHTING", ignoreCase = true) || reportKind.equals("LE", ignoreCase = true)
+
+    val isFeedback: Boolean
+        get() = reportKind.equals("FEEDBACK", ignoreCase = true) || reportKind.equals("BUG", ignoreCase = true)
 
     fun allPhotos(): List<String> {
         val list = ArrayList<String>()
@@ -301,7 +323,54 @@ object KokohoSignatures {
 
     private const val WITNESS_PHOTOS_DIR = "witness_photos"
     private const val WITNESS_PHOTO_FILE_PREFIX = "file:witness_photos/"
-    private const val WITNESS_REPORTS_FILE = "witness_reports_v2.json"
+    private const val ONTOLOGY_ASSET_FILE = "kokoho_ontology.json"
+
+    @Volatile
+    private var ontologyThreatLeaningMap: Map<String, Boolean>? = null
+
+    private fun parseOntologyThreatLeaning(rawJson: String): Map<String, Boolean> {
+        if (rawJson.isBlank()) return emptyMap()
+        return runCatching {
+            val root = org.json.JSONObject(rawJson)
+            val arr = root.optJSONArray("who_nodes") ?: return emptyMap()
+            val out = HashMap<String, Boolean>(arr.length())
+            for (i in 0 until arr.length()) {
+                val node = arr.optJSONObject(i) ?: continue
+                val code = node.optString("code", "").trim().uppercase()
+                if (code.isNotEmpty()) {
+                    out[code] = if (code == "DHS_FPS") false else node.optBoolean("threat_leaning", false)
+                }
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun ensureOntologyThreatLeaningMap(context: Context? = null): Map<String, Boolean> {
+        ontologyThreatLeaningMap?.takeIf { it.isNotEmpty() }?.let { return it }
+        synchronized(this) {
+            ontologyThreatLeaningMap?.takeIf { it.isNotEmpty() }?.let { return it }
+            var parsed: Map<String, Boolean> = emptyMap()
+            if (context != null) {
+                parsed = runCatching {
+                    context.assets.open(ONTOLOGY_ASSET_FILE).use { stream ->
+                        parseOntologyThreatLeaning(stream.bufferedReader(Charsets.UTF_8).readText())
+                    }
+                }.getOrDefault(emptyMap())
+            }
+            if (parsed.isEmpty() && KokohoGraphNative.ensureLoaded()) {
+                parsed = parseOntologyThreatLeaning(runCatching { KokohoGraphNative.nativeOntologyJson() }.getOrDefault(""))
+            }
+            if (parsed.isNotEmpty()) {
+                ontologyThreatLeaningMap = parsed
+            }
+            return parsed
+        }
+    }
+
+    fun isOntologyThreatLeaning(agencyId: String, fallback: Boolean = false): Boolean {
+        val map = ensureOntologyThreatLeaningMap(null)
+        return map[agencyId.trim().uppercase()] ?: fallback
+    }
 
     private val prefsIoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "kokoho-sig-io").apply { isDaemon = true }
@@ -323,6 +392,7 @@ object KokohoSignatures {
         facetKey.trim() in confirmedEvidenceFacets
 
     fun clearWitnessAndConfirmedCacheInMemory() {
+        ontologyThreatLeaningMap = null
         witnessCache.clear()
         witnessCacheLoaded = false
         suspicionFeedbackCache.clear()
@@ -341,6 +411,7 @@ object KokohoSignatures {
     @Synchronized
     fun ensureLoaded(context: Context) {
         Units.imperial = isImperialUnits(context)
+        ensureOntologyThreatLeaningMap(context)
         if (loaded) {
             if (!witnessCacheLoaded) {
                 loadWitnessCache(context)
@@ -396,48 +467,34 @@ object KokohoSignatures {
             if ("map" !in panes) org.tucsoncommunity.kokoho.util.Prefs.setViewPanes(appCtx, panes + "map")
         }
         runCatching { org.tucsoncommunity.kokoho.data.AlertLog.purgeErroneousV116(appCtx) }
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            runCatching {
-                org.tucsoncommunity.kokoho.data.AppDatabase.getInstance(appCtx).detectionDao().purgeErroneousRecordsV116()
-            }
-        }
     }
 
     fun getEnabledAgencies(context: Context): Set<KokohoAgency> {
+        ensureOntologyThreatLeaningMap(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getStringSet(KEY_ENABLED_AGENCIES, null)
         if (saved == null) {
             return KokohoAgency.entries.filter { it.defaultEnabled }.toSet()
         }
         val parsed = saved.mapNotNull { KokohoAgency.fromCode(it) }.toMutableSet()
-        if (!prefs.getBoolean("fed_interop_restored_v109", false)) {
+        if (!prefs.getBoolean("ontology_v2_alert_migrated", false)) {
+            if (KokohoAgency.CITY_POLICE in parsed || KokohoAgency.STATE_POLICE in parsed) {
+                for (ag in listOf(KokohoAgency.STATE_POLICE, KokohoAgency.COUNTY_SHERIFF, KokohoAgency.CITY_POLICE)) {
+                    if (ag.defaultEnabled) parsed.add(ag)
+                }
+            }
             if (parsed.any { it.isDhs }) {
-                parsed.add(KokohoAgency.DHS_INTEROP)
+                for (ag in KokohoAgency.DHS_AGENCIES) {
+                    if (ag.defaultEnabled) parsed.add(ag)
+                }
             }
+            if (KokohoAgency.SUSPICIOUS.defaultEnabled) parsed.add(KokohoAgency.SUSPICIOUS)
             prefs.edit {
-                putBoolean("fed_interop_restored_v109", true)
+                putBoolean("ontology_v2_alert_migrated", true)
                 putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
             }
-        }
-        if (!prefs.getBoolean("police_default_alert_v1318_migrated", false)) {
-            parsed.add(KokohoAgency.POLICE)
-            prefs.edit {
-                putBoolean("police_default_alert_v1318_migrated", true)
-                putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
-            }
-        }
-        if (!prefs.getBoolean("taxonomy_v140_alert_migrated", false)) {
-            if (KokohoAgency.DHS_INTEROP in parsed || parsed.any { it.isDhs }) {
-                parsed.addAll(listOf(KokohoAgency.FBI, KokohoAgency.DEA, KokohoAgency.USMS, KokohoAgency.DOJ, KokohoAgency.FEDERAL))
-            }
-            if (KokohoAgency.POLICE in parsed) {
-                parsed.add(KokohoAgency.AZDPS)
-            }
-            parsed.add(KokohoAgency.SUSPICIOUS)
-            prefs.edit {
-                putBoolean("taxonomy_v140_alert_migrated", true)
-                putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
-            }
+        } else if (saved.any { it == "AZDPS" || it == "SHERIFF" || it == "POLICE" }) {
+            prefs.edit { putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet()) }
         }
         return parsed
     }
@@ -461,15 +518,16 @@ object KokohoSignatures {
         val out = linkedSetOf(primary)
         val up = label.uppercase()
         if (up.contains("SARA") || up.contains("RESCUE") || up.contains("SAR")) out.add(KokohoAgency.SAR)
-        if (up.contains("SHERIFF") || up.contains("PCSD") || up.contains("PCSO") || up.contains("MCSO")) out.add(KokohoAgency.SHERIFF)
-        if (up.contains("POLICE") || up.contains("TPD") || up.contains("DPS") || up.contains("TROOPER") || up.contains("UAPD") || up.contains("SUN ")) out.add(KokohoAgency.POLICE)
+        if (up.contains("SHERIFF") || up.contains("PCSD") || up.contains("PCSO") || up.contains("MCSO")) out.add(KokohoAgency.COUNTY_SHERIFF)
+        if (up.contains("AZDPS") || up.contains("STATE POLICE") || up.contains("TROOPER") || up.contains("HIGHWAY PATROL")) out.add(KokohoAgency.STATE_POLICE)
+        if (up.contains("POLICE") || up.contains("TPD") || up.contains("UAPD") || up.contains("OVPD") || up.contains("SUN ")) out.add(KokohoAgency.CITY_POLICE)
         if (up.contains("FIRE") || up.contains("TFD")) out.add(KokohoAgency.FIRE)
         return out
     }
 
     fun isEntityAllowedByAgencies(primary: KokohoAgency, label: String, allowed: Set<KokohoAgency>): Boolean {
         val members = memberAgenciesForEntity(primary, label)
-        return members.any { ag -> if (ag.isDhs) (ag in allowed) else (ag in allowed) }
+        return members.any { ag -> ag in allowed }
     }
 
     /** Data-driven hierarchical organizational unit tree parameterized by instance region (default AZ). */
@@ -532,31 +590,31 @@ object KokohoSignatures {
         OrgUnitNode(
             id = "STATE",
             genericLabel = "State",
-            regionLabels = mapOf("AZ" to "State (AZ)"),
+            regionLabels = mapOf("AZ" to "State"),
             children = listOf(
                 OrgUnitNode(
-                    id = "STATE_DPS",
-                    genericLabel = "State Troopers / DPS",
-                    regionLabels = mapOf("AZ" to "AZDPS (State Troopers)"),
-                    agencies = setOf(KokohoAgency.AZDPS)
+                    id = "STATE_POLICE",
+                    genericLabel = "State Police / Highway Patrol",
+                    regionLabels = mapOf("AZ" to "State Police (Highway Patrol / DPS)"),
+                    agencies = setOf(KokohoAgency.STATE_POLICE)
                 )
             )
         ),
         OrgUnitNode(
             id = "COUNTY",
             genericLabel = "County",
-            regionLabels = mapOf("AZ" to "County (Pima / Regional)"),
+            regionLabels = mapOf("AZ" to "County"),
             children = listOf(
                 OrgUnitNode(
                     id = "COUNTY_SHERIFF",
-                    genericLabel = "Sheriff",
-                    regionLabels = mapOf("AZ" to "Sheriff (PCSD)"),
-                    agencies = setOf(KokohoAgency.SHERIFF)
+                    genericLabel = "County Sheriff",
+                    regionLabels = mapOf("AZ" to "County Sheriff"),
+                    agencies = setOf(KokohoAgency.COUNTY_SHERIFF)
                 ),
                 OrgUnitNode(
                     id = "COUNTY_SAR",
                     genericLabel = "Search & Rescue (County Aux)",
-                    regionLabels = mapOf("AZ" to "SARA (County Search & Rescue)"),
+                    regionLabels = mapOf("AZ" to "County Search & Rescue"),
                     agencies = setOf(KokohoAgency.SAR)
                 )
             )
@@ -564,24 +622,24 @@ object KokohoSignatures {
         OrgUnitNode(
             id = "LOCAL",
             genericLabel = "Local",
-            regionLabels = mapOf("AZ" to "Local (Municipal / Campus / Transit)"),
+            regionLabels = mapOf("AZ" to "Local (City / Campus / Transit)"),
             children = listOf(
                 OrgUnitNode(
-                    id = "LOCAL_POLICE",
+                    id = "CITY_POLICE",
                     genericLabel = "Municipal Police",
-                    regionLabels = mapOf("AZ" to "Local Police (TPD / Municipal)"),
-                    agencies = setOf(KokohoAgency.POLICE)
+                    regionLabels = mapOf("AZ" to "Municipal Police"),
+                    agencies = setOf(KokohoAgency.CITY_POLICE)
                 ),
                 OrgUnitNode(
                     id = "LOCAL_CAMPUS_TRANSIT",
                     genericLabel = "Campus & Transit Police",
-                    regionLabels = mapOf("AZ" to "UAPD / Sun Tran / Campus"),
-                    agencies = setOf(KokohoAgency.POLICE)
+                    regionLabels = mapOf("AZ" to "Campus & Transit Police"),
+                    agencies = setOf(KokohoAgency.CITY_POLICE)
                 ),
                 OrgUnitNode(
                     id = "LOCAL_FIRE",
                     genericLabel = "Fire / EMS",
-                    regionLabels = mapOf("AZ" to "Fire (TFD / Wildland)"),
+                    regionLabels = mapOf("AZ" to "Fire / EMS"),
                     agencies = setOf(KokohoAgency.FIRE)
                 )
             )
@@ -618,7 +676,6 @@ object KokohoSignatures {
     fun setMasterDhs(context: Context, enabled: Boolean): Set<KokohoAgency> {
         val current = getEnabledAgencies(context).toMutableSet()
         if (enabled) {
-            // Enable primary DHS operational branches by default; keep FPS opt-in
             current.addAll(KokohoAgency.DHS_AGENCIES.filter { it.defaultEnabled })
         } else {
             current.removeAll(KokohoAgency.DHS_AGENCIES.toSet())
@@ -629,53 +686,37 @@ object KokohoSignatures {
 
     // ---- Independent Map Eye (Visibility) vs Monitor Alarm Filters ----
 
-    private val DEFAULT_MAP_VISIBLE_AGENCIES: Set<KokohoAgency> = setOf(
-        KokohoAgency.DHS_ICE,
-        KokohoAgency.DHS_AMO,
-        KokohoAgency.DHS_CBP,
-        KokohoAgency.DHS_HSI,
-        KokohoAgency.DHS_INTEROP,
-        KokohoAgency.FBI,
-        KokohoAgency.DEA,
-        KokohoAgency.USMS,
-        KokohoAgency.DOJ,
-        KokohoAgency.FEDERAL,
-        KokohoAgency.AZDPS,
-        KokohoAgency.POLICE,
-        KokohoAgency.SHERIFF,
-        KokohoAgency.DRONE,
-        KokohoAgency.SUSPICIOUS
-    )
+    private fun defaultMapVisibleAgencies(context: Context? = null): Set<KokohoAgency> {
+        ensureOntologyThreatLeaningMap(context)
+        return KokohoAgency.entries.filter { it.defaultEnabled }.toSet()
+    }
 
     fun getMapVisibleAgencies(context: Context): Set<KokohoAgency> {
+        ensureOntologyThreatLeaningMap(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getStringSet(KEY_MAP_VISIBLE_AGENCIES, null)
         if (saved == null) {
-            if (!prefs.getBoolean("police_default_map_v1318_migrated", false)) {
-                prefs.edit { putBoolean("police_default_map_v1318_migrated", true) }
-            }
-            return (getEnabledAgencies(context) + DEFAULT_MAP_VISIBLE_AGENCIES).toSet()
+            return (getEnabledAgencies(context) + defaultMapVisibleAgencies(context)).toSet()
         }
         val parsed = saved.mapNotNull { KokohoAgency.fromCode(it) }.toMutableSet()
-        if (!prefs.getBoolean("police_default_map_v1318_migrated", false)) {
-            parsed.add(KokohoAgency.POLICE)
+        if (!prefs.getBoolean("ontology_v2_map_migrated", false)) {
+            if (KokohoAgency.CITY_POLICE in parsed || KokohoAgency.STATE_POLICE in parsed) {
+                for (ag in listOf(KokohoAgency.STATE_POLICE, KokohoAgency.COUNTY_SHERIFF, KokohoAgency.CITY_POLICE)) {
+                    if (ag.defaultEnabled) parsed.add(ag)
+                }
+            }
+            if (parsed.any { it.isDhs }) {
+                for (ag in KokohoAgency.DHS_AGENCIES) {
+                    if (ag.defaultEnabled) parsed.add(ag)
+                }
+            }
+            if (KokohoAgency.SUSPICIOUS.defaultEnabled) parsed.add(KokohoAgency.SUSPICIOUS)
             prefs.edit {
                 putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet())
-                putBoolean("police_default_map_v1318_migrated", true)
+                putBoolean("ontology_v2_map_migrated", true)
             }
-        }
-        if (!prefs.getBoolean("taxonomy_v140_map_migrated", false)) {
-            if (KokohoAgency.DHS_INTEROP in parsed || parsed.any { it.isDhs }) {
-                parsed.addAll(listOf(KokohoAgency.FBI, KokohoAgency.DEA, KokohoAgency.USMS, KokohoAgency.DOJ, KokohoAgency.FEDERAL))
-            }
-            if (KokohoAgency.POLICE in parsed) {
-                parsed.add(KokohoAgency.AZDPS)
-            }
-            parsed.add(KokohoAgency.SUSPICIOUS)
-            prefs.edit {
-                putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet())
-                putBoolean("taxonomy_v140_map_migrated", true)
-            }
+        } else if (saved.any { it == "AZDPS" || it == "SHERIFF" || it == "POLICE" }) {
+            prefs.edit { putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet()) }
         }
         return parsed
     }
@@ -926,6 +967,12 @@ object KokohoSignatures {
         }.getOrNull()
     }
 
+    internal fun spillWitnessReportPhotosForV2(context: Context, report: WitnessReportRecord): WitnessReportRecord =
+        spillWitnessReportPhotos(context, report)
+
+    internal fun parseWitnessReportsForV2Migration(context: Context, raw: String): List<WitnessReportRecord> =
+        runCatching { parseWitnessReportsRaw(context, raw).first }.getOrDefault(emptyList())
+
     private fun spillWitnessReportPhotos(context: Context, report: WitnessReportRecord): WitnessReportRecord {
         val spilledPrimary = spillWitnessPhotoIfInline(context, report.photoDataUrl)
         val spilledUrls = report.photoDataUrls
@@ -966,7 +1013,7 @@ object KokohoSignatures {
                 var photoDataUrl: String? = null
                 var updatedAtMs = 0L
                 var status = "APPROVED"
-                var reportKind = "LE"
+                var reportKind = "SIGHTING"
                 var subjectKind = "AGENT"
                 var personId: String? = null
                 var titleOrRole = ""
@@ -1045,7 +1092,7 @@ object KokohoSignatures {
                         }
                         "updatedAtMs", "updated_at_ms" -> updatedAtMs = runCatching { reader.nextLong() }.getOrDefault(0L)
                         "status" -> status = nextNullableString().orEmpty().ifBlank { "APPROVED" }
-                        "reportKind", "report_kind" -> reportKind = nextNullableString().orEmpty().ifBlank { "LE" }
+                        "reportKind", "report_kind" -> reportKind = KokohoDatabaseV2.normalizeReportKindV2(nextNullableString())
                         "subjectKind", "subject_kind" -> subjectKind = nextNullableString().orEmpty().ifBlank { "AGENT" }
                         "personId", "person_id" -> personId = nextNullableString()
                         "titleOrRole", "title_or_role" -> titleOrRole = nextNullableString().orEmpty()
@@ -1135,51 +1182,34 @@ object KokohoSignatures {
     }
 
     private fun parseWitnessReportsRaw(context: Context, raw: String): Pair<List<WitnessReportRecord>, Boolean> {
-        val useStreamingMigration = raw.contains("data:image", ignoreCase = true) ||
+        val hadInlinePhoto = raw.contains("data:image", ignoreCase = true) ||
             raw.contains("\"data:", ignoreCase = true) ||
             raw.length > 100_000
-        var migratedInlinePhoto = useStreamingMigration
-        val list: List<WitnessReportRecord> = if (useStreamingMigration) {
-            streamParseWitnessReportsJson(context, raw)
-        } else {
-            val type = object : TypeToken<List<WitnessReportRecord>>() {}.type
-            val parsed: List<WitnessReportRecord> = Gson().fromJson(raw, type) ?: emptyList()
-            parsed.map { rec ->
-                val spilled = spillWitnessReportPhotos(context, rec)
-                if (spilled !== rec) migratedInlinePhoto = true
-                spilled
-            }
-        }
-        return list to migratedInlinePhoto
-    }
-
-    private fun writeWitnessFileSync(context: Context, distinct: List<WitnessReportRecord>) {
-        runCatching {
-            val target = java.io.File(context.filesDir, WITNESS_REPORTS_FILE)
-            val tmp = java.io.File(context.filesDir, "$WITNESS_REPORTS_FILE.tmp")
-            val json = Gson().toJson(distinct)
-            tmp.writeText(json, Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(json, Charsets.UTF_8)
-                tmp.delete()
-            }
-        }
+        val list = streamParseWitnessReportsJson(context, raw)
+        return list to hadInlinePhoto
     }
 
     private fun normalizeWitnessDepartmentAgency(r: WitnessReportRecord): WitnessReportRecord {
-        if (!r.reportKind.equals("LE", ignoreCase = true) && !r.reportKind.equals("SIGHTING", ignoreCase = true)) {
-            return r
+        val normKind = KokohoDatabaseV2.normalizeReportKindV2(r.reportKind)
+        val normAg = KokohoDatabaseV2.normalizeAgencyCodeV2(r.agencyCode)
+        val base = if (normKind != r.reportKind || normAg != r.agencyCode) {
+            r.copy(reportKind = normKind, agencyCode = normAg)
+        } else {
+            r
         }
-        if (!r.agencyCode.equals("FEDERAL", ignoreCase = true)) return r
-        val dept = r.department.trim()
+        if (!base.isSighting) {
+            return base
+        }
+        if (!base.agencyCode.equals("FEDERAL", ignoreCase = true)) return base
+        val dept = base.department.trim()
         return when {
             dept.equals("State", ignoreCase = true) || dept.equals("AZDPS", ignoreCase = true) ->
-                r.copy(agencyCode = KokohoAgency.AZDPS.id)
+                base.copy(agencyCode = KokohoAgency.STATE_POLICE.id)
             dept.equals("Local", ignoreCase = true) || dept.equals("TPD", ignoreCase = true) ->
-                r.copy(agencyCode = KokohoAgency.POLICE.id)
+                base.copy(agencyCode = KokohoAgency.CITY_POLICE.id)
             dept.equals("County", ignoreCase = true) || dept.equals("PCSD", ignoreCase = true) ->
-                r.copy(agencyCode = KokohoAgency.SHERIFF.id)
-            else -> r
+                base.copy(agencyCode = KokohoAgency.COUNTY_SHERIFF.id)
+            else -> base
         }
     }
 
@@ -1188,40 +1218,11 @@ object KokohoSignatures {
         prefs.getStringSet(KEY_CONFIRMED_EVIDENCE_FACETS, null)?.forEach { f ->
             if (f.isNotBlank()) confirmedEvidenceFacets.add(f.trim())
         }
-        val v2File = java.io.File(context.filesDir, WITNESS_REPORTS_FILE)
-        val fileRaw = runCatching {
-            if (v2File.isFile && v2File.length() > 0L) v2File.readText(Charsets.UTF_8) else null
-        }.getOrNull()
-        val legacyRaw = prefs.getString(KEY_WITNESS_REPORTS_JSON, null)
-        if (fileRaw.isNullOrBlank() && legacyRaw.isNullOrBlank()) return
-
         runCatching {
-            var needsPersist = false
-            val combinedByTarget = LinkedHashMap<String, WitnessReportRecord>()
-            if (!fileRaw.isNullOrBlank()) {
-                val (fileList, migrated) = parseWitnessReportsRaw(context, fileRaw)
-                if (migrated) needsPersist = true
-                for (rawRec in fileList) {
-                    val r = normalizeWitnessDepartmentAgency(rawRec)
-                    if (r.agencyCode != rawRec.agencyCode) needsPersist = true
-                    combinedByTarget[normalizeEntityId(r.targetKey)] = r
-                }
-            }
-            if (!legacyRaw.isNullOrBlank()) {
-                val (legacyList, _) = parseWitnessReportsRaw(context, legacyRaw)
-                for (rawRec in legacyList) {
-                    val r = normalizeWitnessDepartmentAgency(rawRec)
-                    val normTarget = normalizeEntityId(r.targetKey)
-                    val prev = combinedByTarget[normTarget]
-                    if (prev == null || r.updatedAtMs >= prev.updatedAtMs || (r.isApproved && !prev.isApproved)) {
-                        combinedByTarget[normTarget] = r
-                    }
-                }
-                prefs.edit { remove(KEY_WITNESS_REPORTS_JSON) }
-                needsPersist = true
-            }
+            val rows = KokohoDatabaseV2.loadAllUserReports(context)
             val next = java.util.concurrent.ConcurrentHashMap<String, WitnessReportRecord>()
-            for (r in combinedByTarget.values) {
+            for (rawRec in rows) {
+                val r = normalizeWitnessDepartmentAgency(rawRec)
                 val normTarget = normalizeEntityId(r.targetKey)
                 next[normTarget] = r
                 r.entityUuid?.let { next[normalizeEntityId(it)] = r }
@@ -1232,9 +1233,6 @@ object KokohoSignatures {
                 }
             }
             witnessCache = next
-            if (needsPersist) {
-                persistWitnessCache(context)
-            }
         }
     }
 
@@ -1342,21 +1340,7 @@ object KokohoSignatures {
     private fun persistWitnessCache(context: Context) {
         val distinct = witnessCache.values.distinctBy { it.targetKey }
         val appCtx = context.applicationContext ?: context
-        if (isSynchronousTestEnv()) {
-            writeWitnessFileSync(appCtx, distinct)
-            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            if (prefs.contains(KEY_WITNESS_REPORTS_JSON)) {
-                prefs.edit { remove(KEY_WITNESS_REPORTS_JSON) }
-            }
-        } else {
-            prefsIoExecutor.execute {
-                writeWitnessFileSync(appCtx, distinct)
-                val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                if (prefs.contains(KEY_WITNESS_REPORTS_JSON)) {
-                    prefs.edit { remove(KEY_WITNESS_REPORTS_JSON) }
-                }
-            }
-        }
+        KokohoDatabaseV2.replaceAllUserReports(appCtx, distinct, synchronous = isSynchronousTestEnv())
     }
 
     fun getWitnessReport(context: Context, keyOrUuid: String, approvedOnly: Boolean = false): WitnessReportRecord? {
@@ -1381,17 +1365,21 @@ object KokohoSignatures {
         } else {
             System.currentTimeMillis()
         }
-        val cleaned = spillWitnessReportPhotos(
-            context,
-            report.copy(
-                targetKey = normKey,
-                updatedAtMs = effectiveUpdatedAtMs,
-                status = newStatus
+        val cleaned = normalizeWitnessDepartmentAgency(
+            spillWitnessReportPhotos(
+                context,
+                report.copy(
+                    targetKey = normKey,
+                    reportKind = KokohoDatabaseV2.normalizeReportKindV2(report.reportKind),
+                    agencyCode = KokohoDatabaseV2.normalizeAgencyCodeV2(report.agencyCode),
+                    updatedAtMs = effectiveUpdatedAtMs,
+                    status = newStatus
+                )
             )
         )
         witnessCache[normKey] = cleaned
         cleaned.entityUuid?.let { witnessCache[normalizeEntityId(it)] = cleaned }
-        if (cleaned.reportKind.equals("LE", ignoreCase = true)) {
+        if (cleaned.isSighting) {
             org.tucsoncommunity.kokoho.sdr.SdrRadio.requestTpmsHarvest(cleaned.updatedAtMs)
         }
         harvestConfirmedEvidenceFromReport(context, cleaned)
@@ -1405,7 +1393,7 @@ object KokohoSignatures {
                 setCustomEntityLabel(context, normKey, summary)
             }
         }
-        persistWitnessCache(context)
+        KokohoDatabaseV2.upsertUserReport(context, cleaned, synchronous = isSynchronousTestEnv())
         if (syncRemote) {
             KokohoHubClient.submitWitnessReport(cleaned, context)
         }
@@ -1418,9 +1406,16 @@ object KokohoSignatures {
         for (r in reports) {
             val norm = normalizeEntityId(r.targetKey)
             val existing = witnessCache[norm]
-            val approvedIncoming = spillWitnessReportPhotos(
-                context,
-                r.copy(targetKey = norm, status = r.status.ifBlank { "APPROVED" })
+            val approvedIncoming = normalizeWitnessDepartmentAgency(
+                spillWitnessReportPhotos(
+                    context,
+                    r.copy(
+                        targetKey = norm,
+                        reportKind = KokohoDatabaseV2.normalizeReportKindV2(r.reportKind),
+                        agencyCode = KokohoDatabaseV2.normalizeAgencyCodeV2(r.agencyCode),
+                        status = r.status.ifBlank { "APPROVED" }
+                    )
+                )
             )
             if (existing == null || approvedIncoming.isApproved || approvedIncoming.updatedAtMs >= existing.updatedAtMs) {
                 witnessCache[norm] = approvedIncoming
@@ -2737,7 +2732,14 @@ object KokohoSignatures {
         "00:30:44:9C:36:"
     )
 
-    fun isAttestedFacilitySubblock(mac: String): Boolean {
+    /** True when coordinates are unknown or lie inside the Pima / Greater Tucson regional bounding box. */
+    fun inPimaTucsonRegion(lat: Double?, lon: Double?): Boolean {
+        if (lat == null || lon == null || !lat.isFinite() || !lon.isFinite()) return true
+        return lat in 31.42..32.68 && lon in -113.35..-110.42
+    }
+
+    fun isAttestedFacilitySubblock(mac: String, lat: Double? = null, lon: Double? = null): Boolean {
+        if (!inPimaTucsonRegion(lat, lon)) return false
         val rawNorm = normalizeMac(mac).removePrefix("HW:MAC:")
         val canon = canonicalHardwareOuiMac(rawNorm)
         return ATTESTED_FACILITY_SUBBLOCKS.any { pfx ->
@@ -2750,15 +2752,16 @@ object KokohoSignatures {
         return clean.isNotEmpty() && FACILITY_SSID_REGEX.matches(clean)
     }
 
-    fun isFacilityCandidate(mac: String?, ssid: String?): Boolean {
-        if (!mac.isNullOrBlank() && isAttestedFacilitySubblock(mac)) return true
+    fun isFacilityCandidate(mac: String?, ssid: String?, lat: Double? = null, lon: Double? = null): Boolean {
+        if (!mac.isNullOrBlank() && isAttestedFacilitySubblock(mac, lat, lon)) return true
         return isFacilitySsid(ssid)
     }
 
-    fun isAttestedAgencySubblock(mac: String): Boolean {
+    fun isAttestedAgencySubblock(mac: String, lat: Double? = null, lon: Double? = null): Boolean {
+        if (!inPimaTucsonRegion(lat, lon)) return false
         val rawNorm = normalizeMac(mac).removePrefix("HW:MAC:")
         val canon = canonicalHardwareOuiMac(rawNorm)
-        return isAttestedFacilitySubblock(rawNorm) ||
+        return isAttestedFacilitySubblock(rawNorm, lat, lon) ||
             ATTESTED_AGENCY_SUBBLOCKS.any { rawNorm.startsWith(it) || canon.startsWith(it) }
     }
 
@@ -3162,11 +3165,11 @@ object KokohoSignatures {
     }
 
     private val CURATED_ATTESTED_SUBBLOCK_FALLBACKS = listOf(
-        FleetOuiSig("00:30:44:74", "SHERIFF", "Pima County Sheriff Fleet Router (IBR1700 / PCSD-Vehicle)", 92),
-        FleetOuiSig("00:30:44:6B:5F", "POLICE", "Patrol Fleet 5G Vehicle Router (Cradlepoint R920)", 86),
-        FleetOuiSig("9C:05:D6:37:6D", "POLICE", "Tucson PD Anti-Gang Tactical AP", 92),
-        FleetOuiSig("D8:B3:70:69:07", "POLICE", "Tucson PD Anti-Gang Tactical AP", 92),
-        FleetOuiSig("8C:1F:64:DF:0", "POLICE", "Cyberkar Patrol Vehicle Integrated MDT/Router", 90),
+        FleetOuiSig("00:30:44:74", "COUNTY_SHERIFF", "Pima County Sheriff Fleet Router (IBR1700 / PCSD-Vehicle)", 92),
+        FleetOuiSig("00:30:44:6B:5F", "CITY_POLICE", "Patrol Fleet 5G Vehicle Router (Cradlepoint R920)", 86),
+        FleetOuiSig("9C:05:D6:37:6D", "CITY_POLICE", "Tucson PD Anti-Gang Tactical AP", 92),
+        FleetOuiSig("D8:B3:70:69:07", "CITY_POLICE", "Tucson PD Anti-Gang Tactical AP", 92),
+        FleetOuiSig("8C:1F:64:DF:0", "CITY_POLICE", "Cyberkar Patrol Vehicle Integrated MDT/Router", 90),
         FleetOuiSig("00:30:44:22:8", "FIRE", "Tucson Fire Fleet Router / Knox eKey (IBR1700 / TFDCP)", 90),
         FleetOuiSig("00:30:44:22:9", "FIRE", "Tucson Fire Fleet Router / Knox eKey (IBR1700 / TFDCP)", 90),
         FleetOuiSig("00:30:44:A2:E8", "FIRE", "Tucson Fire Fleet Router (TFDCP / KNOX)", 90),
@@ -3323,10 +3326,12 @@ object KokohoSignatures {
         return TACTICAL_DRONE_TOKEN_REGEX.containsMatchIn(combined)
     }
 
+    private val STATE_POLICE_SSID_REGEX =
+        Regex("(?i)\\b(AZDPS|ARIZONA_?DPS|DPS_?PATROL|TROOPER|STATE_?PATROL|STATE_?POLICE|HIGHWAY_?PATROL)\\b")
     private val LAW_ENFORCEMENT_SSID_REGEX =
-        Regex("(?i)(?:\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|AZDPS|DPS_?PATROL|TROOPER|STATE_?PATROL|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|UAPD)\\b|(?:^|[^A-Z0-9])TPD_)")
+        Regex("(?i)(?:\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|PHOENIX_?PD|MESA_?PD|TEMPE_?PD|SCOTTSDALE_?PD|FLORENCE_?PD|CASA_?GRANDE_?PD|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|UAPD|COMMUNITY\\s+SERVICE(?:\\s+OFFICER)?)\\b|(?:^|[^A-Z0-9])(TPD_|TPD-CSO|CSO[-_]|[_-]CSO(?:$|[^A-Z0-9])))")
     private val SHERIFF_SSID_REGEX =
-        Regex("(?i)(?:\\b(PCSO|PCSD|PIMA_?SHERIFF|SHERIFF_?TAC|SHERIFF)\\b|(?:^|[^A-Z0-9])(PCSD_|PCSD-))")
+        Regex("(?i)(?:\\b(PCSO|PCSD|MCSO|PIMA_?SHERIFF|PINAL_?SHERIFF|MARICOPA_?SHERIFF|SHERIFF_?TAC|SHERIFF)\\b|(?:^|[^A-Z0-9])(PCSD_|PCSD-|MCSO_|MCSO-))")
     private val FED_ICE_SSID_REGEX = Regex("(?:\\b(ICE|ERO)\\b|(?:^|[^A-Z0-9])ICE_)")
     private val FED_HSI_SSID_REGEX = Regex("(?:\\bHSI\\b|(?:^|[^A-Z0-9])HSI_)")
     private val FED_CBP_SSID_REGEX = Regex("(?:\\b(CBP|USBP|BP[_-]?\\d*)\\b|(?:^|[^A-Z0-9])CBP_)")
@@ -3377,15 +3382,20 @@ object KokohoSignatures {
                 upSsid.startsWith("HSI_") -> return KokohoAgency.DHS_HSI to KokohoAgency.DHS_HSI.friendlyLabel
                 upSsid.startsWith("FPS_") -> return KokohoAgency.DHS_FPS to KokohoAgency.DHS_FPS.friendlyLabel
                 upSsid.startsWith("DHS_") -> return KokohoAgency.FEDERAL to KokohoAgency.FEDERAL.friendlyLabel
-                upSsid.startsWith("TPD_") -> return KokohoAgency.POLICE to KokohoAgency.POLICE.friendlyLabel
-                upSsid.startsWith("PCSD_") || upSsid.startsWith("PCSD-") ->
-                    return KokohoAgency.SHERIFF to KokohoAgency.SHERIFF.friendlyLabel
+                upSsid.startsWith("TPD_") || upSsid.startsWith("TPD-") -> return KokohoAgency.CITY_POLICE to KokohoAgency.CITY_POLICE.friendlyLabel
+                upSsid.startsWith("PCSD_") || upSsid.startsWith("PCSD-") || upSsid.startsWith("MCSO_") || upSsid.startsWith("MCSO-") ->
+                    return KokohoAgency.COUNTY_SHERIFF to KokohoAgency.COUNTY_SHERIFF.friendlyLabel
+                upSsid.startsWith("AZDPS") ->
+                    return KokohoAgency.STATE_POLICE to KokohoAgency.STATE_POLICE.friendlyLabel
+            }
+            if (STATE_POLICE_SSID_REGEX.containsMatchIn(cleanSsid)) {
+                return KokohoAgency.STATE_POLICE to KokohoAgency.STATE_POLICE.friendlyLabel
             }
             if (LAW_ENFORCEMENT_SSID_REGEX.containsMatchIn(cleanSsid)) {
-                return KokohoAgency.POLICE to KokohoAgency.POLICE.friendlyLabel
+                return KokohoAgency.CITY_POLICE to KokohoAgency.CITY_POLICE.friendlyLabel
             }
             if (SHERIFF_SSID_REGEX.containsMatchIn(cleanSsid)) {
-                return KokohoAgency.SHERIFF to KokohoAgency.SHERIFF.friendlyLabel
+                return KokohoAgency.COUNTY_SHERIFF to KokohoAgency.COUNTY_SHERIFF.friendlyLabel
             }
             if (EXPLICIT_FEDERAL_SSID_REGEX.containsMatchIn(cleanSsid)) {
                 val fedAg = when {
@@ -3500,11 +3510,12 @@ object KokohoSignatures {
                             continue
                         }
                         val fixed = when {
-                            (upMac.startsWith("00:30:44:74:") || upMac.startsWith("06:30:44:74:")) && m.agencyId != "SHERIFF" ->
-                                m.copy(agencyId = "SHERIFF", label = "Pima County Sheriff: PCSD-Vehicle (IBR1700)")
+                            (upMac.startsWith("00:30:44:74:") || upMac.startsWith("06:30:44:74:")) &&
+                                KokohoDatabaseV2.normalizeAgencyCodeV2(m.agencyId) != "COUNTY_SHERIFF" ->
+                                m.copy(agencyId = "COUNTY_SHERIFF", label = "County Sheriff Fleet Router (IBR1700)")
                             upMac.startsWith("00:30:44:22:8") && m.agencyId != "FIRE" ->
                                 m.copy(agencyId = "FIRE", label = "Fire")
-                            else -> m
+                            else -> m.copy(agencyId = KokohoDatabaseV2.normalizeAgencyCodeV2(m.agencyId))
                         }
                         learnedMacCache[upMac] = fixed
                     }
@@ -3713,19 +3724,101 @@ object KokohoSignatures {
 
     private val NON_ALNUM_UPPER_REGEX = Regex("[^A-Z0-9]+")
 
+    private val CANONICAL_KIT_SUBKINDS = setOf("printer", "bwc", "radio", "mdt", "acc", "tpms")
+
     fun canonicalTpmsFacetKey(raw: String): String? {
-        val trimmed = raw.trim()
-        val after = when {
-            trimmed.startsWith("hw:kit:tpms:", ignoreCase = true) -> trimmed.substringAfter("hw:kit:tpms:")
-            trimmed.startsWith("tpms:", ignoreCase = true) -> trimmed.substringAfter("tpms:")
-            else -> return null
+        var cur = raw.trim()
+        if (cur.isEmpty()) return null
+        var matchedTpms = false
+        while (true) {
+            when {
+                cur.startsWith("hw:kit:tpms:", ignoreCase = true) -> {
+                    cur = cur.substring(12).trim()
+                    matchedTpms = true
+                }
+                cur.startsWith("tpms:", ignoreCase = true) -> {
+                    cur = cur.substring(5).trim()
+                    matchedTpms = true
+                }
+                matchedTpms && cur.startsWith("hw:kit:", ignoreCase = true) -> {
+                    cur = cur.substring(7).trim()
+                }
+                else -> break
+            }
         }
-        val parts = after.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+        if (!matchedTpms) return null
+        val parts = cur.split(':').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size < 2) return null
         val proto = parts[0].uppercase(java.util.Locale.US).replace(NON_ALNUM_UPPER_REGEX, "_")
         val id = parts[1].uppercase(java.util.Locale.US).filter { it.isLetterOrDigit() }
         if (proto.isEmpty() || id.length < 4) return null
         return "hw:kit:tpms:$proto:$id"
+    }
+
+    /**
+     * Idempotent canonical facet key normalization (`CONTRACT.md` Section 1):
+     * - Kit facets: `hw:kit:<subkind>:<ID>` with `<subkind>` lowercase in `{printer, bwc, radio, mdt, acc, tpms}` and `<ID>` uppercase.
+     * - Strips doubled prefixes like `hw:kit:printer:PRINTER:78:B8:...` -> `hw:kit:printer:78:B8:...`
+     *   and `tpms:HW:KIT:TPMS:TOYOTA:DA039DF8` -> `hw:kit:tpms:TOYOTA:DA039DF8`.
+     */
+    fun canonicalFacetKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        canonicalTpmsFacetKey(trimmed)?.let { return it }
+        if (trimmed.startsWith("hw:kit:", ignoreCase = true)) {
+            var rest = trimmed.substring(7).trim()
+            val subRaw = rest.substringBefore(':').trim()
+            val subLower = subRaw.lowercase(java.util.Locale.US)
+            if (subLower == "tpms") {
+                canonicalTpmsFacetKey("hw:kit:$rest")?.let { return it }
+            }
+            if (subLower in CANONICAL_KIT_SUBKINDS && rest.contains(':')) {
+                var idPart = rest.substringAfter(':').trim()
+                while (true) {
+                    val lowerId = idPart.lowercase(java.util.Locale.US)
+                    when {
+                        lowerId.startsWith("hw:kit:$subLower:") -> idPart = idPart.substring(7 + subLower.length + 1).trim()
+                        lowerId.startsWith("hw:kit:") -> idPart = idPart.substring(7).trim()
+                        lowerId.startsWith("$subLower:") -> idPart = idPart.substring(subLower.length + 1).trim()
+                        else -> break
+                    }
+                }
+                if (idPart.isEmpty()) return "hw:kit:$subLower"
+                val maybeMac = normalizeMac(idPart)
+                val cleanId = if (maybeMac.length == 17 && maybeMac.count { it == ':' } == 5 &&
+                    maybeMac.all { it == ':' || it in '0'..'9' || it in 'A'..'F' }
+                ) {
+                    maybeMac
+                } else {
+                    idPart.uppercase(java.util.Locale.US)
+                }
+                return "hw:kit:$subLower:$cleanId"
+            }
+            return trimmed
+        }
+        if (trimmed.startsWith("hw:mac:", ignoreCase = true)) {
+            var rest = trimmed.substring(7).trim()
+            while (rest.startsWith("hw:mac:", ignoreCase = true)) {
+                rest = rest.substring(7).trim()
+            }
+            val mac = normalizeMac(rest)
+            return if (mac.isNotEmpty()) "hw:mac:$mac" else trimmed
+        }
+        if (trimmed.startsWith("uas:mac:", ignoreCase = true)) {
+            val mac = normalizeMac(trimmed.substring(8).trim())
+            return if (mac.isNotEmpty()) "uas:mac:$mac" else trimmed
+        }
+        if (trimmed.startsWith("witness:", ignoreCase = true)) {
+            return canonicalWitnessFacetKey(trimmed)
+        }
+        if (trimmed.startsWith("adsb:icao:", ignoreCase = true)) {
+            val hex = trimmed.substring(10).trim().removePrefix("~").uppercase(java.util.Locale.US)
+            return if (hex.isNotEmpty()) "adsb:icao:$hex" else trimmed
+        }
+        if (trimmed.startsWith("plate:", ignoreCase = true)) {
+            return "plate:${trimmed.substring(6).trim().uppercase(java.util.Locale.US)}"
+        }
+        return trimmed
     }
 
     private fun ensureTpmsIntelLoaded(context: Context?) {
@@ -4430,9 +4523,9 @@ object KokohoSignatures {
         return caps.distinct()
     }
 
-    /** True when a user or peer has submitted a report confirming this sighting as law enforcement (`reportKind == "LE"`). */
+    /** True when a user or peer has submitted a report confirming this sighting (`reportKind` is `SIGHTING` or legacy `LE`). */
     fun hasConfirmingReport(witness: WitnessReportRecord?): Boolean =
-        witness != null && witness.reportKind.equals("LE", ignoreCase = true)
+        witness != null && witness.isSighting
 
     /**
      * True when either:
@@ -4492,11 +4585,63 @@ object KokohoSignatures {
         KokohoAgency.DHS_HSI -> "HSI"
         KokohoAgency.DHS_FPS -> "FPS"
         KokohoAgency.DHS_AMO -> "DHS Air"
-        KokohoAgency.SHERIFF -> "PCSD"
-        KokohoAgency.POLICE -> "TPD"
-        KokohoAgency.FIRE -> "TFD"
+        KokohoAgency.STATE_POLICE -> "State Police"
+        KokohoAgency.COUNTY_SHERIFF -> "Sheriff"
+        KokohoAgency.CITY_POLICE -> "Police"
+        KokohoAgency.FIRE -> "Fire"
         KokohoAgency.DHS_INTEROP -> "DHS"
         else -> agency.shortName
+    }
+
+    /**
+     * Resolves a regional/department short label ONLY when explicit evidence text or regional bounds
+     * reinforce a specific department; otherwise returns the generic ontology label (`State Police`,
+     * `Sheriff`, `Police`, `Fire`).
+     */
+    fun resolveRegionalAgencyShortLabel(
+        agency: KokohoAgency,
+        evidenceText: String = "",
+        lat: Double? = null,
+        lon: Double? = null
+    ): String {
+        val up = evidenceText.uppercase(java.util.Locale.US)
+        return when (agency) {
+            KokohoAgency.STATE_POLICE -> when {
+                up.contains("AZDPS") || up.contains("ARIZONA DPS") || up.contains("ARIZONA DEPT") -> "AZDPS"
+                else -> "State Police"
+            }
+            KokohoAgency.COUNTY_SHERIFF -> when {
+                up.contains("PINAL") -> "Pinal Sheriff"
+                up.contains("MCSO") || up.contains("MARICOPA") -> "MCSO"
+                up.contains("COCHISE") -> "Cochise Sheriff"
+                up.contains("SANTA CRUZ") -> "Santa Cruz Sheriff"
+                up.contains("PCSD") || up.contains("PCSO") || up.contains("PIMA") ||
+                    ((up.contains("00:30:44:74") || up.contains("06:30:44:74")) && inPimaTucsonRegion(lat, lon)) -> "PCSD"
+                else -> "Sheriff"
+            }
+            KokohoAgency.CITY_POLICE -> when {
+                up.contains("PHOENIX") -> "Phoenix PD"
+                up.contains("MESA PD") || up.contains("MESA POLICE") -> "Mesa PD"
+                up.contains("TEMPE PD") || up.contains("TEMPE POLICE") -> "Tempe PD"
+                up.contains("SCOTTSDALE") -> "Scottsdale PD"
+                up.contains("FLORENCE") -> "Florence PD"
+                up.contains("CASA GRANDE") -> "Casa Grande PD"
+                up.contains("OVPD") || up.contains("ORO VALLEY") -> "OVPD"
+                up.contains("MARANA") -> "Marana PD"
+                up.contains("SAHUARITA") -> "Sahuarita PD"
+                up.contains("UAPD") || up.contains("UNIV OF AZ") -> "UAPD"
+                up.contains("TPD") || up.contains("TUCSON PD") || up.contains("TUCSON POLICE") -> "TPD"
+                else -> "Police"
+            }
+            KokohoAgency.FIRE -> when {
+                up.contains("TFD") || up.contains("TUCSON FIRE") -> "TFD"
+                up.contains("NWFD") -> "NWFD"
+                up.contains("GVFD") -> "GVFD"
+                up.contains("OVFD") -> "OVFD"
+                else -> "Fire"
+            }
+            else -> tacticalAgencyShortLabel(agency)
+        }
     }
 
     private val VEHICLE_MAKE_PATTERNS: List<Pair<String, Regex>> = listOf(
@@ -4557,19 +4702,30 @@ object KokohoSignatures {
                 return "Confirmed $ag: $subjectText"
             }
         }
+        val evidenceBlob = buildString {
+            append(threat.label).append(' ')
+            append(threat.recurrenceSummary).append(' ')
+            threat.hardwareIdentifier?.let { append(it).append(' ') }
+            witness?.department?.let { append(it).append(' ') }
+            for (b in threat.evidenceSources) {
+                append(b.facetKey).append(' ').append(b.detail).append(' ')
+            }
+        }
+        val regionalAgencyLabel = resolveRegionalAgencyShortLabel(threat.agency, evidenceBlob, threat.lat, threat.lon)
         val plateSuffix = threat.activePlate?.trim()?.takeIf { it.isNotEmpty() }
         if (threat.whatCode.equals("FACILITY", ignoreCase = true)) {
             return if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
                 "Suspicious Facility"
             } else {
-                "${tacticalAgencyShortLabel(threat.agency)} Facility"
+                "$regionalAgencyLabel Facility"
             }
         }
+        val isAgentEntity = threat.whatCode.equals("AGENT", ignoreCase = true) ||
+            ("Bodycam" in threat.capabilities && !threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) && !threat.whatCode.equals("VEHICLE", ignoreCase = true) && threat.evidenceSources.none { it.facetKey.startsWith("hw:mac:", ignoreCase = true) })
         val isGroundVehicleCandidate = !threat.isAircraft &&
             !threat.isDrone &&
-            !threat.whatCode.equals("AGENT", ignoreCase = true) &&
-            !threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) &&
-            !("Bodycam" in threat.capabilities && threat.evidenceSources.size == 1)
+            !isAgentEntity &&
+            !threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true)
         if (isGroundVehicleCandidate) {
             val vehicleMake = extractVehicleMakeFromFacets(
                 facets = threat.evidenceSources.map { it.facetKey },
@@ -4578,9 +4734,9 @@ object KokohoSignatures {
             )
             if (vehicleMake != null) {
                 val baseEquipped = if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
-                    "Equipped $vehicleMake"
+                    "Equipped $vehicleMake Vehicle"
                 } else {
-                    "${tacticalAgencyShortLabel(threat.agency)}: Equipped $vehicleMake"
+                    "$regionalAgencyLabel: Equipped $vehicleMake Vehicle"
                 }
                 return if (plateSuffix != null && !baseEquipped.contains(plateSuffix, ignoreCase = true)) {
                     "$baseEquipped · $plateSuffix"
@@ -4592,6 +4748,7 @@ object KokohoSignatures {
         if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
             val curLbl = threat.label.trim()
             val baseUnattributed = when {
+                isAgentEntity -> "Suspicious Unknown Agent"
                 curLbl.startsWith("Suspicious Unknown ", ignoreCase = true) ||
                     curLbl.endsWith("Desconocido Sospechoso", ignoreCase = true) -> curLbl
                 threat.isAircraft && threat.isHelicopter ->
@@ -4600,9 +4757,6 @@ object KokohoSignatures {
                 threat.isAircraft ->
                     threat.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { "Aircraft · $it" }
                         ?: "Suspicious Unknown Aircraft"
-                threat.whatCode.equals("AGENT", ignoreCase = true) ||
-                    ("Bodycam" in threat.capabilities && threat.evidenceSources.size == 1) ->
-                    "Suspicious Unknown Agent"
                 else -> "Suspicious Unknown Vehicle"
             }
             return if (plateSuffix != null && !baseUnattributed.contains(plateSuffix, ignoreCase = true)) {
@@ -4629,18 +4783,19 @@ object KokohoSignatures {
                 "Private Military Contractor Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
             threat.isAircraft && isPmcThreat ->
                 "Private Military Contractor Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            threat.isAircraft && threat.isHelicopter -> "${threat.agency.friendlyLabel} Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            threat.isAircraft -> "${threat.agency.friendlyLabel} Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            "Bodycam" in threat.capabilities && threat.evidenceSources.size == 1 ->
-                if (summary.contains("Axon", ignoreCase = true) || summary.contains("TASER", ignoreCase = true)) "Axon Bodycam" else "${threat.agency.friendlyLabel} Bodycam"
-            "Citation Printer" in threat.capabilities && threat.evidenceSources.size == 1 -> "Citation Printer"
-            "Portable Radio" in threat.capabilities && threat.evidenceSources.size == 1 -> "Motorola APX Radio"
-            "Patrol MDT" in threat.capabilities && threat.evidenceSources.size == 1 -> "${threat.agency.friendlyLabel} Patrol MDT"
+            threat.isAircraft && threat.isHelicopter -> "$regionalAgencyLabel Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
+            threat.isAircraft -> "$regionalAgencyLabel Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
+            isAgentEntity -> "$regionalAgencyLabel Agent"
+            "Citation Printer" in threat.capabilities && threat.evidenceSources.size == 1 -> "$regionalAgencyLabel Agent (Citation Printer)"
+            "Portable Radio" in threat.capabilities && threat.evidenceSources.size == 1 -> "$regionalAgencyLabel Agent (Radio)"
+            "Patrol MDT" in threat.capabilities -> "$regionalAgencyLabel Equipped Vehicle"
             summary.contains("Fleet Router", ignoreCase = true) || summary.contains("IBR", ignoreCase = true) || summary.contains("R920", ignoreCase = true) || summary.contains("R1900", ignoreCase = true) || summary.contains("Cradlepoint", ignoreCase = true) || summary.contains("Sierra", ignoreCase = true) || summary.contains("Peplink", ignoreCase = true) ->
-                if (tier == "Suspected") "Fleet Router" else "${threat.agency.friendlyLabel} Fleet Router"
+                "$regionalAgencyLabel Equipped Vehicle"
+            threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) -> "$regionalAgencyLabel Equipped Vehicle"
+            threat.whatCode.equals("VEHICLE", ignoreCase = true) -> "$regionalAgencyLabel Vehicle"
             threat.evidenceSources.all { it.kind.startsWith("RF_") || it.kind == "P25_UNIT" } ->
-                "${threat.agency.friendlyLabel} Tactical RF"
-            else -> threat.agency.friendlyLabel
+                "$regionalAgencyLabel Tactical RF"
+            else -> "$regionalAgencyLabel Vehicle"
         }
         val prefixed = if (subject.startsWith("Confirmed ") || subject.startsWith("Likely ") || subject.startsWith("Suspected ")) {
             subject
@@ -5390,10 +5545,11 @@ object KokohoSignatures {
                 combined.contains("AMO") || combined.contains("AIR") -> "DHS_AMO"
                 combined.contains("FPS") -> "DHS_FPS"
                 combined.contains("CBP") || combined.contains("BP ") -> "DHS_CBP"
-                combined.contains("SHERIFF") || combined.contains("PCSD") || combined.contains("PCSO") -> "SHERIFF"
+                combined.contains("SHERIFF") || combined.contains("PCSD") || combined.contains("PCSO") || combined.contains("MCSO") -> "COUNTY_SHERIFF"
+                combined.contains("AZDPS") || combined.contains("TROOPER") || combined.contains("HIGHWAY PATROL") -> "STATE_POLICE"
                 combined.contains("FIRE") || combined.contains("TFD") -> "FIRE"
                 combined.contains("SAR") || combined.contains("RESCUE") -> "SAR"
-                combined.contains("POLICE") || combined.contains("TPD") -> "POLICE"
+                combined.contains("POLICE") || combined.contains("TPD") -> "CITY_POLICE"
                 else -> "SUSPICIOUS"
             }
             updated.add(RfChannelSig(hz = hz, nac = nac, mode = "P25", alpha = alpha, description = desc, agency = agency, role = "DIRECT_TACTICAL"))

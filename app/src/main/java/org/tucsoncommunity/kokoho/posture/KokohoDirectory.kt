@@ -25,6 +25,31 @@ object KokohoDirectory {
     private const val LEGACY_EXTRACTED_DB_NAME = "directory.db"
     private const val USER_PERSONS_PREF = "kokoho_user_persons_json"
 
+    private val BUILTIN_SUPPLEMENTAL_LOCATIONS: List<FacilityLocation> = listOf(
+        FacilityLocation(
+            id = "loc:florence-spc-ice",
+            title = "Florence Service Processing Center (ICE)",
+            agencyCode = "DHS_ICE",
+            lat = 33.0454,
+            lon = -111.3797,
+            address = "3250 N Pinal Pkwy, Florence, AZ 85132",
+            description = "DHS ICE Florence Service Processing Center & detention staging",
+            locationGroup = "FEDERAL",
+            stateCode = "AZ"
+        ),
+        FacilityLocation(
+            id = "loc:florence-cadc-federal",
+            title = "Central Arizona Florence Correctional Complex (ICE / USMS)",
+            agencyCode = "DHS_ICE",
+            lat = 33.0636,
+            lon = -111.3795,
+            address = "1100 Bowling Rd, Florence, AZ 85132",
+            description = "Federal detention & transport staging complex (DHS ICE / U.S. Marshals)",
+            locationGroup = "FEDERAL",
+            stateCode = "AZ"
+        )
+    )
+
     data class FacilityLocation(
         val id: String,
         val title: String,
@@ -275,6 +300,9 @@ object KokohoDirectory {
                     }
                 }
             }
+        }
+        for (supp in BUILTIN_SUPPLEMENTAL_LOCATIONS) {
+            mergedLocations.putIfAbsent(supp.id, supp)
         }
 
         // 2. Hydrate hardware-sealed PriorityVault directory tiers in RAM on demand (zero disk SQLite files)

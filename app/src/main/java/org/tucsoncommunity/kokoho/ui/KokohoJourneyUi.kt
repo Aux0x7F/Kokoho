@@ -815,7 +815,7 @@ object KokohoJourneyUi {
             onToggleEye = { KokohoSignatures.setMapLocationsVisible(activity, !KokohoSignatures.isMapLocationsVisible(activity)) }
         )
 
-        // ---- Flight Caution Level Toggle + Configurable Observer Flight Radius Slider ----
+        // ---- Global Caution Level Toggle + Configurable Observer Radius Slider ----
         val airDivider = View(activity).apply {
             setBackgroundColor(borderSubtle(activity))
             layoutParams = LinearLayout.LayoutParams(
@@ -839,18 +839,18 @@ object KokohoJourneyUi {
         fun cautionDesc(level: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel): String = when (level) {
             org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Shows all flights of any suspicion; alerts when interacting with observer radius",
-                "Muestra todo vuelo sospechoso; alerta al interactuar con tu radio"
+                "Alerts and displays Low+ single-signal heuristics, drones, and suspicious flights within Radius",
+                "Alerta y muestra detecciones de nivel Bajo+, drones y vuelos sospechosos dentro del Radio"
             )
             org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Threatening/circling flights in radius + circling aircraft now inbound to you",
-                "Vuelos amenazantes/en orbita en tu radio + aeronaves en orbita dirigiendose hacia ti"
+                "Alerts and displays Medium+ corroborated detections, agencies, and confirmed reports within Radius",
+                "Alerta y muestra detecciones corroboradas, agencias y reportes confirmados dentro del Radio"
             )
             org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Only threatening or sustained-circling aircraft inside observer radius",
-                "Solo aeronaves amenazantes o en orbita sostenida dentro de tu radio"
+                "Alerts only on Confirmed reports within Radius; Medium+ detections still appear quietly on Map",
+                "Alerta solo por reportes Confirmados dentro del Radio; detecciones moderadas siguen visibles en el Mapa"
             )
         }
         fun cautionName(level: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel): String =
@@ -874,15 +874,15 @@ object KokohoJourneyUi {
         val cautionLabelTv = TextView(activity).apply {
             text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Flight caution level:",
-                "Nivel de precaución aérea:"
+                "Caution Level",
+                "Nivel de Precaucion"
             )
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val curCautionInit = org.tucsoncommunity.kokoho.util.Prefs.flightCautionLevel(activity)
+        val curCautionInit = org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(activity)
         val cautionPillTv = TextView(activity).apply {
             text = cautionName(curCautionInit)
             textSize = 12.5f
@@ -902,7 +902,7 @@ object KokohoJourneyUi {
         cautionRow.addView(cautionTop)
         cautionRow.addView(cautionSubTv)
         cautionRow.setOnClickListener {
-            val nextLevel = org.tucsoncommunity.kokoho.util.Prefs.cycleFlightCautionLevel(activity)
+            val nextLevel = org.tucsoncommunity.kokoho.util.Prefs.cycleCautionLevel(activity)
             cautionPillTv.text = cautionName(nextLevel)
             cautionSubTv.text = cautionDesc(nextLevel)
             onFiltersChanged()
@@ -922,7 +922,7 @@ object KokohoJourneyUi {
                 String.format(java.util.Locale.US, "%.1f mi", roundedHalf)
             }
         }
-        val currentAirMiles = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertMilesFloat(activity)
+        val currentAirMiles = org.tucsoncommunity.kokoho.util.Prefs.cautionRadiusMilesFloat(activity)
         val airHeaderRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -940,8 +940,8 @@ object KokohoJourneyUi {
         val airTitle = TextView(activity).apply {
             text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Flight Radius (Observer Zone)",
-                "Radio de Vuelo (Zona del Observador)"
+                "Radius",
+                "Radio"
             )
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD

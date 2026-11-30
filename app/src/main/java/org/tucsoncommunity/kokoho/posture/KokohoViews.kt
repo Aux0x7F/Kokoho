@@ -158,7 +158,7 @@ class KokohoViews(
     private val topHeaderBar: LinearLayout
     private val headerLogo: ImageView
     private val headerTitle: TextView
-    private val headerSubtitle: TextView
+    val headerSubtitle: TextView
     val shareToggleButton: MaterialButton
     val menuButton: MaterialButton
 
@@ -173,6 +173,7 @@ class KokohoViews(
         private set
     private var unregisterTrustListener: (() -> Unit)? = null
     private var unregisterThemeListener: (() -> Unit)? = null
+    private var unregisterUsbListener: (() -> Unit)? = null
     @Volatile
     private var destroyed = false
     internal val initialSyncCompleted = AtomicBoolean(false)
@@ -240,7 +241,9 @@ class KokohoViews(
         }
 
         headerSubtitle = TextView(activity).apply {
-            text = KokohoLocale.t(activity, "Standby · Tap Scan to monitor", "En espera · Toca Escanear para vigilar")
+            val pres = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.subtitleFor(activity)
+            text = pres.text
+            setTextColor(pres.colorArgb)
             textSize = 11.5f
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
@@ -282,9 +285,7 @@ class KokohoViews(
                 }
             })
             setOnClickListener {
-                if (DeviceTrustManager.loadOrExtractSeatIdentity(activity) != null && VpnGeoGate.isBlockedTucson()) {
-                    showTucsonVpnAdvisoryModal(activity) { syncVpnNoticeVisibility() }
-                } else if (!KokohoSignatures.isContributionAllowedInSettings(activity)) {
+                if (!KokohoSignatures.isContributionAllowedInSettings(activity)) {
                     Toast.makeText(
                         activity,
                         "Contribution is disabled. Enable it in Settings > Privacy to share observations.",
@@ -346,7 +347,7 @@ class KokohoViews(
             addView(menuButton)
         }
 
-        // 2. Segmented Tab Bar (Monitor | Map, plus Search when enrolled or PriorityVault holds synced data)
+        // 2. Segmented Tab Bar (Monitor | Map | Search - plates are public for all users)
         tabRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -354,7 +355,7 @@ class KokohoViews(
         }
 
         vpnNoticePill = MaterialButton(activity).apply {
-            text = "VPN Required (Tucson IP) · Turn On VPN & Re-Check"
+            text = KokohoLocale.t(activity, VpnGeoGate.VPN_NOTICE_TEXT_EN, VpnGeoGate.VPN_NOTICE_TEXT_ES)
             isAllCaps = false
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -791,6 +792,22 @@ class KokohoViews(
         themeUnregRef.set(themeUnreg)
         unregisterThemeListener = themeUnreg
 
+        val usbUnregRef = AtomicReference<(() -> Unit)?>(null)
+        val usbUnreg = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.addListener { _ ->
+            val v = selfRef.get()
+            if (v == null || v.destroyed || v.activity.isDestroyed || v.activity.isFinishing) {
+                usbUnregRef.getAndSet(null)?.invoke()
+            } else {
+                v.activity.runOnUiThread {
+                    if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                        v.syncHeaderSubtitle()
+                    }
+                }
+            }
+        }
+        usbUnregRef.set(usbUnreg)
+        unregisterUsbListener = usbUnreg
+
         val observer = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
                 selfRef.get()?.destroy()
@@ -822,6 +839,8 @@ class KokohoViews(
         unregisterTrustListener = null
         unregisterThemeListener?.invoke()
         unregisterThemeListener = null
+        unregisterUsbListener?.invoke()
+        unregisterUsbListener = null
         lifecycleObserver?.let { obs ->
             runCatching { activity.lifecycle.removeObserver(obs) }
         }
@@ -835,7 +854,8 @@ class KokohoViews(
 
     fun refreshSearchTabVisibility() {
         if (destroyed || activity.isDestroyed || activity.isFinishing) return
-        val wantSearch = DeviceTrustManager.isEnrolled(activity) || PriorityVault.hasAnySyncedData(activity)
+        // Plates are public: Monitor | Map | Search is always available to all users (unseated and seated alike).
+        val wantSearch = PriorityVault.isSearchAvailable(activity)
         val nextTabs = if (wantSearch) {
             listOf(Tab.MONITOR, Tab.MAP, Tab.SEARCH)
         } else {
@@ -970,6 +990,14 @@ class KokohoViews(
         }
     }
 
+    fun syncHeaderSubtitle() {
+        val pres = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.subtitleFor(activity)
+        if (headerSubtitle.text?.toString() != pres.text) {
+            headerSubtitle.text = pres.text
+        }
+        headerSubtitle.setTextColor(pres.colorArgb)
+    }
+
     fun syncRunningState(running: Boolean) {
         runningState = running
         binding.threatBanner.visibility = View.GONE
@@ -982,22 +1010,7 @@ class KokohoViews(
         val btOn = org.tucsoncommunity.kokoho.util.Permissions.isBluetoothEnabled(activity)
         bluetoothNoticePill.visibility = if (!btOn) View.VISIBLE else View.GONE
         syncVpnNoticeVisibility()
-
-        val auxStatus = if (KokohoSignatures.isSharingActive(activity)) {
-            KokohoLocale.t(activity, "Sharing live", "Compartiendo en vivo")
-        } else {
-            KokohoLocale.t(activity, "Local private", "Privado Local")
-        }
-
-        val nextSubtitle = if (running) {
-            val tempoSuffix = latestSnapshot?.sectorTempoText?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-            "${KokohoLocale.t(activity, "Monitoring", "Vigilando")} · $auxStatus$tempoSuffix"
-        } else {
-            "${KokohoLocale.t(activity, "Starting sensors", "Iniciando sensores")} · $auxStatus"
-        }
-        if (headerSubtitle.text?.toString() != nextSubtitle) {
-            headerSubtitle.text = nextSubtitle
-        }
+        syncHeaderSubtitle()
         applySurfaceThemeColors()
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
@@ -1061,7 +1074,7 @@ class KokohoViews(
         binding.listFrame.setBackgroundColor(snapColor)
         org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.applyThemedBrandIcon(activity, headerLogo, radiusDp = 7, padDp = 4)
         headerTitle.setTextColor(Color.WHITE)
-        headerSubtitle.setTextColor(0xEEFFFFFF.toInt())
+        syncHeaderSubtitle()
         searchView?.applyTheme()
 
         for ((t, btn) in tabButtons) {
@@ -1080,13 +1093,17 @@ class KokohoViews(
     }
 
     fun syncVpnNoticeVisibility() {
-        val isSeated = DeviceTrustManager.loadOrExtractSeatIdentity(activity) != null
-        val blocked = isSeated && VpnGeoGate.isBlockedTucson()
-        vpnNoticeWrapper.visibility = if (blocked) View.VISIBLE else View.GONE
+        val nextText = KokohoLocale.t(activity, VpnGeoGate.VPN_NOTICE_TEXT_EN, VpnGeoGate.VPN_NOTICE_TEXT_ES)
+        if (vpnNoticePill.text?.toString() != nextText) {
+            vpnNoticePill.text = nextText
+        }
+        val showNotice = VpnGeoGate.shouldShowVpnNotice(activity)
+        vpnNoticeWrapper.visibility = if (showNotice) View.VISIBLE else View.GONE
     }
 
     fun updatePosture(nowMs: Long = System.currentTimeMillis(), precomputed: PostureSnapshot? = null) {
         syncVpnNoticeVisibility()
+        syncHeaderSubtitle()
         refreshSearchTabVisibility()
         syncSharePillState()
         if (ScanForegroundService.isRunning && KokohoSignatures.isAuxnetEnabled(activity)) {
@@ -1096,15 +1113,6 @@ class KokohoViews(
             KokohoPostureEngine.requestEvaluationAsync(activity)
         }
         latestSnapshot = snap
-        if (ScanForegroundService.isRunning && !snap.sectorTempoText.isNullOrBlank()) {
-            val baseSub = headerSubtitle.text?.toString()?.substringBefore(" · Sector Tempo").orEmpty()
-            if (baseSub.startsWith("Scanning")) {
-                val nextSub = "$baseSub · ${snap.sectorTempoText}"
-                if (headerSubtitle.text?.toString() != nextSub) {
-                    headerSubtitle.text = nextSub
-                }
-            }
-        }
 
         // While the Map or Search tab is active, skip hidden Monitor view inflation/layout churn.
         if (currentTab == Tab.MAP || currentTab == Tab.SEARCH) {
@@ -1893,16 +1901,16 @@ class KokohoViews(
             if (activity.isFinishing || activity.isDestroyed) return
             org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
                 activity = activity,
-                title = "Turn On Your VPN Before Connecting",
-                subtitle = "Network Security Advisory · Tucson IP Detected"
+                title = "Elevated Features Require VPN",
+                subtitle = "Standard Mode Active · Local Metro IP Detected"
             ) { body, dismiss ->
                 val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
                 val msgTv = TextView(activity).apply {
-                    text = "Client network resolution detected a direct connection from the Tucson area without an active VPN.\n\n" +
-                        "Local scanning continues normally on your phone, while Hub sync, enrollment, and live sharing pause automatically until your traffic routes outside Southern Arizona.\n\n" +
-                        "1. Connect your VPN to an exit outside Southern Arizona.\n" +
+                    text = "Network resolution detected a direct connection from your current city without an active VPN.\n\n" +
+                        "Standard scanning, map sync, app updates, sightings, and sharing continue working normally in Standard Mode, while elevated validation, editing, and intelligence features require a VPN exit outside your current metro.\n\n" +
+                        "1. Connect your VPN to an exit outside your current city.\n" +
                         "2. Enable Always-On VPN and Kill-Switch protection in your VPN settings.\n" +
-                        "3. Tap Re-Check VPN below once connected."
+                        "3. Tap Re-Check VPN below to restore full elevated access."
                     textSize = 14f
                     setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
                     setLineSpacing(0f, 1.28f)
@@ -1933,17 +1941,17 @@ class KokohoViews(
                 lateinit var recheckBtn: MaterialButton
                 recheckBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(activity, "Re-Check VPN") {
                     recheckBtn.isEnabled = false
-                    recheckBtn.text = "Checking…"
+                    recheckBtn.text = "Checking..."
                     statusTv.visibility = View.GONE
                     VpnGeoGate.recheckAsync(activity, forceSeatedCheck = true) { verdict ->
                         onUpdated?.invoke()
                         if (verdict == VpnGeoGate.Verdict.ALLOWED) {
                             dismiss()
-                            Toast.makeText(activity, "VPN verified outside Tucson. Hub sync resumed.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, "VPN verified outside current city. Full elevated access restored.", Toast.LENGTH_SHORT).show()
                         } else {
                             recheckBtn.isEnabled = true
                             recheckBtn.text = "Re-Check VPN"
-                            statusTv.text = "Tucson IP still detected. Verify your VPN is connected to an exit outside Southern Arizona."
+                            statusTv.text = "Local metro IP still detected. Connect your VPN to an exit outside your current city."
                             statusTv.visibility = View.VISIBLE
                         }
                     }

@@ -380,6 +380,8 @@ object Prefs {
     const val AIRCRAFT_ALERT_MAX_MI = 25
     const val AIRCRAFT_ALERT_DEFAULT_MI = 2
     const val AIRCRAFT_DEFAULT_RADIUS_MI = 1.5f
+    const val CAUTION_DEFAULT_RADIUS_MI = AIRCRAFT_DEFAULT_RADIUS_MI
+    const val CAUTION_DEFAULT_RADIUS_M = 2414.0
     const val AIRCRAFT_NON_CIRCLING_DEFAULT_MI = AIRCRAFT_DEFAULT_RADIUS_MI
     const val METERS_PER_MILE = 1609.344
 
@@ -402,6 +404,13 @@ object Prefs {
         }
     }
 
+    /** Global Caution Level governing all detections (Paranoid, Attentive, Casual; default Attentive). */
+    fun cautionLevel(context: Context): FlightCautionLevel = flightCautionLevel(context)
+
+    fun setCautionLevel(context: Context, level: FlightCautionLevel) = setFlightCautionLevel(context, level)
+
+    fun cycleCautionLevel(context: Context): FlightCautionLevel = cycleFlightCautionLevel(context)
+
     fun flightCautionLevel(context: Context): FlightCautionLevel =
         FlightCautionLevel.fromId(sp(context).getString("flight_caution_level", FlightCautionLevel.ATTENTIVE.id))
 
@@ -414,6 +423,13 @@ object Prefs {
         setFlightCautionLevel(context, next)
         return next
     }
+
+    /** Single global observer Radius in miles (default 1.5 mi / 2,414 m, migrating untouched 3.0 mi defaults to 1.5 mi). */
+    fun cautionRadiusMilesFloat(context: Context): Float = aircraftAlertMilesFloat(context)
+
+    fun setCautionRadiusMilesFloat(context: Context, miles: Float) = setAircraftAlertMilesFloat(context, miles)
+
+    fun cautionRadiusMeters(context: Context): Double = aircraftAlertDistanceMeters(context, isCircling = false)
 
     /** Single user-configurable observer radius in miles for flight caution visibility and alerts (default 1.5 mi, range 1.0..25.0 mi). */
     fun aircraftAlertMilesFloat(context: Context): Float {

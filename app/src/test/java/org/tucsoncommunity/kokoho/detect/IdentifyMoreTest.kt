@@ -138,25 +138,6 @@ class IdentifyMoreTest {
     }
 
     @Test
-    fun savedDevicesUseTheSameFilters() {
-        fun saved(mac: String, type: String?, source: String = "WIFI", category: String? = null, label: String = type ?: mac, vendor: String? = null) =
-            org.tucsoncommunity.kokoho.data.TripDeviceEntity(1, mac, label, null, vendor, type, source, category, if (category != null) 60 else 0,
-                null, 0, 0, -60, null, null)
-        val router = saved("02:00:00:00:00:21", "Home router - Bell")
-        val tile = saved("D0:00:00:00:00:22", "Tile", "BLE", "TRACKER", "Tile tracker")
-        val buds = saved("C1:22:33:44:55:23", "Bose NC 700", "BLE")
-        val all = listOf(router, tile, buds)
-        assertEquals(listOf(router), all.filter { DeviceFilter.ROUTERS.matches(it) })
-        assertEquals(listOf(tile), all.filter { DeviceFilter.TRACKERS.matches(it) })
-        assertEquals(listOf(tile), all.filter { DeviceFilter.FLAGGED.matches(it) })
-        assertEquals(listOf(buds), all.filter { DeviceFilter.AUDIO.matches(it) })
-        assertEquals(listOf(tile, buds), all.filter { DeviceFilter.BLE.matches(it) })
-        // Filters that only mean something live aren't offered, and match nothing saved.
-        assertTrue(DeviceFilter.SAVED_ORDER.none { it.liveOnly } && DeviceFilter.KINDS.all { it in DeviceFilter.SAVED_ORDER })
-        assertTrue(all.none { DeviceFilter.NEW.matches(it) })
-    }
-
-    @Test
     fun kindChipsSortTheCommonCases() {
         fun seen(type: String, name: String? = null, vararg cats: Category) = DeviceFilter.Seen("02:00:00:00:00:31", type, name,
             cats.map { Hit(it, "x", 60, "e", "s") }, setOf(Advert.Source.BLE), cats.isNotEmpty())

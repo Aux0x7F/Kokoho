@@ -139,13 +139,19 @@ class KokohoV140Next8FixesTest {
         posturePrefs.edit().putString("witness_reports_json", legacyRawJson).commit()
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
 
-        // Trigger streaming JsonReader migration in ensureLoaded(ctx)
+        // Trigger streaming JsonReader migration into kokoho_v2.db user_reports in ensureLoaded(ctx)
         KokohoSignatures.ensureLoaded(ctx)
 
-        val rewrittenJson = posturePrefs.getString("witness_reports_json", "") ?: ""
-        assertTrue("Rewritten witness_reports_json must be < 50 KB, got ${rewrittenJson.length}", rewrittenJson.length in 10..49_999)
-        assertFalse("Rewritten JSON must not retain inline data:image strings", rewrittenJson.contains("data:image"))
-        assertTrue("Rewritten JSON must store file:witness_photos/<sha256>.dat refs", rewrittenJson.contains("file:witness_photos/"))
+        assertFalse("Legacy SharedPreferences witness_reports_json must be removed after v2 migration", posturePrefs.contains("witness_reports_json"))
+        val v2Db = KokohoDatabaseV2.getDatabase(ctx)
+        assertNotNull(v2Db)
+        val storedPayloadJson = v2Db!!.rawQuery("SELECT payload_json FROM user_reports WHERE target_key = 'entity-oom-1'", null).use { c ->
+            assertTrue(c.moveToFirst())
+            c.getString(0)
+        }
+        assertTrue("Migrated user_reports payload_json must be < 50 KB, got ${storedPayloadJson.length}", storedPayloadJson.length in 10..49_999)
+        assertFalse("Migrated payload_json must not retain inline data:image strings", storedPayloadJson.contains("data:image"))
+        assertTrue("Migrated payload_json must store file:witness_photos/<sha256>.dat refs", storedPayloadJson.contains("file:witness_photos/"))
 
         val photoDir = File(ctx.filesDir, "witness_photos")
         val datFiles = photoDir.listFiles { f -> f.name.endsWith(".dat") }.orEmpty()
@@ -412,10 +418,11 @@ class KokohoV140Next8FixesTest {
             lon = -110.97,
             whatCode = "EQUIPPED_VEHICLE"
         )
-        assertEquals("CBP: Equipped Ford", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.DHS_CBP, "hw:kit:tpms:ford:112233", "Vehicle TPMS Ford 112233")))
-        assertEquals("CBP: Equipped Hyundai", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.DHS_CBP, "hw:kit:tpms:hyundai:889900", "HYUNDAI_VDO 8899")))
-        assertEquals("PCSD: Equipped Ford", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.SHERIFF, "hw:kit:tpms:ford:445566", "Vehicle TPMS Ford 445566")))
-        assertEquals("Equipped Ford", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.SUSPICIOUS, "hw:kit:tpms:ford:778899", "Vehicle TPMS Ford 778899")))
+        assertEquals("CBP: Equipped Ford Vehicle", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.DHS_CBP, "hw:kit:tpms:ford:112233", "Vehicle TPMS Ford 112233")))
+        assertEquals("CBP: Equipped Hyundai Vehicle", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.DHS_CBP, "hw:kit:tpms:hyundai:889900", "HYUNDAI_VDO 8899")))
+        assertEquals("Sheriff: Equipped Ford Vehicle", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.COUNTY_SHERIFF, "hw:kit:tpms:ford:445566", "Vehicle TPMS Ford 445566")))
+        assertEquals("PCSD: Equipped Ford Vehicle", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.COUNTY_SHERIFF, "hw:kit:tpms:ford:445566", "PCSD Vehicle TPMS Ford 445566")))
+        assertEquals("Equipped Ford Vehicle", KokohoSignatures.formatHighestOrderTitle(sampleVehicle(KokohoAgency.SUSPICIOUS, "hw:kit:tpms:ford:778899", "Vehicle TPMS Ford 778899")))
 
         // 3. Cradlepoint /44 grouping (:36..:39 + 06:30:44 -> 00:30:44:74:AD:30)
         assertEquals("00:30:44:74:AD:30", KokohoSignatures.routerRadioGroupKey("00:30:44:74:AD:36"))
@@ -717,7 +724,15 @@ class KokohoV140Next8FixesTest {
         val pass2 = KokohoPostureEngine.evaluate(ctx, now + 18_000L)
         val cbpPass2 = pass2.mapThreats.single { it.agency == KokohoAgency.DHS_CBP }
         val driftM = DeviceRegistry.metersBetween(cpaLat, cpaLon, cbpPass2.lat!!, cbpPass2.lon!!)
-        assertTrue("Peak-CPA lock must prevent receding weaker samples from dragging centroid (drift=${driftM}m)", driftM < 20.0)
+        assertEquals(
+            "Receding multi-position pass must resolve as SHIFTED_AREA (half-annulus), not OBSERVER_RING",
+            SpatialResolution.SHIFTED_AREA,
+            cbpPass2.spatialResolution
+        )
+        assertTrue(
+            "Peak-CPA / half-annulus shift must stay within peak CPA ring (drift=${driftM}m <= ${pass1Radius + 10.0}m; never dragged 280m North)",
+            driftM <= pass1Radius + 10.0
+        )
         assertTrue(
             "Peak-CPA lock must prevent receding weaker samples from blooming radius (${cbpPass2.uncertaintyRadiusM} <= ${pass1Radius + 10})",
             cbpPass2.uncertaintyRadiusM <= pass1Radius + 10

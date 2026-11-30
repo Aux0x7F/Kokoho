@@ -14,7 +14,6 @@ import org.tucsoncommunity.kokoho.online.WiglePins
 import org.tucsoncommunity.kokoho.service.CellTowerStore
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
-import org.tucsoncommunity.kokoho.service.TripRecorder
 import org.tucsoncommunity.kokoho.util.Prefs
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -168,8 +167,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         internal fun a(vararg v: Any) = JSONArray().apply { v.forEach { put(it) } }
     }
 
-    /** A saved trace is shown (no live layers; its own pins and route). */
-    var tripMode = false
     var filter = DeviceFilter.ALL
     var isDark = false; private set
     /** What the CCTV layer is doing, for the status line (null while the layer is off). */
@@ -257,7 +254,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             if (activity.isFinishing || activity.isDestroyed) return@setStyle
             val rebuiltStyle = fresh || !map.hasSource(DEVICES)
             if (rebuiltStyle) safe("style") {
-                badgeBitmapsById.clear()
+                recycleCachedBitmaps()
                 registeredBadgeIcons.clear()
                 sourceJsonCache.clear()
                 smoothedTrackMemo.clear()
@@ -280,7 +277,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             lastAirborne2dHidden = null
             lastDroneDome2dHidden = null
             airborneOverlay?.bind(map, selectionRingBmp)
-            if (rebuiltStyle && !tripMode) {
+            if (rebuiltStyle) {
                 safe("restoreCachedOverlays") { restoreCachedOverlaysAfterStyleReload() }
             }
             safe("loaded") { onLoaded() }
@@ -293,7 +290,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
      * asynchronous network `fetchFlightTracks` calls.
      */
     private fun restoreCachedOverlaysAfterStyleReload() {
-        if (!ready() || tripMode) return
+        if (!ready()) return
         if (pins.isNotEmpty()) {
             drawPins(pins.values.toList())
         }
@@ -415,17 +412,15 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             set(FLIGHT_TRENDS, cachedTrendFeatures)
         }
 
-        if (!TripRecorder.isRecording) {
-            val selUuid = selectedFlightTrackEntityUuid
-            val selRec = selectedFlightTrackRecord ?: (selUuid?.let { flightTracksByEntityUuid[it] })
-            val selClipped = when {
-                selRec != null -> selRec.clippedPointsForWindow(nowMs, trackWindowMs)
-                selUuid != null && localDroneTrailsByUuid[selUuid] != null -> localDroneTrailsByUuid[selUuid]!!.points
-                else -> emptyList()
-            }
-            if (selClipped.size >= 2) {
-                drawTrace(PoliceAircraft.chaikinSmooth(selClipped, 2), selectedFlightTrackColorHex, selUuid)
-            }
+        val selUuid = selectedFlightTrackEntityUuid
+        val selRec = selectedFlightTrackRecord ?: (selUuid?.let { flightTracksByEntityUuid[it] })
+        val selClipped = when {
+            selRec != null -> selRec.clippedPointsForWindow(nowMs, trackWindowMs)
+            selUuid != null && localDroneTrailsByUuid[selUuid] != null -> localDroneTrailsByUuid[selUuid]!!.points
+            else -> emptyList()
+        }
+        if (selClipped.size >= 2) {
+            drawTrace(PoliceAircraft.chaikinSmooth(selClipped, 2), selectedFlightTrackColorHex, selUuid)
         }
         drawSelection(activeSelection)
     }
@@ -433,6 +428,62 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     internal fun badgeBitmapCountForTest(): Int = badgeBitmapsById.size
 
     internal fun hasBadgeBitmapForTest(id: String): Boolean = badgeBitmapsById.containsKey(id)
+
+    private fun recycleCachedBitmaps() {
+        for (bmp in badgeBitmapsById.values) {
+            if (!bmp.isRecycled) runCatching { bmp.recycle() }
+        }
+        badgeBitmapsById.clear()
+        selectionRingBmp?.let { bmp ->
+            if (!bmp.isRecycled) runCatching { bmp.recycle() }
+        }
+        selectionRingBmp = null
+    }
+
+    /**
+     * Deterministic UI-thread teardown before destroying the underlying MapView:
+     * detaches callbacks, clears GeoJSON sources, and recycles cached badge bitmaps
+     * so native GL textures and JNI references never wait for the GC finalizer.
+     */
+    fun destroy() {
+        onSelectTarget = null
+        onTapEmpty = null
+        onStaticChanged = null
+        airborneOverlay = null
+        if (ready()) {
+            val allSources = LinkedHashSet(sourceJsonCache.keys).apply {
+                addAll(
+                    listOf(
+                        NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES,
+                        FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, TOWERS,
+                        CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED,
+                        WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN
+                    )
+                )
+            }
+            for (src in allSources) {
+                runCatching { map.setData(src, """{"type":"FeatureCollection","features":[]}""") }
+            }
+        }
+        sourceJsonCache.clear()
+        smoothedTrackMemo.clear()
+        registeredBadgeIcons.clear()
+        recycleCachedBitmaps()
+        pins = emptyMap()
+        locationsById = emptyMap()
+        activeSelection = null
+        wazeShown = emptyMap()
+        planes = emptyMap()
+        drones = emptyMap()
+        airThreatsByUuid = emptyMap()
+        droneThreatsByUuid = emptyMap()
+        unpinpointedAirspaceUuids = emptySet()
+        standaloneOperatorUuids = emptySet()
+        flightTracksByEntityUuid = emptyMap()
+        localDroneTrailsByUuid = emptyMap()
+        renderedAirPuckCoordsByUuid = emptyMap()
+        cachedTrendFeatures = emptyList()
+    }
 
     internal fun seedCachedAirStateForTest(
         tracks: Map<String, org.tucsoncommunity.kokoho.posture.KokohoHubClient.RemoteFlightTrack>,
@@ -469,7 +520,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     fun syncAirbornePitchState(topPadPx: Double = cameraTopPaddingPx) {
         cameraTopPaddingPx = topPadPx
         val overlay = airborneOverlay
-        val (point3d, dome3d) = if (!tripMode && overlay != null) {
+        val (point3d, dome3d) = if (overlay != null) {
             overlay.onCameraMoved(topPadPx)
         } else {
             false to false
@@ -499,7 +550,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     fun onTimeWindowChanged(newWindow: org.tucsoncommunity.kokoho.posture.KokohoSignatures.MapTimeWindow) {
-        if (!ready() || TripRecorder.isRecording) return
+        if (!ready()) return
         val selUuid = selectedFlightTrackEntityUuid ?: return
         val selRecord = selectedFlightTrackRecord ?: flightTracksByEntityUuid[selUuid] ?: return
         val clipped = selRecord.clippedPointsForWindow(System.currentTimeMillis(), newWindow.windowMs)
@@ -828,14 +879,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         set(DRONE_LINES, listOf(GeoJson.feature(GeoJson.line(listOf(opLat to opLon, droneLat to droneLon)), "mac" to uuid)))
     }
 
-    /** Every sighting of the drawn devices in a saved trace, in each device's colour (draw after [drawPins]). */
-    fun drawPings(pings: List<org.tucsoncommunity.kokoho.data.TripPingEntity>) {
-        if (!ready()) return
-        set(PINGS, pings.mapNotNull { p ->
-            pins[p.mac]?.let { GeoJson.feature(GeoJson.point(p.lat, p.lon), "mac" to p.mac, "color" to hex(it.color)) }
-        })
-    }
-
     /**
      * Routes to follow: [lines] as (lat, lon) lists, the one at [selected] on top in blue and the
      * others grey. Empty clears them.
@@ -903,13 +946,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     /** Draws civic/facility Location pins, skipping GeoJSON rebuilds whenever visibility filters and merged exclusions are unchanged. */
     fun drawLocations(excludedIds: Set<String> = emptySet()) {
         if (!ready()) return
-        if (tripMode) {
-            if (locationsDrawnKey == "trip") return
-            locationsDrawnKey = "trip"
-            locationsById = emptyMap()
-            set(LOCATIONS, emptyList())
-            return
-        }
         val visible = org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity)
         locationsById = visible.associateBy { it.id }
         val excludedKey = if (excludedIds.isEmpty()) "" else excludedIds.sorted().joinToString(",")
@@ -1066,9 +1102,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
         set(HEAT, emptyList())
         airborneOverlay?.visibility = android.view.View.VISIBLE
-        if (!tripMode) {
-            map.setBuildings3d(Prefs.mapBuildings3d(activity))
-        }
+        map.setBuildings3d(Prefs.mapBuildings3d(activity))
 
         val groundThreats = windowFilteredThreats.filter {
             !it.isAircraft &&
@@ -1116,15 +1150,31 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val rawLon = t.lon ?: fallbackLon
             val lat = rawLat
             val lon = rawLon
-            val r = if (t.isPinpointed) 0.0 else t.mapCircleRadiusM.toDouble()
+            val isPinpoint = t.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.PINPOINT
+            val isObserverRingNode = t.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING
+            val r = if (isPinpoint) 0.0 else t.mapCircleRadiusM.toDouble()
             val mass = (t.sightingCount.coerceAtLeast(1) * t.evidenceCount.coerceAtLeast(1)).toDouble()
             val node = ThreatNode(t, lat, lon, r, mass)
+            val isAgentNode = t.whatCode.equals("AGENT", ignoreCase = true) ||
+                (t.evidenceSources.isNotEmpty() && t.evidenceSources.all { b ->
+                    b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                })
             val match = if (zoomMergeM <= 0.0) {
                 null
             } else {
                 clusters.firstOrNull { c ->
+                    val cIsObserverRing = c.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
+                    if (isObserverRingNode != cIsObserverRing) return@firstOrNull false
                     val d = DeviceRegistry.metersBetween(lat, lon, c.lat, c.lon)
-                    d <= zoomMergeM
+                    val cAllAgents = c.nodes.all { n ->
+                        n.threat.whatCode.equals("AGENT", ignoreCase = true) ||
+                            (n.threat.evidenceSources.isNotEmpty() && n.threat.evidenceSources.all { b ->
+                                b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                            })
+                    }
+                    // At neighborhood/street zoom (>= 14.0), keep resolved *Agent* and *Vehicle* as separate visible pucks.
+                    val preserveSeparateAgentAndVehicle = zoom >= 14.0 && !isObserverRingNode && (isAgentNode != cAllAgents)
+                    !preserveSeparateAgentAndVehicle && d <= zoomMergeM
                 }
             }
             if (match != null) {
@@ -1141,7 +1191,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
         }
 
-        // Second-pass gravity convergence: merge any clusters whose gravity centers shifted within zoom proximity
+        // Second-pass gravity convergence: merge any compatible clusters whose gravity centers shifted within zoom proximity.
+        // Never merge OBSERVER_RING threats into resolved (SHIFTED_AREA / PINPOINT) puck clusters.
         if (zoomMergeM > 0.0) {
             var i = 0
             while (i < clusters.size) {
@@ -1149,8 +1200,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 while (j < clusters.size) {
                     val c1 = clusters[i]
                     val c2 = clusters[j]
+                    val c1ObsRing = c1.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
+                    val c2ObsRing = c2.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
                     val d = DeviceRegistry.metersBetween(c1.lat, c1.lon, c2.lat, c2.lon)
-                    if (d <= zoomMergeM) {
+                    val c1AllAgents = c1.nodes.all { it.threat.whatCode.equals("AGENT", ignoreCase = true) }
+                    val c2AllAgents = c2.nodes.all { it.threat.whatCode.equals("AGENT", ignoreCase = true) }
+                    val preserveSeparate = zoom >= 14.0 && !c1ObsRing && (c1AllAgents != c2AllAgents)
+                    if (c1ObsRing == c2ObsRing && !preserveSeparate && d <= zoomMergeM) {
                         val nextMass = c1.totalMass + c2.totalMass
                         c1.lat = ((c1.lat * c1.totalMass) + (c2.lat * c2.totalMass)) / nextMass
                         c1.lon = ((c1.lon * c1.totalMass) + (c2.lon * c2.totalMass)) / nextMass
@@ -1166,21 +1222,30 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 }
                 i++
             }
-        } else {
-            // When zoomed way in (zoom >= 15.5, zoomMergeM == 0.0), split co-located pucks (< 4.5m apart)
-            // onto a small 5.5m radial ring so every probable agent has its own visible, tappable puck.
+        }
+        // At neighborhood/street zoom (zoom >= 14.0), split co-located resolved pucks (< 10.0m apart, such as *Agent* near *Vehicle*)
+        // onto a small 7.0m radial ring so both *Agent* and *Vehicle* pucks are simultaneously visible and individually tappable.
+        // Skip OBSERVER_RING clusters: unshifted rings are never radially split.
+        if (zoom >= 14.0) {
             val visited = BooleanArray(clusters.size)
             for (idx in clusters.indices) {
                 if (visited[idx]) continue
+                if (clusters[idx].nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }) {
+                    visited[idx] = true
+                    continue
+                }
                 val coloc = mutableListOf(idx)
                 visited[idx] = true
                 for (jdx in idx + 1 until clusters.size) {
                     if (visited[jdx]) continue
+                    if (clusters[jdx].nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }) {
+                        continue
+                    }
                     val d = DeviceRegistry.metersBetween(
                         clusters[idx].lat, clusters[idx].lon,
                         clusters[jdx].lat, clusters[jdx].lon
                     )
-                    if (d < 4.5) {
+                    if (d < 10.0) {
                         coloc += jdx
                         visited[jdx] = true
                     }
@@ -1188,9 +1253,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 if (coloc.size > 1) {
                     val baseLat = coloc.sumOf { clusters[it].lat } / coloc.size
                     val baseLon = coloc.sumOf { clusters[it].lon } / coloc.size
-                    val ringR = 5.5
+                    val ringR = 7.0
                     for ((k, cIdx) in coloc.withIndex()) {
-                        val bearing = 360.0 * k / coloc.size
+                        val bearing = 90.0 + (360.0 * k / coloc.size)
                         val (offLat, offLon) = MapGeo.offset(baseLat, baseLon, ringR, bearing)
                         clusters[cIdx].lat = offLat
                         clusters[cIdx].lon = offLon
@@ -1202,7 +1267,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         // Merge nearby visible Facility Locations (Stations) into overlapping/adjacent detection centroids
         // so the centroid shows the Station's icon above and lists the Station(s) FIRST in the comma-separated label!
         val mergedStationIds = HashSet<String>()
-        if (!tripMode && zoomMergeM > 0.0 && clusters.isNotEmpty() &&
+        if (zoomMergeM > 0.0 && clusters.isNotEmpty() &&
             org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapLocationsVisible(activity)
         ) {
             val candidateStations = org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity).filter { loc ->
@@ -1290,7 +1355,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 isPinpointed = false
             )
             val accText = "±${org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatShortDistance(activity, windowExpandedRadiusM)}"
-            val isPinpointed = sorted.all { it.isPinpointed }
+            val isPinpointed = sorted.all { it.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.PINPOINT }
+            val hasResolvedSpatial = sorted.any { it.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
             val radius = if (isPinpointed) {
                 null
             } else {
@@ -1303,7 +1369,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
             val fullDist = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatUserDistance(activity, lead.nearestEdgeDistanceM, lead.uncertaintyRadiusM)
             val note = when {
-                !lead.isApproximatedPosition ->
+                !hasResolvedSpatial ->
                     "Confidence radius ($accText) · Last detected $staleness."
                 !isPinpointed ->
                     "Triangulated area ($accText) · Last detected $staleness."
@@ -1319,12 +1385,17 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "• $nameStr: ${t.title} ($st)"
             }
             val unitLines = listOf(stationLines, detectionLines).filter { it.isNotBlank() }.joinToString("\n")
+            val isLeadAgent = lead.whatCode.equals("AGENT", ignoreCase = true) ||
+                (lead.evidenceSources.isNotEmpty() && lead.evidenceSources.all { b ->
+                    b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                })
             val hasVehicleOuiOrKit = sorted.any { u ->
-                u.evidenceSources.any {
-                    it.facetKey.startsWith("hw:mac:", ignoreCase = true) ||
-                        it.kind == "WIFI_BLE_OUI" ||
-                        it.kind.startsWith("COMPANION_")
-                }
+                !u.whatCode.equals("AGENT", ignoreCase = true) &&
+                    u.evidenceSources.any {
+                        it.facetKey.startsWith("hw:mac:", ignoreCase = true) ||
+                            it.kind == "WIFI_BLE_OUI" ||
+                            (it.kind.startsWith("COMPANION_") && it.kind != "COMPANION_BODY_CAM")
+                    }
             }
             val badgeKind = when {
                 lead.isDrone -> MapIcons.BadgeIconKind.DRONE
@@ -1335,7 +1406,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                         MapIcons.BadgeIconKind.SMALL_PLANE
                     }
                 }
+                isLeadAgent && !hasVehicleOuiOrKit -> MapIcons.BadgeIconKind.AGENT
                 hasVehicleOuiOrKit -> MapIcons.BadgeIconKind.CAR
+                isLeadAgent -> MapIcons.BadgeIconKind.AGENT
                 else -> MapIcons.BadgeIconKind.RADIO
             }
             // Compute colocated agency gravity weights relative to cluster's center of gravity (c.lat, c.lon)
@@ -1350,9 +1423,23 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 agencyGravity[n.threat.agency] = (agencyGravity[n.threat.agency] ?: 0.0) + colocWeight
             }
             val mixedColorArgb = org.tucsoncommunity.kokoho.posture.KokohoSignatures.mixAgencyColorsArgb(agencyGravity)
-            // Always render center icon when a Station is merged into the centroid, when zoomed in (>= 15.5), or when approximated/pinpointed
-            val showCenterDot = stationIconId != null || zoomMergeM <= 0.0 || isPinpointed || sorted.any { it.isApproximatedPosition }
-            val countTag = if (sorted.size > 1) " (${sorted.size} agents)" else ""
+            // Dumb projection over reduced SpatialResolution: OBSERVER_RING never shows a center puck at any zoom.
+            val showCenterDot = (stationIconId != null) || sorted.any { it.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
+            val countTag = if (sorted.size > 1) {
+                val agentCnt = sorted.count {
+                    it.whatCode.equals("AGENT", ignoreCase = true) ||
+                        (it.evidenceSources.isNotEmpty() && it.evidenceSources.all { b ->
+                            b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                        })
+                }
+                val vehCnt = sorted.size - agentCnt
+                val parts = ArrayList<String>(2)
+                if (vehCnt > 0) parts += "$vehCnt ${if (vehCnt == 1) "Vehicle" else "Vehicles"}"
+                if (agentCnt > 0) parts += "$agentCnt ${if (agentCnt == 1) "Agent" else "Agents"}"
+                " (${parts.joinToString(", ")})"
+            } else {
+                ""
+            }
             MapPin(
                 mac = "kokoho:${lead.uuid}",
                 lat = c.lat,
@@ -1412,7 +1499,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 details = "${t.agency.friendlyLabel} · ${t.posture.badgeLabel}\n$fullDist · Last seen $staleness",
                 radiusM = expandedR.toDouble(),
                 whereNote = "Unpinpointed sUAS airspace volume ($accText, <=400 ft AGL) · Last detected $staleness.",
-                showDot = zoomMergeM <= 0.0 || t.isApproximatedPosition,
+                showDot = (t.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING),
                 opacity = opacity,
                 iconKind = MapIcons.BadgeIconKind.DRONE,
                 agencyId = t.agency.id,
@@ -1469,7 +1556,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 details = "${t.agency.friendlyLabel} · ${t.posture.badgeLabel}\n$fullDist · Last seen $staleness",
                 radiusM = expandedR.toDouble(),
                 whereNote = "Unpinpointed aircraft airspace volume ($accText, $ceilingDesc) · Last detected $staleness.",
-                showDot = true,
+                showDot = (t.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING),
                 opacity = opacity,
                 iconKind = kind,
                 agencyId = t.agency.id,
@@ -2152,42 +2239,32 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         set(FLIGHT_TRACKS, trackFeatures)
         set(FLIGHT_TRENDS, trendFeatures)
 
-        if (TripRecorder.isRecording) {
-            val rawLive = TripRecorder.livePoints()
-            val clippedTrace = PoliceAircraft.clipFixesToWindow(
-                rawLive.map { PoliceAircraft.FlightFix(it.time, it.lat, it.lon) },
-                nowMs,
-                trackWindowMs
-            )
-            drawTrace(clippedTrace, TRACE_COLOR)
-        } else {
-            val selUuid = selectedFlightTrackEntityUuid
-            val selRecord = selectedFlightTrackRecord
-            val selClipped = when {
-                selUuid != null && !trackMatchesConfirmFilter(selUuid) -> emptyList()
-                selRecord != null -> selRecord.clippedPointsForWindow(nowMs, trackWindowMs)
-                selUuid != null -> {
-                    val liveAir = airThreatsByUuid[selUuid]
-                    val hubTr = flightTracksByEntityUuid[selUuid]
-                    when {
-                        hubTr != null -> hubTr.clippedPointsForWindow(nowMs, trackWindowMs)
-                        liveAir?.aircraftHex != null -> PoliceAircraft.recentAirborneTrail(
-                            hex = liveAir.aircraftHex,
-                            nowMs = nowMs,
-                            maxAgeMs = trackWindowMs,
-                            includeLandedWithinWindow = true
-                        )
-                        localDroneMap[selUuid] != null -> localDroneMap[selUuid]!!.points
-                        else -> emptyList()
-                    }
+        val selUuid = selectedFlightTrackEntityUuid
+        val selRecord = selectedFlightTrackRecord
+        val selClipped = when {
+            selUuid != null && !trackMatchesConfirmFilter(selUuid) -> emptyList()
+            selRecord != null -> selRecord.clippedPointsForWindow(nowMs, trackWindowMs)
+            selUuid != null -> {
+                val liveAir = airThreatsByUuid[selUuid]
+                val hubTr = flightTracksByEntityUuid[selUuid]
+                when {
+                    hubTr != null -> hubTr.clippedPointsForWindow(nowMs, trackWindowMs)
+                    liveAir?.aircraftHex != null -> PoliceAircraft.recentAirborneTrail(
+                        hex = liveAir.aircraftHex,
+                        nowMs = nowMs,
+                        maxAgeMs = trackWindowMs,
+                        includeLandedWithinWindow = true
+                    )
+                    localDroneMap[selUuid] != null -> localDroneMap[selUuid]!!.points
+                    else -> emptyList()
                 }
-                else -> emptyList()
             }
-            if (selClipped.size >= 2) {
-                drawTrace(PoliceAircraft.chaikinSmooth(selClipped, 2), selectedFlightTrackColorHex, selUuid)
-            } else {
-                drawTrace(emptyList(), TRACE_COLOR)
-            }
+            else -> emptyList()
+        }
+        if (selClipped.size >= 2) {
+            drawTrace(PoliceAircraft.chaikinSmooth(selClipped, 2), selectedFlightTrackColorHex, selUuid)
+        } else {
+            drawTrace(emptyList(), TRACE_COLOR)
         }
         // Keep selection ring synced with moved entity coordinates (always centered on latest puck for aircraft/drones)
         val curSel = activeSelection
@@ -2236,10 +2313,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     /** Networks pinned from WiGLE searches (the All and WiFi views), when they changed. */
     fun drawWigle() {
         if (!ready()) return
-        val key = "${WiglePins.version}|$filter|$tripMode"
+        val key = "${WiglePins.version}|$filter"
         if (key == wigleDrawn) return
         wigleDrawn = key
-        val show = !tripMode && (filter == DeviceFilter.ALL || filter == DeviceFilter.WIFI)
+        val show = filter == DeviceFilter.ALL || filter == DeviceFilter.WIFI
         val list = if (show) WiglePins.all(activity) else emptyList()
         wigle = list.associateBy { it.net.bssid }
         set(WIGLE, list.map { p ->
@@ -2251,10 +2328,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     fun drawAsked() {
         if (!ready()) return
         val ssid = ProbeLog.onMap
-        val key = "${ProbeLog.version}|$ssid|$tripMode"
+        val key = "${ProbeLog.version}|$ssid"
         if (key == askedDrawn) return
         askedDrawn = key
-        val spots = if (ssid == null || tripMode) emptyList() else ProbeLog.network(activity, ssid)?.spots.orEmpty()
+        val spots = if (ssid == null) emptyList() else ProbeLog.network(activity, ssid)?.spots.orEmpty()
         val df = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
         asked = spots.withIndex().associate { (i, s) -> "asked-$i" to s }
         set(ASKED, asked.map { (id, s) ->
@@ -2281,7 +2358,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
     /** The CCTV layer's state for the status line, as before; [view] null = the layer is off. */
     private fun updateCctvLine(view: MapEngine.Box?) {
-        if (!Prefs.showCctv(activity) || tripMode) { cctvLine = null; return }
+        if (!Prefs.showCctv(activity)) { cctvLine = null; return }
         val store = CctvStore
         if (view == null) {
             cctvLine = store.progress?.let { "CCTV: downloading around you, $it" }
@@ -2400,7 +2477,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         flightTracksByEntityUuid[entityUuid]?.let { cached ->
             selectedFlightTrackRecord = cached
             val clipped = cached.clippedPointsForWindow(nowMs, winMs)
-            if (clipped.size >= 2 && !TripRecorder.isRecording) {
+            if (clipped.size >= 2) {
                 drawTrace(PoliceAircraft.chaikinSmooth(clipped, 2), colorHex, entityUuid)
             }
         }
@@ -2415,12 +2492,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val best = tracks.maxByOrNull { it.endedAtMs } ?: return@fetchFlightTracks
             selectedFlightTrackRecord = best
             val clipped = best.clippedPointsForWindow(System.currentTimeMillis(), curWin.windowMs)
-            if (!TripRecorder.isRecording) {
-                if (clipped.size >= 2) {
-                    drawTrace(PoliceAircraft.chaikinSmooth(clipped, 2), colorHex, entityUuid)
-                } else {
-                    drawTrace(emptyList(), TRACE_COLOR)
-                }
+            if (clipped.size >= 2) {
+                drawTrace(PoliceAircraft.chaikinSmooth(clipped, 2), colorHex, entityUuid)
+            } else {
+                drawTrace(emptyList(), TRACE_COLOR)
             }
         }
     }
@@ -2560,7 +2635,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             selectedFlightTrackEntityUuid = dt.entityUuid
             selectedFlightTrackRecord = null
             selectedFlightTrackColorHex = ag.mapColorHex
-            if (!TripRecorder.isRecording && dt.points.size >= 2) {
+            if (dt.points.size >= 2) {
                 drawTrace(PoliceAircraft.chaikinSmooth(dt.points, 2), ag.mapColorHex, dt.entityUuid)
             }
             val latestDronePuck = renderedAirPuckCoordsByUuid[dt.entityUuid]

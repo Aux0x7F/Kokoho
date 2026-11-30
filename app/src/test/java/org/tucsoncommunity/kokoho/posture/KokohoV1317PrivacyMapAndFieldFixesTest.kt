@@ -411,8 +411,8 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
             assertNull("Unenrolled witness POST must not carry seat header", req.seatIdHeader)
             assertNull("Unenrolled witness POST must not carry envelope kid", req.envKidHeader)
         }
-        assertEquals("LE", JSONObject(witnessReqs[0].decodedBody).getString("report_kind"))
-        assertEquals("LE", JSONObject(witnessReqs[1].decodedBody).getString("report_kind"))
+        assertEquals("SIGHTING", JSONObject(witnessReqs[0].decodedBody).getString("report_kind"))
+        assertEquals("SIGHTING", JSONObject(witnessReqs[1].decodedBody).getString("report_kind"))
         assertEquals("FALSE_POSITIVE", JSONObject(witnessReqs[2].decodedBody).getString("report_kind"))
 
         val bugReq = captured.single { it.path == "/v1/bugs" }

@@ -57,6 +57,18 @@ object Beeper {
     /** Power-on: a rising sweep and two confirmation blips. */
     val detectorStartup = listOf(Tone(380, 500.0, 2600.0, 70), Tone(90, 2200.0, gapMs = 50), Tone(90, 3000.0))
 
+    /** External USB sensor connected: crisp rising two-tone chime. */
+    val usbConnected = listOf(
+        Tone(75, 880.0, 1175.0, gapMs = 35),
+        Tone(95, 1318.5, 1760.0)
+    )
+
+    /** External USB sensor dropped or stalled: falling two-tone unplug alert. */
+    val usbDropped = listOf(
+        Tone(110, 987.8, 740.0, gapMs = 45),
+        Tone(160, 622.3, 440.0)
+    )
+
     fun toneDurationMs(tones: List<Tone>) = tones.sumOf { it.ms + it.gapMs }
 
     /** 16-bit mono PCM for a tone list, phase-continuous through each glide (pure; unit-tested). */

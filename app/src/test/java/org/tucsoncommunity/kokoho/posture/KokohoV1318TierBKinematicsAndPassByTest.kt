@@ -26,7 +26,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import org.tucsoncommunity.kokoho.BuildConfig
-import org.tucsoncommunity.kokoho.data.DeviceDetailsEntity
 import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
@@ -448,14 +447,11 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             t0
         )
         val allSnaps = DeviceRegistry.snapshot(t0)
-        val allDetails = allSnaps.map { DeviceDetailsEntity(it.mac, t0, "{}") }
-        val (keptStationary, keptDetailsStationary) = ScanForegroundService.filterHistoryForKinematicGate(
+        val keptStationary = ScanForegroundService.filterHistoryForKinematicGate(
             seen = allSnaps,
-            details = allDetails,
             allowUnflaggedHistory = KinematicPrivacyGate.shouldWriteUnflaggedHistory(isDebug = false)
         )
         assertEquals(listOf("00:25:DF:44:55:66"), keptStationary.map { it.mac })
-        assertEquals(listOf("00:25:DF:44:55:66"), keptDetailsStationary.map { it.mac })
 
         // 2. Displace ~100m (>= 85m) at pedestrian walk speed (1.35 m/s >= 0.95 m/s) -> enters MOVING!
         val movingLat = anchorLat + 0.00090

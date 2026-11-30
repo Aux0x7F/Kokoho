@@ -1048,9 +1048,9 @@ object KokohoReportWizard {
                 KokohoAgency.USMS -> listOf("DOJ", "USMS")
                 KokohoAgency.DOJ -> listOf("DOJ")
                 KokohoAgency.FEDERAL -> listOf("Occupying Force", "Federal")
-                KokohoAgency.AZDPS -> listOf("Local LE", "AZDPS")
-                KokohoAgency.SHERIFF -> listOf("Local LE", "PCSD")
-                KokohoAgency.POLICE -> listOf("Local LE", "TPD")
+                KokohoAgency.STATE_POLICE -> listOf("Local LE", "State Police")
+                KokohoAgency.COUNTY_SHERIFF -> listOf("Local LE", "Sheriff")
+                KokohoAgency.CITY_POLICE -> listOf("Local LE", "Police")
                 KokohoAgency.SAR -> listOf("Local LE", "SAR")
                 KokohoAgency.MILITARY -> listOf("Military")
                 KokohoAgency.FIRE -> listOf("Firefighter/EMS")
@@ -1110,10 +1110,10 @@ object KokohoReportWizard {
                 "USMS" in joined -> KokohoAgency.USMS
                 "ATF" in joined || "DOJ" in joined -> KokohoAgency.DOJ
                 "MILITARY" in joined || "ARMY" in joined || "AIR FORCE" in joined || "NAVY" in joined || "NATIONAL GUARD" in joined -> KokohoAgency.MILITARY
-                "AZDPS" in joined || "STATE" in joined -> KokohoAgency.AZDPS
-                "PCSD" in joined || "PCSO" in joined || "SHERIFF" in joined -> KokohoAgency.SHERIFF
+                "AZDPS" in joined || "STATE" in joined || "HIGHWAY PATROL" in joined -> KokohoAgency.STATE_POLICE
+                "PCSD" in joined || "PCSO" in joined || "MCSO" in joined || "SHERIFF" in joined -> KokohoAgency.COUNTY_SHERIFF
                 "SAR" in joined -> KokohoAgency.SAR
-                "TPD" in joined || "OVPD" in joined || "MPD" in joined || "SPPD" in joined || "UAPD" in joined || "LOCAL" in joined -> KokohoAgency.POLICE
+                "TPD" in joined || "POLICE" in joined || "OVPD" in joined || "MPD" in joined || "SPPD" in joined || "UAPD" in joined || "LOCAL" in joined -> KokohoAgency.CITY_POLICE
                 "FIRE" in joined || "EMS" in joined -> KokohoAgency.FIRE
                 "DHS" in joined -> KokohoAgency.DHS_INTEROP
                 "FEDERAL" in joined || "OCCUPYING FORCE" in joined -> KokohoAgency.FEDERAL
@@ -1782,7 +1782,7 @@ object KokohoReportWizard {
                 notes = notesVal,
                 photoDataUrl = attachedPhotos.firstOrNull(),
                 status = "PENDING",
-                reportKind = if (isFpSubmission) "FALSE_POSITIVE" else "LE",
+                reportKind = if (isFpSubmission) "FALSE_POSITIVE" else "SIGHTING",
                 subjectKind = selectedSubject.id,
                 personId = resolvedPid,
                 titleOrRole = titleVal,

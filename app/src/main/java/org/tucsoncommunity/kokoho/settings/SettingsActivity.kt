@@ -552,32 +552,32 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         fun cautionRowSubtitle(level: Prefs.FlightCautionLevel): String {
-            val rMi = Prefs.aircraftAlertMilesFloat(this)
+            val rMi = Prefs.cautionRadiusMilesFloat(this)
             val rStr = if (kotlin.math.abs(rMi - kotlin.math.round(rMi)) < 0.01f) "${kotlin.math.round(rMi).toInt()} mi" else String.format(java.util.Locale.US, "%.1f mi", rMi)
             return when (level) {
                 Prefs.FlightCautionLevel.PARANOID -> T(
-                    "Paranoid: shows all flights of any suspicion; alerts on interaction with $rStr observer zone",
-                    "Paranoico: muestra todo vuelo sospechoso; alerta al interactuar con tu zona de $rStr"
+                    "Paranoid: alerts and shows Low+ single-signal detections, drones, and flights within $rStr Radius",
+                    "Paranoico: alerta y muestra detecciones de nivel Bajo+, drones y vuelos dentro de $rStr"
                 )
                 Prefs.FlightCautionLevel.ATTENTIVE -> T(
-                    "Attentive (Default): threatening/circling flights in $rStr zone + circling aircraft now inbound to you",
-                    "Atento (Por defecto): vuelos amenazantes/en órbita en $rStr + aeronaves en órbita dirigiéndose hacia ti"
+                    "Attentive (Default): alerts and shows Medium+ corroborated detections and agencies within $rStr Radius",
+                    "Atento (Por defecto): alerta y muestra detecciones corroboradas y agencias dentro de $rStr"
                 )
                 Prefs.FlightCautionLevel.CASUAL -> T(
-                    "Casual: only threatening or sustained-circling aircraft inside $rStr observer zone",
-                    "Casual: solo aeronaves amenazantes o en órbita sostenida dentro de $rStr"
+                    "Casual: alerts only on Confirmed reports within $rStr Radius; Medium+ detections still appear quietly on Map",
+                    "Casual: alerta solo en reportes Confirmados dentro de $rStr; detecciones moderadas siguen visibles en el Mapa"
                 )
             }
         }
 
         addActionRow(
             section = secDisplay,
-            titleText = T("Flight Caution Level", "Nivel de Precaución Aérea"),
-            subtitleText = cautionRowSubtitle(Prefs.flightCautionLevel(this)),
+            titleText = T("Caution Level", "Nivel de Precaucion"),
+            subtitleText = cautionRowSubtitle(Prefs.cautionLevel(this)),
             buttonLabel = T("Cycle", "Cambiar"),
-            keywords = "flight aircraft caution level paranoid attentive casual circling alert visibility vuelo aeronave orbita"
+            keywords = "caution level radius paranoid attentive casual alert visibility flight aircraft drone precaucion radio"
         ) { subTv ->
-            val next = Prefs.cycleFlightCautionLevel(this)
+            val next = Prefs.cycleCautionLevel(this)
             subTv.text = cautionRowSubtitle(next)
         }
 

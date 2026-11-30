@@ -1,11 +1,6 @@
 package org.tucsoncommunity.kokoho.data
 
 import android.content.Context
-import androidx.room.Dao
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-import androidx.room.Query
-import androidx.room.Upsert
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.Hit
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
@@ -14,37 +9,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A device's page as it was when last heard ([LastHeard]): kept apart from [KnownDeviceEntity] so the
- * device history stays small and quick to search.
- */
-@Entity(tableName = "device_details")
-data class DeviceDetailsEntity(
-    @PrimaryKey val mac: String,
-    val savedAt: Long,
-    val json: String
-)
-
-@Dao
-interface DeviceDetailsDao {
-    @Query("SELECT * FROM device_details WHERE mac = :mac")
-    suspend fun get(mac: String): DeviceDetailsEntity?
-
-    @Upsert
-    suspend fun upsertAll(rows: List<DeviceDetailsEntity>)
-
-    /** Details of devices the history no longer has (pruned or forgotten). */
-    @Query("DELETE FROM device_details WHERE mac NOT IN (SELECT mac FROM known_devices)")
-    suspend fun pruneOrphans(): Int
-
-    /** Keeps the newest [keep] pages and those of your favourite, named or noted devices: every device heard gets one. */
-    @Query("DELETE FROM device_details WHERE mac NOT IN (SELECT mac FROM device_details ORDER BY savedAt DESC LIMIT :keep) " +
-        "AND mac NOT IN (SELECT mac FROM known_devices WHERE favorite = 1 OR alias IS NOT NULL OR note IS NOT NULL)")
-    suspend fun keepNewest(keep: Int): Int
-}
-
-/**
  * Everything a device's page showed the last time it was heard - why it was flagged, identity, Remote ID, raw
- * advertisement, signal - so its page from the device history shows the same once it's out of range.
+ * advertisement, signal.
  */
 object LastHeard {
 

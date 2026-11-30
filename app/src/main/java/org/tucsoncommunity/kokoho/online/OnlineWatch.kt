@@ -424,7 +424,7 @@ class OnlineWatch(
             }
             try {
                 if (c.responseCode != 200) throw HttpError(c.responseCode)
-                return org.tucsoncommunity.kokoho.util.DeviceHistoryImport.Limited(c.inputStream, 32L * 1024 * 1024).bufferedReader().use { it.readText() }
+                return org.tucsoncommunity.kokoho.util.LimitedInputStream(c.inputStream, 32L * 1024 * 1024).bufferedReader().use { it.readText() }
             } finally {
                 c.disconnect()
             }

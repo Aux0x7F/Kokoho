@@ -211,8 +211,12 @@ object PriorityVault {
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     screenOff = false
-                    if (context != null && syncDeferredWhileLocked && DeviceTrustManager.isEnrolled(context)) {
-                        syncAllAsync(context)
+                    if (context != null && syncDeferredWhileLocked) {
+                        if (DeviceTrustManager.isEnrolled(context)) {
+                            syncAllAsync(context)
+                        } else {
+                            syncP1PlatesAsync(context)
+                        }
                     }
                 }
             }
@@ -263,6 +267,8 @@ object PriorityVault {
         val base = app.noBackupFilesDir ?: app.filesDir
         return File(base, VAULT_DIR_NAME)
     }
+
+    fun isSearchAvailable(context: Context): Boolean = true
 
     fun hasAnySyncedData(context: Context): Boolean {
         if (inMemoryPlates?.isNotEmpty() == true || inMemoryHydratedDir != null) return true
@@ -773,7 +779,6 @@ object PriorityVault {
     fun syncP1PlatesBlocking(context: Context): Boolean = synchronized(syncRunLock) {
         val app = context.applicationContext ?: context
         ensureScreenOffReceiverRegistered(app)
-        if (!DeviceTrustManager.isEnrolled(app)) return false
         if (isDeviceCurrentlyLocked(app)) {
             syncDeferredWhileLocked = true
             return false
@@ -873,19 +878,58 @@ object PriorityVault {
         purged
     }
 
+    private data class PublicGetResponse(
+        val code: Int,
+        val body: String?
+    )
+
+    private fun executePublicGet(app: Context, path: String): PublicGetResponse? {
+        val base = KokohoHubClient.hubUrl(app).trimEnd('/')
+        if (isRobolectricOrNonAndroidJvm()) {
+            val host = runCatching { java.net.URL(base).host.lowercase(Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") {
+                return null
+            }
+        }
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        return runCatching {
+            val conn = (java.net.URL("$base$cleanPath").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                val body = runCatching {
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                PublicGetResponse(code = code, body = body)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
     private fun syncP1Internal(app: Context): Boolean {
         val startDowngradeEpoch = downgradeEpoch.get()
+        val wasEnrolled = DeviceTrustManager.isEnrolled(app)
         var meta = readVaultMeta(app)
         val p1File = File(vaultDir(app), P1_PLATES_FILE)
         val effectiveSince = if (p1File.exists() && p1File.length() > 29L) meta.p1SinceMs.coerceAtLeast(0L) else 0L
+        val path = "/v1/sync/p1-plates?since_ms=$effectiveSince"
 
-        val resp = DeviceTrustManager.executeEnvelopedGet(
-            app,
-            "/v1/sync/p1-plates?since_ms=$effectiveSince"
-        ) ?: return false
-        if (resp.code !in 200..299 || resp.body.isNullOrBlank()) return false
+        val (respCode, respBody) = if (wasEnrolled) {
+            val resp = DeviceTrustManager.executeEnvelopedGet(app, path) ?: return false
+            resp.code to resp.body
+        } else {
+            val resp = executePublicGet(app, path) ?: return false
+            resp.code to resp.body
+        }
+        if (respCode !in 200..299 || respBody.isNullOrBlank()) return false
 
-        val dto = runCatching { gson.fromJson(resp.body, PlatesSyncResponseDto::class.java) }.getOrNull()
+        val dto = runCatching { gson.fromJson(respBody, PlatesSyncResponseDto::class.java) }.getOrNull()
             ?: return false
 
         val nextServerTime = dto.serverTimeMs.takeIf { it > 0L } ?: meta.p1SinceMs
@@ -897,7 +941,7 @@ object PriorityVault {
                 plates = dto.plates
             )
             val outcome = synchronized(vaultLock) {
-                if (!DeviceTrustManager.isEnrolled(app) || downgradeEpoch.get() != startDowngradeEpoch) {
+                if ((wasEnrolled && !DeviceTrustManager.isEnrolled(app)) || downgradeEpoch.get() != startDowngradeEpoch) {
                     return false
                 }
                 sealJsonToFile(app, p1File, gson.toJson(toSeal))
@@ -953,7 +997,7 @@ object PriorityVault {
             plates = mergedList
         )
         val outcome = synchronized(vaultLock) {
-            if (!DeviceTrustManager.isEnrolled(app) || downgradeEpoch.get() != startDowngradeEpoch) {
+            if ((wasEnrolled && !DeviceTrustManager.isEnrolled(app)) || downgradeEpoch.get() != startDowngradeEpoch) {
                 return false
             }
             sealJsonToFile(app, p1File, gson.toJson(toSeal))

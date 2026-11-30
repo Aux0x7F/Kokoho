@@ -139,11 +139,11 @@ class KokohoObjecthoodTest {
 
     @Test
     fun canonicalAgencyTaxonomyParityWithHub() {
-        // Every canonical Hub AgencyCategory code must round-trip 1:1 on Android
+        // Every canonical Ontology v2 Hub AgencyCategory code must round-trip 1:1 on Android
         val canonical = listOf(
             "DHS_CBP", "DHS_ICE", "DHS_HSI", "DHS_AMO", "DHS_FPS", "DHS_INTEROP",
             "FBI", "DEA", "USMS", "DOJ", "FEDERAL",
-            "AZDPS", "SHERIFF", "POLICE",
+            "STATE_POLICE", "COUNTY_SHERIFF", "CITY_POLICE",
             "DRONE", "FIRE", "SAR",
             "MILITARY", "SUSPICIOUS", "UNKNOWN"
         )
@@ -152,6 +152,10 @@ class KokohoObjecthoodTest {
             assertNotNull("Canonical Hub code $code must resolve on Android", ag)
             assertEquals(code, ag!!.id)
         }
+        // Legacy v1 codes normalize deterministically to Ontology v2 canonical codes
+        assertEquals(KokohoAgency.STATE_POLICE, KokohoAgency.fromCode("AZDPS"))
+        assertEquals(KokohoAgency.COUNTY_SHERIFF, KokohoAgency.fromCode("SHERIFF"))
+        assertEquals(KokohoAgency.CITY_POLICE, KokohoAgency.fromCode("POLICE"))
         // US Navy / USMC / USAF / Army NG NEVER coerce to DHS_INTEROP ("Likely Federal")
         for (mil in listOf("DOD_USN_USMC", "DOD_USAF", "DOD_ARMY_NG", "DOD_OTHER", "USMC", "US NAVY", "MILITARY")) {
             val ag = KokohoAgency.fromCode(mil)

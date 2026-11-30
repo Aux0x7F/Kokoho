@@ -175,6 +175,40 @@ object UsbWifi {
     private var cmdReceiver: BroadcastReceiver? = null
     private const val ACTION_CMD = "org.tucsoncommunity.kokoho.USB_WIFI_CMD"
     private var onSightings: ((List<MonitorSighting>) -> Unit)? = null
+    @Volatile private var appContext: Context? = null
+
+    private fun supervisorSourceId(deviceName: String): String = "wifi:$deviceName"
+
+    /** Refreshes UsbSensorSupervisor liveness whenever BulkRx receives bytes from the active adapter. */
+    internal fun noteBulkRxActivity() {
+        val s = current.get() ?: return
+        if (!s.stopped) {
+            UsbSensorSupervisor.onUsbActivity(supervisorSourceId(s.device), appContext)
+        }
+    }
+
+    /** Called by BulkRx at 6,000 ms zero-transfer silence after attempting endpoint halt clear / driver soft-reset. */
+    internal fun onBulkRxStallSoftReset(tag: String, elapsedMs: Long) {
+        val s = current.get() ?: return
+        if (s.stopped) return
+        log("$tag: stall soft-reset invoked at ${elapsedMs} ms on ${s.device}")
+    }
+
+    /**
+     * Called by BulkRx at 8,000 ms zero-transfer silence when soft-reset did not restore transfers:
+     * escalates to UsbSensorSupervisor drop, aborts the wedged session, and schedules clean re-open.
+     */
+    internal fun onBulkRxStallHardDrop(tag: String, elapsedMs: Long) {
+        val s = current.get() ?: return
+        if (s.stopped) return
+        val ctx = appContext
+        log("$tag: escalating ${elapsedMs} ms RX stall on ${s.device} to UsbSensorSupervisor drop")
+        UsbSensorSupervisor.onUsbDropped(supervisorSourceId(s.device), "rx_stall_${elapsedMs}ms", ctx)
+        s.stop()
+        if (ctx != null && receiver != null) {
+            main.postDelayed({ if (receiver != null) connect(ctx, ask = false) }, 1_200L)
+        }
+    }
 
     /**
      * One running adapter. Several run side by side, each with its own driver instance and thread, and share the
@@ -272,10 +306,41 @@ object UsbWifi {
         org.tucsoncommunity.kokoho.util.Prefs.WifiBand.HIGH -> high
         else -> true
     }
+    /** Primary patrol channels: 2.4 GHz (1, 6, 11) and 5 GHz UNII-1/UNII-3 (36, 40, 44, 48, 149, 153, 157, 161). */
+    internal val PATROL_PRIORITY_CHANNELS: Set<Int> = setOf(1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161)
+    internal const val PATROL_PRIORITY_WEIGHT: Int = 4
+
+    /**
+     * Weighted patrol hop schedule: weights primary patrol channels (2.4 GHz 1/6/11 and 5 GHz 36/40/44/48/149/153/157/161)
+     * 4:1 (>= 80% dwell) over secondary channels while visiting every assigned channel at least once per round.
+     * Applied after [share] so multi-adapter channel splitting is preserved intact.
+     */
+    internal fun <T> weightPatrolChannels(plan: List<T>, channelOf: (T) -> Int): List<T> {
+        if (plan.size <= 1) return plan
+        val (priority, secondary) = plan.partition { channelOf(it) in PATROL_PRIORITY_CHANNELS }
+        if (priority.isEmpty() || secondary.isEmpty()) return plan
+        val priorityPerSecondary = maxOf(
+            PATROL_PRIORITY_WEIGHT,
+            (priority.size + secondary.size - 1) / secondary.size
+        )
+        val out = ArrayList<T>(secondary.size * (priorityPerSecondary + 1))
+        var pIdx = 0
+        for (sec in secondary) {
+            repeat(priorityPerSecondary) {
+                out.add(priority[pIdx++ % priority.size])
+            }
+            out.add(sec)
+        }
+        return out
+    }
+
+    internal fun weightPatrolChannels(plan: List<Int>): List<Int> = weightPatrolChannels(plan) { it }
+
     /** [all]'s channels in the chosen band (2.4 GHz is 1-14); all of them when none are (a 2.4 GHz-only adapter on 5 GHz). */
     fun hops(all: IntArray): IntArray = (share(all.toList()).filter { inBand(it > 14) }.takeIf { it.isNotEmpty() }
         ?: all.filter { inBand(it > 14) }.takeIf { it.isNotEmpty() } ?: all.toList())
         .let { p -> mostlyLow(p) { it <= 14 } }
+        .let { p -> weightPatrolChannels(p) { it } }
         .let { p -> prioritizeDroneBeaconChannels(p, hasActiveUnpositionedDrone()) { it } }
         .toIntArray()
         .also { p -> current.get()?.planned?.addAll(p.asList()) }
@@ -458,6 +523,8 @@ object UsbWifi {
     @Synchronized
     fun start(context: Context, sightings: (List<MonitorSighting>) -> Unit) {
         val app = context.applicationContext
+        appContext = app
+        UsbSensorSupervisor.attachContext(app)
         onSightings = sightings
         if (receiver == null) {
             val r = object : BroadcastReceiver() {
@@ -471,8 +538,10 @@ object UsbWifi {
                         ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> connect(app)
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
-                            if (d != null && sessions.any { it.device == d.deviceName }) stopAdapter(d.deviceName, "USB WiFi adapter unplugged")
-                            else if (firmwareNeeded != null && d != null && chipOf(d) == firmwareNeeded) {
+                            if (d != null && sessions.any { it.device == d.deviceName }) {
+                                UsbSensorSupervisor.onUsbDropped(supervisorSourceId(d.deviceName), "detached", app)
+                                stopAdapter(d.deviceName, "USB WiFi adapter unplugged")
+                            } else if (firmwareNeeded != null && d != null && chipOf(d) == firmwareNeeded) {
                                 firmwareNeeded = null; idle = ""; FirmwarePrompt.cancel(app)
                             }
                         }
@@ -511,6 +580,9 @@ object UsbWifi {
         receiver = null
         cmdReceiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         cmdReceiver = null
+        for (s in sessions) {
+            UsbSensorSupervisor.onUsbStopped(supervisorSourceId(s.device))
+        }
         stopAdapter(null, "")
         onSightings = null
     }
@@ -573,6 +645,7 @@ object UsbWifi {
         val s = Session(d.deviceName, chip)
         s.status = "USB WiFi (${chip.name}) · starting…"
         sessions += s
+        UsbSensorSupervisor.onUsbConnected(supervisorSourceId(d.deviceName), context)
         log("Starting ${chip.name} (${"%04x:%04x".format(d.vendorId, d.productId)}) - Kokoho ${org.tucsoncommunity.kokoho.BuildConfig.VERSION_NAME}, " +
             "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}" +
             if (sessions.size > 1) " - adapter ${sessions.size} of ${sessions.size}, sharing the channels" else "")
@@ -624,6 +697,9 @@ object UsbWifi {
                 if (UsbCtl.gone && !s.stopped) {
                     log("${chip.name}: the adapter stopped answering (${UsbCtl.run} register accesses failed in a row)")
                     last = "USB WiFi (${chip.name}): the adapter stopped answering - unplug it and plug it back in"
+                }
+                if (!s.stopped) {
+                    UsbSensorSupervisor.onUsbDropped(supervisorSourceId(s.device), "driver_ended", context)
                 }
                 sessions -= s
                 // It ended on its own (an error, a failed start): its last word stays up while nothing else runs.

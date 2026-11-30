@@ -135,9 +135,6 @@ class KokohoApp : Application() {
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.data.TrustRules.load(this@KokohoApp) }
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.alpr.IgnoredCameras.load(this@KokohoApp) }
         CarState.start(this)
-        // ~60k vendor rows: load off the main thread; lookups return null until ready.
-        // A trace left "recording" by a crash / force-stop gets closed.
-        appScope.launch { runCatching { org.tucsoncommunity.kokoho.service.TripRecorder.closeStale(this@KokohoApp) } }
         // The CCTV cache too, at the same time, so the map has both ready when it opens.
         if (org.tucsoncommunity.kokoho.util.Prefs.showCctv(this)) appScope.launch(Dispatchers.IO) {
             runCatching { org.tucsoncommunity.kokoho.alpr.CctvStore.load(this@KokohoApp) }

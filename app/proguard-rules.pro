@@ -30,6 +30,7 @@
     org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo,
     org.tucsoncommunity.kokoho.posture.SurfacedOperationInfo,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$Observation,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EpochCheckpoint,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterSlice,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LearnedRepeater,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$AirborneRfCue,
@@ -38,6 +39,9 @@
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$SurfacedEntity,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterRecord,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphEvent,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EvidenceDescriptor,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LocationSightingRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$RelationEdgeRecord,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphDelta,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphSnapshot,
     org.tucsoncommunity.kokoho.alpr.KnownCamera,
@@ -93,6 +97,7 @@
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteMacBlockDto,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$TrendsSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$StateSnapshot,
+    org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemotePanicAlert,
     org.tucsoncommunity.kokoho.sdr.FreqNames$Name,
     org.tucsoncommunity.kokoho.service.CellTowerStore$Tower {
     <init>(...);
@@ -102,6 +107,7 @@
     org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo,
     org.tucsoncommunity.kokoho.posture.SurfacedOperationInfo,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$Observation,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EpochCheckpoint,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterSlice,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LearnedRepeater,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$AirborneRfCue,
@@ -110,6 +116,9 @@
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$SurfacedEntity,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterRecord,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphEvent,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EvidenceDescriptor,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LocationSightingRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$RelationEdgeRecord,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphDelta,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphSnapshot,
     org.tucsoncommunity.kokoho.alpr.KnownCamera,
@@ -165,6 +174,7 @@
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteMacBlockDto,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$TrendsSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$StateSnapshot,
+    org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemotePanicAlert,
     org.tucsoncommunity.kokoho.sdr.FreqNames$Name,
     org.tucsoncommunity.kokoho.service.CellTowerStore$Tower {
     <fields>;

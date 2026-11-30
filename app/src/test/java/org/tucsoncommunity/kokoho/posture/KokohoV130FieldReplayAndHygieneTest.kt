@@ -205,23 +205,31 @@ class KokohoV130FieldReplayAndHygieneTest {
         DeviceRegistry.report(zebraBle, emptyList(), idBle, null, null, downtownGeo, t0, here = downtownGeo)
 
         val bleSnap = KokohoPostureEngine.evaluate(ctx, t0)
-        assertTrue(
-            "Randomized-MAC BLE Axon (0x034D / 0xFE6C) must emit hw:kit:bwc:* with Bodycam capability",
-            bleSnap.activeThreats.any { t ->
-                t.capabilities.contains("Bodycam") &&
-                    t.evidenceSources.any { it.facetKey.startsWith("hw:kit:bwc:") }
-            }
-        )
-        val printerThreat = bleSnap.activeThreats.firstOrNull { t ->
-            t.evidenceSources.any { it.facetKey.startsWith("hw:kit:printer:") }
+        val bodycamThreat = bleSnap.activeThreats.firstOrNull { t ->
+            t.capabilities.contains("Bodycam") &&
+                t.evidenceSources.any { it.facetKey.startsWith("hw:kit:bwc:") }
         }
-        assertNotNull("Randomized-MAC BLE Zebra (0x01F1 / 0xFE79) must emit typed hw:kit:printer:*", printerThreat)
-        assertTrue(printerThreat!!.capabilities.contains("Citation Printer"))
-        assertFalse("Typed hw:kit:printer:* must NEVER be misclassified as Bodycam", printerThreat.capabilities.contains("Bodycam"))
-
-        // Strict deterministic correlation: standalone BLE Axon + standalone BLE Zebra without a vehicle router
-        // must remain 2 distinct entities rather than speculatively merging!
-        assertEquals(2, bleSnap.activeThreats.size)
+        assertNotNull(
+            "Randomized-MAC BLE Axon (0x034D / 0xFE6C) must emit hw:kit:bwc:* with Bodycam capability",
+            bodycamThreat
+        )
+        // Standalone uncorroborated BLE Zebra (0x01F1 / 0xFE79) without a patrol router is T1 VERY_LOW:
+        // driver emits physical hw:kit:printer:* with exactAgencyCode=null, and it neither surfaces standalone
+        // nor speculatively merges onto the standalone Axon Bodycam entity.
+        assertEquals(
+            "Standalone uncorroborated Zebra must not surface standalone or merge into Bodycam",
+            1,
+            bleSnap.activeThreats.size
+        )
+        assertFalse(
+            "Standalone Bodycam must NEVER absorb uncorroborated Zebra printer",
+            bodycamThreat!!.capabilities.contains("Citation Printer")
+        )
+        val rawPrinterObs = KokohoGraphBridge.lastIngestedBatchForTest.firstOrNull {
+            it.emitterKey.equals("hw:kit:printer:6E:AA:BB:CC:DD:EE", ignoreCase = true)
+        }
+        assertNotNull("Driver must emit typed hw:kit:printer:* observation for BLE Zebra", rawPrinterObs)
+        assertNull("Uncorroborated BLE Zebra must send exactAgencyCode = null", rawPrinterObs!!.exactAgencyCode)
 
         // 5. Speedway / I-10 Field-Drive False-Positive Suppression & Legitimate Hit Preservation (2026-11-16 16:33-17:22):
         DeviceRegistry.clear()
@@ -560,7 +568,7 @@ class KokohoV130FieldReplayAndHygieneTest {
         val heatFeaturesArr = heatGeoJson.getJSONArray("features")
         assertEquals("Heat overlay on ∞ window must populate all 3 historical points into rf-kokoho-heat", 3, heatFeaturesArr.length())
         for (i in 0 until heatFeaturesArr.length()) {
-            assertEquals("POLICE", heatFeaturesArr.getJSONObject(i).getJSONObject("properties").getString("agency"))
+            assertEquals("CITY_POLICE", heatFeaturesArr.getJSONObject(i).getJSONObject("properties").getString("agency"))
         }
 
         // Switch to 1wk with Heat overlay off and verify individual pins render and rf-kokoho-heat clears
@@ -1051,14 +1059,15 @@ class KokohoV130FieldReplayAndHygieneTest {
         assertNull("Returning to Share must clear icon again", views.shareToggleButton.icon)
         if (!KokohoDirectory.hasExtendedDirectoryCapability(ctx)) {
             assertEquals(
-                "Public build must expose ONLY Monitor and Map tabs (no Search tab on public)",
-                listOf("Monitor", "Map"),
+                "Public build exposes Monitor, Map, and Search tabs (public plates + local sightings)",
+                listOf("Monitor", "Map", "Search"),
                 views.visibleTabs.map { it.title }
             )
-            assertNull("Public build must not instantiate Search tab button", views.tabButton(KokohoViews.Tab.SEARCH))
-            assertNull("Public build must not instantiate Search view", views.searchView)
+            assertNotNull("Public build instantiates Search tab button", views.tabButton(KokohoViews.Tab.SEARCH))
+            assertNotNull("Public build instantiates Search view", views.searchView)
             views.selectTab(KokohoViews.Tab.SEARCH)
-            assertEquals("Selecting Search on public must remain a no-op on Monitor", KokohoViews.Tab.MONITOR, views.currentTab)
+            assertEquals("Selecting Search on public switches to Search", KokohoViews.Tab.SEARCH, views.currentTab)
+            views.selectTab(KokohoViews.Tab.MONITOR)
         } else {
             assertEquals(
                 "Extended directory build must expose Monitor, Map, and Search tabs",

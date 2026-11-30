@@ -14,7 +14,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.tucsoncommunity.kokoho.BuildConfig
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.Favorites
 import org.tucsoncommunity.kokoho.data.TrustRules
 import org.tucsoncommunity.kokoho.data.TrustedNetworks
@@ -580,11 +579,12 @@ object DeviceActions {
                     pattern != null && advKey != null && id == pattern.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.ADVERT, advKey, label))
                     type != null && fp != null && id == type.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.FINGERPRINT, fp, label))
                     else -> activity.lifecycleScope.launch {
-                        val dao = AppDatabase.getInstance(activity).whitelistDao()
                         val entry = WhitelistEntity(mac, label)
-                        dao.add(entry)
+                        org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(activity, entry)
                         org.tucsoncommunity.kokoho.util.Undo.show(activity, "Whitelisted $mac") {
-                            activity.lifecycleScope.launch { dao.remove(entry) }
+                            activity.lifecycleScope.launch {
+                                org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(activity, entry.mac)
+                            }
                         }
                     }
                 }
@@ -633,11 +633,12 @@ object DeviceActions {
 
     fun unwhitelist(activity: AppCompatActivity, mac: String) {
         activity.lifecycleScope.launch {
-            val dao = AppDatabase.getInstance(activity).whitelistDao()
-            val was = dao.get(mac) ?: WhitelistEntity(mac)
-            dao.remove(was)
+            val was = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.getWhitelistEntry(activity, mac) ?: WhitelistEntity(mac)
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(activity, mac)
             org.tucsoncommunity.kokoho.util.Undo.show(activity, "Removed $mac from the whitelist") {
-                activity.lifecycleScope.launch { dao.add(was) }
+                activity.lifecycleScope.launch {
+                    org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(activity, was)
+                }
             }
         }
     }

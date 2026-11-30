@@ -25,15 +25,14 @@ import kotlin.math.roundToInt
  */
 object KokohoEntityLedger {
 
-    private const val DB_FILE_NAME = "ledger.db"
     const val MAX_LEDGER_ROWS = 50_000
 
-    @Volatile
-    private var dbHelper: android.database.sqlite.SQLiteOpenHelper? = null
     @Volatile
     private var db: SQLiteDatabase? = null
     @Volatile
     private var dbOwnerDir: String? = null
+    @Volatile
+    private var hydratedGen: Long = -1L
     @Volatile
     var lastDebugError: String? = null
     private val memoryMirror = ConcurrentHashMap<String, EvaluatedThreat>()
@@ -48,87 +47,26 @@ object KokohoEntityLedger {
     private fun ensureDb(context: Context): SQLiteDatabase? {
         val app = context.applicationContext ?: context
         val ownerDir = app.filesDir.absolutePath
-        db?.let { existing ->
-            if (existing.isOpen && ownerDir == dbOwnerDir) {
-                return existing
+        return runCatching {
+            val opened = KokohoDatabaseV2.getDatabase(app) ?: return null
+            val gen = KokohoDatabaseV2.currentGeneration
+            if (db === opened && opened.isOpen && ownerDir == dbOwnerDir && hydratedGen == gen) {
+                return opened
             }
-            runCatching { existing.close() }
-            runCatching { dbHelper?.close() }
-            db = null
-            dbHelper = null
-            dbOwnerDir = null
             memoryMirror.clear()
             persistedStampByUuid.clear()
-        }
-        return runCatching {
-            app.getDatabasePath(DB_FILE_NAME).parentFile?.mkdirs()
-            val helper = object : android.database.sqlite.SQLiteOpenHelper(app, DB_FILE_NAME, null, 1) {
-                override fun onCreate(sqLiteDatabase: SQLiteDatabase) {
-                    createSchema(sqLiteDatabase)
-                }
-
-                override fun onUpgrade(sqLiteDatabase: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-                    createSchema(sqLiteDatabase)
-                }
-            }
-            val opened = helper.writableDatabase
-            createSchema(opened)
-            dbHelper = helper
             db = opened
             dbOwnerDir = ownerDir
+            hydratedGen = gen
             hydrateMemoryMirror(opened)
             opened
         }.onFailure { lastDebugError = "ensureDb: $it" }.getOrNull()
     }
 
-    private fun createSchema(opened: SQLiteDatabase) {
-        opened.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS local_entities (
-                uuid                TEXT PRIMARY KEY,
-                agency_code         TEXT NOT NULL,
-                label               TEXT NOT NULL,
-                posture             TEXT NOT NULL,
-                class_conf          INTEGER NOT NULL,
-                spatial_conf        INTEGER NOT NULL,
-                est_dist_m          INTEGER NOT NULL,
-                base_radius_m       INTEGER NOT NULL,
-                summary             TEXT NOT NULL,
-                first_seen_ms       INTEGER NOT NULL,
-                updated_at_ms       INTEGER NOT NULL,
-                lat                 REAL,
-                lon                 REAL,
-                is_approx           INTEGER NOT NULL DEFAULT 0,
-                is_pinpointed       INTEGER NOT NULL DEFAULT 0,
-                is_aircraft         INTEGER NOT NULL DEFAULT 0,
-                is_helicopter       INTEGER NOT NULL DEFAULT 0,
-                is_circling         INTEGER NOT NULL DEFAULT 0,
-                is_drone            INTEGER NOT NULL DEFAULT 0,
-                alt_ft              INTEGER,
-                hardware_id         TEXT,
-                sighting_count      INTEGER NOT NULL DEFAULT 1,
-                capabilities_json   TEXT NOT NULL DEFAULT '[]',
-                evidence_json       TEXT NOT NULL DEFAULT '[]',
-                derived_card_json   TEXT,
-                active_plate        TEXT,
-                prior_plates_json   TEXT NOT NULL DEFAULT '[]',
-                what_code           TEXT,
-                operation_id        TEXT
-            )
-            """.trimIndent()
-        )
-        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN derived_card_json TEXT") }
-        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN active_plate TEXT") }
-        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN prior_plates_json TEXT NOT NULL DEFAULT '[]'") }
-        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN what_code TEXT") }
-        runCatching { opened.execSQL("ALTER TABLE local_entities ADD COLUMN operation_id TEXT") }
-        opened.execSQL("CREATE INDEX IF NOT EXISTS idx_local_entities_updated ON local_entities(updated_at_ms DESC)")
-    }
-
     private val ledgerGson = Gson()
 
     private fun stampOf(t: EvaluatedThreat): String =
-        "${t.updatedAtMs}|${t.agency.id}|${t.label}|${t.sightingCount}|${t.uncertaintyRadiusM}|${t.isPinpointed}|${t.lat}|${t.lon}|${t.operatorLat}|${t.operatorLon}|${t.altitudeFtAgl}|${t.evidenceSources.size}|${t.capabilities.size}|${t.activePlate}|${t.priorPlates.size}|${t.whatCode}|${t.operationId}|${t.derivedCard?.whatResolution}|${t.derivedCard?.whoResolution}"
+        "${t.updatedAtMs}|${t.agency.id}|${t.label}|${t.sightingCount}|${t.uncertaintyRadiusM}|${t.isPinpointed}|${t.lat}|${t.lon}|${t.operatorLat}|${t.operatorLon}|${t.altitudeFtAgl}|${t.evidenceSources.size}|${t.capabilities.size}|${t.activePlate}|${t.priorPlates.size}|${t.whatCode}|${t.operationId}|${t.derivedCard?.whatResolution}|${t.derivedCard?.whoResolution}|${t.spatialResolution.name}|${t.threatLevel}"
 
     private val suppressedLedgerTextRegex = Regex(
         "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b)"
@@ -356,8 +294,8 @@ object KokohoEntityLedger {
         runCatching {
             val stalePoisonUuids = ArrayList<String>()
             database.rawQuery(
-                "SELECT uuid, agency_code, label, posture, class_conf, spatial_conf, est_dist_m, base_radius_m, summary, updated_at_ms, lat, lon, is_approx, is_pinpointed, is_aircraft, is_helicopter, is_circling, is_drone, alt_ft, hardware_id, sighting_count, capabilities_json, evidence_json, derived_card_json, active_plate, prior_plates_json, what_code, operation_id " +
-                    "FROM local_entities",
+                "SELECT uuid, agency_code, label, posture, class_conf, spatial_conf, est_dist_m, base_radius_m, summary, updated_at_ms, lat, lon, is_approx, is_pinpointed, is_aircraft, is_helicopter, is_circling, is_drone, alt_ft, hardware_id, sighting_count, capabilities_json, evidence_json, derived_card_json, active_plate, prior_plates_json, what_code, operation_id, spatial_resolution, threat_level " +
+                    "FROM entities",
                 null
             ).use { c ->
                 while (c.moveToNext()) {
@@ -385,10 +323,14 @@ object KokohoEntityLedger {
                         stalePoisonUuids += uuid
                         continue
                     }
+                    val storedLat = if (c.isNull(10)) null else c.getDouble(10)
+                    val storedLon = if (c.isNull(11)) null else c.getDouble(11)
                     val rawAgency = KokohoAgency.fromCode(c.getString(1)) ?: KokohoAgency.UNKNOWN
                     val agency = when {
-                        (hwClean.startsWith("00:30:44:74:") || hwClean.startsWith("06:30:44:74:")) -> KokohoAgency.SHERIFF
-                        hwClean.startsWith("00:30:44:22:8") -> KokohoAgency.FIRE
+                        (hwClean.startsWith("00:30:44:74:") || hwClean.startsWith("06:30:44:74:")) &&
+                            KokohoSignatures.inPimaTucsonRegion(storedLat, storedLon) -> KokohoAgency.COUNTY_SHERIFF
+                        hwClean.startsWith("00:30:44:22:8") &&
+                            KokohoSignatures.inPimaTucsonRegion(storedLat, storedLon) -> KokohoAgency.FIRE
                         else -> rawAgency
                     }
                     val posture = runCatching { PostureColor.valueOf(c.getString(3)) }.getOrDefault(PostureColor.YELLOW)
@@ -409,13 +351,25 @@ object KokohoEntityLedger {
                     }
                     val isStandaloneOp = KokohoPostureEngine.isStandaloneDroneOperator(badges, hwRaw)
                     val baseRadM = c.getInt(7)
-                    val storedLat = if (c.isNull(10)) null else c.getDouble(10)
-                    val storedLon = if (c.isNull(11)) null else c.getDouble(11)
-                    val hasRemoteIdMeta = isDroneFinal && !isStandaloneOp && (droneMeta.altFtAgl != null || droneMeta.operatorLat != null)
-                    val isPinpointedFinal = (c.getInt(13) != 0) ||
-                        isStandaloneOp ||
-                        baseRadM <= KokohoPostureEngine.PINPOINT_POINT_RADIUS_M ||
-                        (hasRemoteIdMeta && baseRadM <= 40)
+                    val storedSpatialResRaw = if (c.columnCount > 28 && !c.isNull(28)) c.getString(28) else null
+                    val storedSpatialRes = if (isStandaloneOp) {
+                        SpatialResolution.PINPOINT
+                    } else if (!storedSpatialResRaw.isNullOrBlank()) {
+                        SpatialResolution.fromWire(storedSpatialResRaw)
+                    } else if (c.getInt(13) != 0) {
+                        SpatialResolution.PINPOINT
+                    } else if (c.getInt(12) != 0) {
+                        SpatialResolution.SHIFTED_AREA
+                    } else {
+                        SpatialResolution.OBSERVER_RING
+                    }
+                    val storedThreatLevel = if (c.columnCount > 29 && !c.isNull(29)) {
+                        c.getInt(29).coerceIn(1, 5)
+                    } else {
+                        1
+                    }
+                    val isPinpointedFinal = storedSpatialRes == SpatialResolution.PINPOINT
+                    val isApproxFinal = storedSpatialRes != SpatialResolution.OBSERVER_RING
                     val rawLbl = c.getString(2) ?: agency.friendlyLabel
                     val cleanLbl = if (isDroneFinal) KokohoPostureEngine.sanitizeDroneOperatorSuffix(rawLbl) else rawLbl
                     val cleanSum = if (isDroneFinal) KokohoPostureEngine.sanitizeDroneOperatorSuffix(c.getString(8) ?: "") else (c.getString(8) ?: "")
@@ -437,7 +391,7 @@ object KokohoEntityLedger {
                         updatedAtMs = c.getLong(9),
                         lat = storedLat,
                         lon = storedLon,
-                        isApproximatedPosition = c.getInt(12) != 0,
+                        isApproximatedPosition = isApproxFinal,
                         isPinpointed = isPinpointedFinal,
                         isAircraft = false,
                         isHelicopter = c.getInt(15) != 0,
@@ -456,7 +410,9 @@ object KokohoEntityLedger {
                         priorPlates = if (c.columnCount > 25 && !c.isNull(25)) parseStringList(c.getString(25)) else emptyList(),
                         shouldPersistLedger = true,
                         whatCode = rowWhatCode,
-                        operationId = if (c.columnCount > 27 && !c.isNull(27)) c.getString(27)?.takeIf { it.isNotBlank() } else null
+                        operationId = if (c.columnCount > 27 && !c.isNull(27)) c.getString(27)?.takeIf { it.isNotBlank() } else null,
+                        spatialResolution = storedSpatialRes,
+                        threatLevel = storedThreatLevel
                     )
                     val mergedHydrated = resolveCanonicalMergedThreat(threat)
                     if (mergedHydrated.uuid != uuid) {
@@ -473,7 +429,7 @@ object KokohoEntityLedger {
                         for (chunk in stalePoisonUuids.chunked(200)) {
                             val placeholders = chunk.joinToString(",") { "?" }
                             database.execSQL(
-                                "DELETE FROM local_entities WHERE uuid IN ($placeholders)",
+                                "DELETE FROM entities WHERE uuid IN ($placeholders)",
                                 chunk.toTypedArray()
                             )
                         }
@@ -613,9 +569,18 @@ object KokohoEntityLedger {
         val incomingWitness = extractCanonicalWitnessKeys(threat)
         val incomingDroneKeys = extractCanonicalDroneKeys(threat)
         val incomingGroups = extractCanonicalRouterGroups(threat)
+        val incomingCanonHwKeys = KokohoPostureEngine.canonicalUnificationKeys(threat)
+            .filter { k ->
+                k.startsWith("hw:mac:") ||
+                    k.startsWith("hw:kit:") ||
+                    k.startsWith("kitmac:") ||
+                    k.startsWith("uas:mac:") ||
+                    k.startsWith("uas:id:")
+            }
+            .toSet()
         val hasDronePilot = (threat.isDrone || incomingDroneKeys.isNotEmpty()) &&
             threat.operatorLat != null && threat.operatorLon != null
-        if (incomingWitness.isEmpty() && incomingDroneKeys.isEmpty() && incomingGroups.isEmpty() && !hasDronePilot) {
+        if (incomingWitness.isEmpty() && incomingDroneKeys.isEmpty() && incomingGroups.isEmpty() && incomingCanonHwKeys.isEmpty() && !hasDronePilot) {
             return threat
         }
 
@@ -635,6 +600,16 @@ object KokohoEntityLedger {
                     KokohoPostureEngine.haversineMeters(existing.operatorLat, existing.operatorLon, threat.operatorLat!!, threat.operatorLon!!) <= 25.0 &&
                     KokohoPostureEngine.haversineMeters(existing.lat, existing.lon, threat.lat, threat.lon) <= 150.0
                 ) {
+                    return@firstOrNull true
+                }
+            }
+            if (incomingCanonHwKeys.isNotEmpty() &&
+                kotlin.math.abs(existing.updatedAtMs - threat.updatedAtMs) <= 15 * 60_000L
+            ) {
+                val exHw = KokohoPostureEngine.canonicalUnificationKeys(existing)
+                val spatialOk = existing.lat == null || existing.lon == null || threat.lat == null || threat.lon == null ||
+                    KokohoPostureEngine.haversineMeters(existing.lat, existing.lon, threat.lat, threat.lon) <= 500.0
+                if (spatialOk && exHw.any { it in incomingCanonHwKeys }) {
                     return@firstOrNull true
                 }
             }
@@ -668,6 +643,11 @@ object KokohoEntityLedger {
         val mergedBadges = (matched.evidenceSources + threat.evidenceSources).distinctBy { b ->
             KokohoSightingsStore.canonicalFacetOrNodeKey(b.facetKey).ifEmpty { b.facetKey }
         }
+        val mergedSpatialRes = if (matched.spatialResolution.ordinal >= threat.spatialResolution.ordinal) {
+            matched.spatialResolution
+        } else {
+            threat.spatialResolution
+        }
         return primary.copy(
             uuid = matched.uuid,
             trackUuid = matched.trackUuid,
@@ -679,7 +659,11 @@ object KokohoEntityLedger {
             operatorLon = threat.operatorLon ?: matched.operatorLon,
             altitudeFtAgl = threat.altitudeFtAgl ?: matched.altitudeFtAgl,
             sightingCount = max(matched.sightingCount, threat.sightingCount),
-            shouldPersistLedger = true
+            shouldPersistLedger = true,
+            spatialResolution = mergedSpatialRes,
+            isApproximatedPosition = mergedSpatialRes != SpatialResolution.OBSERVER_RING,
+            isPinpointed = mergedSpatialRes == SpatialResolution.PINPOINT,
+            threatLevel = max(matched.threatLevel, threat.threatLevel).coerceIn(1, 5)
         )
     }
 
@@ -697,7 +681,7 @@ object KokohoEntityLedger {
             persistedStampByUuid.remove(threat.uuid)
             ioExecutor.execute {
                 ensureDb(appCtx)?.let { database ->
-                    runCatching { database.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(threat.uuid)) }
+                    runCatching { database.execSQL("DELETE FROM entities WHERE uuid = ?", arrayOf(threat.uuid)) }
                 }
             }
         }
@@ -758,8 +742,10 @@ object KokohoEntityLedger {
                     put("prior_plates_json", priorPlatesArr)
                     if (!merged.whatCode.isNullOrBlank()) put("what_code", merged.whatCode) else putNull("what_code")
                     if (!merged.operationId.isNullOrBlank()) put("operation_id", merged.operationId) else putNull("operation_id")
+                    put("spatial_resolution", merged.spatialResolution.name)
+                    put("threat_level", merged.threatLevel.coerceIn(1, 5))
                 }
-                database.insertWithOnConflict("local_entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                database.insertWithOnConflict("entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                 if (nowMs - lastPruneAtMs > 15 * 60_000L) {
                     lastPruneAtMs = nowMs
                     pruneOverflowIfNeeded(database)
@@ -840,8 +826,10 @@ object KokohoEntityLedger {
                             put("prior_plates_json", priorPlatesArr)
                             if (!merged.whatCode.isNullOrBlank()) put("what_code", merged.whatCode) else putNull("what_code")
                             if (!merged.operationId.isNullOrBlank()) put("operation_id", merged.operationId) else putNull("operation_id")
+                            put("spatial_resolution", merged.spatialResolution.name)
+                            put("threat_level", merged.threatLevel.coerceIn(1, 5))
                         }
-                        database.insertWithOnConflict("local_entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        database.insertWithOnConflict("entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
                     database.setTransactionSuccessful()
                 } finally {
@@ -859,9 +847,9 @@ object KokohoEntityLedger {
         if (memoryMirror.size <= MAX_LEDGER_ROWS) return
         database.execSQL(
             """
-            DELETE FROM local_entities
+            DELETE FROM entities
             WHERE uuid NOT IN (
-                SELECT uuid FROM local_entities ORDER BY updated_at_ms DESC LIMIT $MAX_LEDGER_ROWS
+                SELECT uuid FROM entities ORDER BY updated_at_ms DESC LIMIT $MAX_LEDGER_ROWS
             )
             """.trimIndent()
         )
@@ -874,13 +862,20 @@ object KokohoEntityLedger {
 
     fun preloadAsync(context: Context) {
         val app = context.applicationContext ?: context
-        if (db?.isOpen == true && dbOwnerDir == app.filesDir.absolutePath) return
+        if (db?.isOpen == true && dbOwnerDir == app.filesDir.absolutePath && hydratedGen == KokohoDatabaseV2.currentGeneration) return
         ioExecutor.execute { runCatching { ensureDb(app) } }
+    }
+
+    fun allPersisted(context: Context?): List<EvaluatedThreat> {
+        if (context != null) ensureDb(context)
+        return memoryMirror.values
+            .filter { !it.isAircraft }
+            .sortedByDescending { it.updatedAtMs }
     }
 
     /** Zero-I/O read from [memoryMirror] for `< 50ms` UI-thread MapFragment rendering. */
     fun peekMemoryMirrorWithinWindow(context: Context?, nowMs: Long, windowMs: Long): List<EvaluatedThreat> {
-        if (context != null && db == null) {
+        if (context != null && (db == null || hydratedGen != KokohoDatabaseV2.currentGeneration)) {
             preloadAsync(context)
         }
         val cutoff = nowMs - max(0L, windowMs)
@@ -890,7 +885,7 @@ object KokohoEntityLedger {
     }
 
     fun getWithinRollingWindow(context: Context?, nowMs: Long, windowMs: Long): List<EvaluatedThreat> {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null) ensureDb(context)
         val cutoff = nowMs - max(0L, windowMs)
         return memoryMirror.values.filter { t ->
             !t.isAircraft && t.updatedAtMs in cutoff..(nowMs + 60_000L)
@@ -898,7 +893,7 @@ object KokohoEntityLedger {
     }
 
     fun findByUuid(context: Context?, uuid: String): EvaluatedThreat? {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null) ensureDb(context)
         val clean = KokohoSignatures.normalizeEntityId(uuid)
         return memoryMirror[clean]
     }
@@ -910,14 +905,14 @@ object KokohoEntityLedger {
         val appCtx = context?.applicationContext ?: context
         if (appCtx != null) {
             ioExecutor.execute {
-                runCatching { ensureDb(appCtx)?.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(clean)) }
+                runCatching { ensureDb(appCtx)?.execSQL("DELETE FROM entities WHERE uuid = ?", arrayOf(clean)) }
             }
         }
     }
 
     /**
      * Immediately evicts disconfirmed stationary/ISP/False-Positive blips from both volatile RAM
-     * ([memoryMirror]) and durable SQLite `ledger.db`.
+     * ([memoryMirror]) and durable SQLite `kokoho_v2.db`.
      */
     fun evictDisconfirmed(context: Context?, uuids: Collection<String>) {
         if (uuids.isEmpty()) return
@@ -938,7 +933,7 @@ object KokohoEntityLedger {
                     targetDb.beginTransaction()
                     try {
                         for (id in cleaned) {
-                            targetDb.execSQL("DELETE FROM local_entities WHERE uuid = ?", arrayOf(id))
+                            targetDb.execSQL("DELETE FROM entities WHERE uuid = ?", arrayOf(id))
                         }
                         targetDb.setTransactionSuccessful()
                     } finally {
@@ -955,7 +950,7 @@ object KokohoEntityLedger {
         val appCtx = context?.applicationContext ?: context
         val clearTask = Runnable {
             val targetDb = if (appCtx != null) ensureDb(appCtx) else db
-            runCatching { targetDb?.execSQL("DELETE FROM local_entities") }
+            runCatching { targetDb?.execSQL("DELETE FROM entities") }
             memoryMirror.clear()
             persistedStampByUuid.clear()
         }

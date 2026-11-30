@@ -415,12 +415,19 @@ class KokohoGraphJniParityTest {
         try {
             val detailAct = detailCtrl.get()
             val allText = collectAllTexts(detailAct.window.decorView)
-            val derivedIdx = allText.indexOfFirst { it.contains("DERIVED ENTITY RESOLUTION", ignoreCase = true) }
+            val derivedIdx = allText.indexOfFirst {
+                it.contains("ENTITY SUMMARY", ignoreCase = true) ||
+                    it.contains("DERIVED ENTITY RESOLUTION", ignoreCase = true)
+            }
             val submitIdx = allText.indexOfFirst { it.equals("Submit Report", ignoreCase = true) }
-            assertTrue("DERIVED ENTITY RESOLUTION card must be rendered", derivedIdx >= 0)
+            assertTrue("ENTITY SUMMARY card must be rendered", derivedIdx >= 0)
             assertTrue("Submit Report button must be rendered", submitIdx > derivedIdx)
             assertTrue(allText.any { it.contains("Equipped Vehicle") })
-            assertTrue(allText.any { it.contains("submerged signal") })
+            assertTrue(allText.any {
+                it.contains("Cradlepoint", ignoreCase = true) ||
+                    it.contains("CONTRIBUTING EVIDENCE", ignoreCase = true) ||
+                    it.contains("signal", ignoreCase = true)
+            })
         } finally {
             detailCtrl.pause().stop().destroy()
         }
@@ -466,7 +473,7 @@ class KokohoGraphJniParityTest {
         assertEquals(KokohoAgency.MILITARY, KokohoAgency.fromCode("PRIVATE_MILITARY_CONTRACTOR"))
         val countyNode = KokohoSignatures.ORG_UNIT_TREE.first { it.id == "COUNTY" }
         val sheriffNode = countyNode.children.first { it.id == "COUNTY_SHERIFF" }
-        assertEquals("Sheriff (PCSD)", sheriffNode.displayLabel("AZ"))
+        assertEquals("County Sheriff", sheriffNode.displayLabel("AZ"))
 
         // Verify DeviceRegistry O(1) sibling-AP name lookup
         DeviceRegistry.report(

@@ -80,6 +80,8 @@ class CarReworkTest {
 
     @After
     fun tearDown() {
+        org.tucsoncommunity.kokoho.util.CarMessages.clear(car)
+        org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(car, axonMac)
         ScanForegroundService.isRunning = false
         ScanForegroundService.setLastFixForTest(null)
         AlprStore.setForTest(emptyList())
@@ -359,7 +361,7 @@ class CarReworkTest {
 
         val msg = runBlocking { AlertActionReceiver.ignore(ctx, axonMac) }
         assertTrue(msg.startsWith("Whitelisted"))
-        val wl = runBlocking { org.tucsoncommunity.kokoho.data.AppDatabase.getInstance(ctx).whitelistDao().all().first() }
+        val wl = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.getWhitelistEntries(ctx)
         assertTrue(wl.any { it.mac == axonMac })
     }
 
@@ -370,9 +372,13 @@ class CarReworkTest {
         val hit = Hit(Category.BODY_CAM, "Axon body camera", 90, "BWCDEVICE tag", "test")
         org.tucsoncommunity.kokoho.util.NotificationHelper.sendAlert(ctx, axonMac, hit, -58)
         assertEquals(axonMac, AlertLog.recent(ctx).first().mac)
+        org.tucsoncommunity.kokoho.util.CarMessages.post(ctx, "Nearby: Axon body camera.", axonMac)
         val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
-        val posted = org.robolectric.Shadows.shadowOf(nm).allNotifications.last()
-        val actions = androidx.car.app.notification.CarAppExtender(posted).actions
-        assertEquals(listOf("Mute 30 min", "Ignore"), actions.map { it.title.toString() })
+        val posted = org.robolectric.Shadows.shadowOf(nm).getNotification(org.tucsoncommunity.kokoho.util.CarMessages.NOTIFICATION_ID)
+        val actionTitles = posted.actions.orEmpty().map { it.title.toString() }
+        assertEquals(listOf("Reply"), actionTitles)
+        assertEquals(axonMac, org.tucsoncommunity.kokoho.util.CarMessages.lastMac)
+        assertEquals(org.tucsoncommunity.kokoho.util.CarMessages.Command.MUTE, org.tucsoncommunity.kokoho.util.CarMessages.command("mute"))
+        assertEquals(org.tucsoncommunity.kokoho.util.CarMessages.Command.IGNORE, org.tucsoncommunity.kokoho.util.CarMessages.command("ignore"))
     }
 }

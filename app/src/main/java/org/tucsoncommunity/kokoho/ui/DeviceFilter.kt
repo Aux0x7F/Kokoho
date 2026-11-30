@@ -2,7 +2,6 @@ package org.tucsoncommunity.kokoho.ui
 
 import android.content.Context
 import org.tucsoncommunity.kokoho.data.Favorites
-import org.tucsoncommunity.kokoho.data.TripDeviceEntity
 import org.tucsoncommunity.kokoho.data.WhitelistCache
 import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.Category
@@ -86,9 +85,6 @@ enum class DeviceFilter(val label: String, val liveOnly: Boolean = false) {
 
     fun matches(s: DeviceRegistry.Snapshot): Boolean = matches(seen(s))
 
-    /** A device saved in a snapshot or a trace (its type read with today's names, see [DeviceIntel.savedType]). */
-    fun matches(d: TripDeviceEntity): Boolean = !liveOnly && matches(seen(d))
-
     fun matches(s: Seen): Boolean = when (this) {
         ALL -> true
         FLAGGED -> s.flagged
@@ -162,12 +158,6 @@ enum class DeviceFilter(val label: String, val liveOnly: Boolean = false) {
         fun seen(s: DeviceRegistry.Snapshot) = Seen(
             s.mac, s.deviceType, s.name, s.hits, s.sources, s.best != null && !WhitelistCache.contains(s.mac),
             s.facts, s.isNew, s.remoteId != null, s.vendor
-        )
-
-        fun seen(d: TripDeviceEntity) = Seen(
-            d.mac, DeviceIntel.savedType(d.deviceType, d.vendor, d.mac).orEmpty(), d.name,
-            listOfNotNull(Category.parse(d.category)?.let { Hit(it, d.label, d.confidence, d.evidence.orEmpty(), "") }),
-            setOfNotNull(Advert.Source.entries.firstOrNull { it.name == d.source }), d.flagged, vendor = d.vendor
         )
 
         fun parse(name: String?) = entries.firstOrNull { it.name == name } ?: ALL

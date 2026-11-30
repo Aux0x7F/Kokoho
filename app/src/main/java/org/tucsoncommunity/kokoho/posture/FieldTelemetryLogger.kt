@@ -107,8 +107,9 @@ object FieldTelemetryLogger {
     private val coOccurrences = ConcurrentHashMap<String, CoOccurrenceAccumulator>()
 
     fun isEnabled(context: Context): Boolean {
+        if (!BuildConfig.DEBUG) return false
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_ENABLED, BuildConfig.DEBUG)
+        return prefs.getBoolean(KEY_ENABLED, true)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
@@ -116,6 +117,24 @@ object FieldTelemetryLogger {
             .edit()
             .putBoolean(KEY_ENABLED, enabled)
             .apply()
+    }
+
+    /**
+     * Records the exact observation batch handed to the native `kokoho-graph` reducer (debug builds only),
+     * so every field drive can be replayed 1:1 through the shared Rust core and scored against prior systems.
+     * `EVAL_PASS.raw_observations` only carries Hub upload candidates and is not a faithful graph input.
+     */
+    fun recordGraphIngest(observationsJson: String, nowMs: Long) {
+        val app = runCatching { org.tucsoncommunity.kokoho.KokohoApp.appContext }.getOrNull() ?: return
+        if (!isEnabled(app)) return
+        val obsArray = runCatching { org.json.JSONArray(observationsJson) }.getOrNull() ?: return
+        val row = JSONObject().apply {
+            put("type", "GRAPH_INGEST")
+            put("session_id", sessionId)
+            put("ts_ms", nowMs)
+            put("obs", obsArray)
+        }
+        appendJsonLineAsync(app, row)
     }
 
     /**

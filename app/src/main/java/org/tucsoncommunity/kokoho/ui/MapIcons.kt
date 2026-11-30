@@ -131,6 +131,7 @@ object MapIcons {
 
     enum class BadgeIconKind(val id: String) {
         CAR("car"),
+        AGENT("agent"),
         HELICOPTER("heli"),
         SMALL_PLANE("plane"),
         DRONE("drone"),
@@ -206,6 +207,22 @@ object MapIcons {
                 // Wheels
                 c.drawCircle(cx - r * 0.30f, cy + r * 0.28f, r * 0.12f, fill)
                 c.drawCircle(cx + r * 0.30f, cy + r * 0.28f, r * 0.12f, fill)
+            }
+            BadgeIconKind.AGENT -> {
+                // Dismounted agent silhouette: head + tactical vest shoulders + chest bodycam lens dot
+                c.drawCircle(cx, cy - r * 0.31f, r * 0.20f, fill)
+                val torso = android.graphics.Path().apply {
+                    moveTo(cx - r * 0.42f, cy + r * 0.44f)
+                    quadTo(cx - r * 0.42f, cy - r * 0.04f, cx, cy - r * 0.04f)
+                    quadTo(cx + r * 0.42f, cy - r * 0.04f, cx + r * 0.42f, cy + r * 0.44f)
+                    close()
+                }
+                c.drawPath(torso, fill)
+                val vestCutout = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = bgColorArgb
+                    style = Paint.Style.FILL
+                }
+                c.drawCircle(cx + r * 0.15f, cy + r * 0.18f, r * 0.09f, vestCutout)
             }
             BadgeIconKind.HELICOPTER -> {
                 // Top-down rotorcraft: vertical fuselage + tailboom + 4-blade X rotor

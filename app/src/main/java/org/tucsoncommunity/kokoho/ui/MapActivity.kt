@@ -13,7 +13,6 @@ class MapActivity : AppCompatActivity() {
 
     companion object {
         const val HEADING_MIN_SPEED_MS = MapFragment.HEADING_MIN_SPEED_MS
-        const val EXTRA_TRIP_ID = MapFragment.EXTRA_TRIP_ID
         /** Open the map centred here (e.g. a cell tower), without following your position. */
         const val EXTRA_CENTER_LAT = MapFragment.EXTRA_CENTER_LAT
         const val EXTRA_CENTER_LON = MapFragment.EXTRA_CENTER_LON

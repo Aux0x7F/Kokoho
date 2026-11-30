@@ -200,6 +200,26 @@ object AlertPlayer {
         if (Prefs.detectorSound(context) && Prefs.gpsVoice(context)) announce(context, "GPS connected")
     }
 
+    /** Crisp rising two-tone chime when an external USB sensor connects. Respects mute/ringer rules like [tick]. */
+    fun usbConnected(context: Context) {
+        val inCar = CarState.connected
+        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !(inCar || ringerAllowsSound(context))) return
+        val attrs = toneAttributes(context, inCar)
+        Beeper.playTones(attrs, Beeper.usbConnected)
+    }
+
+    /** Falling unplug alert tone + short double vibration when an external USB sensor disconnects or stalls. */
+    fun usbDropped(context: Context) {
+        val inCar = CarState.connected
+        if (!Prefs.alertsSilenced(context) && Prefs.soundEnabled(context) && (inCar || ringerAllowsSound(context))) {
+            val attrs = toneAttributes(context, inCar)
+            Beeper.playTones(attrs, Beeper.usbDropped)
+        }
+        if (Prefs.vibrateEnabled(context)) {
+            vibrate(context, longArrayOf(0, 90, 80, 120))
+        }
+    }
+
     /** A spoken navigation instruction (no beep, no vibration); silent when alerts are muted. */
     fun announce(context: Context, text: String) {
         if (Prefs.alertsSilenced(context)) return

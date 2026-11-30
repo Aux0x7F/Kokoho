@@ -9,17 +9,12 @@ import android.util.Log
 import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.KokohoApp
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
-import org.tucsoncommunity.kokoho.service.TripRecorder
 import org.tucsoncommunity.kokoho.util.Permissions
 import org.tucsoncommunity.kokoho.util.Prefs
 
 /**
- * Starts scanning (and, if chosen, a trace) when the phone connects to your car (its
- * Bluetooth, chosen in Settings, or Android Auto) and stops it when you leave - but only
- * if it was started this way, so a scan or trace you started yourself is never cut off.
- *
- * Android lets an app start a foreground service from the background for
- * Bluetooth broadcasts that need BLUETOOTH_CONNECT, which is what makes this work.
+ * Starts scanning when the phone connects to your car (its Bluetooth, chosen in Settings, or Android Auto)
+ * and stops it when you leave - but only if it was started this way, so a scan you started yourself is never cut off.
  */
 object CarAutoStart {
 
@@ -27,8 +22,7 @@ object CarAutoStart {
 
     fun onCarConnected(context: Context, why: String) {
         val scan = Prefs.carAutoStart(context)
-        val record = Prefs.carAutoRecord(context)
-        if (!scan && !record) return
+        if (!scan) return
         if (Permissions.missingRequired(context).isNotEmpty()) return
         try {
             if (!ScanForegroundService.isRunning) {
@@ -40,27 +34,11 @@ object CarAutoStart {
             Log.w(TAG, "Could not start scanning ($why)", e)
             return
         }
-        if (record && !TripRecorder.isRecording) {
-            val app = context.applicationContext as KokohoApp
-            app.appScope.launch {
-                runCatching { TripRecorder.start(app) }.onFailure { Log.w(TAG, "Could not start the trace ($why)", it) }.getOrNull() ?: return@launch
-                Prefs.setRecordingByCar(app, true)
-                Log.i(TAG, "Trace started: $why")
-                refreshLocation(app)
-            }
-        }
     }
 
     fun onCarDisconnected(context: Context, why: String) {
         if (Prefs.recordingByCar(context)) {
             Prefs.setRecordingByCar(context, false)
-            // Detached at once, so the scan stopping next can't end it a second time; written in the app's scope.
-            TripRecorder.detach()?.let { trip ->
-                val app = context.applicationContext as KokohoApp
-                app.appScope.launch { runCatching { TripRecorder.persist(app, trip) } }
-                Log.i(TAG, "Trace saved: $why")
-                if (!Prefs.startedByCar(context)) refreshLocation(app)
-            }
         }
         if (!Prefs.startedByCar(context)) return
         Prefs.setStartedByCar(context, false)

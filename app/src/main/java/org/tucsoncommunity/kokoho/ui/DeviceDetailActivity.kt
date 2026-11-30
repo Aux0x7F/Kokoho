@@ -79,15 +79,28 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         fun openLocation(activity: Context, locationId: String) {
             val key = KokohoDirectory.canonicalLocationId(locationId)
+            if (activity is DeviceDetailActivity) {
+                activity.pushNode(DetailNode.Location(key))
+                return
+            }
             activity.startActivity(
-                Intent(activity, DeviceDetailActivity::class.java).putExtra(EXTRA_MAC, key)
+                Intent(activity, DeviceDetailActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_MAC, key)
             )
         }
 
         fun openPerson(activity: Context, personId: String) {
-            val key = "person:" + KokohoDirectory.canonicalPersonId(personId)
+            val canonical = KokohoDirectory.canonicalPersonId(personId)
+            if (activity is DeviceDetailActivity) {
+                activity.pushNode(DetailNode.Person(canonical))
+                return
+            }
+            val key = "person:$canonical"
             activity.startActivity(
-                Intent(activity, DeviceDetailActivity::class.java).putExtra(EXTRA_MAC, key)
+                Intent(activity, DeviceDetailActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_MAC, key)
             )
         }
     }
@@ -114,12 +127,14 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     private var mapEngine: MapEngine? = null
     private var rfMap: RfMap? = null
+    private val mapLeaseOwnerId: String = "detail-${System.identityHashCode(this)}"
     private var mapTargetLat: Double = 32.2226
     private var mapTargetLon: Double = -110.9747
     private var mapTargetRadiusM: Int = 250
     private var mapTargetColorArgb: Int = KokohoAgency.DHS_CBP.mapColorArgb
     private var mapTargetAgencyId: String = KokohoAgency.DHS_CBP.id
     private var mapTargetPinpointed: Boolean = false
+    private var mapTargetShowDot: Boolean = true
     private var mapTargetIsFacility: Boolean = false
     private var mapTargetLabel: String = ""
     private var mapTargetIconKind: MapIcons.BadgeIconKind = MapIcons.BadgeIconKind.CAR
@@ -222,6 +237,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         rootLayout.addView(mapContainer)
 
         runCatching {
+            MapSurfaceLease.acquireDetailSurface(mapLeaseOwnerId) { releaseMiniMap() }
             val engine = MapEngine.create(this)
             mapContainer.addView(
                 engine.view,
@@ -306,6 +322,15 @@ class DeviceDetailActivity : AppCompatActivity() {
         renderCurrentNode()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val rawKey = intent.getStringExtra(EXTRA_MAC)?.trim()
+        if (!rawKey.isNullOrEmpty()) {
+            pushNode(parseInitialNode(rawKey))
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         runCatching { mapEngine?.onStart() }
@@ -330,12 +355,31 @@ class DeviceDetailActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun releaseMiniMap() {
+        MapSurfaceLease.releaseDetailSurface(mapLeaseOwnerId)
+        val engine = mapEngine
+        val map = rfMap
+        rfMap = null
+        mapEngine = null
+        if (engine != null) {
+            runCatching { engine.onPause() }
+            runCatching { engine.onStop() }
+        }
+        if (map != null) {
+            runCatching { map.destroy() }
+        }
+        if (engine != null) {
+            runCatching { engine.onDestroy() }
+        }
+        if (::mapContainer.isInitialized) {
+            runCatching { mapContainer.removeAllViews() }
+        }
+    }
+
     override fun onDestroy() {
         unregisterTrustListener?.invoke()
         unregisterTrustListener = null
-        runCatching { mapEngine?.onDestroy() }
-        mapEngine = null
-        rfMap = null
+        releaseMiniMap()
         super.onDestroy()
     }
 
@@ -424,7 +468,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         val localeCode = org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
         val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(uuid, nowMs, localeCode)
-        val agency = witness?.takeIf { it.reportKind == "LE" }?.agencyCode?.let { KokohoAgency.fromCode(it) }
+        val agency = witness?.takeIf { it.isSighting }?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: threat?.agency
             ?: graphEntity?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: cachedTrack?.category?.let { KokohoAgency.fromCode(it) }
@@ -465,6 +509,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             isAirOrTrack && (threat?.isHelicopter == true || KokohoSignatures.isHelicopterAirframe(null, agency.id, highestTitle, agency)) ->
                 MapIcons.BadgeIconKind.HELICOPTER
             isAirOrTrack -> MapIcons.BadgeIconKind.SMALL_PLANE
+            threat?.whatCode.equals("AGENT", ignoreCase = true) ||
+                (threat == null && witness?.subjectKind.equals("AGENT", ignoreCase = true)) ->
+                MapIcons.BadgeIconKind.AGENT
             else -> MapIcons.BadgeIconKind.CAR
         }
         mapTargetTrackPoints = cachedTrack?.points?.takeIf { it.size >= 2 }
@@ -477,8 +524,17 @@ class DeviceDetailActivity : AppCompatActivity() {
             mapTargetRadiusM = threat?.uncertaintyRadiusM ?: if (cachedTrack != null) 25 else 40
             mapTargetColorArgb = agency.mapColorArgb
             mapTargetAgencyId = agency.id
-            mapTargetPinpointed = threat?.isPinpointed ?: (cachedTrack != null)
+            mapTargetPinpointed = if (threat != null) {
+                threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.PINPOINT
+            } else {
+                cachedTrack != null
+            }
             mapTargetIsFacility = threat?.whatCode.equals("FACILITY", ignoreCase = true)
+            mapTargetShowDot = mapTargetIsFacility || if (threat != null) {
+                threat.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING
+            } else {
+                true
+            }
             mapTargetLabel = highestTitle
             redrawMiniMap()
         } else {
@@ -528,7 +584,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                     else -> "Equipped Vehicle"
                 }
                 val whoFallback = when {
-                    witness != null && witness.reportKind == "LE" && !isUnattr -> "${agency.shortName} (Clamped 100%)"
+                    witness != null && witness.isSighting && !isUnattr -> "${agency.shortName} (Clamped 100%)"
                     isUnattr -> "Unattributed · Suspicious"
                     else -> "${agency.shortName} (${confPct}%)"
                 }
@@ -583,7 +639,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         addKeyValueRow(derivedCardView, "Entity Type", resolvedDerivedCard.whatResolution.ifBlank { "Equipped Vehicle" })
 
-        val isUnconfirmedOrSuspicious = (witness == null || witness.reportKind != "LE") && (
+        val isUnconfirmedOrSuspicious = (witness == null || !witness.isSighting) && (
             agency == KokohoAgency.SUSPICIOUS ||
                 agency == KokohoAgency.UNKNOWN ||
                 resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) ||
@@ -2098,7 +2154,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                     details = mapTargetLabel,
                     radiusM = if (mapTargetPinpointed) null else mapTargetRadiusM.toDouble(),
                     whereNote = "",
-                    showDot = true,
+                    showDot = mapTargetShowDot,
                     opacity = 1.0,
                     iconKind = mapTargetIconKind,
                     agencyId = mapTargetAgencyId

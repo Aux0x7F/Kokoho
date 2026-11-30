@@ -1,14 +1,8 @@
 package org.tucsoncommunity.kokoho.data
 
-import androidx.room.ColumnInfo
-import androidx.room.Entity
-import androidx.room.Index
-import androidx.room.PrimaryKey
-
-/** One logged watchlist / signature match. Default values match MIGRATION_1_2. */
-@Entity(tableName = "detections", indices = [Index("timestamp"), Index("mac")])
+/** One logged watchlist / signature match projected from Unified DB v2. */
 data class DetectionEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val id: Long = 0,
     val mac: String,
     val label: String,
     val source: String, // "BLE" or "WIFI"
@@ -17,13 +11,24 @@ data class DetectionEntity(
     val latitude: Double? = null,
     val longitude: Double? = null,
     /** A detect.Category name. */
-    @ColumnInfo(defaultValue = "CUSTOM") val category: String = "CUSTOM",
-    @ColumnInfo(defaultValue = "0") val confidence: Int = 0,
-    @ColumnInfo(defaultValue = "") val evidence: String = "",
+    val category: String = "CUSTOM",
+    val confidence: Int = 0,
+    val evidence: String = "",
     val vendor: String? = null,
     val deviceName: String? = null,
-    /** The radio side in words ("5 GHz · channel 36 · WPA2"), from v2.30 ([org.tucsoncommunity.kokoho.detect.DeviceIntel.radioSummary]). */
+    /** The radio side in words ("5 GHz · channel 36 · WPA2"). */
     val radio: String? = null,
-    /** Which radio heard it ("USB WiFi", "ESP32", "Bluetooth", "via Pixel 7"), from v2.34 ([org.tucsoncommunity.kokoho.esp.HeardBy.tag]). */
+    /** Which radio heard it ("USB WiFi", "ESP32", "Bluetooth", "via Pixel 7"). */
     val heardBy: String? = null
+)
+
+/** Spatial bounding spot of a stationary router/printer hydrated into [org.tucsoncommunity.kokoho.detect.FixedRouter]. */
+data class Spot(
+    val mac: String,
+    val lat: Double,
+    val lon: Double,
+    val minLat: Double,
+    val minLon: Double,
+    val maxLat: Double,
+    val maxLon: Double
 )

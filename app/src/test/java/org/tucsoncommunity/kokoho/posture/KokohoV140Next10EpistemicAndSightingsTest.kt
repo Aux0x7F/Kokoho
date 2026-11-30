@@ -65,6 +65,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         File(ctx.filesDir, "field_telemetry").deleteRecursively()
         CrashLog.clear(ctx)
         SdrRadio.clearPriorityP25CacheForTest()
+        KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
         KokohoSignatures.clearTpmsStateForTest(ctx)
         KokohoSignatures.ensureLoaded(ctx)
@@ -132,7 +133,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
 
     @Test
     fun suite1PriorityIdentifyP25RepeatCooldownDm408ExclusionAndRfProximityRamp() {
-        assertEquals(1446, BuildConfig.VERSION_CODE)
+        assertEquals(1447, BuildConfig.VERSION_CODE)
         assertTrue(BuildConfig.VERSION_NAME.startsWith("1.4.0"))
         assertFalse("Trunked P25Hunt must remain OFF by default", Prefs.sdrP25(ctx))
 
@@ -546,6 +547,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
 
         // 2. Witness key unification: witness:point:<uuid>, WITNESS:<UUID>, and witness:<uuid> normalize to 1 entity
         KokohoPostureEngine.clearLocalState()
+        KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
         prefs.edit().remove("witness_reports_json").commit()
 

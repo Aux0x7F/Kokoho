@@ -262,8 +262,8 @@ object WebAuthQrDialog {
                 gravity = Gravity.END
             }
             val isVpnGateMessage = message.contains("VPN", ignoreCase = true) ||
-                message.contains("Tucson IP", ignoreCase = true) ||
-                message.contains("Tucson network", ignoreCase = true)
+                message.contains("metro", ignoreCase = true) ||
+                message.contains("current city", ignoreCase = true)
             if (!ok && isVpnGateMessage) {
                 val recheckBtn = KokohoJourneyUi.secondaryActionButton(activity, "Re-Check VPN") {
                     org.tucsoncommunity.kokoho.posture.VpnGeoGate.recheckAsync(activity, forceSeatedCheck = true) { verdict ->
@@ -271,13 +271,13 @@ object WebAuthQrDialog {
                             dismiss()
                             android.widget.Toast.makeText(
                                 activity,
-                                "VPN verified outside Tucson. Tap or scan again to continue.",
+                                "VPN verified outside your current city. Tap or scan again to continue.",
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         } else {
                             android.widget.Toast.makeText(
                                 activity,
-                                "Tucson IP still detected. Connect your VPN to an exit outside Southern Arizona first.",
+                                "Local metro IP still detected. Connect your VPN to an exit outside your current city first.",
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         }

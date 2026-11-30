@@ -4,7 +4,6 @@ import android.content.Context
 import android.location.Location
 import android.net.Uri
 import android.provider.DocumentsContract
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,7 +37,7 @@ object LiveExport {
         lastWrite = now
         val tree = Prefs.liveExportTree(context)?.let(Uri::parse) ?: run { status = "Live export: choose a folder in Settings > Data"; return }
         try {
-            val rows = AppDatabase.getInstance(context).detectionDao().since(sessionStart)
+            val rows = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.intentionalDetectionRows(context, sessionStart)
             write(context, tree, CSV, "text/csv", Exporter.csv(rows))
             write(context, tree, KML, "application/vnd.google-earth.kml+xml", Exporter.kml(rows))
             write(context, tree, GEOJSON, "application/geo+json", geoJson(DeviceRegistry.snapshot(now), here, now))

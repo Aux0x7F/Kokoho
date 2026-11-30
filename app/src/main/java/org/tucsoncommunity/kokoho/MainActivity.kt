@@ -302,7 +302,6 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 org.tucsoncommunity.kokoho.ui.DemoData.populate(anchor)
                 org.tucsoncommunity.kokoho.ui.DemoData.seedAlerts(this@MainActivity, anchor)
-                anchor?.let { org.tucsoncommunity.kokoho.ui.DemoData.seedHistory(this@MainActivity, it) }
                 org.tucsoncommunity.kokoho.ui.DemoData.stayHeard(anchor)
             }
             // Made-up aircraft drifting around, for the list, the map and its Aircraft filter.
@@ -1660,49 +1659,11 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /** Keeps the device list as shown now (filter and search applied) under a name, to look at later (History > Snapshots). */
-    private fun saveSnapshot() {
-        val devices = shownDevices
-        if (devices.isEmpty()) {
-            android.widget.Toast.makeText(this, "The list is empty: nothing to save", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        val input = android.widget.EditText(this).apply {
-            setText(org.tucsoncommunity.kokoho.data.Snapshots.defaultName()); selectAll()
-            setSingleLine()
-        }
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("Save snapshot")
-            .setMessage("Keeps the ${devices.size} device${if (devices.size == 1) "" else "s"} in the list now, to look at later in History > Snapshots.")
-            .setView(android.widget.FrameLayout(this).apply { setPadding(pad, 0, pad, 0); addView(input) })
-            .setPositiveButton("Save") { _, _ ->
-                val name = input.text.toString().trim().ifEmpty { org.tucsoncommunity.kokoho.data.Snapshots.defaultName() }
-                val app = applicationContext
-                lifecycleScope.launch {
-                    val id = runCatching { org.tucsoncommunity.kokoho.data.Snapshots.save(app, name, devices) }.getOrNull()
-                    if (id == null) {
-                        android.widget.Toast.makeText(this@MainActivity, "Couldn't save the snapshot", android.widget.Toast.LENGTH_SHORT).show()
-                        return@launch
-                    }
-                    com.google.android.material.snackbar.Snackbar.make(binding.root, "Snapshot saved", com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
-                        .setAction("View") {
-                            startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.SnapshotActivity::class.java)
-                                .putExtra(org.tucsoncommunity.kokoho.ui.SnapshotActivity.EXTRA_TRIP_ID, id))
-                        }
-                        .show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (org.tucsoncommunity.kokoho.ui.DeviceOrder.onMenuItem(item, this)) { render(); return true }
         return when (item.itemId) {
             R.id.action_waze_now -> { org.tucsoncommunity.kokoho.ui.WazeUi.checkNow(this); true }
             R.id.action_waze_status -> { org.tucsoncommunity.kokoho.ui.WazeUi.openStatus(this); true }
-            R.id.action_device_history -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.DeviceHistoryActivity::class.java)); true }
             R.id.action_match_log -> { startActivity(Intent(this, DetectionLogActivity::class.java)); true }
             R.id.action_false_alerts -> { startActivity(Intent(this, DetectionLogActivity::class.java).putExtra(DetectionLogActivity.EXTRA_FALSE_ALERTS, true)); true }
             R.id.action_settings -> { startActivity(Intent(this, SettingsActivity::class.java)); true }
@@ -1715,14 +1676,6 @@ class MainActivity : AppCompatActivity() {
             R.id.action_whitelist -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.whitelist.WhitelistActivity::class.java)); true }
             R.id.action_probes -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.probes.ProbeListActivity::class.java)); true }
             R.id.action_export -> { Exporter.showExportMenu(this); true }
-            R.id.action_traces -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.TripsActivity::class.java)); true }
-            R.id.action_snapshots -> {
-                startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.TripsActivity::class.java)
-                    .putExtra(org.tucsoncommunity.kokoho.ui.TripsActivity.EXTRA_SECTION, org.tucsoncommunity.kokoho.data.TripEntity.KIND_SNAPSHOT))
-                true
-            }
-            R.id.action_save_snapshot -> { saveSnapshot(); true }
-            R.id.action_history -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.HistoryActivity::class.java)); true }
             // Like a radar detector's mute: a tap snoozes for the set length; muted or snoozed, a tap brings the sound back.
             R.id.action_mute -> {
                 if (Prefs.alertsSilenced(this)) soundOn() else snoozeFor(Prefs.snoozeMinutes(this))

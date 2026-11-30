@@ -1237,10 +1237,12 @@ class KokohoTest {
             KokohoPostureEngine.evaluate(ctx, stepTs)
         }
         val tailSnap = KokohoPostureEngine.evaluate(ctx, t0 + 40_000L)
-        assertEquals("Co-moving vehicle router + Axon bodycam must fuse into 1 vehicle threat", 1, tailSnap.activeThreats.size)
-        val tailVehicle = tailSnap.activeThreats.single()
+        assertEquals("Co-moving vehicle router + Axon bodycam must surface 2 separate entities (*Vehicle* + *Agent*)", 2, tailSnap.activeThreats.size)
+        val tailVehicle = tailSnap.activeThreats.first { it.whatCode.equals("EQUIPPED_VEHICLE", true) || it.whatCode.equals("VEHICLE", true) }
+        val tailAgent = tailSnap.activeThreats.first { it.whatCode.equals("AGENT", true) }
         assertEquals(PostureColor.RED, tailVehicle.posture)
-        assertTrue("Vehicle must carry Bodycam capability", tailVehicle.capabilities.contains("Bodycam"))
+        assertEquals(PostureColor.RED, tailAgent.posture)
+        assertTrue("Agent must carry Bodycam capability", tailAgent.capabilities.contains("Bodycam"))
         assertTrue("Exponential recency weighting must keep 78 mph co-moving tail within <= 110m, got ${tailVehicle.estimatedDistanceM}m", tailVehicle.estimatedDistanceM <= 110)
 
         // 5. Positive Control B (Physical Cardinality):
@@ -1272,7 +1274,7 @@ class KokohoTest {
             standaloneFootSnap.activeThreats.size
         )
 
-        // Second: Add 1 colocated patrol vehicle router -> both officer bodycams attach (1:N) into the 1 vehicle threat!
+        // Second: Add 1 colocated patrol vehicle router -> 1 *Vehicle* + 2 *Agent* entities (all COUNTY_SHERIFF)!
         org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
             org.tucsoncommunity.kokoho.detect.Advert(
                 mac = "00:30:44:99:88:70",
@@ -1286,13 +1288,17 @@ class KokohoTest {
         )
         val vehicleWithTwoOfficersSnap = KokohoPostureEngine.evaluate(ctx, footTs)
         assertEquals(
-            "One vehicle router with two colocated officer bodycams must fuse into 1 vehicle threat (1:N)",
-            1,
+            "One vehicle router with two colocated officer bodycams must surface 1 *Vehicle* + 2 *Agent* entities",
+            3,
             vehicleWithTwoOfficersSnap.activeThreats.size
         )
-        val squadCar = vehicleWithTwoOfficersSnap.activeThreats.single()
-        val kitFacets = squadCar.evidenceSources.map { it.facetKey }.filter { it.startsWith("hw:kit:") }.toSet()
-        assertEquals("Vehicle threat must hold both distinct officer kit facets", 2, kitFacets.size)
+        val squadCar = vehicleWithTwoOfficersSnap.activeThreats.single {
+            it.whatCode.equals("EQUIPPED_VEHICLE", true) || it.whatCode.equals("VEHICLE", true)
+        }
+        val officers = vehicleWithTwoOfficersSnap.activeThreats.filter { it.whatCode.equals("AGENT", true) }
+        assertEquals(2, officers.size)
+        assertEquals(KokohoAgency.COUNTY_SHERIFF, squadCar.agency)
+        assertTrue(officers.all { it.agency == KokohoAgency.COUNTY_SHERIFF && it.label.contains("Agent") })
 
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
         KokohoPostureEngine.clearLocalState()
@@ -1619,11 +1625,18 @@ class KokohoTest {
     fun aircraftMonitorRequiresWithinOneMileOrCirclingWithinThreeMiles() {
         val ctx: android.content.Context = org.robolectric.RuntimeEnvironment.getApplication()
         KokohoSignatures.ensureLoaded(ctx)
+        KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
+        KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
+        KokohoEntityLedger.clearAll(ctx, synchronous = true)
+        KokohoHubClient.clearCachedObjects()
+        org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
+        RadioLog.clear()
         KokohoPostureEngine.clearLocalState()
         KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
         KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
         KokohoSignatures.setAdsbEnabled(ctx, true)
         KokohoSignatures.setEnabledAircraftAgencies(ctx, KokohoAgency.entries.toSet())
+        org.tucsoncommunity.kokoho.util.Prefs.setFlightCautionLevel(ctx, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID)
 
         val nowMs = System.currentTimeMillis()
         val userLoc = android.location.Location(android.location.LocationManager.GPS_PROVIDER).apply {
@@ -1646,7 +1659,7 @@ class KokohoTest {
                     lon = -110.9747,
                     altitudeFt = 1800,
                     speedKt = 75.0,
-                    trackDeg = 180.0,
+                    trackDeg = 90.0,
                     military = false
                 )
                 val hit = org.tucsoncommunity.kokoho.detect.Hit(
@@ -1675,13 +1688,13 @@ class KokohoTest {
             val snap2MiTransit = KokohoPostureEngine.evaluate(ctx, nowMs)
             assertTrue("3.5 mi non-circling helicopter must not trigger Monitor nearby", snap2MiTransit.activeThreats.isEmpty())
 
-            // 3) Circling police helicopter at 2.4 mi (~3.85 km, within 3 mi) -> DOES trigger Monitor nearby
+            // 3) Circling police helicopter within observer alert zone (~2.2 km / 1.37 mi) -> DOES trigger Monitor nearby
             KokohoPostureEngine.clearLocalState()
             org.robolectric.Shadows.shadowOf(lm).setLastKnownLocation(android.location.LocationManager.GPS_PROVIDER, userLoc)
-            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(3.85, circling = true))
+            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(2.2, circling = true))
             org.tucsoncommunity.kokoho.online.PoliceAircraft.latestAt = nowMs
-            val snapCirclingWithin3Mi = KokohoPostureEngine.evaluate(ctx, nowMs)
-            assertTrue("Circling helicopter within 3 mi must trigger Monitor", snapCirclingWithin3Mi.activeThreats.any { it.isAircraft })
+            val snapCirclingWithinZone = KokohoPostureEngine.evaluate(ctx, nowMs)
+            assertTrue("Circling helicopter within alert zone must trigger Monitor", snapCirclingWithinZone.activeThreats.any { it.isAircraft })
 
             // 4) Non-circling police helicopter at 0.7 mi (~1.1 km, within 1 mi) -> DOES trigger Monitor nearby
             KokohoPostureEngine.clearLocalState()

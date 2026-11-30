@@ -24,7 +24,25 @@ object KokohoSightingsStore {
 
     private const val DB_FILE_NAME = "sightings.db"
     const val MAX_SIGHTING_ROWS = 50_000
+    const val MAX_MEMORY_SIGHTINGS = 2_500
+    const val SIGHTING_WRITE_THROTTLE_MS = 60_000L
+    const val SIGHTING_WRITE_THROTTLE_M = 50.0
     private const val BUCKET_30M_MS = 30 * 60_000L
+
+    private val EPHEMERAL_TELEMETRY_PREFIXES = listOf(
+        "uas:alt_ft_agl:",
+        "uas:alt_m_agl:",
+        "uas:op:",
+        "uas:hdg:",
+        "air:alt_ft_msl:",
+        "air:hdg:"
+    )
+
+    fun isEphemeralTelemetryFacet(facetKey: String): Boolean {
+        val trimmed = facetKey.trim()
+        if (trimmed.isEmpty()) return false
+        return EPHEMERAL_TELEMETRY_PREFIXES.any { trimmed.startsWith(it, ignoreCase = true) }
+    }
 
     data class EvidenceCatalogEntry(
         val facetKey: String,
@@ -56,13 +74,13 @@ object KokohoSightingsStore {
     )
 
     @Volatile
-    private var dbHelper: SQLiteOpenHelper? = null
-
-    @Volatile
     private var db: SQLiteDatabase? = null
 
     @Volatile
     private var dbOwnerDir: String? = null
+
+    @Volatile
+    private var hydratedGen: Long = -1L
 
     private val catalogByFacet = ConcurrentHashMap<String, EvidenceCatalogEntry>()
     private val sightingsById = ConcurrentHashMap<String, KokohoGraphBridge.LocationSightingRecord>()
@@ -70,109 +88,33 @@ object KokohoSightingsStore {
     private val persistedCatalogStamps = ConcurrentHashMap<String, String>()
     private val persistedSightingStamps = ConcurrentHashMap<String, String>()
     private val persistedRelationStamps = ConcurrentHashMap<String, String>()
+    private data class SightingThrottleMark(val lastWriteMs: Long, val lat: Double, val lon: Double)
+    private val lastSightingWriteBySubjectCell = ConcurrentHashMap<String, SightingThrottleMark>()
 
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "kokoho-sightings-io").apply { isDaemon = true }
     }
 
+    private fun needsDbRefresh(): Boolean =
+        db == null || db?.isOpen != true || hydratedGen != KokohoDatabaseV2.currentGeneration
+
     @Synchronized
     private fun ensureDb(context: Context): SQLiteDatabase? {
         val app = context.applicationContext ?: context
         val ownerDir = app.filesDir.absolutePath
-        db?.let { existing ->
-            if (existing.isOpen && ownerDir == dbOwnerDir) {
-                return existing
-            }
-            runCatching { existing.close() }
-            runCatching { dbHelper?.close() }
-            db = null
-            dbHelper = null
-            dbOwnerDir = null
-            clearMapsInMemory()
-        }
         return runCatching {
-            app.getDatabasePath(DB_FILE_NAME).parentFile?.mkdirs()
-            val helper = object : SQLiteOpenHelper(app, DB_FILE_NAME, null, 1) {
-                override fun onCreate(sqLiteDatabase: SQLiteDatabase) {
-                    createSchema(sqLiteDatabase)
-                }
-
-                override fun onUpgrade(sqLiteDatabase: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-                    createSchema(sqLiteDatabase)
-                }
+            val opened = KokohoDatabaseV2.getDatabase(app) ?: return null
+            val gen = KokohoDatabaseV2.currentGeneration
+            if (db === opened && opened.isOpen && ownerDir == dbOwnerDir && hydratedGen == gen) {
+                return opened
             }
-            val opened = helper.writableDatabase
-            createSchema(opened)
-            dbHelper = helper
+            clearMapsInMemory()
             db = opened
             dbOwnerDir = ownerDir
+            hydratedGen = gen
             hydrateFromDatabase(opened)
             opened
         }.getOrNull()
-    }
-
-    private fun createSchema(opened: SQLiteDatabase) {
-        opened.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS evidence_catalog (
-                facet_key           TEXT PRIMARY KEY,
-                semantic_title      TEXT NOT NULL,
-                semantic_subtitle   TEXT NOT NULL,
-                modality            TEXT NOT NULL,
-                tier                INTEGER NOT NULL,
-                vendor              TEXT,
-                ssid_or_alpha       TEXT,
-                make_model          TEXT,
-                agency_hint         TEXT,
-                ontology_tags_json  TEXT NOT NULL DEFAULT '[]',
-                first_seen_ms       INTEGER NOT NULL,
-                last_seen_ms        INTEGER NOT NULL,
-                sighting_count      INTEGER NOT NULL DEFAULT 1
-            )
-            """.trimIndent()
-        )
-        opened.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS location_sightings (
-                sighting_id             TEXT PRIMARY KEY,
-                subject_key             TEXT NOT NULL,
-                entity_uuid             TEXT,
-                facet_key               TEXT,
-                h3_res8                 INTEGER NOT NULL,
-                lat                     REAL NOT NULL,
-                lon                     REAL NOT NULL,
-                uncertainty_m           REAL NOT NULL,
-                seen_start_ms           INTEGER NOT NULL,
-                seen_end_ms             INTEGER NOT NULL,
-                peak_signal_db          INTEGER,
-                what_code               TEXT NOT NULL,
-                agency_code             TEXT NOT NULL,
-                supposition_pct         INTEGER NOT NULL,
-                semantic_summary        TEXT NOT NULL,
-                co_present_facets_json  TEXT NOT NULL DEFAULT '[]',
-                ontology_tags_json      TEXT NOT NULL DEFAULT '[]'
-            )
-            """.trimIndent()
-        )
-        opened.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS emitter_relations (
-                id_a                TEXT NOT NULL,
-                id_b                TEXT NOT NULL,
-                co_presence_llr     REAL NOT NULL,
-                kinematic_corr      REAL NOT NULL,
-                shared_sightings    INTEGER NOT NULL DEFAULT 1,
-                last_seen_ms        INTEGER NOT NULL,
-                last_h3_res8        INTEGER NOT NULL,
-                relation_kind       TEXT NOT NULL,
-                PRIMARY KEY(id_a, id_b)
-            )
-            """.trimIndent()
-        )
-        opened.execSQL("CREATE INDEX IF NOT EXISTS idx_sightings_entity ON location_sightings(entity_uuid, seen_end_ms DESC)")
-        opened.execSQL("CREATE INDEX IF NOT EXISTS idx_sightings_facet ON location_sightings(facet_key, seen_end_ms DESC)")
-        opened.execSQL("CREATE INDEX IF NOT EXISTS idx_sightings_seen_end ON location_sightings(seen_end_ms DESC)")
-        opened.execSQL("CREATE INDEX IF NOT EXISTS idx_catalog_last_seen ON evidence_catalog(last_seen_ms DESC)")
     }
 
     private fun clearMapsInMemory() {
@@ -182,7 +124,22 @@ object KokohoSightingsStore {
         persistedCatalogStamps.clear()
         persistedSightingStamps.clear()
         persistedRelationStamps.clear()
+        lastSightingWriteBySubjectCell.clear()
     }
+
+    private fun enforceMemorySightingsCap() {
+        if (sightingsById.size <= MAX_MEMORY_SIGHTINGS) return
+        val excess = sightingsById.size - MAX_MEMORY_SIGHTINGS
+        val oldest = sightingsById.values
+            .sortedBy { it.seenEndMs }
+            .take(excess)
+        for (old in oldest) {
+            sightingsById.remove(old.sightingId)
+            persistedSightingStamps.remove(old.sightingId)
+        }
+    }
+
+    internal fun memorySightingsCountForTest(): Int = sightingsById.size
 
     private fun hydrateFromDatabase(database: SQLiteDatabase) {
         runCatching {
@@ -192,6 +149,7 @@ object KokohoSightingsStore {
             ).use { c ->
                 while (c.moveToNext()) {
                     val fk = c.getString(0) ?: continue
+                    if (isEphemeralTelemetryFacet(fk)) continue
                     val entry = EvidenceCatalogEntry(
                         facetKey = fk,
                         semanticTitle = c.getString(1) ?: fk,
@@ -212,7 +170,8 @@ object KokohoSightingsStore {
                 }
             }
             database.rawQuery(
-                "SELECT sighting_id, subject_key, entity_uuid, facet_key, h3_res8, lat, lon, uncertainty_m, seen_start_ms, seen_end_ms, peak_signal_db, what_code, agency_code, supposition_pct, semantic_summary, co_present_facets_json, ontology_tags_json FROM location_sightings",
+                "SELECT sighting_id, subject_key, entity_uuid, facet_key, h3_res8, lat, lon, uncertainty_m, seen_start_ms, seen_end_ms, peak_signal_db, what_code, agency_code, supposition_pct, semantic_summary, co_present_facets_json, ontology_tags_json " +
+                    "FROM location_sightings ORDER BY seen_end_ms DESC LIMIT $MAX_MEMORY_SIGHTINGS",
                 null
             ).use { c ->
                 while (c.moveToNext()) {
@@ -294,10 +253,8 @@ object KokohoSightingsStore {
             }
         }
         if (trimmed.startsWith("hw:kit:", ignoreCase = true)) {
-            val rest = trimmed.substring(7)
-            val kind = rest.substringBefore(':').lowercase(Locale.US)
-            val mac = KokohoSignatures.normalizeMac(rest.substringAfter(':', ""))
-            return if (mac.isNotEmpty()) "hw:kit:$kind:$mac" else trimmed.lowercase(Locale.US)
+            val canon = KokohoSignatures.canonicalFacetKey(trimmed)
+            return if (canon.isNotEmpty()) canon else trimmed.lowercase(Locale.US)
         }
         if (trimmed.startsWith("uas:mac:", ignoreCase = true)) {
             return "uas:mac:${KokohoSignatures.normalizeMac(trimmed.substring(8))}"
@@ -350,7 +307,7 @@ object KokohoSightingsStore {
         synchronous: Boolean = false
     ) {
         val appCtx = context?.applicationContext ?: context
-        if (appCtx != null && db == null) {
+        if (appCtx != null && needsDbRefresh()) {
             ensureDb(appCtx)
         }
 
@@ -363,8 +320,9 @@ object KokohoSightingsStore {
             seenAtMs: Long,
             incrementSighting: Boolean
         ) {
+            if (isEphemeralTelemetryFacet(desc.facetKey)) return
             val canonKey = canonicalFacetOrNodeKey(desc.facetKey)
-            if (canonKey.isEmpty() || canonKey.startsWith("entity:")) return
+            if (canonKey.isEmpty() || canonKey.startsWith("entity:") || isEphemeralTelemetryFacet(canonKey)) return
             val ts = if (desc.lastSeenMs > 0L) desc.lastSeenMs else seenAtMs
             val prev = catalogByFacet[canonKey]
             val mergedTags = ((prev?.ontologyTags.orEmpty()) + desc.ontologyTags)
@@ -447,10 +405,19 @@ object KokohoSightingsStore {
                 ontologyTags = mergedTags
             )
             sightingsById[sid] = updated
+            val throttleKey = "$normSubj:$effH3"
+            val lastMark = lastSightingWriteBySubjectCell[throttleKey]
+            val throttleAllowsWrite = lastMark == null ||
+                (endMs - lastMark.lastWriteMs) >= SIGHTING_WRITE_THROTTLE_MS ||
+                KokohoPostureEngine.haversineMeters(lastMark.lat, lastMark.lon, updated.lat, updated.lon) >= SIGHTING_WRITE_THROTTLE_M
             val stamp = stampOfSighting(updated)
-            if (persistedSightingStamps[sid] != stamp) {
+            if (persistedSightingStamps[sid] != stamp && throttleAllowsWrite) {
                 persistedSightingStamps[sid] = stamp
                 dirtySightings[sid] = updated
+                lastSightingWriteBySubjectCell[throttleKey] = SightingThrottleMark(endMs, updated.lat, updated.lon)
+            }
+            if (sightingsById.size > MAX_MEMORY_SIGHTINGS) {
+                enforceMemorySightingsCap()
             }
             return isNewSighting
         }
@@ -540,8 +507,10 @@ object KokohoSightingsStore {
                     }
                 }
 
-            val canonFacets = descriptors.map { canonicalFacetOrNodeKey(it.facetKey) }
-                .filter { it.isNotEmpty() && !it.startsWith("entity:") }
+            val canonFacets = descriptors
+                .filterNot { isEphemeralTelemetryFacet(it.facetKey) }
+                .map { canonicalFacetOrNodeKey(it.facetKey) }
+                .filter { it.isNotEmpty() && !it.startsWith("entity:") && !isEphemeralTelemetryFacet(it) }
                 .distinct()
 
             val mergedOntologyTags = buildList {
@@ -587,8 +556,9 @@ object KokohoSightingsStore {
             )
 
             for (desc in descriptors) {
+                if (isEphemeralTelemetryFacet(desc.facetKey)) continue
                 val canonFk = canonicalFacetOrNodeKey(desc.facetKey)
-                if (canonFk.isEmpty() || canonFk.startsWith("entity:")) continue
+                if (canonFk.isEmpty() || canonFk.startsWith("entity:") || isEphemeralTelemetryFacet(canonFk)) continue
                 val isNewFacetSighting = putSighting(
                     KokohoGraphBridge.LocationSightingRecord(
                         sightingId = "",
@@ -718,7 +688,7 @@ object KokohoSightingsStore {
     }
 
     fun sightingsForEntity(context: Context?, entityUuid: String): List<KokohoGraphBridge.LocationSightingRecord> {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null && needsDbRefresh()) ensureDb(context)
         val normUuid = KokohoSignatures.normalizeEntityId(entityUuid)
         if (normUuid.isEmpty()) return emptyList()
         val subjEntity = "entity:$normUuid"
@@ -738,7 +708,7 @@ object KokohoSightingsStore {
     }
 
     fun sightingsForFacet(context: Context?, facetKey: String): List<KokohoGraphBridge.LocationSightingRecord> {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null && needsDbRefresh()) ensureDb(context)
         val canon = canonicalFacetOrNodeKey(facetKey)
         if (canon.isEmpty()) return emptyList()
         val rawMac = facetKey.trim().removePrefix("hw:mac:").removePrefix("device:").let { KokohoSignatures.normalizeMac(it) }
@@ -764,7 +734,7 @@ object KokohoSightingsStore {
     }
 
     fun evidenceEntry(context: Context?, facetKey: String): EvidenceCatalogEntry? {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null && needsDbRefresh()) ensureDb(context)
         val canon = canonicalFacetOrNodeKey(facetKey)
         catalogByFacet[canon]?.let { return it }
         val rawClean = facetKey.trim()
@@ -775,7 +745,7 @@ object KokohoSightingsStore {
     }
 
     fun allCatalogEntries(context: Context?): List<EvidenceCatalogEntry> {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null && needsDbRefresh()) ensureDb(context)
         return catalogByFacet.values.sortedByDescending { it.lastSeenMs }
     }
 
@@ -784,7 +754,7 @@ object KokohoSightingsStore {
         idOrFacet: String,
         maxHops: Int = 2
     ): List<RelatedNeighborItem> {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null && needsDbRefresh()) ensureDb(context)
         val rootKey = if (idOrFacet.startsWith("entity:", ignoreCase = true) || idOrFacet.startsWith("kokoho:", ignoreCase = true)) {
             "entity:${KokohoSignatures.normalizeEntityId(idOrFacet.removePrefix("entity:"))}"
         } else {
@@ -893,7 +863,7 @@ object KokohoSightingsStore {
     }
 
     fun searchCatalogAndSightings(context: Context?, tokens: List<String>): List<EvidenceCatalogEntry> {
-        if (context != null && db == null) ensureDb(context)
+        if (context != null && needsDbRefresh()) ensureDb(context)
         val cleanTokens = tokens.map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
         if (cleanTokens.isEmpty()) {
             return catalogByFacet.values.sortedByDescending { it.lastSeenMs }

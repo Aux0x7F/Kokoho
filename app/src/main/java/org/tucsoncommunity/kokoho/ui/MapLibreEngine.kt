@@ -42,6 +42,59 @@ import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.tucsoncommunity.kokoho.util.Prefs
 
+/**
+ * Coordinates live MapLibre GL surface ownership across activities so drilling into
+ * detail views never stacks multiple live native GL contexts or defers teardown to GC finalizers.
+ */
+internal object MapSurfaceLease {
+    private val lock = Any()
+    private var activeDetailOwnerId: String? = null
+    private var activeDetailTeardown: (() -> Unit)? = null
+
+    fun acquireDetailSurface(ownerId: String, teardown: () -> Unit) {
+        val prevTeardown: (() -> Unit)? = synchronized(lock) {
+            val prev = if (activeDetailOwnerId != null && activeDetailOwnerId != ownerId) {
+                activeDetailTeardown
+            } else {
+                null
+            }
+            activeDetailOwnerId = ownerId
+            activeDetailTeardown = teardown
+            prev
+        }
+        if (prevTeardown != null) {
+            runOnUiThread(prevTeardown)
+        }
+    }
+
+    fun releaseDetailSurface(ownerId: String) {
+        synchronized(lock) {
+            if (activeDetailOwnerId == ownerId) {
+                activeDetailOwnerId = null
+                activeDetailTeardown = null
+            }
+        }
+    }
+
+    internal fun activeDetailOwnerForTest(): String? = synchronized(lock) { activeDetailOwnerId }
+
+    internal fun resetForTest() {
+        synchronized(lock) {
+            activeDetailOwnerId = null
+            activeDetailTeardown = null
+        }
+    }
+
+    private fun runOnUiThread(block: () -> Unit) {
+        val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null && android.os.Looper.myLooper() != mainLooper) {
+            android.os.Handler(mainLooper).post { runCatching(block) }
+        } else {
+            runCatching(block)
+        }
+    }
+}
+
 /** [MapEngine] on MapLibre with OpenFreeMap's vector maps (free, no account, no key). */
 internal class MapLibreEngine(private val context: Context) : MapEngine {
 
@@ -89,6 +142,17 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
     private var map: MapLibreMap? = null
     private var isDarkStyle: Boolean = true
     private var buildings3dEnabled: Boolean = Prefs.mapBuildings3d(context)
+    private var paused: Boolean = false
+    private var stopped: Boolean = false
+    private var destroyed: Boolean = false
+    private val registeredSourceIds = LinkedHashSet<String>()
+    private val registeredImageIds = LinkedHashSet<String>()
+    private var cameraMoveStartedListener: MapLibreMap.OnCameraMoveStartedListener? = null
+    private var cameraMoveListener: MapLibreMap.OnCameraMoveListener? = null
+    private var cameraIdleListener: MapLibreMap.OnCameraIdleListener? = null
+    private var mapClickListener: MapLibreMap.OnMapClickListener? = null
+    private var cameraTrackingChangedListener: OnCameraTrackingChangedListener? = null
+    private var holdRunnable: Runnable? = null
 
     override var onCameraMove: (() -> Unit)? = null
     override var onIdle: (() -> Unit)? = null
@@ -97,70 +161,169 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
     override var onUserGesture: (() -> Unit)? = null
     override var onFollowDismissed: (() -> Unit)? = null
 
-    override fun onCreate(state: Bundle?) = view.onCreate(state)
-    override fun onStart() = view.onStart()
-    override fun onResume() = view.onResume()
-    override fun onPause() = view.onPause()
-    override fun onStop() = view.onStop()
-    override fun onLowMemory() = view.onLowMemory()
-    override fun onSaveInstanceState(out: Bundle) = view.onSaveInstanceState(out)
+    override fun onCreate(state: Bundle?) {
+        if (!destroyed) view.onCreate(state)
+    }
+    override fun onStart() {
+        if (destroyed) return
+        stopped = false
+        view.onStart()
+    }
+    override fun onResume() {
+        if (destroyed) return
+        paused = false
+        stopped = false
+        view.onResume()
+    }
+    override fun onPause() {
+        if (destroyed || paused) return
+        paused = true
+        runCatching { view.onPause() }
+    }
+    override fun onStop() {
+        if (destroyed || stopped) return
+        if (!paused) {
+            paused = true
+            runCatching { view.onPause() }
+        }
+        stopped = true
+        runCatching { view.onStop() }
+    }
+    override fun onLowMemory() {
+        if (!destroyed) runCatching { view.onLowMemory() }
+    }
+    override fun onSaveInstanceState(out: Bundle) {
+        if (!destroyed) runCatching { view.onSaveInstanceState(out) }
+    }
     override fun onDestroy() {
-        map = null
-        view.onDestroy()
+        if (destroyed) return
+        destroyed = true
+        val teardown = {
+            reapply?.let { view.removeCallbacks(it) }
+            reapply = null
+            holdRunnable?.let { view.removeCallbacks(it) }
+            holdRunnable = null
+            view.setOnTouchListener(null)
+            onCameraMove = null
+            onIdle = null
+            onClick = null
+            onLongClick = null
+            onUserGesture = null
+            onFollowDismissed = null
+            if (!paused) {
+                paused = true
+                runCatching { view.onPause() }
+            }
+            if (!stopped) {
+                stopped = true
+                runCatching { view.onStop() }
+            }
+            val m = map
+            if (m != null) {
+                cameraMoveStartedListener?.let { runCatching { m.removeOnCameraMoveStartedListener(it) } }
+                cameraMoveListener?.let { runCatching { m.removeOnCameraMoveListener(it) } }
+                cameraIdleListener?.let { runCatching { m.removeOnCameraIdleListener(it) } }
+                mapClickListener?.let { runCatching { m.removeOnMapClickListener(it) } }
+                cameraTrackingChangedListener?.let { l ->
+                    runCatching { component()?.removeOnCameraTrackingChangedListener(l) }
+                }
+                val s = runCatching { m.style?.takeIf { it.isFullyLoaded } }.getOrNull()
+                if (s != null) {
+                    for (srcId in registeredSourceIds) {
+                        runCatching {
+                            s.getSourceAs<GeoJsonSource>(srcId)
+                                ?.setGeoJson("""{"type":"FeatureCollection","features":[]}""")
+                        }
+                    }
+                    for (imgId in registeredImageIds) {
+                        runCatching { s.removeImage(imgId) }
+                    }
+                    markerName?.let { runCatching { s.removeImage(it) } }
+                    runCatching { s.removeImage(BLANK) }
+                }
+            }
+            registeredSourceIds.clear()
+            registeredImageIds.clear()
+            cameraMoveStartedListener = null
+            cameraMoveListener = null
+            cameraIdleListener = null
+            mapClickListener = null
+            cameraTrackingChangedListener = null
+            marker = null
+            markerName = null
+            map = null
+            runCatching { view.onDestroy() }
+        }
+        val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null && android.os.Looper.myLooper() != mainLooper) {
+            android.os.Handler(mainLooper).post { teardown() }
+        } else {
+            teardown()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun whenReady(ready: () -> Unit) {
         view.getMapAsync { m ->
+            if (destroyed) return@getMapAsync
             map = m
             m.uiSettings.isCompassEnabled = false
             m.uiSettings.isLogoEnabled = false
             m.uiSettings.isAttributionEnabled = false // the credit line on the map instead
             m.uiSettings.isRotateGesturesEnabled = true // two-finger pinch rotation
             m.uiSettings.isTiltGesturesEnabled = true
-            m.addOnCameraMoveStartedListener { reason ->
+            val moveStartL = MapLibreMap.OnCameraMoveStartedListener { reason ->
                 if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) onUserGesture?.invoke()
             }
-            m.addOnCameraMoveListener { onCameraMove?.invoke() }
-            m.addOnCameraIdleListener { onIdle?.invoke() }
-            m.addOnMapClickListener { at ->
+            val moveL = MapLibreMap.OnCameraMoveListener { onCameraMove?.invoke() }
+            val idleL = MapLibreMap.OnCameraIdleListener { onIdle?.invoke() }
+            val clickL = MapLibreMap.OnMapClickListener { at ->
                 val p = m.projection.toScreenLocation(at)
                 onClick?.invoke(p.x, p.y)
                 false
             }
+            cameraMoveStartedListener = moveStartL
+            cameraMoveListener = moveL
+            cameraIdleListener = idleL
+            mapClickListener = clickL
+            m.addOnCameraMoveStartedListener(moveStartL)
+            m.addOnCameraMoveListener(moveL)
+            m.addOnCameraIdleListener(idleL)
+            m.addOnMapClickListener(clickL)
             // Passive ~750ms stationary single-finger hold detector for dropping a point without interfering with MapLibre gestures.
             val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
             var downX = 0f
             var downY = 0f
             var holdPending = false
-            val holdRunnable = Runnable {
-                if (!holdPending) return@Runnable
+            val holdTask = Runnable {
+                if (!holdPending || destroyed) return@Runnable
                 holdPending = false
                 val handler = onLongClick ?: return@Runnable
                 val latLng = runCatching { m.projection.fromScreenLocation(PointF(downX, downY)) }.getOrNull() ?: return@Runnable
                 view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 handler.invoke(latLng.latitude, latLng.longitude)
             }
+            holdRunnable = holdTask
             view.setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downX = ev.x
                         downY = ev.y
                         holdPending = true
-                        view.removeCallbacks(holdRunnable)
-                        view.postDelayed(holdRunnable, POINT_DROP_HOLD_MS)
+                        view.removeCallbacks(holdTask)
+                        view.postDelayed(holdTask, POINT_DROP_HOLD_MS)
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
                         if (holdPending && (kotlin.math.abs(ev.x - downX) > touchSlop || kotlin.math.abs(ev.y - downY) > touchSlop)) {
                             holdPending = false
-                            view.removeCallbacks(holdRunnable)
+                            view.removeCallbacks(holdTask)
                         }
                     }
                     android.view.MotionEvent.ACTION_POINTER_DOWN,
                     android.view.MotionEvent.ACTION_UP,
                     android.view.MotionEvent.ACTION_CANCEL -> {
                         holdPending = false
-                        view.removeCallbacks(holdRunnable)
+                        view.removeCallbacks(holdTask)
                     }
                 }
                 false // always pass event through to MapLibre
@@ -310,12 +473,24 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
         layers.forEach { style.addLayer(it) }
     }
 
-    private fun style(): Style? = map?.style?.takeIf { it.isFullyLoaded }
+    private fun style(): Style? = if (destroyed) null else map?.style?.takeIf { it.isFullyLoaded }
     override val styleLoaded get() = style() != null
     override fun hasSource(id: String) = style()?.getSource(id) != null
-    override fun addImage(id: String, bitmap: Bitmap) { style()?.addImage(id, bitmap) }
-    override fun addSource(id: String) { style()?.addSource(GeoJsonSource(id)) }
-    override fun setData(source: String, geoJson: String) { style()?.getSourceAs<GeoJsonSource>(source)?.setGeoJson(geoJson) }
+    override fun addImage(id: String, bitmap: Bitmap) {
+        if (destroyed) return
+        registeredImageIds += id
+        style()?.addImage(id, bitmap)
+    }
+    override fun addSource(id: String) {
+        if (destroyed) return
+        registeredSourceIds += id
+        style()?.addSource(GeoJsonSource(id))
+    }
+    override fun setData(source: String, geoJson: String) {
+        if (destroyed) return
+        registeredSourceIds += source
+        style()?.getSourceAs<GeoJsonSource>(source)?.setGeoJson(geoJson)
+    }
 
     override fun addLayer(json: JSONObject) { style()?.let { addLayerTo(it, json) } }
 
@@ -482,10 +657,12 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
                 .build())
             lc.isLocationComponentEnabled = true
             lc.renderMode = RenderMode.GPS
-            lc.addOnCameraTrackingChangedListener(object : OnCameraTrackingChangedListener {
+            val trackingListener = object : OnCameraTrackingChangedListener {
                 override fun onCameraTrackingDismissed() { onFollowDismissed?.invoke() }
                 override fun onCameraTrackingChanged(mode: Int) {}
-            })
+            }
+            cameraTrackingChangedListener = trackingListener
+            lc.addOnCameraTrackingChangedListener(trackingListener)
         }
         return true
     }

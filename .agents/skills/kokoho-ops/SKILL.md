@@ -63,12 +63,12 @@ $apk = (Get-ChildItem app\build\outputs\apk\foss\debug\*.apk | Select-Object -Fi
 ### Selective Cache Purge & Resync (Preserves Auth, Trust & Locale Prefs)
 ```powershell
 $adb = 'C:\Users\Kylec\AppData\Local\Android\Sdk\platform-tools\adb.exe'
-& $adb -s 39091FDJG000LV shell am force-stop org.tucsoncommunity.kokoho.debug
-& $adb -s 39091FDJG000LV shell 'run-as org.tucsoncommunity.kokoho.debug sh -c "rm -f databases/ledger.db* databases/kokoho.db* shared_prefs/kokoho_landed_air.xml"'
-& $adb -s 39091FDJG000LV shell monkey -p org.tucsoncommunity.kokoho.debug -c android.intent.category.LAUNCHER 1
+& $adb shell am force-stop org.tucsoncommunity.kokoho.debug
+& $adb shell 'run-as org.tucsoncommunity.kokoho.debug sh -c "rm -f databases/kokoho_v2.db* shared_prefs/kokoho_landed_air.xml"'
+& $adb shell monkey -p org.tucsoncommunity.kokoho.debug -c android.intent.category.LAUNCHER 1
 ```
 
-## 5. Canonical 20-Code Agency Taxonomy
-Shared 1:1 across Hub `src/domain.rs::AgencyCategory`, Hub `static/hub_portal.html`, and Android `KokohoSignatures.kt::KokohoAgency`:
-`DHS_CBP`, `DHS_ICE`, `DHS_HSI`, `DHS_AMO`, `DHS_FPS`, `DHS_INTEROP`, `FBI`, `DEA`, `USMS`, `DOJ`, `FEDERAL`, `AZDPS`, `SHERIFF`, `POLICE`, `DRONE`, `FIRE`, `SAR`, `MILITARY`, `SUSPICIOUS`, `UNKNOWN`.
-- Never coerce unrecognized or military codes into `DHS_INTEROP`, `DHS_CBP`, `DHS_ICE`, or `POLICE`.
+## 5. Canonical 20-Code Agency Taxonomy (Ontology v2)
+Shared 1:1 across `kokoho_ontology.json` (`2.0.0`), Hub `src/domain.rs::AgencyCategory`, Hub `static/kokoho_taxonomy.js`, and Android `KokohoSignatures.kt::KokohoAgency`:
+`DHS_CBP`, `DHS_ICE`, `DHS_HSI`, `DHS_AMO`, `DHS_FPS`, `DHS_INTEROP`, `FBI`, `DEA`, `USMS`, `DOJ`, `FEDERAL`, `STATE_POLICE`, `COUNTY_SHERIFF`, `CITY_POLICE`, `DRONE`, `FIRE`, `SAR`, `MILITARY`, `SUSPICIOUS`, `UNKNOWN`.
+- Never coerce unrecognized or military codes into `DHS_INTEROP`, `DHS_CBP`, `DHS_ICE`, or `CITY_POLICE`.

@@ -533,8 +533,8 @@ class KokohoHonestAttributionAndLedgerTest {
         )
         KokohoEntityLedger.simulateProcessRestartForTest(ctx)
 
-        // Inject poison legacy rows directly into SQLite local_entities on disk
-        val dbFile = ctx.getDatabasePath("ledger.db")
+        // Inject poison legacy rows directly into SQLite entities in kokoho_v2.db on disk
+        val dbFile = ctx.getDatabasePath(KokohoDatabaseV2.DB_FILE_NAME)
         val poisonRows = listOf(
             Triple("bad-rf-chan-1", "rf:chan:170725000:169", """[{"kind":"RF_P25e","facetKey":"rf:chan:170725000:169","detail":"ICE-ERO-OPS","weight":0.7,"lastSeenMs":$now}]"""),
             Triple("bad-radio-mhz-2", "RADIO 165.9250 MHZ", "[]"),
@@ -547,29 +547,28 @@ class KokohoHonestAttributionAndLedgerTest {
             Triple("bad-oracle-4", "00:14:3E:B9:65:F2", """[{"kind":"WIFI_BLE_OUI","facetKey":"hw:mac:00:14:3E:B9:65:F2","detail":"Sierra","weight":0.8,"lastSeenMs":$now}]"""),
             Triple("bad-oracle-5", "00:30:44:5E:8B:80", """[{"kind":"WIFI_BLE_OUI","facetKey":"hw:mac:00:30:44:5E:8B:80","detail":"Cradlepoint","weight":0.8,"lastSeenMs":$now}]""")
         )
-        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { rawDb ->
-            for ((u, hw, evJson) in poisonRows) {
-                val cv = ContentValues().apply {
-                    put("uuid", u)
-                    put("agency_code", "DHS_HSI")
-                    put("label", "Legacy Poison Row")
-                    put("posture", "YELLOW")
-                    put("class_conf", 80)
-                    put("spatial_conf", 60)
-                    put("est_dist_m", 100)
-                    put("base_radius_m", 80)
-                    put("summary", hw)
-                    put("first_seen_ms", now)
-                    put("updated_at_ms", now)
-                    put("lat", 32.2900)
-                    put("lon", -110.9780)
-                    put("hardware_id", hw)
-                    put("sighting_count", 1)
-                    put("capabilities_json", "[]")
-                    put("evidence_json", evJson)
-                }
-                rawDb.insertWithOnConflict("local_entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        val liveV2Db = KokohoDatabaseV2.getDatabase(ctx)!!
+        for ((u, hw, evJson) in poisonRows) {
+            val cv = ContentValues().apply {
+                put("uuid", u)
+                put("agency_code", "DHS_HSI")
+                put("label", "Legacy Poison Row")
+                put("posture", "YELLOW")
+                put("class_conf", 80)
+                put("spatial_conf", 60)
+                put("est_dist_m", 100)
+                put("base_radius_m", 80)
+                put("summary", hw)
+                put("first_seen_ms", now)
+                put("updated_at_ms", now)
+                put("lat", 32.2900)
+                put("lon", -110.9780)
+                put("hardware_id", hw)
+                put("sighting_count", 1)
+                put("capabilities_json", "[]")
+                put("evidence_json", evJson)
             }
+            liveV2Db.insertWithOnConflict("entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
 
         // Trigger startup hydration & self-cleaning
@@ -583,17 +582,17 @@ class KokohoHonestAttributionAndLedgerTest {
         assertNotNull("Skydio 38:1D:14:* drone must be preserved", KokohoEntityLedger.findByUuid(ctx, skydioUuid))
         assertNotNull("Witness-backed report row must be preserved", KokohoEntityLedger.findByUuid(ctx, witnessRfUuid))
 
-        // Verify SQLite local_entities on disk is permanently cleaned via DELETE FROM local_entities WHERE uuid IN (...)
+        // Verify SQLite entities in kokoho_v2.db on disk is permanently cleaned via DELETE FROM entities WHERE uuid IN (...)
         val remainingDiskUuids = HashSet<String>()
         SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { rawDb ->
-            rawDb.rawQuery("SELECT uuid FROM local_entities", null).use { c ->
+            rawDb.rawQuery("SELECT uuid FROM entities", null).use { c ->
                 while (c.moveToNext()) {
                     remainingDiskUuids += c.getString(0)
                 }
             }
         }
         for ((badUuid, _, _) in poisonRows) {
-            assertFalse("Poison row $badUuid must be permanently deleted from ledger.db on disk", badUuid in remainingDiskUuids)
+            assertFalse("Poison row $badUuid must be permanently deleted from kokoho_v2.db on disk", badUuid in remainingDiskUuids)
         }
         assertEquals(setOf(pcsdUuid, skydioUuid, witnessRfUuid), remainingDiskUuids)
     }

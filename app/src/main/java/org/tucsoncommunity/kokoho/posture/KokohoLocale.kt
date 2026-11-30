@@ -6,7 +6,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Shared localization (English / Spanish es-MX) and Imperial/Metric unit formatting.
+ * Shared localization (English / Spanish) and Imperial/Metric unit formatting.
  * Defaults to system locale and Imperial units unless overridden in Settings.
  */
 object KokohoLocale {
@@ -113,6 +113,12 @@ object KokohoLocale {
         "Monitoring · Local private" to "Vigilando · Privado Local",
         "Local private" to "Privado Local",
         "Sharing live" to "Compartiendo en vivo",
+        "Onboard scanning" to "Escaneo integrado",
+        "USB scanning" to "Escaneo USB",
+        "USB Dropped!" to "¡USB desconectado!",
+        "VPN needed for elevated features" to "Se requiere VPN para funciones elevadas",
+        "Caution Level" to "Nivel de Precaucion",
+        "Radius" to "Radio",
         "Confirm/Refine" to "Confirmar / Afinar",
         "View Details" to "Ver Detalles",
         "Drop Pin" to "Soltar Pin",

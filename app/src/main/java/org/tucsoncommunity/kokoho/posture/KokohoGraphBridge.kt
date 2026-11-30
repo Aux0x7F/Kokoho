@@ -151,8 +151,14 @@ object KokohoGraphBridge {
         @SerializedName("active_plate") val activePlate: String? = null,
         @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
         @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
-        @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null
+        @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
+        @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
+        @SerializedName("threat_level") val threatLevel: Int = 1
     ) {
+        val resolvedSpatialResolution: SpatialResolution
+            get() = (spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING
+        val resolvedThreatLevel: Int
+            get() = if (threatLevel in 1..5) threatLevel else 1
         val resolvedUuid: String
             get() = entityUuid.ifBlank { checkpointId }
         val resolvedAgencyCode: String
@@ -239,6 +245,7 @@ object KokohoGraphBridge {
         @SerializedName("threat_score") val threatScore: Float = 0f,
         @SerializedName("is_clamped") val isClamped: Boolean = false,
         @SerializedName("should_persist_ledger") val shouldPersistLedger: Boolean = false,
+        @SerializedName("has_scene_corroboration") val hasSceneCorroboration: Boolean = false,
         @SerializedName("display_title") val displayTitle: String = "",
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo = DerivedEntityCardInfo(),
         @SerializedName("active_plate") val activePlate: String? = null,
@@ -255,13 +262,17 @@ object KokohoGraphBridge {
         @SerializedName("first_seen_ms") val firstSeenMs: Long = 0L,
         @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
         @SerializedName("constellation_vec32") val constellationVec32: List<Float> = emptyList(),
-        @SerializedName("recent_slices") val recentSlices: List<EncounterSlice> = emptyList()
+        @SerializedName("recent_slices") val recentSlices: List<EncounterSlice> = emptyList(),
+        @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
+        @SerializedName("threat_level") val threatLevel: Int = 1
     ) {
         fun normalized(): SurfacedEntity = copy(
             derivedCard = (derivedCard ?: DerivedEntityCardInfo()).normalized(),
             priorPlates = priorPlates ?: emptyList(),
             constellationVec32 = constellationVec32 ?: emptyList(),
-            recentSlices = recentSlices ?: emptyList()
+            recentSlices = recentSlices ?: emptyList(),
+            spatialResolution = (spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING,
+            threatLevel = if (threatLevel in 1..5) threatLevel else 1
         )
     }
 
@@ -589,6 +600,7 @@ object KokohoGraphBridge {
             val h = ensureSingletonHandleLocked()
             if (h == 0L) return GraphDelta()
             val payload = gson.toJson(observations)
+            FieldTelemetryLogger.recordGraphIngest(payload, nowMs)
             val raw = KokohoGraphNative.nativeIngestBatchJson(h, payload, nowMs)
             return parseDelta(raw)
         }
