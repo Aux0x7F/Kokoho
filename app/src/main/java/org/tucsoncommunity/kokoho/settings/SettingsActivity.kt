@@ -21,9 +21,14 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
+import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.ui.KokohoJourneyUi
@@ -52,6 +57,22 @@ class SettingsActivity : AppCompatActivity() {
             "Waze police reports are read through OpenWeb Ninja's Waze API with your own API key."
         const val WAZE_DIRECT_WARNING =
             "Direct reads Waze police reports from Waze itself."
+
+        internal fun screenModeShortLabel(context: android.content.Context, mode: Prefs.ScreenMode): String = when (mode) {
+            Prefs.ScreenMode.ALWAYS_ON -> KokohoLocale.t(context, "Always awake", "Siempre encendida")
+            Prefs.ScreenMode.ON_WHILE_CHARGING -> KokohoLocale.t(context, "While charging (Default)", "Mientras carga (Por defecto)")
+            Prefs.ScreenMode.NORMAL -> KokohoLocale.t(context, "Normal system timeout", "Tiempo de espera normal")
+        }
+
+        internal fun screenModeSubtitle(context: android.content.Context, mode: Prefs.ScreenMode): String {
+            val modeName = screenModeShortLabel(context, mode)
+            val opsecNote = KokohoLocale.t(
+                context,
+                "Press your phone's physical power button to lock the screen before stowing or setting down your device, and never leave an unlocked phone unattended. Background scanning stays active while locked.",
+                "Presiona el boton fisico de encendido para bloquear la pantalla antes de guardar o dejar tu telefono, y nunca dejes el dispositivo desbloqueado sin supervision. El escaneo continua en segundo plano."
+            )
+            return "$modeName. $opsecNote"
+        }
     }
 
     private data class SearchableRow(
@@ -67,7 +88,10 @@ class SettingsActivity : AppCompatActivity() {
     private val sections = mutableListOf<SearchableSection>()
     private var bgPermSubView: TextView? = null
     private var batterySubView: TextView? = null
+    internal var screenAwakeSubView: TextView? = null
+    private var cautionSubView: TextView? = null
     private var createdDarkUi: Boolean = true
+    private var createdLocaleCode: String = "en"
 
     private val bgLocationLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -87,6 +111,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val darkUi = KokohoJourneyUi.isDarkUi(this)
         createdDarkUi = darkUi
+        createdLocaleCode = KokohoLocale.getLocaleCode(this)
         val bgColor = KokohoPostureEngine.currentPostureColorArgb(this)
         val cardBg = if (darkUi) 0xCC0F172A.toInt() else 0xF5FFFFFF.toInt()
         val cardStroke = KokohoJourneyUi.borderSubtle(this)
@@ -507,24 +532,10 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
-        fun screenModeShortLabel(mode: Prefs.ScreenMode): String = when (mode) {
-            Prefs.ScreenMode.ALWAYS_ON -> T("Always awake", "Siempre encendida")
-            Prefs.ScreenMode.ON_WHILE_CHARGING -> T("While charging (Default)", "Mientras carga (Por defecto)")
-            Prefs.ScreenMode.NORMAL -> T("Normal system timeout", "Tiempo de espera normal")
-        }
-        fun screenModeSubtitle(mode: Prefs.ScreenMode): String {
-            val modeName = screenModeShortLabel(mode)
-            val opsecNote = T(
-                "Press your phone's physical power button to lock the screen before stowing or setting down your device, and never leave an unlocked phone unattended. Background scanning stays active while locked.",
-                "Presiona el botón físico de encendido para bloquear la pantalla antes de guardar o dejar tu teléfono, y nunca dejes el dispositivo desbloqueado sin supervisión. El escaneo continúa en segundo plano."
-            )
-            return "$modeName. $opsecNote"
-        }
-
-        addActionRow(
+        screenAwakeSubView = addActionRow(
             section = secDisplay,
             titleText = T("Keep Screen Awake (Wakelock)", "Mantener Pantalla Activa"),
-            subtitleText = screenModeSubtitle(Prefs.screenMode(this)),
+            subtitleText = screenModeSubtitle(this, Prefs.screenMode(this)),
             buttonLabel = T("Change", "Cambiar"),
             keywords = "wakelock screen awake keep on timeout lock power button display pantalla activa bloqueo"
         ) { subTv ->
@@ -532,45 +543,27 @@ class SettingsActivity : AppCompatActivity() {
                 this,
                 T("Keep Screen Awake (Wakelock)", "Mantener Pantalla Activa"),
                 listOf(
-                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(Prefs.ScreenMode.ON_WHILE_CHARGING)) {
+                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(this, Prefs.ScreenMode.ON_WHILE_CHARGING)) {
                         Prefs.setScreenMode(this, Prefs.ScreenMode.ON_WHILE_CHARGING)
                         org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
-                        subTv.text = screenModeSubtitle(Prefs.ScreenMode.ON_WHILE_CHARGING)
+                        subTv.text = screenModeSubtitle(this, Prefs.ScreenMode.ON_WHILE_CHARGING)
                     },
-                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(Prefs.ScreenMode.ALWAYS_ON)) {
+                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(this, Prefs.ScreenMode.ALWAYS_ON)) {
                         Prefs.setScreenMode(this, Prefs.ScreenMode.ALWAYS_ON)
                         org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
-                        subTv.text = screenModeSubtitle(Prefs.ScreenMode.ALWAYS_ON)
+                        subTv.text = screenModeSubtitle(this, Prefs.ScreenMode.ALWAYS_ON)
                     },
-                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(Prefs.ScreenMode.NORMAL)) {
+                    KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(this, Prefs.ScreenMode.NORMAL)) {
                         Prefs.setScreenMode(this, Prefs.ScreenMode.NORMAL)
                         org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
-                        subTv.text = screenModeSubtitle(Prefs.ScreenMode.NORMAL)
+                        subTv.text = screenModeSubtitle(this, Prefs.ScreenMode.NORMAL)
                     }
                 )
             )
         }
+        screenAwakeSubView?.text = screenModeSubtitle(this, Prefs.screenMode(this))
 
-        fun cautionRowSubtitle(level: Prefs.FlightCautionLevel): String {
-            val rMi = Prefs.cautionRadiusMilesFloat(this)
-            val rStr = if (kotlin.math.abs(rMi - kotlin.math.round(rMi)) < 0.01f) "${kotlin.math.round(rMi).toInt()} mi" else String.format(java.util.Locale.US, "%.1f mi", rMi)
-            return when (level) {
-                Prefs.FlightCautionLevel.PARANOID -> T(
-                    "Paranoid: alerts and shows Low+ single-signal detections, drones, and flights within $rStr Radius",
-                    "Paranoico: alerta y muestra detecciones de nivel Bajo+, drones y vuelos dentro de $rStr"
-                )
-                Prefs.FlightCautionLevel.ATTENTIVE -> T(
-                    "Attentive (Default): alerts and shows Medium+ corroborated detections and agencies within $rStr Radius",
-                    "Atento (Por defecto): alerta y muestra detecciones corroboradas y agencias dentro de $rStr"
-                )
-                Prefs.FlightCautionLevel.CASUAL -> T(
-                    "Casual: alerts only on Confirmed reports within $rStr Radius; Medium+ detections still appear quietly on Map",
-                    "Casual: alerta solo en reportes Confirmados dentro de $rStr; detecciones moderadas siguen visibles en el Mapa"
-                )
-            }
-        }
-
-        addActionRow(
+        cautionSubView = addActionRow(
             section = secDisplay,
             titleText = T("Caution Level", "Nivel de Precaucion"),
             subtitleText = cautionRowSubtitle(Prefs.cautionLevel(this)),
@@ -651,26 +644,60 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(this, root)
+        KokohoLocale.translateViewTree(this, root)
         setContentView(root)
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                KokohoLocale.localeFlow.collect { code ->
+                    if (code != createdLocaleCode && !isFinishing && !isDestroyed) {
+                        recreate()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cautionRowSubtitle(level: Prefs.FlightCautionLevel): String {
+        val rMi = Prefs.cautionRadiusMilesFloat(this)
+        val rStr = if (kotlin.math.abs(rMi - kotlin.math.round(rMi)) < 0.01f) "${kotlin.math.round(rMi).toInt()} mi" else String.format(java.util.Locale.US, "%.1f mi", rMi)
+        return when (level) {
+            Prefs.FlightCautionLevel.PARANOID -> KokohoLocale.t(
+                this,
+                "Paranoid: alerts and shows Low+ single-signal detections, drones, and flights within $rStr Radius",
+                "Paranoico: alerta y muestra detecciones de nivel Bajo+, drones y vuelos dentro de $rStr"
+            )
+            Prefs.FlightCautionLevel.ATTENTIVE -> KokohoLocale.t(
+                this,
+                "Attentive (Default): alerts and shows Medium+ corroborated detections and agencies within $rStr Radius",
+                "Atento (Por defecto): alerta y muestra detecciones corroboradas y agencias dentro de $rStr"
+            )
+            Prefs.FlightCautionLevel.CASUAL -> KokohoLocale.t(
+                this,
+                "Casual: alerts only on Confirmed reports within $rStr Radius; Medium+ detections still appear quietly on Map",
+                "Casual: alerta solo en reportes Confirmados dentro de $rStr; detecciones moderadas siguen visibles en el Mapa"
+            )
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (KokohoJourneyUi.isDarkUi(this) != createdDarkUi) {
+        if (KokohoJourneyUi.isDarkUi(this) != createdDarkUi || KokohoLocale.getLocaleCode(this) != createdLocaleCode) {
             recreate()
             return
         }
         bgPermSubView?.text = if (Permissions.hasBackgroundLocation(this)) {
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
+            KokohoLocale.t(this, "Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
         } else {
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background", "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano")
+            KokohoLocale.t(this, "Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background", "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano")
         }
         batterySubView?.text = if (Permissions.isIgnoringBatteryOptimizations(this)) {
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Active: Android Doze will not throttle sensor sweeps", "Activo: Android no pausara los barridos en reposo")
+            KokohoLocale.t(this, "Active: Android Doze will not throttle sensor sweeps", "Activo: Android no pausara los barridos en reposo")
         } else {
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
+            KokohoLocale.t(this, "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
         }
+        screenAwakeSubView?.text = screenModeSubtitle(this, Prefs.screenMode(this))
+        cautionSubView?.text = cautionRowSubtitle(Prefs.cautionLevel(this))
     }
 
     private fun exportCrashAndDebugLogs() {

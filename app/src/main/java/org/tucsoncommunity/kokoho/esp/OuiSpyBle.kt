@@ -189,6 +189,7 @@ object OuiSpyBle {
             BluetoothDevice.BOND_BONDING -> "pairing in Android"
             else -> "not paired (newer firmware pairs now, within 2 minutes of power-on)"
         })
+        @Suppress("DEPRECATION")
         gatt = device.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 

@@ -512,8 +512,11 @@ object PhoneLink {
             return runCatching {
                 if (Build.VERSION.SDK_INT >= 33) s.notifyCharacteristicChanged(device, c, false, chunk) == BluetoothStatusCodes.SUCCESS
                 else {
-                    @Suppress("DEPRECATION") c.value = chunk
-                    @Suppress("DEPRECATION") s.notifyCharacteristicChanged(device, c, false)
+                    @Suppress("DEPRECATION")
+                    run {
+                        c.value = chunk
+                        s.notifyCharacteristicChanged(device, c, false)
+                    }
                 }
             }.getOrDefault(false)
         }
@@ -535,8 +538,11 @@ object PhoneLink {
                 if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
                 else {
                     c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    @Suppress("DEPRECATION") c.value = chunk
-                    @Suppress("DEPRECATION") g.writeCharacteristic(c)
+                    @Suppress("DEPRECATION")
+                    run {
+                        c.value = chunk
+                        g.writeCharacteristic(c)
+                    }
                 }
             }.getOrDefault(false)
         }
@@ -577,8 +583,11 @@ object PhoneLink {
                     val ok = runCatching {
                         if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
                         else {
-                            @Suppress("DEPRECATION") cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                            @Suppress("DEPRECATION") g.writeDescriptor(cccd)
+                            @Suppress("DEPRECATION")
+                            run {
+                                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                                g.writeDescriptor(cccd)
+                            }
                         }
                     }.getOrDefault(false)
                     if (!ok) close(l)
@@ -609,6 +618,7 @@ object PhoneLink {
                 h.post { if (l.gatt === g) onData(l, v) }
             }
         }
+        @Suppress("DEPRECATION")
         val g = runCatching { device.connectGatt(c, false, cb, BluetoothDevice.TRANSPORT_LE) }.getOrNull() ?: return null
         l.gatt = g
         links += l

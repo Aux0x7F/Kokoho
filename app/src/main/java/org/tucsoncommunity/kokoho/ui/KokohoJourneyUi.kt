@@ -300,6 +300,7 @@ object KokohoJourneyUi {
                 if (fullscreen) ViewGroup.LayoutParams.MATCH_PARENT else (dm.widthPixels * 0.94f).toInt(),
                 if (fullscreen) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            @Suppress("DEPRECATION")
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
     }
@@ -836,28 +837,12 @@ object KokohoJourneyUi {
             )
         }
 
-        fun cautionDesc(level: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel): String = when (level) {
-            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Alerts and displays Low+ single-signal heuristics, drones, and suspicious flights within Radius",
-                "Alerta y muestra detecciones de nivel Bajo+, drones y vuelos sospechosos dentro del Radio"
-            )
-            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Alerts and displays Medium+ corroborated detections, agencies, and confirmed reports within Radius",
-                "Alerta y muestra detecciones corroboradas, agencias y reportes confirmados dentro del Radio"
-            )
-            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Alerts only on Confirmed reports within Radius; Medium+ detections still appear quietly on Map",
-                "Alerta solo por reportes Confirmados dentro del Radio; detecciones moderadas siguen visibles en el Mapa"
-            )
-        }
         fun cautionName(level: org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel): String =
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, level.label, level.esLabel)
 
         val cautionRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = cardDrawable(activity, surfaceCard(activity), borderSubtle(activity), 10)
             setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
             layoutParams = LinearLayout.LayoutParams(
@@ -866,10 +851,6 @@ object KokohoJourneyUi {
             ).apply {
                 bottomMargin = dp(activity, 10)
             }
-        }
-        val cautionTop = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
         }
         val cautionLabelTv = TextView(activity).apply {
             text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
@@ -891,20 +872,13 @@ object KokohoJourneyUi {
             background = pillDrawable(activity, accentFill(activity), borderStrong(activity), radiusDp = 999)
             setPadding(dp(activity, 12), dp(activity, 5), dp(activity, 12), dp(activity, 5))
         }
-        val cautionSubTv = TextView(activity).apply {
-            text = cautionDesc(curCautionInit)
-            textSize = 11.5f
-            setTextColor(inkSecondary(activity))
-            setPadding(0, dp(activity, 4), 0, 0)
-        }
-        cautionTop.addView(cautionLabelTv)
-        cautionTop.addView(cautionPillTv)
-        cautionRow.addView(cautionTop)
-        cautionRow.addView(cautionSubTv)
+        cautionRow.addView(cautionLabelTv)
+        cautionRow.addView(cautionPillTv)
         cautionRow.setOnClickListener {
             val nextLevel = org.tucsoncommunity.kokoho.util.Prefs.cycleCautionLevel(activity)
             cautionPillTv.text = cautionName(nextLevel)
-            cautionSubTv.text = cautionDesc(nextLevel)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(activity) {}
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity) {}
             onFiltersChanged()
         }
         airAlertCard.addView(cautionRow)

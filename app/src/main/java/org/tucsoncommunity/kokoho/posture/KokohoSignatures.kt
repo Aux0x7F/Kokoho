@@ -993,7 +993,7 @@ object KokohoSignatures {
         val out = ArrayList<WitnessReportRecord>()
         val smallGson = Gson()
         com.google.gson.stream.JsonReader(java.io.StringReader(rawJson)).use { reader ->
-            reader.isLenient = true
+            reader.strictness = com.google.gson.Strictness.LENIENT
             if (reader.peek() != com.google.gson.stream.JsonToken.BEGIN_ARRAY) return emptyList()
             reader.beginArray()
             while (reader.hasNext()) {
@@ -3101,6 +3101,7 @@ object KokohoSignatures {
         val effectiveName = ssidOrName?.trim()?.takeIf { it.isNotEmpty() }
             ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(mac)
         if (isRetailStoreBleOrWifiName(effectiveName)) return true
+        if (isDesktopOrRetailZebraPrinter(effectiveName, vendor)) return true
         if (isExplicitAgencyOrTacticalSsid(effectiveName)) return false
         if (isDjiConsumerHandheld(mac, effectiveName, vendor)) return true
         if (isAxonNetworksConsumerRouter(mac, effectiveName, vendor)) return true
@@ -4241,13 +4242,33 @@ object KokohoSignatures {
         "(?i)^\\s*(?:IDW\\d+[A-Z]?|ID20\\d+[A-Z]?|VERYFIT.*|FITBIT.*|GARMIN.*|AMAZFIT.*|MI\\s*BAND.*|XIAOMI.*|REDMI.*|GALAXY\\s*WATCH.*|APPLE\\s*WATCH.*|AIRPODS.*|HBAND.*|DA\\s*FIT.*|ORAIMO.*|SOUNDCORE.*|JBL\\b.*|BOSE\\b.*|WHOOP.*|OURA.*|TILE\\b.*|CHIPOLO.*)\\s*$"
     )
     private val RETAIL_STORE_DEVICE_NAME_REGEX = Regex("(?i)^\\s*STORE[0-9A-Z_\\-\\s]*$")
+    private val DESKTOP_OR_RETAIL_ZEBRA_REGEX = Regex(
+        "(?i)\\b(?:ZD[246]\\d{2}[A-Z]?|GK4[12]0[A-Z]?|GX4[23]0[A-Z]?|GT800|ZT[2456]\\d{2}[A-Z]?|LP\\s*28[24]4|TLP\\s*28[24]4|GC420[A-Z]?)\\b"
+    )
     private val PLAUSIBLE_TACTICAL_BLE_NAME_REGEX = Regex(
         "(?i)(?:AXON|TASER|BWC|X8[0-9A-Z]|SIGNAL|BODY|VIEVU|WATCHGUARD|MOTOROLA|APX|MOTO|ZEBRA|ZQ\\d|QLN|PJ-?[78]|RJ-?4|DIRECT-|DFN[0-9A-Z]{5,})"
     )
 
+    /** True when the MAC is a BLE Random Static address (`(firstByte & 0xC0) == 0xC0`, e.g. `FC:81:DF:...`). */
+    fun isRandomStaticBleMac(mac: String): Boolean {
+        val clean = normalizeMac(mac)
+        val firstOctet = clean.substringBefore(':').toIntOrNull(16) ?: return false
+        return (firstOctet and 0xC0) == 0xC0
+    }
+
+    /** True when the device name/vendor identifies a stationary desktop/retail Zebra label printer (e.g. ZD421). */
+    fun isDesktopOrRetailZebraPrinter(nameOrSsid: String?, vendor: String? = null): Boolean {
+        val combined = "${nameOrSsid.orEmpty()} ${vendor.orEmpty()}".trim()
+        return combined.isNotEmpty() && DESKTOP_OR_RETAIL_ZEBRA_REGEX.containsMatchIn(combined)
+    }
+
     fun isRetailStoreBleOrWifiName(nameOrSsid: String?): Boolean {
         val clean = nameOrSsid?.trim().orEmpty()
-        return clean.isNotEmpty() && (clean.startsWith("STORE", ignoreCase = true) || RETAIL_STORE_DEVICE_NAME_REGEX.matches(clean))
+        return clean.isNotEmpty() && (
+            clean.startsWith("STORE", ignoreCase = true) ||
+                RETAIL_STORE_DEVICE_NAME_REGEX.matches(clean) ||
+                DESKTOP_OR_RETAIL_ZEBRA_REGEX.containsMatchIn(clean)
+            )
     }
 
     /**
@@ -4282,7 +4303,7 @@ object KokohoSignatures {
     fun classifyBleTacticalPayload(advert: org.tucsoncommunity.kokoho.detect.Advert?): BleTacticalKind? {
         if (advert == null || !advert.isBle) return null
         val cleanName = advert.name?.trim().orEmpty()
-        if (isRetailStoreBleOrWifiName(cleanName)) return null
+        if (isRetailStoreBleOrWifiName(cleanName) || isDesktopOrRetailZebraPrinter(cleanName, null)) return null
         if (cleanName.isNotEmpty() && (CONSUMER_BLE_WEARABLE_OR_AUDIO_REGEX.matches(cleanName) || KARR_DEALER_BLE_ALARM_REGEX.matches(cleanName))) {
             return null
         }
@@ -4293,6 +4314,7 @@ object KokohoSignatures {
         val hasZebraUuid = shorts.any { it in BLE_ZEBRA_SERVICE_UUID16 } ||
             (normalizeMac(advert.mac).startsWith("F4:60:77:") && shorts.any { it == BLE_ZEBRA_TI_ZQ_UUID16 })
 
+        val isRandomStaticBle = isRandomStaticBleMac(advert.mac)
         // Guard against cheap consumer wearables (e.g. IDO "IDW26") using BLE random addresses that stuff
         // unregistered model/version bytes into 0xFF Manufacturer Data without matching tactical naming or SIG Service UUIDs.
         val allowMfgOnly = !advert.randomBle || cleanName.isEmpty() || PLAUSIBLE_TACTICAL_BLE_NAME_REGEX.containsMatchIn(cleanName)
@@ -4300,7 +4322,8 @@ object KokohoSignatures {
         if (hasAxonUuid || (allowMfgOnly && BLE_COMPANY_TASER_AXON in advert.manufacturerData.keys)) {
             return BleTacticalKind.AXON_BODYCAM
         }
-        if (hasMotoUuid || (allowMfgOnly && BLE_COMPANY_MOTOROLA_SOLUTIONS in advert.manufacturerData.keys)) {
+        // Never classify random static BLE addresses ((firstByte & 0xC0) == 0xC0, e.g. FC:81:DF:4F:D7:CF) as hw:kit:radio:*
+        if (!isRandomStaticBle && (hasMotoUuid || (!advert.randomBle && BLE_COMPANY_MOTOROLA_SOLUTIONS in advert.manufacturerData.keys))) {
             return BleTacticalKind.MOTOROLA_RADIO
         }
         if (hasZebraUuid || (allowMfgOnly && BLE_COMPANY_ZEBRA in advert.manufacturerData.keys)) {
@@ -4364,6 +4387,7 @@ object KokohoSignatures {
     )
 
     fun isZebraCitationPrinter(mac: String, nameOrSsid: String?, vendor: String?): Boolean {
+        if (isDesktopOrRetailZebraPrinter(nameOrSsid, vendor)) return false
         val norm = normalizeMac(mac)
         if (CITATION_PRINTER_OUIs.any { norm.startsWith(it) }) return true
         val combined = "${nameOrSsid.orEmpty()} ${vendor.orEmpty()}"
@@ -5355,11 +5379,14 @@ object KokohoSignatures {
             )
         }
 
-        val isRadioKit = rawTrim.startsWith("hw:kit:radio:", ignoreCase = true) ||
-            badge?.kind == "COMPANION_RADIO" ||
-            bleKind == BleTacticalKind.MOTOROLA_RADIO ||
-            setOf("00:1F:92", "4C:CC:34", "00:18:85", "00:04:7D", "10:74:6F", "B8:E2:8C", "9C:86:2B").any { cleanMac.startsWith(it) } ||
-            MOTOROLA_RADIO_TOKEN_REGEX.containsMatchIn("${extractedName.orEmpty()} ${snap?.vendor.orEmpty()} $detailText")
+        val isBlockedRandomStaticRadio = isRandomStaticBleMac(cleanMac) && (snap == null || snap.advert?.isBle == true)
+        val isRadioKit = !isBlockedRandomStaticRadio && (
+            rawTrim.startsWith("hw:kit:radio:", ignoreCase = true) ||
+                badge?.kind == "COMPANION_RADIO" ||
+                bleKind == BleTacticalKind.MOTOROLA_RADIO ||
+                setOf("00:1F:92", "4C:CC:34", "00:18:85", "00:04:7D", "10:74:6F", "B8:E2:8C", "9C:86:2B").any { cleanMac.startsWith(it) } ||
+                MOTOROLA_RADIO_TOKEN_REGEX.containsMatchIn("${extractedName.orEmpty()} ${snap?.vendor.orEmpty()} $detailText")
+            )
         if (isRadioKit) {
             val isL3 = setOf("00:00:C3", "00:02:68", "00:06:EC", "00:17:F3").any { cleanMac.startsWith(it) }
             val brand = if (isL3) "L3Harris" else "Motorola"

@@ -6,7 +6,6 @@ import android.location.Location
 import android.os.Build
 import android.telephony.CellIdentityNr
 import android.telephony.CellInfo
-import android.telephony.CellInfoCdma
 import android.telephony.CellInfoGsm
 import android.telephony.CellInfoLte
 import android.telephony.CellInfoNr
@@ -184,10 +183,17 @@ class CellMonitor(private val context: Context) {
                 CellAnalyzer.Cell(CellAnalyzer.Rat.WCDMA, reg, mcc(it.mccCompat()), mnc(it.mncCompat()), it.lac.orNull(), it.cid.orNull()?.toLong(),
                     dbm(info.cellSignalStrength.dbm), it.uarfcn.orNull(), it.psc.orNull(), opName(it))
             }
-            is CellInfoCdma -> CellAnalyzer.Cell(CellAnalyzer.Rat.CDMA, reg, null, null,
-                info.cellIdentity.networkId.orNull(), info.cellIdentity.basestationId.orNull()?.toLong(), dbm(info.cellSignalStrength.dbm))
-            else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) newer(info, reg) else null
+            else -> parseCdmaOrNewer(info, reg)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun parseCdmaOrNewer(info: CellInfo, reg: Boolean): CellAnalyzer.Cell? = when (info) {
+        is android.telephony.CellInfoCdma -> CellAnalyzer.Cell(
+            CellAnalyzer.Rat.CDMA, reg, null, null,
+            info.cellIdentity.networkId.orNull(), info.cellIdentity.basestationId.orNull()?.toLong(), dbm(info.cellSignalStrength.dbm)
+        )
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) newer(info, reg) else null
     }
 
     @android.annotation.TargetApi(Build.VERSION_CODES.Q)

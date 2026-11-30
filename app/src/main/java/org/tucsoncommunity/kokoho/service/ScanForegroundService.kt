@@ -1544,9 +1544,11 @@ class ScanForegroundService : Service() {
 
     /** Resolves manufacturer/service-UUID vendors (even for randomized BLE adverts such as Axon BWC/Signal). */
     private fun advertVendors(a: Advert, macVendor: String?): Pair<List<String>, String?> {
+        val isRandomStaticBle = a.isBle && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isRandomStaticBleMac(a.mac)
         val companyVendors = a.manufacturerData.keys.mapNotNull { id ->
-            when (id) {
-                0x067C -> "Axon Enterprise"
+            when {
+                id == 0x067C -> "Axon Enterprise"
+                isRandomStaticBle && id == 0x04EC -> null
                 else -> VendorDb.company(id)
             }
         }
@@ -1554,7 +1556,7 @@ class ScanForegroundService : Service() {
             when (Advert.shortOf(uuid)) {
                 0xFE6C, 0xFC81, 0xFE6B -> "Axon Enterprise"
                 0xFE79, 0xFD66 -> "Zebra Technologies"
-                0xFD8E, 0xFE04 -> "Motorola Solutions"
+                0xFD8E, 0xFE04 -> if (isRandomStaticBle) null else "Motorola Solutions"
                 else -> null
             }
         }
@@ -1835,8 +1837,12 @@ class ScanForegroundService : Service() {
             }
         }
         wasInteractive = interactive
-        val wifiOn = runCatching { (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager).isScanAlwaysAvailable ||
-            (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager).isWifiEnabled }.getOrDefault(false)
+        val wifiOn = runCatching {
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            val scanAlways = wm.isScanAlwaysAvailable
+            scanAlways || wm.isWifiEnabled
+        }.getOrDefault(false)
         if (wifiOn && wifiWanted() &&
             now - maxOf(lastWifiResultAt, wifiStartedAt) > maxOf(wifiSilenceMs, 4 * Prefs.scanIntervalMs(this))
         ) {

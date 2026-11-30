@@ -101,6 +101,36 @@ class MapFragment : Fragment() {
         fun create(args: Bundle) = MapFragment().apply { arguments = args }
 
         /**
+         * Compact inline Caution Level cycling pill (`Casual -> Attentive -> Paranoid -> Casual`)
+         * without verbose description text. Persists to [Prefs] and updates label immediately.
+         */
+        internal fun bindInlineCautionPill(
+            context: android.content.Context,
+            pillView: android.widget.TextView,
+            onCycled: (Prefs.FlightCautionLevel) -> Unit = {}
+        ): () -> Unit {
+            val refresh: () -> Unit = {
+                val level = Prefs.cautionLevel(context)
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.tagCanonicalText(pillView, level.label)
+                pillView.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(context, level.label, level.esLabel)
+                val desc = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    context,
+                    "Caution Level: ${level.label} (tap to cycle)",
+                    "Nivel de Precaucion: ${level.esLabel} (toca para cambiar)"
+                )
+                pillView.contentDescription = desc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(pillView, desc)
+            }
+            refresh()
+            pillView.setOnClickListener {
+                val next = Prefs.cycleCautionLevel(context)
+                refresh()
+                onCycled(next)
+            }
+            return refresh
+        }
+
+        /**
          * 3D camera zoom from speed: close street level in town, wider on fast roads so the next
          * kilometre stays on screen (vector zoom levels: 17 up to 30 km/h, 15.4 from 110 km/h).
          */
@@ -327,6 +357,17 @@ class MapFragment : Fragment() {
         org.tucsoncommunity.kokoho.posture.KokohoEntityLedger.preloadAsync(act)
         observeBulk()
         binding.recordButton.visibility = View.GONE
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(act)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.localeFlow.collect {
+                    if (!alive) return@collect
+                    syncModeCapsuleUi?.invoke()
+                    org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(act, binding.root)
+                    renderSelectionFooter()
+                }
+            }
+        }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
@@ -806,6 +847,7 @@ class MapFragment : Fragment() {
         }
 
         var styleLayerTogglesRef: (() -> Unit)? = null
+        var styleCautionPillRef: (() -> Unit)? = null
 
         fun refreshModeCapsuleStyles() {
             val satOn = Prefs.mapSatellite(act)
@@ -850,6 +892,7 @@ class MapFragment : Fragment() {
             bldg3dToggleTv.contentDescription = b3dDesc
             androidx.appcompat.widget.TooltipCompat.setTooltipText(bldg3dToggleTv, b3dDesc)
             styleLayerTogglesRef?.invoke()
+            styleCautionPillRef?.invoke()
         }
         syncModeCapsuleUi = ::refreshModeCapsuleStyles
 
@@ -1074,6 +1117,63 @@ class MapFragment : Fragment() {
         ).apply { marginStart = (2 * density).toInt() })
         styleLayerToggles()
 
+        val cautionPillWrap = android.widget.LinearLayout(act).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            val hPad = (4 * density).toInt()
+            val vPad = (3 * density).toInt()
+            setPadding(hPad, vPad, hPad, vPad)
+            background = capsuleBackground()
+            elevation = 6f * density
+        }
+        val cautionToggleTv = android.widget.TextView(act).apply {
+            textSize = 11.5f
+            isSingleLine = true
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            val ph = (10 * density).toInt()
+            val pv = (4 * density).toInt()
+            setPadding(ph, pv, ph, pv)
+        }
+        var refreshCautionText: (() -> Unit)? = null
+        fun styleCautionPill() {
+            val level = Prefs.cautionLevel(act)
+            val isElevated = level == Prefs.FlightCautionLevel.PARANOID
+            cautionPillWrap.background = capsuleBackground()
+            refreshCautionText?.invoke()
+            cautionToggleTv.isSelected = true
+            cautionToggleTv.setTextColor(pillTextColor(true))
+            cautionToggleTv.background = if (isElevated) {
+                android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = 999f
+                    setColor(0xFFD97706.toInt())
+                }
+            } else {
+                pillHighlightDrawable(level == Prefs.FlightCautionLevel.ATTENTIVE)
+            }
+            if (level == Prefs.FlightCautionLevel.CASUAL) {
+                cautionToggleTv.setTextColor(pillTextColor(false))
+            }
+        }
+        refreshCautionText = bindInlineCautionPill(act, cautionToggleTv) {
+            styleCautionPill()
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(act, urgent = true)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(act) {
+                if (alive) renderLive()
+            }
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
+                if (alive) renderLive()
+            }
+            needsImmediateCachedRender = true
+            renderLive()
+        }
+        styleCautionPillRef = ::styleCautionPill
+        cautionPillWrap.addView(cautionToggleTv, android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        styleCautionPill()
+
         secondaryRow.addView(heatPillWrap, android.widget.LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1085,6 +1185,12 @@ class MapFragment : Fragment() {
             marginStart = (6 * density).toInt()
         })
         secondaryRow.addView(confirmBar, android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = (6 * density).toInt()
+        })
+        secondaryRow.addView(cautionPillWrap, android.widget.LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {

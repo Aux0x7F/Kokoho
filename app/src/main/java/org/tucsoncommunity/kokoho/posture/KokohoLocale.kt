@@ -2,6 +2,10 @@ package org.tucsoncommunity.kokoho.posture
 
 import android.content.Context
 import androidx.core.content.edit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.tucsoncommunity.kokoho.R
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -14,14 +18,23 @@ object KokohoLocale {
     private const val KEY_LOCALE = "locale_override" // "en" | "es" | "" (system)
     private const val KEY_METRIC = "use_metric_units"
 
+    private fun systemLocaleCode(): String =
+        if (Locale.getDefault().language.equals("es", ignoreCase = true)) "es" else "en"
+
+    private val _localeFlow = MutableStateFlow(systemLocaleCode())
+    val localeFlow: StateFlow<String> = _localeFlow.asStateFlow()
+
     fun getLocaleCode(context: Context): String {
         val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_LOCALE, "")
             .orEmpty()
             .trim()
             .lowercase(Locale.US)
-        if (saved == "en" || saved == "es") return saved
-        return if (Locale.getDefault().language.equals("es", ignoreCase = true)) "es" else "en"
+        val resolved = if (saved == "en" || saved == "es") saved else systemLocaleCode()
+        if (_localeFlow.value != resolved) {
+            _localeFlow.value = resolved
+        }
+        return resolved
     }
 
     fun isSpanish(context: Context): Boolean = getLocaleCode(context) == "es"
@@ -35,6 +48,8 @@ object KokohoLocale {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             putString(KEY_LOCALE, clean)
         }
+        val resolved = if (clean == "en" || clean == "es") clean else systemLocaleCode()
+        _localeFlow.value = resolved
     }
 
     fun isMetric(context: Context): Boolean = !KokohoSignatures.isImperialUnits(context)
@@ -102,8 +117,12 @@ object KokohoLocale {
         "Map" to "Mapa",
         "Search" to "Buscar",
         "Share" to "Compartir",
+        "Scan" to "Escanear",
         "Stop" to "Pausar",
         "Pause" to "Pausar",
+        "Casual" to "Casual",
+        "Attentive" to "Atento",
+        "Paranoid" to "Paranoico",
         "Filters" to "Filtros",
         "Utilities" to "Utilidades",
         "Settings" to "Ajustes",
@@ -212,8 +231,18 @@ object KokohoLocale {
         "Granted: unthrottled background Wi-Fi & BLE scanning active" to "Concedido: escaneo Wi-Fi y BLE en segundo plano activo"
     )
 
-    fun translateString(context: Context, raw: String): String {
-        if (!isSpanish(context) || raw.isBlank()) return raw
+    private val ES_TO_EN_EXACT: Map<String, String> by lazy {
+        val rev = LinkedHashMap<String, String>()
+        for ((en, es) in ES_EXACT) {
+            if (!rev.containsKey(es)) {
+                rev[es] = en
+            }
+        }
+        rev
+    }
+
+    private fun translateToSpanish(raw: String): String {
+        if (raw.isBlank()) return raw
         val trimmed = raw.trim()
         ES_EXACT[trimmed]?.let { return raw.replace(trimmed, it) }
         var out = raw
@@ -223,18 +252,56 @@ object KokohoLocale {
         return out
     }
 
+    private fun canonicalizeToEnglish(raw: String): String {
+        if (raw.isBlank()) return raw
+        val trimmed = raw.trim()
+        ES_TO_EN_EXACT[trimmed]?.let { return raw.replace(trimmed, it) }
+        var out = raw
+        for ((en, es) in ES_REPLACEMENTS) {
+            if (out.contains(es)) out = out.replace(es, en)
+        }
+        return out
+    }
+
+    fun translateString(context: Context, raw: String): String {
+        if (raw.isBlank()) return raw
+        val canonicalEn = canonicalizeToEnglish(raw)
+        return if (isSpanish(context)) translateToSpanish(canonicalEn) else canonicalEn
+    }
+
+    fun tagCanonicalText(view: android.widget.TextView, canonicalEn: String) {
+        view.setTag(R.id.tag_canonical_text, canonicalEn)
+    }
+
+    fun tagCanonicalHint(view: android.widget.TextView, canonicalEn: String) {
+        view.setTag(R.id.tag_canonical_hint, canonicalEn)
+    }
+
     fun translateViewTree(context: Context, root: android.view.View?) {
-        if (root == null || !isSpanish(context)) return
+        if (root == null) return
+        val spanish = isSpanish(context)
         if (root is android.widget.TextView) {
             val cur = root.text?.toString()
             if (!cur.isNullOrBlank()) {
-                val next = translateString(context, cur)
-                if (next != cur) root.text = next
+                val tagged = root.getTag(R.id.tag_canonical_text) as? String
+                val canonical = if (tagged != null && (cur == tagged || cur == translateToSpanish(tagged))) {
+                    tagged
+                } else {
+                    canonicalizeToEnglish(cur).also { root.setTag(R.id.tag_canonical_text, it) }
+                }
+                val desired = if (spanish) translateToSpanish(canonical) else canonical
+                if (desired != cur) root.text = desired
             }
             val hint = root.hint?.toString()
             if (!hint.isNullOrBlank()) {
-                val nextH = translateString(context, hint)
-                if (nextH != hint) root.hint = nextH
+                val taggedH = root.getTag(R.id.tag_canonical_hint) as? String
+                val canonicalH = if (taggedH != null && (hint == taggedH || hint == translateToSpanish(taggedH))) {
+                    taggedH
+                } else {
+                    canonicalizeToEnglish(hint).also { root.setTag(R.id.tag_canonical_hint, it) }
+                }
+                val desiredH = if (spanish) translateToSpanish(canonicalH) else canonicalH
+                if (desiredH != hint) root.hint = desiredH
             }
         }
         if (root is android.view.ViewGroup) {

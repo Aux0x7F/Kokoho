@@ -356,7 +356,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 val lon = t.lon ?: fallbackLon
                 val iconId = ensureBadgeIcon(MapIcons.BadgeIconKind.DRONE, t.agency.mapColorArgb, t.agency.id)
                 val cleanLabel = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.sanitizeDroneOperatorSuffix(t.label)
-                    .ifBlank { "Tactical Drone" }
+                    .ifBlank { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.defaultDroneLabelForThreatLevel(t.threatLevel) }
                 val droneTitlePrefix = if (cleanLabel.contains("drone", ignoreCase = true)) cleanLabel else "Drone · $cleanLabel"
                 droneFeatures += GeoJson.feature(
                     GeoJson.point(lat, lon),
@@ -1049,7 +1049,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
         val windowFilteredThreats = snap.mapThreats.filter { t ->
             val ageMs = (nowMs - t.lastSeenMs).coerceAtLeast(0L)
+            val droneCautionOk = if (isDroneDetection(t) || isStandaloneDroneOperator(t)) {
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.isDroneAllowedByCautionPolicy(activity, t, forAlert = false)
+            } else {
+                true
+            }
             ageMs <= timeWindow.windowMs &&
+                droneCautionOk &&
                 org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchesMapConfirmationFilter(activity, t)
         }
 
@@ -2164,6 +2170,16 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE in enabledGroundAgencies) {
             for (dt in PoliceAircraft.recentDroneTrailsForWindow(nowMs, trackWindowMs)) {
                 if (!trackMatchesConfirmFilter(dt.entityUuid)) continue
+                val knownDroneThreat = droneThreatsMap[dt.entityUuid]
+                if (knownDroneThreat != null && !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.isDroneAllowedByCautionPolicy(activity, knownDroneThreat, forAlert = false)) {
+                    continue
+                }
+                if (knownDroneThreat == null &&
+                    Prefs.cautionLevel(activity) != Prefs.FlightCautionLevel.PARANOID &&
+                    (dt.label.contains("Consumer", ignoreCase = true) || dt.label.contains("DJI", ignoreCase = true))
+                ) {
+                    continue
+                }
                 localDroneMap[dt.entityUuid] = dt
                 if (dt.entityUuid in coveredEntities) continue
                 val smoothed = PoliceAircraft.chaikinSmooth(dt.points, 2)
@@ -2179,7 +2195,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     puckCoords[dt.entityUuid] = endPt
                     val cleanDtLbl = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
                         .sanitizeDroneOperatorSuffix(dt.label)
-                        .ifBlank { "Tactical Drone" }
+                        .ifBlank { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.defaultDroneLabelForThreatLevel(knownDroneThreat?.threatLevel ?: 2) }
                     val ageStr = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(nowMs, dt.endedAtMs)
                     val prefix = if (cleanDtLbl.contains("drone", ignoreCase = true)) cleanDtLbl else "Drone · $cleanDtLbl"
                     droneFeatures += GeoJson.feature(
@@ -2288,7 +2304,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     curSel.title
                 }
                 val cleanTitle = if (curSel.title.startsWith("Drone Pilot ·", ignoreCase = true) && !baseTitle.startsWith("Drone Pilot", ignoreCase = true)) {
-                    "Drone Pilot · ${baseTitle.ifBlank { "Tactical Drone" }}"
+                    "Drone Pilot · ${baseTitle.ifBlank { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.defaultDroneLabelForThreatLevel(updated?.threatLevel ?: 2) }}"
                 } else {
                     baseTitle
                 }
@@ -2520,9 +2536,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             } else {
                 ""
             }
+            val fallbackDroneLbl = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.defaultDroneLabelForThreatLevel(t.threatLevel)
             val cleanDroneLbl = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
-                .sanitizeDroneOperatorSuffix(t.title.ifBlank { t.label.ifBlank { "Tactical Drone" } })
-                .ifBlank { "Tactical Drone" }
+                .sanitizeDroneOperatorSuffix(t.title.ifBlank { t.label.ifBlank { fallbackDroneLbl } })
+                .ifBlank { fallbackDroneLbl }
             val ageStr = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(System.currentTimeMillis(), t.lastSeenMs)
             if (selectCb != null) {
                 selectCb(
@@ -2605,7 +2622,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 tr.label
             }
             val displayTitle = cleanRawLbl.ifBlank {
-                if (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE) "Tactical Drone" else "${ag.friendlyLabel} Aircraft"
+                if (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE) "Drone" else "${ag.friendlyLabel} Aircraft"
             }
             val pathSubtitle = if (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE) {
                 "Drone Flight Path · $ageStr"
@@ -2644,7 +2661,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val ageStr = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(System.currentTimeMillis(), dt.endedAtMs)
             val cleanDtTitle = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
                 .sanitizeDroneOperatorSuffix(dt.label)
-                .ifBlank { "Tactical Drone" }
+                .ifBlank { "Drone" }
             if (selectCb != null) {
                 selectCb(
                     MapSelection.Detection(

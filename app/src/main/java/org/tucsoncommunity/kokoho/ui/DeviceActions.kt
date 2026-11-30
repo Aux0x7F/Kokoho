@@ -571,13 +571,13 @@ object DeviceActions {
                 }
                 val id = group.checkedRadioButtonId
                 when {
-                    like != null && best != null && id == like.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.LABEL, best.label, label))
-                    maker != null && vendor != null && id == maker.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.VENDOR, vendor, label))
+                    like != null && id == like.id -> best?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.LABEL, it.label, label)) }
+                    maker != null && id == maker.id -> vendor?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.VENDOR, it, label)) }
                     prefix != null && id == prefix.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.PREFIX, MacUtil.prefix(mac, digits), label))
                     starts != null && id == starts.id -> byName(TrustedNetworks.Match.STARTS, TrustRules.Kind.STARTS, typed(startInput))
                     contains != null && id == contains.id -> byName(TrustedNetworks.Match.CONTAINS, TrustRules.Kind.CONTAINS, typed(containsInput))
-                    pattern != null && advKey != null && id == pattern.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.ADVERT, advKey, label))
-                    type != null && fp != null && id == type.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.FINGERPRINT, fp, label))
+                    pattern != null && id == pattern.id -> advKey?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.ADVERT, it, label)) }
+                    type != null && id == type.id -> fp?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.FINGERPRINT, it, label)) }
                     else -> activity.lifecycleScope.launch {
                         val entry = WhitelistEntity(mac, label)
                         org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(activity, entry)

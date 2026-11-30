@@ -1050,14 +1050,18 @@ object KokohoPostureEngine {
                     EvidenceBadge(it.kind, it.facetKey, it.detail, it.weight, it.lastSeenMs)
                 }
                 val isDroneObj = !isAir && (ag == KokohoAgency.DRONE || badges.any { it.facetKey.startsWith("uas:", true) })
+                val droneMeta = if (isDroneObj) extractDroneTelemetryFromFacets(badges.map { it.facetKey }) else null
                 val remoteHex = badges.firstOrNull {
                     it.facetKey.startsWith("adsb:icao:", true) || it.facetKey.startsWith("ICAO:", true)
                 }?.facetKey?.substringAfterLast(':')?.uppercase(Locale.US)
+                val remoteThreatLevel = if (remote.threatLevel in 1..5) remote.threatLevel else 1
                 byUuid[remote.uuid] = EvaluatedThreat(
                     uuid = remote.uuid,
                     trackUuid = remote.trackUuid,
                     agency = ag,
-                    label = remote.classification.label.ifBlank { ag.friendlyLabel },
+                    label = remote.classification.label.ifBlank {
+                        if (isDroneObj) defaultDroneLabelForThreatLevel(remoteThreatLevel) else ag.friendlyLabel
+                    },
                     posture = PostureColor.YELLOW,
                     overallConfidence = (remote.confidence.overall * 100).roundToInt().coerceIn(1, 99),
                     classificationConfidence = (remote.confidence.classification * 100).roundToInt().coerceIn(1, 99),
@@ -1074,12 +1078,15 @@ object KokohoPostureEngine {
                     isApproximatedPosition = true,
                     isPinpointed = if (isAir) uncertM <= 65 else uncertM <= PINPOINT_POINT_RADIUS_M,
                     isAircraft = isAir,
-                    aircraftTrackDeg = remote.location.bearingDeg,
+                    aircraftTrackDeg = droneMeta?.headingDeg ?: remote.location.bearingDeg,
                     aircraftHex = remoteHex,
                     isDrone = isDroneObj,
                     altitudeFtAgl = remote.location.altitudeFtAgl
                         ?: remote.location.altitudeFt
-                        ?: remote.location.altitudeM?.let { (it * 3.28084).roundToInt() },
+                        ?: remote.location.altitudeM?.let { (it * 3.28084).roundToInt() }
+                        ?: droneMeta?.altFtAgl,
+                    operatorLat = droneMeta?.operatorLat,
+                    operatorLon = droneMeta?.operatorLon,
                     hardwareIdentifier = badges.firstOrNull()?.facetKey,
                     sightingCount = max(remote.sightingCount, remote.corroborationCount).coerceAtLeast(1),
                     derivedCard = remote.derivedCard?.normalized(),
@@ -1087,7 +1094,9 @@ object KokohoPostureEngine {
                     priorPlates = remote.priorPlates.orEmpty(),
                     shouldPersistLedger = !isAir && remote.shouldPersistLedger,
                     whatCode = remote.whatCode,
-                    operationId = remote.operationId
+                    operationId = remote.operationId,
+                    spatialResolution = (remote.spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING,
+                    threatLevel = remoteThreatLevel
                 )
                 existingCanonKeys.addAll(remoteCanon)
             }
@@ -1113,6 +1122,7 @@ object KokohoPostureEngine {
                         KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible) &&
                         (lastAirVisibilityByUuid[t.uuid] ?: evaluateThreatFlightCaution(context, t, fastUserLoc, nowMs).qualifiesForVisibility)
                     t.isDrone -> KokohoAgency.DRONE in mapVisible &&
+                        isDroneAllowedByCautionPolicy(context, t, forAlert = false) &&
                         KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }) > -0.85
                     t.agency == KokohoAgency.SUSPICIOUS -> (KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }) > -0.75) &&
                         (KokohoAgency.SUSPICIOUS in mapVisible || mapVisible.any { it.isDhs || it == KokohoAgency.FEDERAL })
@@ -2356,6 +2366,29 @@ object KokohoPostureEngine {
     const val MONITOR_AIR_RF_NEARBY_MAX_EDGE_M = 2_414.0
     const val MONITOR_AIR_RF_NEARBY_MAX_CENTER_M = 4_023
 
+    internal fun defaultDroneLabelForThreatLevel(threatLevel: Int): String =
+        if (threatLevel <= CautionPolicy.THREAT_LOW) "Consumer Drone" else "Tactical Drone"
+
+    internal fun isDroneAllowedByCautionPolicy(
+        context: Context,
+        threat: EvaluatedThreat,
+        forAlert: Boolean
+    ): Boolean {
+        val isConfirmed = threat.threatLevel >= CautionPolicy.THREAT_VERY_HIGH ||
+            threat.evidenceSources.any { it.kind.equals("WITNESS_REPORT", ignoreCase = true) } ||
+            KokohoSignatures.getWitnessReport(context, threat.uuid, approvedOnly = true)?.isSighting == true
+        val distM = threat.estimatedDistanceM.toDouble().takeIf { it.isFinite() && it >= 0.0 }
+            ?: Double.POSITIVE_INFINITY
+        val decision = CautionPolicy.evaluate(
+            threatLevel = threat.threatLevel,
+            isConfirmed = isConfirmed,
+            distanceM = distM,
+            radiusM = org.tucsoncommunity.kokoho.util.Prefs.cautionRadiusMeters(context),
+            caution = org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(context)
+        )
+        return if (forAlert) decision.alert else decision.showOnMap
+    }
+
     fun isGroundOrDroneNearbyForMonitor(
         threat: EvaluatedThreat,
         hasUserLoc: Boolean,
@@ -3423,8 +3456,11 @@ object KokohoPostureEngine {
             val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter)
             val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
                 KokohoSignatures.isZebraCitationPrinter(normMac, snap.name, snap.vendor)
-            val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+            val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
+            val isPortableRadio = !isRandomStaticBle && (
+                bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                    (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                )
             val isPatrolMdt = !isPrinter && !isPortableRadio &&
                 KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
             val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt && (
@@ -3631,11 +3667,12 @@ object KokohoPostureEngine {
                 val kitMac = entry.normMac ?: continue
                 val kitSnap = entry.snap ?: continue
                 if (entry.isPrinter) {
-                    // Unnamed Wi-Fi Zebra OUI devices (`C8:1C:FE`, `94:FB:29`, etc.) with no explicit printer/DIRECT SSID
-                    // are retail/warehouse barcode terminals, never standalone patrol units.
-                    if (kitSnap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI &&
-                        (kitSnap.name.isNullOrBlank() || (!kitSnap.name.startsWith("DIRECT-", ignoreCase = true) && !KokohoSignatures.isCompanionKitDevice("00:00:00:00:00:00", kitSnap.name, null)))
-                    ) {
+                    val cleanNameUp = (kitSnap.name ?: "").uppercase()
+                    val hasExplicitAgencyName = cleanNameUp.contains("SHERIFF") || cleanNameUp.contains("PCSO") ||
+                        cleanNameUp.contains("PCSD") || cleanNameUp.contains("TPD") || cleanNameUp.contains("POLICE")
+                    // Desktop/retail Zebra printers (e.g. ZD421) and standalone unattached printers without
+                    // a co-located patrol router or explicit agency naming must NOT bypass graph suppression.
+                    if (KokohoSignatures.isDesktopOrRetailZebraPrinter(kitSnap.name, kitSnap.vendor) || !hasExplicitAgencyName) {
                         continue
                     }
                 }
@@ -6118,6 +6155,9 @@ object KokohoPostureEngine {
                 if (KokohoSignatures.isRetailZebraClusterMember(normMac, snap.name, localDevices, hasColocatedRouter)) {
                     continue
                 }
+                if (isPrinter && KokohoSignatures.isDesktopOrRetailZebraPrinter(snap.name, snap.vendor)) {
+                    continue
+                }
                 if (isPrinter && !hasColocatedRouter &&
                     snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI &&
                     (snap.name.isNullOrBlank() || (!snap.name.startsWith("DIRECT-", ignoreCase = true) && !KokohoSignatures.isCompanionKitDevice("00:00:00:00:00:00", snap.name, null)))
@@ -6125,8 +6165,11 @@ object KokohoPostureEngine {
                     // Unnamed Wi-Fi Zebra client terminal (e.g. retail/warehouse scanner) without a patrol router
                     continue
                 }
-                val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                    (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
+                val isPortableRadio = !isRandomStaticBle && (
+                    bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                        (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                    )
                 val isPatrolMdt = !isPrinter && !isPortableRadio &&
                     KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
                 val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt && (
@@ -7739,8 +7782,11 @@ object KokohoPostureEngine {
             val kLon = tk.lon
             val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
                 KokohoSignatures.isZebraCitationPrinter(normMac, snap.name, snap.vendor)
-            val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+            val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
+            val isPortableRadio = !isRandomStaticBle && (
+                bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                    (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                )
             val isPatrolMdt = !isPrinter && !isPortableRadio &&
                 KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
             val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt
@@ -8402,7 +8448,7 @@ object KokohoPostureEngine {
         val whatResolution = when {
             threat.isHelicopter -> "Helicopter"
             threat.isAircraft -> "Fixed-Wing Aircraft"
-            threat.isDrone -> "Tactical Drone"
+            threat.isDrone -> defaultDroneLabelForThreatLevel(threat.threatLevel)
             isStandaloneOp -> "Drone Operator"
             threat.whatCode.equals("FACILITY", ignoreCase = true) -> "Facility"
             threat.whatCode.equals("AGENT", ignoreCase = true) ||
@@ -8897,7 +8943,9 @@ object KokohoPostureEngine {
                     t.isAircraft -> KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, airEnabled) &&
                         KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible) &&
                         (airAssessmentsByUuid[t.uuid]?.qualifiesForVisibility == true)
-                    t.isDrone -> KokohoAgency.DRONE in mapVisible && fbWeight > -0.85
+                    t.isDrone -> KokohoAgency.DRONE in mapVisible &&
+                        isDroneAllowedByCautionPolicy(context, t, forAlert = false) &&
+                        fbWeight > -0.85
                     t.agency == KokohoAgency.SUSPICIOUS -> fbWeight > -0.75 && (
                         KokohoAgency.SUSPICIOUS in mapVisible ||
                             mapVisible.any { it.isDhs || it == KokohoAgency.FEDERAL }
@@ -8941,7 +8989,11 @@ object KokohoPostureEngine {
                     airAlarmAllowed && (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true)
                 } else {
                     val whatUp = t.whatCode?.trim()?.uppercase().orEmpty()
-                    if ((t.isDrone || whatUp == "UAS" || whatUp == "DRONE") && nowMs - t.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) {
+                    val isDroneMonitor = t.isDrone || whatUp == "UAS" || whatUp == "DRONE"
+                    if (isDroneMonitor && nowMs - t.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) {
+                        return@filter false
+                    }
+                    if (isDroneMonitor && !isDroneAllowedByCautionPolicy(context, t, forAlert = true)) {
                         return@filter false
                     }
                     val fbWeight = KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, null, facetKeys)

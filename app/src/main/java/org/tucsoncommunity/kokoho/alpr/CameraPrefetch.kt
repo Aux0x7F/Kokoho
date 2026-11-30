@@ -149,7 +149,7 @@ object CameraPrefetch {
             .firstOrNull { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) } ?: return last
         val fresh = withTimeoutOrNull(30_000L) {
             suspendCancellableCoroutine { cont ->
-                val cancel = androidx.core.os.CancellationSignal()
+                val cancel = android.os.CancellationSignal()
                 cont.invokeOnCancellation { cancel.cancel() }
                 LocationManagerCompat.getCurrentLocation(lm, provider, cancel, ContextCompat.getMainExecutor(context)) { loc ->
                     if (cont.isActive) cont.resume(loc)

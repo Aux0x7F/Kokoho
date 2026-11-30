@@ -32,7 +32,6 @@ object KokohoSightingsStore {
     private val EPHEMERAL_TELEMETRY_PREFIXES = listOf(
         "uas:alt_ft_agl:",
         "uas:alt_m_agl:",
-        "uas:op:",
         "uas:hdg:",
         "air:alt_ft_msl:",
         "air:hdg:"

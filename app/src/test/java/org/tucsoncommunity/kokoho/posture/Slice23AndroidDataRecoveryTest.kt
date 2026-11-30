@@ -386,7 +386,7 @@ class Slice23AndroidDataRecoveryTest {
         // 2. Ephemeral catalog guard + RAM cap in KokohoSightingsStore
         assertTrue(KokohoSightingsStore.isEphemeralTelemetryFacet("uas:alt_ft_agl:140"))
         assertTrue(KokohoSightingsStore.isEphemeralTelemetryFacet("uas:alt_m_agl:42"))
-        assertTrue(KokohoSightingsStore.isEphemeralTelemetryFacet("uas:op:32.22,-110.97"))
+        assertFalse("uas:op:<lat>,<lon> pilot coordinates must NEVER be stripped as ephemeral telemetry", KokohoSightingsStore.isEphemeralTelemetryFacet("uas:op:32.22,-110.97"))
         assertTrue(KokohoSightingsStore.isEphemeralTelemetryFacet("uas:hdg:180"))
         assertTrue(KokohoSightingsStore.isEphemeralTelemetryFacet("air:alt_ft_msl:3500"))
         assertTrue(KokohoSightingsStore.isEphemeralTelemetryFacet("air:hdg:270"))
@@ -424,7 +424,7 @@ class Slice23AndroidDataRecoveryTest {
         val catKeys = KokohoSightingsStore.allCatalogEntries(ctx).map { it.facetKey }.toSet()
         assertTrue("Durable uas:mac facet must be cataloged", "uas:mac:60:60:1F:11:22:33" in catKeys)
         assertFalse("Ephemeral uas:alt_ft_agl must NEVER be cataloged", catKeys.any { it.startsWith("uas:alt_ft_agl:") })
-        assertFalse("Ephemeral uas:op must NEVER be cataloged", catKeys.any { it.startsWith("uas:op:") })
+        assertTrue("Pilot uas:op coordinates must survive ingestion without being stripped", catKeys.any { it.startsWith("uas:op:") })
         assertFalse("Ephemeral uas:hdg must NEVER be cataloged", catKeys.any { it.startsWith("uas:hdg:") })
 
         // Verify RAM sightings cap (<= 2,500)

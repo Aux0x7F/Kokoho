@@ -471,7 +471,7 @@ class KokohoSearchView(
     private fun showKeyboardNow() {
         runCatching {
             val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
+            imm?.showSoftInput(searchInput, 0)
         }
         runCatching {
             WindowInsetsControllerCompat(activity.window, searchInput).show(WindowInsetsCompat.Type.ime())

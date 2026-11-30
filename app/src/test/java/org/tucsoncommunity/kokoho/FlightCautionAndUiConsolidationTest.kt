@@ -379,7 +379,8 @@ class FlightCautionAndUiConsolidationTest {
             altitudeFtAgl = 359,
             operatorLat = 32.90576,
             operatorLon = -111.72314,
-            hardwareIdentifier = "1581F8HGX254300A07H5"
+            hardwareIdentifier = "1581F8HGX254300A07H5",
+            threatLevel = 4
         )
 
         val remoteHubDrone = localBleDrone.copy(

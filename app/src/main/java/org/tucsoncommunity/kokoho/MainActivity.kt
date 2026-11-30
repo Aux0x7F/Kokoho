@@ -278,6 +278,18 @@ class MainActivity : AppCompatActivity() {
                 renderAsync()
             }
         )
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.localeFlow.collect {
+                    if (::kokohoViews.isInitialized) {
+                        kokohoViews.refreshLocalization()
+                    }
+                    org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(this@MainActivity, binding.root)
+                    renderAsync()
+                }
+            }
+        }
 
         // Debug builds only: made-up devices for screenshots (see DemoData).
         if (BuildConfig.DEBUG && intent.getBooleanExtra("demo", false)) {
@@ -1294,7 +1306,8 @@ class MainActivity : AppCompatActivity() {
     private fun attachRowSwipes() {
         val dp = resources.displayMetrics.density
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 16 * resources.displayMetrics.scaledDensity; typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
         val (accent, onAccent) = org.tucsoncommunity.kokoho.ui.ChipStyle.accent(this)
         val swipeLeft = androidx.recyclerview.widget.ItemTouchHelper.LEFT; val swipeRight = androidx.recyclerview.widget.ItemTouchHelper.RIGHT

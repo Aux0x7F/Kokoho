@@ -576,7 +576,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             ?: run {
                 val isUnattr = agency == KokohoAgency.UNKNOWN || agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.DRONE
                 val whatFallback = when {
-                    isDroneEntity -> "Tactical Drone"
+                    isDroneEntity -> KokohoPostureEngine.defaultDroneLabelForThreatLevel(threat?.threatLevel ?: 2)
                     isAirOrTrack && mapTargetIconKind == MapIcons.BadgeIconKind.HELICOPTER -> "Helicopter"
                     isAirOrTrack -> "Fixed-Wing Aircraft"
                     witness?.subjectKind.equals("AGENT", ignoreCase = true) -> "Agent"

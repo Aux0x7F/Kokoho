@@ -31,7 +31,7 @@ object FalseAlerts {
         val persisted = KokohoEntityLedger.findByUuid(context, mac)
         val hit = s?.best
         val match = when {
-            hit != null && s != null -> DetectionEntity(
+            s != null && hit != null -> DetectionEntity(
                 mac = mac, label = hit.label, source = s.source.name, rssi = s.rssi, timestamp = System.currentTimeMillis(),
                 latitude = (s.bestPosition ?: s.path.lastOrNull())?.lat ?: persisted?.lat,
                 longitude = (s.bestPosition ?: s.path.lastOrNull())?.lon ?: persisted?.lon,

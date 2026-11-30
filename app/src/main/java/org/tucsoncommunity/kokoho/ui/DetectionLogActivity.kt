@@ -200,7 +200,6 @@ class DetectionLogActivity : AppCompatActivity() {
             Category.HACKER -> "Hacking tools"
             Category.V2X -> "V2X"
             Category.CUSTOM -> "Watchlist"
-            else -> c.shortTag
         }
     }
 }

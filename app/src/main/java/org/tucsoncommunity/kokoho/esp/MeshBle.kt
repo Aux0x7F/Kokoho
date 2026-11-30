@@ -131,6 +131,7 @@ object MeshBle {
         if (!adapter.isEnabled) { lost("Mesh radio: Bluetooth is off"); return }
         val device = runCatching { adapter.getRemoteDevice(address) }.getOrNull() ?: return
         setStatus("Mesh radio: connecting…")
+        @Suppress("DEPRECATION")
         gatt = device.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
         main.postDelayed(stall, SETUP_TIMEOUT_MS)
     }

@@ -31,7 +31,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.TooltipCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.R
 import org.tucsoncommunity.kokoho.databinding.ActivityMainBinding
 import org.tucsoncommunity.kokoho.sdr.RadioLog
@@ -201,6 +204,7 @@ class KokohoViews(
 
     private var latestSnapshot: PostureSnapshot? = null
     private var runningState: Boolean = ScanForegroundService.isRunning
+    private var localeCollectJob: Job? = null
 
     init {
         KokohoSignatures.ensureLoaded(activity)
@@ -830,11 +834,45 @@ class KokohoViews(
 
         syncRunningState(ScanForegroundService.isRunning)
         selectTab(Tab.MONITOR)
+
+        KokohoLocale.getLocaleCode(activity)
+        localeCollectJob = activity.lifecycleScope.launch {
+            KokohoLocale.localeFlow.collect {
+                val v = selfRef.get() ?: return@collect
+                if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                    v.refreshLocalization()
+                }
+            }
+        }
+    }
+
+    fun refreshLocalization() {
+        if (destroyed || activity.isDestroyed || activity.isFinishing) return
+        lastShareVisualKey = ""
+        syncSharePillState()
+        for ((tab, tv) in tabButtons) {
+            KokohoLocale.tagCanonicalText(tv, tab.title)
+            tv.text = KokohoLocale.t(activity, tab.title, tab.esTitle)
+        }
+        syncVpnNoticeVisibility()
+        syncHeaderSubtitle()
+        bluetoothNoticePill.text = KokohoLocale.t(
+            activity,
+            "Turn On Bluetooth for Bodycam & Cruiser BLE",
+            "Enciende Bluetooth para camaras y patrullas"
+        )
+        panicKyrButton.text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
+        panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
+        latestSnapshot?.let { updatePosture(System.currentTimeMillis(), it) }
     }
 
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        localeCollectJob?.cancel()
+        localeCollectJob = null
         unregisterTrustListener?.invoke()
         unregisterTrustListener = null
         unregisterThemeListener?.invoke()
@@ -929,7 +967,8 @@ class KokohoViews(
     fun syncSharePillState() {
         val allowedInSettings = KokohoSignatures.isContributionAllowedInSettings(activity)
         val sharingNow = KokohoSignatures.isSharingActive(activity)
-        val shareKey = "$allowedInSettings|$sharingNow|$runningState"
+        val localeCode = KokohoLocale.getLocaleCode(activity)
+        val shareKey = "$allowedInSettings|$sharingNow|$runningState|$localeCode"
         if (shareKey == lastShareVisualKey) return
         lastShareVisualKey = shareKey
         when {
@@ -938,6 +977,7 @@ class KokohoViews(
                 shareToggleButton.icon = null
                 shareToggleButton.iconPadding = 0
                 shareToggleButton.setPadding(dp(15), 0, dp(15), 0)
+                KokohoLocale.tagCanonicalText(shareToggleButton, "Share")
                 shareToggleButton.text = KokohoLocale.t(activity, "Share", "Compartir")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0x33455A64)
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0x55FFFFFF)
@@ -958,7 +998,8 @@ class KokohoViews(
                 shareToggleButton.setPadding(dp(11), 0, dp(14), 0)
                 startSharePulse()
                 sharingIndicatorDrawable.invalidateSelf()
-                shareToggleButton.text = "Stop"
+                KokohoLocale.tagCanonicalText(shareToggleButton, "Stop")
+                shareToggleButton.text = KokohoLocale.t(activity, "Stop", "Pausar")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0xD912161F.toInt())
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0xFFFF6B6B.toInt())
                 shareToggleButton.strokeWidth = dp(1)
@@ -975,6 +1016,7 @@ class KokohoViews(
                 shareToggleButton.icon = null
                 shareToggleButton.iconPadding = 0
                 shareToggleButton.setPadding(dp(15), 0, dp(15), 0)
+                KokohoLocale.tagCanonicalText(shareToggleButton, "Share")
                 shareToggleButton.text = KokohoLocale.t(activity, "Share", "Compartir")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0x7712161F)
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0x99FFFFFF.toInt())
