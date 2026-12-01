@@ -325,10 +325,32 @@ object KokohoReportWizard {
             ?: ""
         val agUp = initAgencyCode.trim().uppercase(Locale.US)
         val selectedPills = ArrayList<String>()
+        fun normalizeRawToken(raw: String): String = when (raw.trim().uppercase(Locale.US)) {
+            "FED_DHS", "DHS_INTEROP" -> "DHS"
+            "DHS_ICE" -> "ICE"
+            "DHS_CBP" -> "CBP"
+            "DHS_HSI" -> "HSI"
+            "DHS_AMO" -> "AMO"
+            "DHS_FPS" -> "FPS"
+            "FED_DOJ" -> "DOJ"
+            "LOCAL_LE" -> "Local LE"
+            "STATE_POLICE" -> "State Police"
+            "COUNTY_SHERIFF", "SHERIFF" -> "Sheriff"
+            "PCSO" -> "PCSD"
+            "CITY_POLICE", "POLICE" -> "Police"
+            "OCCUPYING_FORCE" -> "Occupying Force"
+            "FEDERAL" -> "Federal"
+            "FIRE", "SAR", "FIRE/EMS", "EMS" -> "Firefighter/EMS"
+            "MILITARY" -> "Military"
+            "CIVILIAN" -> "Civilian"
+            "COMMERCIAL" -> "Commercial"
+            else -> raw.trim()
+        }
         fun addNormalizedPills(rawList: List<String>) {
             for (raw in rawList) {
-                val clean = raw.trim().let { if (it.equals("PCSO", true)) "PCSD" else it }
-                if (clean.isEmpty() || clean.equals("UNKNOWN", true) || clean.equals("SUSPICIOUS", true)) continue
+                val up = raw.trim().uppercase(Locale.US)
+                if (up.isEmpty() || up == "UNKNOWN" || up == "SUSPICIOUS" || up == "UNATTRIBUTED") continue
+                val clean = normalizeRawToken(raw)
                 val hit = cat.childToParent[clean.lowercase(Locale.US)]
                 if (hit != null) {
                     if (hit.first !in selectedPills) selectedPills += hit.first
