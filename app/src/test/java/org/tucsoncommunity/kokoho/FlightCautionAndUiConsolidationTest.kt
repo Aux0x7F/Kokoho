@@ -292,11 +292,6 @@ class FlightCautionAndUiConsolidationTest {
         val bubble = KokohoJourneyUi.buildThumbsSurveyBubbleButton(activity, hasSavedFeedback = false) {}
         assertEquals("Single bubble button should hold [thumbUp, '/', thumbDown]", 3, bubble.childCount)
 
-        val survey = KokohoReportWizard.buildSuspicionSurveyWidget(activity, isAirborne = true, existingFeedback = null)
-        assertNull("Survey must start with NO weight pre-selected", survey.getSelectedWeight())
-        assertTrue("Survey must start with NO context tags pre-selected", survey.getSelectedTags().isEmpty())
-        assertFalse(survey.isMuteAlertsChecked())
-
         KokohoSignatures.saveSuspicionFeedback(
             context,
             KokohoSignatures.SuspicionFeedbackRecord(

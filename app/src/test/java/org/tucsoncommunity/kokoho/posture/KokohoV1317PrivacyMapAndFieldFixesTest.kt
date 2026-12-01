@@ -332,10 +332,10 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
         val act = actCtrl.get()
         act.setTheme(R.style.Theme_Kokoho)
 
-        // 1. Mode.LAW_ENFORCEMENT while unenrolled -> plain JSON POST /v1/witness (report_kind = LE)
+        // 1. Mode.NEW_SIGHTING while unenrolled -> plain JSON POST /v1/witness (report_kind = SIGHTING)
         KokohoReportWizard.open(
             activity = act,
-            mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+            mode = KokohoReportWizard.Mode.NEW_SIGHTING,
             droppedLat = 32.2155,
             droppedLon = -110.9611
         ) {}
@@ -344,15 +344,15 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
             val decor = ShadowDialog.getLatestDialog().window!!.decorView
             val notes = findViewsByType(decor, EditText::class.java).first { it.hint?.toString()?.contains("Details") == true }
             notes.setText("Public LE sighting")
-            findViewsByType(decor, TextView::class.java).first { it.text?.toString() == "Save Report" }.performClick()
+            findViewsByType(decor, TextView::class.java).first { it.text?.toString() == "Submit Report" }.performClick()
         }
         waitUntil { captured.count { it.path == "/v1/witness" } >= 1 }
 
-        // 2. Mode.CONFIRM_REFINE while unenrolled -> plain JSON POST /v1/witness (report_kind = LE)
+        // 2. Mode.CONFIRM_ADJUST while unenrolled -> plain JSON POST /v1/witness
         val detUuid = KokohoPostureEngine.deterministicUuidV5("hw:mac:00:30:44:99:88:77")
         KokohoReportWizard.open(
             activity = act,
-            mode = KokohoReportWizard.Mode.CONFIRM_REFINE,
+            mode = KokohoReportWizard.Mode.CONFIRM_ADJUST,
             existingEntityUuid = detUuid,
             initialAgency = KokohoAgency.DHS_CBP,
             droppedLat = 32.2160,
@@ -363,26 +363,28 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
             val decor = ShadowDialog.getLatestDialog().window!!.decorView
             val notes = findViewsByType(decor, EditText::class.java).first { it.hint?.toString()?.contains("Details") == true }
             notes.setText("Confirmed marked Tahoe")
-            findViewsByType(decor, TextView::class.java).first { it.text?.toString() == "Save Report" }.performClick()
+            findViewsByType(decor, TextView::class.java).first { it.text?.toString() == "Submit Report" }.performClick()
         }
         waitUntil { captured.count { it.path == "/v1/witness" } >= 2 }
 
-        // 3. Mode.FALSE_POSITIVE while unenrolled -> plain JSON POST /v1/witness (report_kind = FALSE_POSITIVE)
+        // 3. Civilian pill inside Mode.CONFIRM_ADJUST absorbs False Positive -> report_kind = FALSE_POSITIVE
         KokohoReportWizard.open(
             activity = act,
-            mode = KokohoReportWizard.Mode.FALSE_POSITIVE,
+            mode = KokohoReportWizard.Mode.CONFIRM_ADJUST,
             existingEntityUuid = detUuid,
-            initialAgency = KokohoAgency.DHS_CBP,
+            initialAgency = KokohoAgency.UNKNOWN,
             droppedLat = 32.2160,
             droppedLon = -110.9620
         ) {}
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         run {
             val decor = ShadowDialog.getLatestDialog().window!!.decorView
-            val fpInput = findViewsByType(decor, EditText::class.java).single()
-            fpInput.setText("Retail coffee shop router")
+            findViewsByType(decor, TextView::class.java).first { it.text?.toString() == "+ Civilian" }.performClick()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val notes = findViewsByType(decor, EditText::class.java).first { it.hint?.toString()?.contains("Details") == true }
+            notes.setText("Retail coffee shop router")
             findViewsByType(decor, TextView::class.java)
-                .first { it.text?.toString() == "Submit False Positive" && it.isClickable }
+                .first { it.text?.toString() == "Submit Report" && it.isClickable }
                 .performClick()
         }
         waitUntil { captured.count { it.path == "/v1/witness" } >= 3 }

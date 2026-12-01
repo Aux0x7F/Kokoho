@@ -781,17 +781,14 @@ class DeviceDetailActivity : AppCompatActivity() {
             bodyContent.addView(repCard)
         }
 
-        // Submit / Refine Report Action Button
+        // Submit / Adjust Report Action Button
         val submitReportBtn = KokohoJourneyUi.primaryActionButton(this, "Submit Report") {
             KokohoJourneyUi.showActionSheetModal(
                 this,
                 "Submit Report",
                 listOf(
-                    KokohoJourneyUi.SubjourneyMenuItem("Confirm/Refine") {
-                        openWizardFromDetails(KokohoReportWizard.Mode.CONFIRM_REFINE, uuid, agency, lat, lon)
-                    },
-                    KokohoJourneyUi.SubjourneyMenuItem("False Positive") {
-                        openWizardFromDetails(KokohoReportWizard.Mode.FALSE_POSITIVE, uuid, agency, lat, lon)
+                    KokohoJourneyUi.SubjourneyMenuItem("Confirm/Adjust") {
+                        openWizardFromDetails(KokohoReportWizard.Mode.CONFIRM_ADJUST, uuid, agency, lat, lon)
                     },
                     KokohoJourneyUi.SubjourneyMenuItem("Bug Report") {
                         openWizardFromDetails(KokohoReportWizard.Mode.BUG_REPORT, uuid, agency, lat, lon)
@@ -1944,8 +1941,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                         }
                     },
                     loc?.let {
-                        KokohoJourneyUi.SubjourneyMenuItem("Submit Sighting Report Here") {
-                            openWizardFromDetails(KokohoReportWizard.Mode.LAW_ENFORCEMENT, null, it.agency, it.lat, it.lon)
+                        KokohoJourneyUi.SubjourneyMenuItem("New Sighting") {
+                            openWizardFromDetails(KokohoReportWizard.Mode.NEW_SIGHTING, null, it.agency, it.lat, it.lon)
                         }
                     },
                     loc?.let {

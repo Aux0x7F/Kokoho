@@ -1362,7 +1362,7 @@ class KokohoViews(
                 updatePosture()
                 org.tucsoncommunity.kokoho.ui.KokohoReportWizard.open(
                     activity = activity,
-                    mode = org.tucsoncommunity.kokoho.ui.KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                    mode = org.tucsoncommunity.kokoho.ui.KokohoReportWizard.Mode.NEW_SIGHTING,
                     droppedLat = panic.lat,
                     droppedLon = panic.lon,
                     panicId = panic.panicId

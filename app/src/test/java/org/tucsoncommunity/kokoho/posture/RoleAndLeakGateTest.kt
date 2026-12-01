@@ -1038,7 +1038,7 @@ class RoleAndLeakGateTest {
         var responderSubmittedKey: String? = null
         KokohoReportWizard.open(
             activity = act,
-            mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+            mode = KokohoReportWizard.Mode.NEW_SIGHTING,
             droppedLat = 32.21,
             droppedLon = -110.96
         ) { entityKey ->
@@ -1083,7 +1083,7 @@ class RoleAndLeakGateTest {
         var intelSubmittedKey: String? = null
         KokohoReportWizard.open(
             activity = act,
-            mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+            mode = KokohoReportWizard.Mode.NEW_SIGHTING,
             droppedLat = 32.22,
             droppedLon = -110.97
         ) { entityKey ->

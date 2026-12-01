@@ -6,9 +6,9 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -19,630 +19,212 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doAfterTextChanged
-import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
-import org.tucsoncommunity.kokoho.posture.KokohoDirectory
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
+import org.tucsoncommunity.kokoho.posture.PanicAlertManager
 import org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer
 import org.tucsoncommunity.kokoho.posture.WitnessReportRecord
-import java.util.UUID
+import java.util.Locale
 
 /**
- * Contextual Report Wizard Modal (`v1.3.x`):
- *  - Dropped Point: `"Law Enforcement"` | `"Bug Report"`
- *  - Selected Detection: `"Confirm/Refine"` | `"False Positive"` | `"Bug Report"`
+ * Converged Report Wizard Modal (Parity across Hub /dashboard, /app, and Android APK).
+ * Backed by the single-source `assets/kokoho_report_catalog.json`.
  *
- * All paths save structured local/Auxnet report state and route to the Entity Details screen,
- * from which Back returns cleanly to the Map with selection & root footer intact.
+ * Modes:
+ *  - `CONFIRM_ADJUST`: Confirm or adjust an existing detection/entity (Civilian/benign absorbs False Positive)
+ *  - `NEW_SIGHTING`: New sighting from dropped map pin or top-level Submit Report
+ *  - `BUG_REPORT`: App / map / detection bug report
  */
 object KokohoReportWizard {
 
-    enum class Mode(val headerTitle: String) {
-        CONFIRM_REFINE("Confirm / Refine Detection"),
-        LAW_ENFORCEMENT("Report Law Enforcement Sighting"),
-        FALSE_POSITIVE("Report False Positive"),
-        BUG_REPORT("Submit Bug Report")
+    enum class Mode(val headerTitleEn: String, val headerTitleEs: String) {
+        CONFIRM_ADJUST("Confirm / Adjust", "Confirmar / Ajustar"),
+        NEW_SIGHTING("New Sighting", "Nuevo Avistamiento"),
+        BUG_REPORT("Bug Report", "Reporte de Error")
     }
 
-    enum class SubjectKind(val id: String, val label: String, val esLabel: String) {
-        VEHICLE("VEHICLE", "Vehicle", "Vehiculo"),
-        AIRCRAFT("AIRCRAFT", "Aircraft", "Aeronave"),
-        AGENT("AGENT", "Agent", "Agente"),
-        FACILITY("FACILITY", "Facility", "Instalacion"),
-        ACCESSORY("ACCESSORY", "Accessory", "Equipo")
+    private enum class LocationTab(val id: String, val en: String, val es: String) {
+        COORDS("COORDS", "Coords", "Coords"),
+        CROSS_STREETS("CROSS_STREETS", "Cross-streets", "Cruce"),
+        ADDRESS("ADDRESS", "Address", "Direccion")
     }
 
-    enum class VerificationBasis(val code: String, val enLabel: String, val esLabel: String) {
-        VISUAL_ID("VISUAL_ID", "Visual ID", "Identificacion visual"),
-        COWITNESSED_FLIGHT_TRACK("COWITNESSED_FLIGHT_TRACK", "Co-witnessed Flight Track", "Ruta de vuelo co-observada"),
-        FIXED_BUILDING_OR_REPEATER("FIXED_BUILDING_OR_REPEATER", "Fixed Building / Repeater", "Edificio fijo / Repetidor"),
-        MISSED_VISUAL_SIGHTING("MISSED_VISUAL_SIGHTING", "Missed Visual Sighting", "Sin avistamiento visual")
-    }
-
-    internal fun buildPacketSnapshotJson(
-        context: android.content.Context,
-        targetUuid: String,
-        threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat?,
-        derivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo?,
-        nowMs: Long = System.currentTimeMillis(),
-        suspicionWeight: Double? = null,
-        suspicionReasonTags: List<String> = emptyList()
-    ): String {
-        val normUuid = KokohoSignatures.normalizeEntityId(targetUuid)
-        val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(normUuid)
-        val allRfByHz = org.tucsoncommunity.kokoho.sdr.RadioLog.peekEntries()
-            .associateBy { it.freqHz }
-
-        val facetKeys = LinkedHashSet<String>()
-        threat?.evidenceSources?.forEach { if (it.facetKey.isNotBlank()) facetKeys += it.facetKey.trim() }
-        derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) facetKeys += it.trim() }
-        graphEntity?.derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) facetKeys += it.trim() }
-        threat?.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { hw ->
-            if (hw.length == 17 && hw.count { c -> c == ':' } == 5) facetKeys += "hw:mac:$hw"
-        }
-
-        val facetsArr = org.json.JSONArray()
-        for (fk in facetKeys.take(24)) {
-            val badge = threat?.evidenceSources?.firstOrNull { it.facetKey.equals(fk, ignoreCase = true) }
-            val macCandidate = fk.substringAfterLast("mac:", "").substringAfterLast("kit:bwc:", "")
-                .substringAfterLast("kit:printer:", "").substringAfterLast("kit:radio:", "")
-                .substringAfterLast("kit:mdt:", "").trim()
-                .takeIf { it.length == 17 && it.count { c -> c == ':' } == 5 }
-                ?.let { KokohoSignatures.normalizeMac(it) }
-            val devSnap = macCandidate?.let {
-                org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(it)
-            }
-            val rfHz = if (fk.startsWith("rf:chan:", ignoreCase = true)) {
-                fk.removePrefix("rf:chan:").removePrefix("RF:CHAN:").substringBefore(':').toLongOrNull()
-            } else {
-                null
-            }
-            val rfSnap = rfHz?.let { allRfByHz[it] }
-
-            val item = org.json.JSONObject()
-            item.put("facet_key", fk)
-            badge?.kind?.takeIf { it.isNotBlank() }?.let { item.put("kind", it) }
-            when {
-                devSnap != null -> {
-                    item.put("rssi_dbm", devSnap.rssi)
-                    item.put("best_rssi_dbm", devSnap.bestRssi)
-                    item.put("first_seen_ms", devSnap.firstSeen)
-                    item.put("last_seen_ms", devSnap.lastSeen)
-                    devSnap.name?.takeIf { it.isNotBlank() }?.let { item.put("ssid", it) }
-                }
-                rfSnap != null -> {
-                    item.put("snr_db", rfSnap.peakSnrDb)
-                    item.put("p25_verified", rfSnap.p25 || rfSnap.p25Nac != null)
-                    rfSnap.p25Nac?.let { item.put("p25_nac", "%03X".format(java.util.Locale.US, it)) }
-                    item.put("repeat_flag", rfSnap.repeat)
-                    item.put("span_m", kotlin.math.round(rfSnap.travelSpanM * 10.0) / 10.0)
-                    item.put("first_seen_ms", rfSnap.firstSeen)
-                    item.put("last_seen_ms", rfSnap.lastSeen)
-                }
-                badge != null -> {
-                    item.put("last_seen_ms", badge.lastSeenMs)
-                }
-            }
-            facetsArr.put(item)
-        }
-
-        val slicesArr = org.json.JSONArray()
-        for (sl in graphEntity?.recentSlices.orEmpty().takeLast(8)) {
-            slicesArr.put(
-                org.json.JSONObject()
-                    .put("start_ms", sl.sliceStartMs)
-                    .put("end_ms", sl.sliceEndMs)
-                    .put("lat", sl.lat)
-                    .put("lon", sl.lon)
-                    .put("radius_m", kotlin.math.round(sl.plausibilityRadiusM))
-                    .put("peak_db", sl.peakSignalDb)
-                    .put("samples", sl.sampleCount)
-            )
-        }
-
-        val root = org.json.JSONObject()
-        root.put("entity_uuid", normUuid)
-        root.put("captured_at_ms", nowMs)
-        (threat?.updatedAtMs ?: graphEntity?.lastSeenMs)?.takeIf { it > 0L }?.let { root.put("entity_updated_at_ms", it) }
-        (threat?.agency?.id ?: graphEntity?.agencyCode)?.let { root.put("agency_code", it) }
-        (threat?.whatCode ?: graphEntity?.whatCode ?: derivedCard?.whatResolution)?.let { root.put("what_code", it) }
-        (threat?.uncertaintyRadiusM ?: graphEntity?.uncertaintyRadiusM?.toInt())?.let { root.put("uncertainty_radius_m", it) }
-        (threat?.overallConfidence)?.let { root.put("overall_confidence_pct", it) }
-        (threat?.lat ?: graphEntity?.lat)?.let { root.put("lat", it) }
-        (threat?.lon ?: graphEntity?.lon)?.let { root.put("lon", it) }
-        root.put("facets", facetsArr)
-        if (slicesArr.length() > 0) {
-            root.put("recent_slices", slicesArr)
-        }
-        if (suspicionWeight != null && suspicionWeight.isFinite()) {
-            root.put("suspicion_weight", suspicionWeight.coerceIn(-1.0, 1.0))
-        }
-        if (suspicionReasonTags.isNotEmpty()) {
-            val tagsArr = org.json.JSONArray()
-            suspicionReasonTags.forEach { tagsArr.put(it) }
-            root.put("suspicion_reason_tags", tagsArr)
-        }
-        return root.toString()
-    }
-
-    data class SuspicionWeightChoice(
-        val weight: Double,
-        val enLabel: String,
-        val esLabel: String
+    private val QUICK_STATES = listOf("AZ", "NM", "CA", "TX", "US", "SO", "MX")
+    private val BUG_CATEGORIES = listOf(
+        "MAP" to "Map",
+        "DETECTION" to "Detection",
+        "MISSED_DETECTION" to "Missed Detection",
+        "FALSE_POSITIVE" to "False Positive",
+        "UI" to "App / UI",
+        "OTHER" to "Other"
     )
-
-    val SUSPICION_WEIGHT_CHOICES = listOf(
-        SuspicionWeightChoice(1.0, "Confirmed Tactical (+1.0)", "Táctico Confirmado (+1.0)"),
-        SuspicionWeightChoice(0.5, "Likely Suspicious (+0.5)", "Probable Sospechoso (+0.5)"),
-        SuspicionWeightChoice(0.0, "Unsure (0.0)", "Incierto (0.0)"),
-        SuspicionWeightChoice(-0.5, "Likely Benign (-0.5)", "Probable Benigno (-0.5)"),
-        SuspicionWeightChoice(-1.0, "Clearly Benign (-1.0)", "Claramente Benigno (-1.0)")
-    )
-
-    private val AIRBORNE_SURVEY_TAGS = listOf(
-        "Flight Training",
-        "Grid / Survey",
-        "Private / Charter",
-        "Medevac / News",
-        "Sustained Orbit / ISR"
-    )
-
-    private val GROUND_SURVEY_TAGS = listOf(
-        "Retail / POS",
-        "Home / Business Wi-Fi",
-        "Static Utility / Repeater",
-        "Commercial Fleet",
-        "Unmarked / Tactical"
-    )
-
-    internal class SuspicionSurveyController(
-        val container: LinearLayout,
-        val getSelectedWeight: () -> Double?,
-        val getSelectedTags: () -> List<String>,
-        val isMuteAlertsChecked: () -> Boolean
-    )
-
-    /**
-     * Reusable Suspicion Feedback Survey widget shared between the standalone `(thumbs-up / thumbs-down)`
-     * modal on Entity Details and the False Positive report modal.
-     * Starts with NOTHING pre-selected (`selectedWeight == null`, `selectedTags == empty`) unless [existingFeedback] is supplied.
-     */
-    internal fun buildSuspicionSurveyWidget(
-        activity: AppCompatActivity,
-        isAirborne: Boolean,
-        existingFeedback: KokohoSignatures.SuspicionFeedbackRecord? = null
-    ): SuspicionSurveyController {
-        var selectedWeight: Double? = existingFeedback?.weight
-        val selectedTags = LinkedHashSet<String>().apply {
-            existingFeedback?.reasonTags?.let { addAll(it) }
-        }
-
-        val wrap = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(activity, 4), 0, dp(activity, 6))
-        }
-
-        val ratingHeader = TextView(activity).apply {
-            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Suspicion Rating (select to weight classification)",
-                "Nivel de Sospecha (selecciona para ajustar peso)"
-            )
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.accentText(activity))
-            setPadding(dp(activity, 2), dp(activity, 4), 0, dp(activity, 6))
-        }
-        wrap.addView(ratingHeader)
-
-        val weightListCol = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val weightButtons = LinkedHashMap<Double, TextView>()
-        fun syncWeightButtons() {
-            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
-            for ((wVal, tv) in weightButtons) {
-                val active = selectedWeight != null && kotlin.math.abs(selectedWeight!! - wVal) < 0.05
-                tv.background = KokohoJourneyUi.pillDrawable(
-                    activity,
-                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
-                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
-                    radiusDp = 12
-                )
-                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
-            }
-        }
-        for (choice in SUSPICION_WEIGHT_CHOICES) {
-            val btn = TextView(activity).apply {
-                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, choice.enLabel, choice.esLabel)
-                tag = "suspicion_weight:${choice.weight}"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(activity, 12), dp(activity, 9), dp(activity, 12), dp(activity, 9))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(activity, 6)
-                }
-                setOnClickListener {
-                    selectedWeight = if (selectedWeight != null && kotlin.math.abs(selectedWeight!! - choice.weight) < 0.05) {
-                        null
-                    } else {
-                        choice.weight
-                    }
-                    syncWeightButtons()
-                }
-            }
-            weightButtons[choice.weight] = btn
-            weightListCol.addView(btn)
-        }
-        syncWeightButtons()
-        wrap.addView(weightListCol)
-
-        val contextHeader = TextView(activity).apply {
-            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Observed Context (optional)",
-                "Contexto Observado (opcional)"
-            )
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.accentText(activity))
-            setPadding(dp(activity, 2), dp(activity, 8), 0, dp(activity, 6))
-        }
-        wrap.addView(contextHeader)
-
-        val chipPool = if (isAirborne) AIRBORNE_SURVEY_TAGS else GROUND_SURVEY_TAGS
-        val chipsRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(activity, 2), 0, dp(activity, 4))
-        }
-        val chipsScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(chipsRow)
-        }
-        val chipViews = LinkedHashMap<String, TextView>()
-        fun syncChipViews() {
-            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
-            for ((lbl, tv) in chipViews) {
-                val active = lbl in selectedTags
-                tv.background = KokohoJourneyUi.pillDrawable(
-                    activity,
-                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
-                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
-                    radiusDp = 999
-                )
-                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
-            }
-        }
-        for (lbl in chipPool) {
-            val chip = TextView(activity).apply {
-                text = lbl
-                tag = "suspicion_tag:$lbl"
-                textSize = 12.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(activity, 12), dp(activity, 7), dp(activity, 12), dp(activity, 7))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(activity, 6) }
-                setOnClickListener {
-                    if (!selectedTags.remove(lbl)) selectedTags.add(lbl)
-                    syncChipViews()
-                }
-            }
-            chipViews[lbl] = chip
-            chipsRow.addView(chip)
-        }
-        syncChipViews()
-        wrap.addView(chipsScroll)
-
-        val muteCheck = CheckBox(activity).apply {
-            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Mute alerts for this specific entity",
-                "Silenciar alertas para esta entidad específica"
-            )
-            textSize = 13.5f
-            setTextColor(KokohoJourneyUi.inkPrimary(activity))
-            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
-            isChecked = existingFeedback?.muteAlerts == true
-            setPadding(dp(activity, 6), dp(activity, 6), 0, dp(activity, 2))
-        }
-        wrap.addView(muteCheck)
-
-        return SuspicionSurveyController(
-            container = wrap,
-            getSelectedWeight = { selectedWeight },
-            getSelectedTags = { selectedTags.toList() },
-            isMuteAlertsChecked = { muteCheck.isChecked }
-        )
-    }
-
-    /**
-     * Opens the standalone Suspicion Feedback Survey modal from the single `(thumbs-up / thumbs-down)`
-     * pill button next to Affiliation on Entity Details. Nothing is pre-selected unless already rated.
-     * Dismisses on completion or via the top-right `X` button.
-     */
-    fun openSuspicionSurveyModal(
-        activity: AppCompatActivity,
-        entityUuid: String,
-        initialAgency: KokohoAgency = KokohoAgency.SUSPICIOUS,
-        lat: Double? = null,
-        lon: Double? = null,
-        isAirborneHint: Boolean = false,
-        onSaved: () -> Unit = {}
-    ): android.app.Dialog {
-        val targetUuid = KokohoSignatures.normalizeEntityId(entityUuid)
-        val threat = KokohoPostureEngine.findThreatByUuid(activity, targetUuid)
-        val derivedCard = threat?.derivedCard
-            ?: org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(targetUuid)?.derivedCard
-        val facets = buildList {
-            threat?.evidenceSources?.forEach { if (it.facetKey.isNotBlank()) add(it.facetKey) }
-            derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) add(it) }
-            threat?.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { add(it) }
-        }.distinct()
-        val airHex = threat?.aircraftHex ?: facets.firstNotNullOfOrNull { fk ->
-            if (fk.startsWith("adsb:icao:", ignoreCase = true) || fk.startsWith("ICAO:", ignoreCase = true)) {
-                fk.substringAfterLast(':').trim().removePrefix("~").uppercase(java.util.Locale.US).takeIf { it.length == 6 }
-            } else null
-        }
-        val isAirborne = isAirborneHint || threat?.isAircraft == true || threat?.isDrone == true || airHex != null
-        val existingFb = KokohoSignatures.getSuspicionFeedback(activity, targetUuid, airHex, facets)
-
-        val modalW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
-        val dialog = KokohoJourneyUi.createCustomModal(activity)
-        val outer = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            minimumWidth = modalW
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
-            setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
-        }
-
-        val headerRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(activity, 8))
-        }
-        val titleTv = TextView(activity).apply {
-            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Suspicion Feedback",
-                "Evaluación de Sospecha"
-            )
-            textSize = 17.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.inkPrimary(activity))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val closeBtn = ImageButton(activity).apply {
-            contentDescription = "Close"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
-            layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
-            setOnClickListener { dialog.dismiss() }
-        }
-        headerRow.addView(titleTv)
-        headerRow.addView(closeBtn)
-        outer.addView(headerRow)
-
-        val scroll = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val survey = buildSuspicionSurveyWidget(activity, isAirborne = isAirborne, existingFeedback = existingFb)
-        body.addView(survey.container)
-
-        val noteInput = EditText(activity).apply {
-            hint = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Optional note (what you observed)...",
-                "Nota opcional (lo que observaste)..."
-            )
-            setText(existingFb?.notes.orEmpty())
-            textSize = 14f
-            setTextColor(KokohoJourneyUi.inkPrimary(activity))
-            setHintTextColor(KokohoJourneyUi.inkMuted(activity))
-            minLines = 2
-            gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), 10)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(activity, 6)
-            }
-        }
-        body.addView(noteInput)
-        scroll.addView(body)
-        outer.addView(scroll)
-
-        val saveBtn = KokohoJourneyUi.primaryActionButton(
-            activity,
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "Save Feedback", "Guardar Evaluación")
-        ) {
-            val chosenWeight = survey.getSelectedWeight()
-            val chosenTags = survey.getSelectedTags()
-            val noteText = noteInput.text?.toString()?.trim().orEmpty()
-            if (chosenWeight == null && chosenTags.isEmpty() && !survey.isMuteAlertsChecked()) {
-                Toast.makeText(activity, "Select a suspicion rating or context tag first", Toast.LENGTH_SHORT).show()
-                return@primaryActionButton
-            }
-            val effWeight = chosenWeight ?: when {
-                chosenTags.any { it.contains("Tactical", true) || it.contains("Orbit", true) } -> 0.5
-                chosenTags.isNotEmpty() -> -0.5
-                else -> 0.0
-            }
-            val nowMs = System.currentTimeMillis()
-            KokohoSignatures.saveSuspicionFeedback(
-                activity,
-                KokohoSignatures.SuspicionFeedbackRecord(
-                    targetKey = targetUuid,
-                    entityUuid = targetUuid,
-                    aircraftHex = airHex,
-                    facetKeys = facets,
-                    weight = effWeight,
-                    reasonTags = chosenTags,
-                    muteAlerts = survey.isMuteAlertsChecked(),
-                    notes = noteText,
-                    updatedAtMs = nowMs
-                )
-            )
-            val summaryNotes = buildList {
-                add(String.format(java.util.Locale.US, "Suspicion weight %+.1f", effWeight))
-                if (chosenTags.isNotEmpty()) add(chosenTags.joinToString(", "))
-                if (noteText.isNotEmpty()) add(noteText)
-            }.joinToString(" · ")
-            val packetJson = buildPacketSnapshotJson(
-                context = activity,
-                targetUuid = targetUuid,
-                threat = threat,
-                derivedCard = derivedCard,
-                nowMs = nowMs,
-                suspicionWeight = effWeight,
-                suspicionReasonTags = chosenTags
-            )
-            val rec = WitnessReportRecord(
-                targetKey = targetUuid,
-                entityUuid = targetUuid,
-                agencyCode = if (effWeight < 0.0) "Civilian" else initialAgency.id,
-                notes = summaryNotes,
-                reportKind = if (effWeight <= -0.5) "FALSE_POSITIVE" else "SUSPICION_FEEDBACK",
-                subjectKind = if (isAirborne) "AIRCRAFT" else "DEVICE",
-                confidencePct = ((kotlin.math.abs(effWeight) * 50.0) + 50.0).toInt().coerceIn(50, 100),
-                lat = lat ?: threat?.lat,
-                lon = lon ?: threat?.lon,
-                verificationBasis = if (isAirborne) VerificationBasis.COWITNESSED_FLIGHT_TRACK.code else VerificationBasis.VISUAL_ID.code,
-                packetSnapshotJson = packetJson
-            )
-            KokohoSignatures.saveWitnessReport(activity, rec, syncRemote = true)
-            org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordUserInteraction(
-                context = activity,
-                action = "SUSPICION_SURVEY",
-                targetKey = targetUuid,
-                detail = "w=$effWeight;tags=${chosenTags.joinToString("|")}"
-            )
-            dialog.dismiss()
-            onSaved()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(activity, 12)
-            }
-        }
-        outer.addView(saveBtn)
-
-        dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
-        dialog.show()
-        dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
-        KokohoJourneyUi.attachKeyboardScrollPadding(dialog, outer)
-        return dialog
-    }
-
-    private data class CraftSpec(val make: String, val model: String, val bodyOrAirframe: String)
-
-    private val WHEELED_CATALOG = listOf(
-        CraftSpec("Chevrolet", "Tahoe", "SUV"),
-        CraftSpec("Chevrolet", "Suburban", "SUV"),
-        CraftSpec("Chevrolet", "Silverado", "Pickup"),
-        CraftSpec("Chevrolet", "Colorado", "Pickup"),
-        CraftSpec("Chevrolet", "Express", "Van"),
-        CraftSpec("Chevrolet", "Malibu", "Sedan"),
-        CraftSpec("Ford", "Explorer", "SUV"),
-        CraftSpec("Ford", "Expedition", "SUV"),
-        CraftSpec("Ford", "F-150", "Pickup"),
-        CraftSpec("Ford", "F-250", "Pickup"),
-        CraftSpec("Ford", "Transit", "Van"),
-        CraftSpec("Ford", "Taurus", "Sedan"),
-        CraftSpec("Dodge", "Charger", "Sedan"),
-        CraftSpec("Dodge", "Durango", "SUV"),
-        CraftSpec("Ram", "1500", "Pickup"),
-        CraftSpec("Ram", "2500", "Pickup"),
-        CraftSpec("Ram", "ProMaster", "Van"),
-        CraftSpec("GMC", "Yukon", "SUV"),
-        CraftSpec("GMC", "Sierra", "Pickup"),
-        CraftSpec("Toyota", "Tacoma", "Pickup"),
-        CraftSpec("Toyota", "4Runner", "SUV"),
-        CraftSpec("Toyota", "Tundra", "Pickup"),
-        CraftSpec("Jeep", "Grand Cherokee", "SUV"),
-        CraftSpec("Nissan", "Frontier", "Pickup"),
-        CraftSpec("Nissan", "Pathfinder", "SUV")
-    )
-
-    private val FLOWN_CATALOG = listOf(
-        CraftSpec("Airbus", "AS350 / H125", "Helicopter"),
-        CraftSpec("Airbus", "H145", "Helicopter"),
-        CraftSpec("Bell", "407", "Helicopter"),
-        CraftSpec("Bell", "412", "Helicopter"),
-        CraftSpec("Bell", "206", "Helicopter"),
-        CraftSpec("Sikorsky", "UH-60 Black Hawk", "Helicopter"),
-        CraftSpec("MD Helicopters", "MD500", "Helicopter"),
-        CraftSpec("Robinson", "R44", "Helicopter"),
-        CraftSpec("Cessna", "182 Skylane", "Fixed-Wing Single"),
-        CraftSpec("Cessna", "206 Stationair", "Fixed-Wing Single"),
-        CraftSpec("Cessna", "208 Caravan", "Turboprop"),
-        CraftSpec("Beechcraft", "King Air 350", "Turboprop"),
-        CraftSpec("Pilatus", "PC-12", "Turboprop"),
-        CraftSpec("De Havilland", "Dash 8", "Turboprop"),
-        CraftSpec("Cessna", "Citation", "Jet"),
-        CraftSpec("Gulfstream", "G550", "Jet")
-    )
-
-    private val LE_ACCESSORY_TYPES = listOf(
-        "Fleet Router",
-        "Tactical Drone",
-        "Bodycam",
-        "Pole Cam / Pelican Battery",
-        "Citation Printer",
-        "Portable Radio",
-        "Other Tactical Kit"
-    )
-
-    private val CIVILIAN_ACCESSORY_TYPES = listOf(
-        "Router",
-        "Consumer Drone",
-        "Personal Device",
-        "Other"
-    )
-
-    private val ACCESSORY_TYPES = LE_ACCESSORY_TYPES
-
-    private val AGENCY_HIERARCHY: LinkedHashMap<String, List<String>> = linkedMapOf(
-        "Occupying Force" to listOf("Federal", "State", "Local"),
-        "DHS" to listOf("ICE", "CBP", "HSI", "AMO", "FPS", "USBP", "ERO"),
-        "DOJ" to listOf("FBI", "DEA", "ATF", "USMS"),
-        "Local LE" to listOf("TPD", "PCSD", "AZDPS", "OVPD", "MPD", "SPPD", "UAPD", "SAR"),
-        "Military" to listOf("Army", "Air Force", "Navy / USMC", "National Guard", "Private Military Contractor"),
-        "Civilian" to emptyList(),
-        "Commercial" to emptyList(),
-        "Firefighter/EMS" to emptyList()
-    )
-    private val FP_AGENCIES = setOf("Civilian", "Commercial", "Firefighter/EMS")
-    private val CHILD_TO_PARENT: Map<String, Pair<String, String>> = buildMap {
-        for ((parent, kids) in AGENCY_HIERARCHY) {
-            for (k in kids) put(k.lowercase(), parent to k)
-        }
-    }
+    private const val MAX_PHOTOS = 3
 
     fun normalizePlateState(raw: String): String {
-        val cleaned = raw.trim().replace(Regex("[^A-Za-z ]"), "").replace(Regex("\\s+"), " ").uppercase()
+        val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase(Locale.US)
         if (cleaned.isEmpty()) return "AZ"
         return when (cleaned) {
-            "US GOV", "USGOV", "US GOVERNMENT", "FED", "FEDERAL", "GOV", "GSA" -> "Fed"
-            "SONORA", "SON", "SO" -> "SO"
-            "ARIZONA" -> "AZ"
-            "CALIFORNIA" -> "CA"
-            "NEW MEXICO" -> "NM"
-            "TEXAS" -> "TX"
-            "BAJA CALIFORNIA" -> "BC"
-            "CHIHUAHUA" -> "CH"
-            "SINALOA" -> "SI"
-            "MEXICO" -> "MX"
-            else -> cleaned.replace(" ", "").take(3)
+            "FED", "FEDERAL", "GOV", "GSA", "USGOV", "US" -> "US"
+            "SON", "SONORA", "SO" -> "SO"
+            "MEX", "MEXICO", "MX" -> "MX"
+            else -> cleaned.take(2)
         }
     }
 
     private fun dp(act: AppCompatActivity, v: Int): Int =
         (v * act.resources.displayMetrics.density).toInt()
+
+    private fun t(act: AppCompatActivity, en: String, es: String): String =
+        KokohoLocale.t(act, en, es)
+
+    private fun formatCoords(lat: Double?, lon: Double?): String {
+        if (lat == null || lon == null || !lat.isFinite() || !lon.isFinite()) return ""
+        return String.format(Locale.US, "%.5f, %.5f", lat, lon)
+    }
+
+    private fun makeSectionLabel(act: AppCompatActivity, text: String): TextView = TextView(act).apply {
+        this.text = text.uppercase(Locale.US)
+        textSize = 12f
+        typeface = Typeface.DEFAULT_BOLD
+        letterSpacing = 0.04f
+        setTextColor(KokohoJourneyUi.accentFill(act))
+        setPadding(0, dp(act, 10), 0, dp(act, 4))
+    }
+
+    private fun makeSubLabel(act: AppCompatActivity, text: String): TextView = TextView(act).apply {
+        this.text = text
+        textSize = 12.5f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(KokohoJourneyUi.inkPrimary(act))
+        setPadding(0, dp(act, 6), 0, dp(act, 2))
+    }
+
+    private fun makeInput(act: AppCompatActivity, hint: String, initial: String, singleLine: Boolean = true): EditText =
+        EditText(act).apply {
+            this.hint = hint
+            setText(initial)
+            textSize = 14f
+            isSingleLine = singleLine
+            setTextColor(KokohoJourneyUi.inkPrimary(act))
+            setHintTextColor(KokohoJourneyUi.inkMuted(act))
+            setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10))
+            background = KokohoJourneyUi.cardDrawable(
+                act,
+                KokohoJourneyUi.surfaceCard(act),
+                KokohoJourneyUi.borderSubtle(act),
+                10
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(act, 6) }
+        }
+
+    private fun makePill(
+        act: AppCompatActivity,
+        label: String,
+        selected: Boolean = false,
+        custom: Boolean = false,
+        onClick: () -> Unit
+    ): TextView = TextView(act).apply {
+        text = label
+        textSize = 12.5f
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(act, 11), dp(act, 6), dp(act, 11), dp(act, 6))
+        val fill = when {
+            custom -> 0xFF0284C7.toInt()
+            selected -> KokohoJourneyUi.accentFill(act)
+            else -> KokohoJourneyUi.surfaceCard(act)
+        }
+        val stroke = when {
+            custom -> 0xFF7DD3FC.toInt()
+            selected -> if (KokohoJourneyUi.isDarkUi(act)) 0xFFFDE68A.toInt() else 0xFFB45309.toInt()
+            else -> KokohoJourneyUi.borderSubtle(act)
+        }
+        val ink = when {
+            custom -> Color.WHITE
+            selected -> KokohoJourneyUi.onAccentFill(act)
+            else -> KokohoJourneyUi.inkPrimary(act)
+        }
+        background = KokohoJourneyUi.pillDrawable(act, fill, stroke, radiusDp = 999)
+        setTextColor(ink)
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginEnd = dp(act, 6)
+            bottomMargin = dp(act, 6)
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun populateWrapRows(act: AppCompatActivity, container: LinearLayout, views: List<View>) {
+        container.removeAllViews()
+        if (views.isEmpty()) {
+            container.visibility = View.GONE
+            return
+        }
+        container.visibility = View.VISIBLE
+        val maxRowWidth = (act.resources.displayMetrics.widthPixels * 0.82f).toInt().coerceAtLeast(dp(act, 240))
+        var curRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        var rowW = 0
+        container.addView(curRow)
+        for (v in views) {
+            v.measure(
+                View.MeasureSpec.makeMeasureSpec(maxRowWidth, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val vw = v.measuredWidth + dp(act, 6)
+            if (rowW > 0 && rowW + vw > maxRowWidth) {
+                curRow = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                container.addView(curRow)
+                rowW = 0
+            }
+            curRow.addView(v)
+            rowW += vw
+        }
+    }
+
+    /** Redirects legacy suspicion survey bubble clicks cleanly into unified `Confirm / Adjust`. */
+    fun openSuspicionSurveyModal(
+        activity: AppCompatActivity,
+        entityUuid: String,
+        initialAgency: KokohoAgency?,
+        lat: Double?,
+        lon: Double?,
+        @Suppress("UNUSED_PARAMETER") isAirborneHint: Boolean = false,
+        onSaved: () -> Unit = {}
+    ) {
+        open(
+            activity = activity,
+            mode = Mode.CONFIRM_ADJUST,
+            existingEntityUuid = entityUuid,
+            initialAgency = initialAgency,
+            droppedLat = lat,
+            droppedLon = lon,
+            onSubmitted = { onSaved() }
+        )
+    }
+
+    fun openGenericBugReportModal(activity: AppCompatActivity): android.app.Dialog {
+        return open(
+            activity = activity,
+            mode = Mode.BUG_REPORT,
+            existingEntityUuid = null,
+            initialAgency = null,
+            droppedLat = null,
+            droppedLon = null,
+            onSubmitted = {}
+        )
+    }
 
     fun open(
         activity: AppCompatActivity,
@@ -654,57 +236,31 @@ object KokohoReportWizard {
         requestPickPhoto: (((String) -> Unit) -> Unit)? = null,
         panicId: String? = null,
         onSubmitted: (entityKey: String) -> Unit
-    ) {
-        val targetUuid = existingEntityUuid?.let { KokohoSignatures.normalizeEntityId(it) }
-            ?: KokohoPostureEngine.deterministicUuidV5(
-                "dropped:${droppedLat ?: 0.0}:${droppedLon ?: 0.0}:${System.currentTimeMillis()}"
-            )
-        val existing = existingEntityUuid?.let { KokohoSignatures.getWitnessReport(activity, it, approvedOnly = false) }
-        val threat = existingEntityUuid?.let { KokohoPostureEngine.findThreatByUuid(activity, it) }
-        val derivedCard = threat?.derivedCard
-            ?: existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(it)?.derivedCard }
-        var selectedAgency = existing?.agencyCode?.let { KokohoAgency.fromCode(it) }
-            ?: initialAgency
-            ?: threat?.agency
-            ?: KokohoAgency.UNKNOWN
-        var selectedSubject = SubjectKind.entries.firstOrNull { it.id.equals(existing?.subjectKind, ignoreCase = true) }
-            ?: derivedCard?.subjectKindHint?.let { hint ->
-                SubjectKind.entries.firstOrNull { it.id.equals(hint, ignoreCase = true) }
-            }
-            ?: when {
-                threat?.isAircraft == true || threat?.isDrone == true -> SubjectKind.AIRCRAFT
-                !existing?.vehicleNumber.isNullOrBlank() || !existing?.plateNumber.isNullOrBlank() || threat != null -> SubjectKind.VEHICLE
-                !existing?.accessoryKind.isNullOrBlank() -> SubjectKind.ACCESSORY
-                else -> SubjectKind.AGENT
-            }
-        var selectedVerificationBasis = VerificationBasis.entries.firstOrNull {
-            it.code.equals(existing?.verificationBasis, ignoreCase = true)
-        } ?: when {
-            mode == Mode.FALSE_POSITIVE -> VerificationBasis.FIXED_BUILDING_OR_REPEATER
-            selectedSubject == SubjectKind.AIRCRAFT -> VerificationBasis.COWITNESSED_FLIGHT_TRACK
-            else -> VerificationBasis.VISUAL_ID
-        }
-        var selectedPersonId: String? = existing?.personId
-        var selectedAccessoryType = existing?.accessoryKind?.takeIf { it.isNotBlank() } ?: ACCESSORY_TYPES.first()
-        val attachedPhotos = ArrayList<String>().apply {
-            existing?.allPhotos()?.let { addAll(it) }
-        }
-
+    ): android.app.Dialog {
+        val cat = KokohoReportCatalog.load(activity)
+        val modalWidthPx = (activity.resources.displayMetrics.widthPixels * 0.93f).toInt()
         val dialog = KokohoJourneyUi.createCustomModal(activity)
+
         val outer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
-            setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
+            minimumWidth = modalWidthPx
+            background = KokohoJourneyUi.cardDrawable(
+                activity,
+                KokohoJourneyUi.surfaceBg(activity),
+                KokohoJourneyUi.borderStrong(activity),
+                18
+            )
+            setPadding(dp(activity, 16), dp(activity, 14), dp(activity, 16), dp(activity, 14))
         }
 
-        // Modal Header
+        // Header
         val headerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(activity, 10))
+            setPadding(0, 0, 0, dp(activity, 8))
         }
         val titleTv = TextView(activity).apply {
-            text = mode.headerTitle
+            text = t(activity, mode.headerTitleEn, mode.headerTitleEs)
             textSize = 17.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(KokohoJourneyUi.inkPrimary(activity))
@@ -712,8 +268,18 @@ object KokohoReportWizard {
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Cancel"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
+            background = KokohoJourneyUi.pillDrawable(
+                activity,
+                KokohoJourneyUi.surfaceElevated(activity),
+                KokohoJourneyUi.borderSubtle(activity)
+            )
+            setImageDrawable(
+                KokohoJourneyUi.VectorIconDrawable(
+                    activity,
+                    KokohoJourneyUi.VectorIconKind.CLOSE_X,
+                    strokeColor = KokohoJourneyUi.inkPrimary(activity)
+                )
+            )
             layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
             setOnClickListener { dialog.dismiss() }
         }
@@ -724,1262 +290,835 @@ object KokohoReportWizard {
         val scroll = ScrollView(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                0,
                 1f
             )
         }
-        val form = LinearLayout(activity).apply {
+        val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(activity, 2), 0, dp(activity, 8))
         }
-        scroll.addView(form)
+        scroll.addView(body)
         outer.addView(scroll)
 
-        fun styledInput(hintText: String, initialValue: String = "", multiLine: Boolean = false): EditText =
-            EditText(activity).apply {
-                hint = hintText
-                setText(initialValue)
-                textSize = 14.5f
-                setTextColor(KokohoJourneyUi.inkPrimary(activity))
-                setHintTextColor(KokohoJourneyUi.inkMuted(activity))
-                setSingleLine(!multiLine)
-                if (multiLine) {
-                    minLines = 3
-                    gravity = Gravity.TOP or Gravity.START
-                }
-                setPadding(dp(activity, 14), dp(activity, 11), dp(activity, 14), dp(activity, 11))
-                background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(activity, 8)
-                }
-            }
-
-        fun sectionCaption(textStr: String): TextView = TextView(activity).apply {
-            text = textStr
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.accentText(activity))
-            setPadding(dp(activity, 2), dp(activity, 10), 0, dp(activity, 4))
+        if (mode == Mode.BUG_REPORT) {
+            populateBugReportModal(activity, dialog, outer, body, existingEntityUuid, droppedLat, droppedLon, onSubmitted)
+            dialog.setContentView(outer, ViewGroup.LayoutParams(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT))
+            dialog.show()
+            dialog.window?.setLayout(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            return dialog
         }
 
-        fun buildNearbySignalsOptInSection(): Pair<LinearLayout, CheckBox> {
-            val windowMin = RecentSignalRingBuffer.observedSpanMinutes(System.currentTimeMillis())
-            val wrap = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(activity, 8), 0, dp(activity, 2))
-            }
-            val shareAllCheck = CheckBox(activity).apply {
-                text = "Share all nearby signals from the last $windowMin min"
-                textSize = 13.5f
-                setTextColor(KokohoJourneyUi.inkPrimary(activity))
-                buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
-                isChecked = false
-                setPadding(dp(activity, 6), dp(activity, 4), 0, dp(activity, 2))
-            }
-            val disclosureTv = TextView(activity).apply {
-                text = "Flagged and candidate vehicle signals from the last 10 min are attached automatically. Checking this box also includes ordinary nearby Wi-Fi and Bluetooth signals heard along your path over the last $windowMin min, which may reveal the blocks you traveled."
-                textSize = 12f
-                setTextColor(KokohoJourneyUi.inkMuted(activity))
-                setPadding(dp(activity, 8), 0, dp(activity, 4), dp(activity, 4))
-            }
-            wrap.addView(shareAllCheck)
-            wrap.addView(disclosureTv)
-            return wrap to shareAllCheck
-        }
-
-        fun buildVerificationBasisSection(): LinearLayout {
-            val wrap = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            wrap.addView(
-                sectionCaption(
-                    org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                        activity,
-                        "Verification Basis",
-                        "Base de Verificacion"
-                    )
-                )
+        // === INITIALIZE UNIFIED STATE ===
+        val targetUuid = existingEntityUuid?.let { KokohoSignatures.normalizeEntityId(it) }
+            ?: KokohoPostureEngine.deterministicUuidV5(
+                "sighting:${droppedLat ?: 0.0}:${droppedLon ?: 0.0}:${System.currentTimeMillis()}"
             )
-            val chipsRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(activity, 2), 0, dp(activity, 4))
-            }
-            val chipsScroll = HorizontalScrollView(activity).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(chipsRow)
-            }
-            val basisViews = LinkedHashMap<VerificationBasis, TextView>()
-            fun syncBasisChips() {
-                val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
-                for ((basis, tv) in basisViews) {
-                    val active = basis == selectedVerificationBasis
-                    tv.background = KokohoJourneyUi.pillDrawable(
-                        activity,
-                        if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
-                        if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
-                        radiusDp = 999
-                    )
-                    tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
-                }
-            }
-            for (basis in VerificationBasis.entries) {
-                val chipTv = TextView(activity).apply {
-                    text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, basis.enLabel, basis.esLabel)
-                    tag = "verification_basis:${basis.code}"
-                    textSize = 12.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setPadding(dp(activity, 11), dp(activity, 7), dp(activity, 11), dp(activity, 7))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        if (basis != VerificationBasis.entries.last()) marginEnd = dp(activity, 6)
-                    }
-                    setOnClickListener {
-                        selectedVerificationBasis = basis
-                        syncBasisChips()
-                    }
-                }
-                basisViews[basis] = chipTv
-                chipsRow.addView(chipTv)
-            }
-            syncBasisChips()
-            wrap.addView(chipsScroll)
-            return wrap
-        }
+        val existing = existingEntityUuid?.let { KokohoSignatures.getWitnessReport(activity, it, approvedOnly = false) }
+        val threat = existingEntityUuid?.let { KokohoPostureEngine.findThreatByUuid(activity, it) }
+        val derivedCard = threat?.derivedCard
+            ?: existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(it)?.derivedCard }
 
-        // ---- Mode-Specific Form Construction ----
-        if (mode == Mode.FALSE_POSITIVE) {
-            val fpFacets = buildList {
-                threat?.evidenceSources?.forEach { if (it.facetKey.isNotBlank()) add(it.facetKey) }
-                derivedCard?.constituentEmitterKeys?.forEach { if (it.isNotBlank()) add(it) }
-                threat?.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }.distinct()
-            val fpHex = threat?.aircraftHex
-            val existingFb = KokohoSignatures.getSuspicionFeedback(activity, targetUuid, fpHex, fpFacets)
-            val isAirborneFp = selectedSubject == SubjectKind.AIRCRAFT || threat?.isAircraft == true || threat?.isDrone == true
-            val infoTv = TextView(activity).apply {
-                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                    activity,
-                    "Rate suspicion weight and select context (or describe the verified source) to refine classification:",
-                    "Califica el peso de sospecha y selecciona el contexto (o describe la fuente) para refinar firmas:"
-                )
-                textSize = 13.5f
-                setTextColor(KokohoJourneyUi.inkSecondary(activity))
-            }
-            val fpSurvey = buildSuspicionSurveyWidget(
-                activity = activity,
-                isAirborne = isAirborneFp,
-                existingFeedback = existingFb
-            )
-            val fpBasisSection = buildVerificationBasisSection()
-            val verifiedDetailsInput = styledInput(
-                "Optional details (e.g. flight training plane, retail POS router, apartment AP)...",
-                existing?.takeIf { it.reportKind == "FALSE_POSITIVE" }?.notes.orEmpty(),
-                multiLine = true
-            )
-            val suppressCheckbox = CheckBox(activity).apply {
-                text = "Suppress / hide this detection on my map & monitor"
-                textSize = 14f
-                setTextColor(KokohoJourneyUi.inkPrimary(activity))
-                buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
-                isChecked = false
-                setPadding(dp(activity, 6), dp(activity, 8), 0, dp(activity, 6))
-            }
-            val (fpSignalsWrap, fpShareAllCheck) = buildNearbySignalsOptInSection()
-            form.addView(infoTv)
-            form.addView(fpSurvey.container)
-            form.addView(fpBasisSection)
-            form.addView(verifiedDetailsInput)
-            form.addView(suppressCheckbox)
-            form.addView(fpSignalsWrap)
-
-            val submitBtn = KokohoJourneyUi.primaryActionButton(activity, "Submit False Positive") {
-                val chosenWeight = fpSurvey.getSelectedWeight()
-                val chosenTags = fpSurvey.getSelectedTags()
-                val rawDetail = verifiedDetailsInput.text?.toString()?.trim().orEmpty()
-                if (chosenWeight == null && chosenTags.isEmpty() && rawDetail.isEmpty()) {
-                    Toast.makeText(activity, "Select a suspicion rating, context tag, or enter details", Toast.LENGTH_SHORT).show()
-                    return@primaryActionButton
+        val initAgencyCode = existing?.agencyCode?.takeIf { it.isNotBlank() }
+            ?: initialAgency?.id
+            ?: threat?.agency?.id
+            ?: ""
+        val agUp = initAgencyCode.trim().uppercase(Locale.US)
+        val selectedPills = ArrayList<String>()
+        fun addNormalizedPills(rawList: List<String>) {
+            for (raw in rawList) {
+                val clean = raw.trim().let { if (it.equals("PCSO", true)) "PCSD" else it }
+                if (clean.isEmpty() || clean.equals("UNKNOWN", true) || clean.equals("SUSPICIOUS", true)) continue
+                val hit = cat.childToParent[clean.lowercase(Locale.US)]
+                if (hit != null) {
+                    if (hit.first !in selectedPills) selectedPills += hit.first
+                    if (hit.second !in selectedPills) selectedPills += hit.second
+                } else if (clean !in selectedPills) {
+                    selectedPills += clean
                 }
-                val effWeight = chosenWeight ?: -1.0
-                val detail = buildList {
-                    if (chosenTags.isNotEmpty()) add(chosenTags.joinToString(", "))
-                    if (rawDetail.isNotEmpty()) add(rawDetail)
-                    if (isEmpty()) add(String.format(java.util.Locale.US, "False positive (weight %+.1f)", effWeight))
-                }.joinToString(" · ")
-                val submitNowMs = System.currentTimeMillis()
-                KokohoSignatures.saveSuspicionFeedback(
-                    activity,
-                    KokohoSignatures.SuspicionFeedbackRecord(
-                        targetKey = targetUuid,
-                        entityUuid = targetUuid,
-                        aircraftHex = fpHex,
-                        facetKeys = fpFacets,
-                        weight = effWeight,
-                        reasonTags = chosenTags,
-                        muteAlerts = fpSurvey.isMuteAlertsChecked() || suppressCheckbox.isChecked,
-                        notes = rawDetail,
-                        updatedAtMs = submitNowMs
-                    )
-                )
-                val attachedSignals = RecentSignalRingBuffer.snapshotDtosForReport(
-                    context = activity,
-                    nowMs = submitNowMs,
-                    includeAmbient = fpShareAllCheck.isChecked
-                )
-                val packetJson = buildPacketSnapshotJson(
-                    context = activity,
-                    targetUuid = targetUuid,
-                    threat = threat,
-                    derivedCard = derivedCard,
-                    nowMs = submitNowMs,
-                    suspicionWeight = effWeight,
-                    suspicionReasonTags = chosenTags
-                )
-                val rec = WitnessReportRecord(
-                    targetKey = targetUuid,
-                    entityUuid = targetUuid,
-                    agencyCode = selectedAgency.id,
-                    notes = detail,
-                    reportKind = "FALSE_POSITIVE",
-                    subjectKind = if (isAirborneFp) "AIRCRAFT" else "DEVICE",
-                    lat = droppedLat ?: threat?.lat,
-                    lon = droppedLon ?: threat?.lon,
-                    nearbySignals = attachedSignals,
-                    verificationBasis = selectedVerificationBasis.code,
-                    packetSnapshotJson = packetJson
-                )
-                KokohoSignatures.saveWitnessReport(activity, rec, syncRemote = true)
-                if (suppressCheckbox.isChecked) {
-                    KokohoSignatures.setEntityWhitelisted(activity, targetUuid, true)
-                }
-                org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordUserInteraction(
-                    context = activity,
-                    action = "REPORT_FALSE_POSITIVE",
-                    targetKey = targetUuid,
-                    detail = "w=$effWeight;$detail"
-                )
-                dialog.dismiss()
-                onSubmitted("kokoho:$targetUuid")
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(activity, 14) }
-            }
-                outer.addView(submitBtn)
-                val modalW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
-                outer.minimumWidth = modalW
-                dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
-                dialog.show()
-                dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
-                return
-            }
-
-            if (mode == Mode.BUG_REPORT) {
-                val infoTv = TextView(activity).apply {
-                    text = "Describe what happened or behaved unexpectedly (local telemetry context is attached automatically):"
-                    textSize = 13.5f
-                    setTextColor(KokohoJourneyUi.inkSecondary(activity))
-                }
-                val bugInput = styledInput("Bug report details…", multiLine = true)
-                form.addView(infoTv)
-                form.addView(bugInput)
-
-                val submitBtn = KokohoJourneyUi.primaryActionButton(activity, "Submit Bug Report") {
-                    val detail = bugInput.text?.toString()?.trim().orEmpty()
-                    if (detail.isEmpty()) {
-                        Toast.makeText(activity, "Please enter bug report details", Toast.LENGTH_SHORT).show()
-                        return@primaryActionButton
-                    }
-                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.submitBugReport(
-                        context = activity,
-                        category = "Map / Detection",
-                        summary = detail,
-                        targetKey = targetUuid,
-                        lat = droppedLat,
-                        lon = droppedLon,
-                        includeDiagnostics = true
-                    )
-                    org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordUserInteraction(
-                        context = activity,
-                        action = "REPORT_BUG",
-                        targetKey = targetUuid,
-                        detail = detail
-                    )
-                    dialog.dismiss()
-                    onSubmitted("kokoho:$targetUuid")
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(activity, 14) }
-                }
-                outer.addView(submitBtn)
-                val modalW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
-                outer.minimumWidth = modalW
-                dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
-                dialog.show()
-                dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
-                return
-            }
-
-        // ---- LAW_ENFORCEMENT / CONFIRM_REFINE Adaptive Wizard ----
-        fun pillsForAttributedAgency(ag: KokohoAgency, hints: List<String>): List<String> {
-            if (ag == KokohoAgency.UNKNOWN || ag == KokohoAgency.SUSPICIOUS || ag == KokohoAgency.DRONE) {
-                return emptyList()
-            }
-            val hintUpper = hints.map { it.trim().uppercase() }
-            if ("DOD_PMC" in hintUpper || "PRIVATE_MILITARY_CONTRACTOR" in hintUpper) {
-                return listOf("Military", "Private Military Contractor")
-            }
-            return when (ag) {
-                KokohoAgency.DHS_ICE -> listOf("DHS", "ICE")
-                KokohoAgency.DHS_CBP -> listOf("DHS", "CBP")
-                KokohoAgency.DHS_HSI -> listOf("DHS", "HSI")
-                KokohoAgency.DHS_AMO -> listOf("DHS", "AMO")
-                KokohoAgency.DHS_FPS -> listOf("DHS", "FPS")
-                KokohoAgency.DHS_INTEROP -> listOf("DHS")
-                KokohoAgency.FBI -> listOf("DOJ", "FBI")
-                KokohoAgency.DEA -> listOf("DOJ", "DEA")
-                KokohoAgency.USMS -> listOf("DOJ", "USMS")
-                KokohoAgency.DOJ -> listOf("DOJ")
-                KokohoAgency.FEDERAL -> listOf("Occupying Force", "Federal")
-                KokohoAgency.STATE_POLICE -> listOf("Local LE", "State Police")
-                KokohoAgency.COUNTY_SHERIFF -> listOf("Local LE", "Sheriff")
-                KokohoAgency.CITY_POLICE -> listOf("Local LE", "Police")
-                KokohoAgency.SAR -> listOf("Local LE", "SAR")
-                KokohoAgency.MILITARY -> listOf("Military")
-                KokohoAgency.FIRE -> listOf("Firefighter/EMS")
-                KokohoAgency.DRONE, KokohoAgency.SUSPICIOUS, KokohoAgency.UNKNOWN -> emptyList()
             }
         }
-        val selectedAgencyPills = ArrayList<String>().apply {
-            if (mode == Mode.FALSE_POSITIVE) {
-                add("Civilian")
-            } else {
-                addAll(pillsForAttributedAgency(selectedAgency, derivedCard?.agencyPillsHint.orEmpty()))
-            }
+        if (agUp != "SUSPICIOUS" && agUp != "UNKNOWN" && agUp != "DRONE") {
+            val fromExisting = existing?.agencyPills?.takeIf { it.isNotEmpty() }
+                ?: derivedCard?.agencyPillsHint?.takeIf { it.isNotEmpty() }
+                ?: KokohoReportCatalog.pillsForAgencyCode(initAgencyCode)
+            addNormalizedPills(fromExisting)
         }
-        form.addView(sectionCaption(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "1. Agency / Affiliation Pills", "1. Agencia / Afiliacion")))
-        val selectedPillsWrap = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(activity, 4), 0, dp(activity, 4))
+
+        var suspicionRating = existing?.suspicionRating?.let { KokohoReportCatalog.snapSuspicionRating(it) }
+            ?: KokohoReportCatalog.defaultSuspicionForPills(cat, selectedPills)
+        var confidencePct = existing?.confidencePct ?: 85
+
+        val validSubjIds = cat.subjectKinds.map { it.id }.toSet()
+        var subjectKind = listOfNotNull(
+            existing?.subjectKind?.uppercase(Locale.US),
+            derivedCard?.subjectKindHint?.uppercase(Locale.US)
+        ).firstOrNull { it in validSubjIds } ?: when {
+            threat?.isDrone == true -> "DRONE"
+            threat?.isAircraft == true -> "AIRCRAFT"
+            !existing?.accessoryKind.isNullOrBlank() -> "ACCESSORY"
+            else -> "VEHICLE"
         }
-        val selectedPillsScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(selectedPillsWrap)
+
+        var catalogMake = existing?.vehicleMake?.ifBlank { derivedCard?.derivedMake.orEmpty() }
+            ?: derivedCard?.derivedMake.orEmpty()
+        var catalogModel = existing?.vehicleModel?.ifBlank { derivedCard?.derivedModel.orEmpty() }
+            ?: derivedCard?.derivedModel.orEmpty()
+        var catalogVersion = existing?.vehicleVersion.orEmpty()
+        var catalogAirframe = existing?.vehicleBodyType.orEmpty()
+        var catalogIcao = existing?.icaoType.orEmpty()
+        val customTags = ArrayList<String>().apply { existing?.customTags?.let { addAll(it) } }
+        var catalogQuery = ""
+
+        var plateNumber = existing?.plateNumber.orEmpty()
+        var plateState = existing?.plateState?.ifBlank { "AZ" } ?: "AZ"
+        var partialPlate = existing?.partialPlate ?: false
+        var vehicleNumber = existing?.vehicleNumber.orEmpty()
+        var vehicleYear = existing?.vehicleYear.orEmpty()
+        var vehicleColor = existing?.vehicleColor.orEmpty()
+        var aircraftTail = if (subjectKind == "AIRCRAFT") {
+            existing?.vehicleNumber?.ifBlank { derivedCard?.derivedIdentifier.orEmpty() }.orEmpty()
+        } else ""
+        var aircraftCallsign = ""
+        var droneSerial = if (subjectKind == "DRONE") {
+            existing?.vehicleNumber?.ifBlank { derivedCard?.derivedIdentifier.orEmpty() }.orEmpty()
+        } else ""
+        var agentName = existing?.agentName.orEmpty()
+        var agentRole = existing?.titleOrRole.orEmpty()
+        var badgeNumber = existing?.badgeNumber.orEmpty()
+        var accessoryKind = existing?.accessoryKind?.takeIf { it.isNotBlank() }
+            ?: KokohoReportCatalog.accessoryTypesForPills(cat, selectedPills).firstOrNull().orEmpty()
+
+        val initLat = droppedLat ?: existing?.lat ?: threat?.lat
+        val initLon = droppedLon ?: existing?.lon ?: threat?.lon
+        var coordsText = formatCoords(initLat, initLon)
+        var crossStreetsText = if (existing?.locationMode.equals("CROSS_STREETS", true)) existing?.location.orEmpty() else ""
+        var addressText = if (existing?.locationMode.equals("ADDRESS", true)) {
+            existing?.location.orEmpty()
+        } else {
+            existing?.suiteOrAddress.orEmpty()
         }
-        val agencySearchInput = styledInput(
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "Type DHS, HSI, Occupying Force, Civilian...", "Escribe DHS, HSI, Fuerza Ocupante, Civil..."),
+        var locationTab = when {
+            coordsText.isNotBlank() -> LocationTab.COORDS
+            addressText.isNotBlank() -> LocationTab.ADDRESS
+            crossStreetsText.isNotBlank() -> LocationTab.CROSS_STREETS
+            else -> LocationTab.COORDS
+        }
+
+        var notesText = existing?.notes.orEmpty()
+        val attachedPhotos = ArrayList<String>().apply { existing?.allPhotos()?.let { addAll(it) } }
+
+        // ============================================================
+        // SECTION 1: AFFILIATION (Pills + Suspicion Slider + Confidence)
+        // ============================================================
+        body.addView(makeSectionLabel(activity, t(activity, "1. Affiliation", "1. Afiliacion")))
+
+        val selectedAffContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(selectedAffContainer)
+
+        val affFilterInput = makeInput(
+            activity,
+            t(activity, "Filter affiliation (Civilian, DHS, ICE, CBP, Sheriff, Police, Military...)", "Filtrar afiliacion..."),
             ""
         )
-        val agencySugWrap = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(activity, 4), 0, dp(activity, 4))
-        }
-        val agencySugScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(agencySugWrap)
-        }
-        val fpNoticeBanner = TextView(activity).apply {
-            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Non-LE affiliation selected: saves as False Positive report.",
-                "Afiliacion no policial: se guardara como Falso Positivo."
-            )
+        body.addView(affFilterInput)
+
+        val candidateAffContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(candidateAffContainer)
+
+        val affHintBanner = TextView(activity).apply {
             textSize = 12f
-            setTextColor(if (KokohoJourneyUi.isDarkUi(activity)) 0xFFBBF7D0.toInt() else 0xFF166534.toInt())
-            setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
-            background = KokohoJourneyUi.pillDrawable(activity, 0x3322C55E, 0x8822C55E.toInt(), radiusDp = 8)
+            setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(activity, 6) }
             visibility = View.GONE
         }
-        fun resolvePrimaryAgency(): KokohoAgency {
-            val joined = selectedAgencyPills.joinToString(" ").uppercase()
-            return when {
-                "ICE" in joined || "ERO" in joined -> KokohoAgency.DHS_ICE
-                "CBP" in joined || "USBP" in joined -> KokohoAgency.DHS_CBP
-                "HSI" in joined -> KokohoAgency.DHS_HSI
-                "AMO" in joined -> KokohoAgency.DHS_AMO
-                "FPS" in joined -> KokohoAgency.DHS_FPS
-                "FBI" in joined -> KokohoAgency.FBI
-                "DEA" in joined -> KokohoAgency.DEA
-                "USMS" in joined -> KokohoAgency.USMS
-                "ATF" in joined || "DOJ" in joined -> KokohoAgency.DOJ
-                "MILITARY" in joined || "ARMY" in joined || "AIR FORCE" in joined || "NAVY" in joined || "NATIONAL GUARD" in joined -> KokohoAgency.MILITARY
-                "AZDPS" in joined || "STATE" in joined || "HIGHWAY PATROL" in joined -> KokohoAgency.STATE_POLICE
-                "PCSD" in joined || "PCSO" in joined || "MCSO" in joined || "SHERIFF" in joined -> KokohoAgency.COUNTY_SHERIFF
-                "SAR" in joined -> KokohoAgency.SAR
-                "TPD" in joined || "POLICE" in joined || "OVPD" in joined || "MPD" in joined || "SPPD" in joined || "UAPD" in joined || "LOCAL" in joined -> KokohoAgency.CITY_POLICE
-                "FIRE" in joined || "EMS" in joined -> KokohoAgency.FIRE
-                "DHS" in joined -> KokohoAgency.DHS_INTEROP
-                "FEDERAL" in joined || "OCCUPYING FORCE" in joined -> KokohoAgency.FEDERAL
-                else -> selectedAgency
-            }
-        }
-        fun renderAgencyPills() {
-            selectedPillsWrap.removeAllViews()
-            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
-            for (pill in selectedAgencyPills.toList()) {
-                val tv = TextView(activity).apply {
-                    text = "$pill  ×"
-                    textSize = 12.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.onAccentFill(activity))
-                    setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
-                    background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.accentFill(activity), activeStroke, radiusDp = 999)
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = dp(activity, 6)
-                    }
-                    setOnClickListener {
-                        selectedAgencyPills.remove(pill)
-                        AGENCY_HIERARCHY[pill]?.let { kids -> selectedAgencyPills.removeAll(kids.toSet()) }
-                        renderAgencyPills()
-                    }
-                }
-                selectedPillsWrap.addView(tv)
-            }
-            val q = agencySearchInput.text?.toString()?.trim()?.lowercase().orEmpty()
-            val selParents = selectedAgencyPills.filter { (AGENCY_HIERARCHY[it]?.isNotEmpty() == true) }
-            val candidates = LinkedHashSet<String>()
-            if (selParents.isNotEmpty()) {
-                for (p in selParents) {
-                    AGENCY_HIERARCHY[p].orEmpty().forEach { if (it !in selectedAgencyPills) candidates.add(it) }
-                }
-            } else {
-                for ((p, kids) in AGENCY_HIERARCHY) {
-                    if (p !in selectedAgencyPills) candidates.add(p)
-                    if (q.isNotEmpty()) {
-                        kids.forEach { if (it !in selectedAgencyPills && it.lowercase().contains(q)) candidates.add(it) }
-                    }
-                }
-            }
-            val filtered = if (q.isEmpty()) candidates.toList() else candidates.filter { it.lowercase().contains(q) }
-            agencySugWrap.removeAllViews()
-            for (cand in filtered.take(10)) {
-                val btn = TextView(activity).apply {
-                    text = "+ $cand"
-                    textSize = 12f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.inkPrimary(activity))
-                    setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
-                    background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), radiusDp = 999)
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = dp(activity, 6)
-                    }
-                    setOnClickListener {
-                        val hit = CHILD_TO_PARENT[cand.lowercase()]
-                        if (hit != null) {
-                            if (hit.first !in selectedAgencyPills) selectedAgencyPills.add(hit.first)
-                            if (hit.second !in selectedAgencyPills) selectedAgencyPills.add(hit.second)
-                        } else if (cand !in selectedAgencyPills) {
-                            selectedAgencyPills.add(cand)
-                        }
-                        agencySearchInput.setText("")
-                        selectedAgency = resolvePrimaryAgency()
-                        renderAgencyPills()
-                    }
-                }
-                agencySugWrap.addView(btn)
-            }
-            val isFpNow = selectedAgencyPills.any { it in FP_AGENCIES }
-            fpNoticeBanner.visibility = if (isFpNow) View.VISIBLE else View.GONE
-        }
-        agencySearchInput.doAfterTextChanged { renderAgencyPills() }
-        form.addView(selectedPillsScroll)
-        form.addView(agencySearchInput)
-        form.addView(agencySugScroll)
-        form.addView(fpNoticeBanner)
-        renderAgencyPills()
+        body.addView(affHintBanner)
 
-        var confidencePctVal = (existing?.confidencePct ?: 85).coerceIn(0, 100)
-        val confCaption = sectionCaption("Confidence: $confidencePctVal%")
-        val confSeekBar = SeekBar(activity).apply {
-            max = 100
-            progress = confidencePctVal
-            progressTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+        // Snapping Suspicion Rating Slider
+        val suspHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(activity, 4), 0, dp(activity, 2))
+        }
+        val suspTitleTv = TextView(activity).apply {
+            text = t(activity, "Suspicion Rating:", "Nivel de Sospecha:")
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val suspValueTv = TextView(activity).apply {
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        suspHeaderRow.addView(suspTitleTv)
+        suspHeaderRow.addView(suspValueTv)
+        body.addView(suspHeaderRow)
+
+        val suspSeek = SeekBar(activity).apply {
+            max = (cat.suspicionLevels.size - 1).coerceAtLeast(1)
+            progress = KokohoReportCatalog.suspicionIndexFromValue(cat, suspicionRating)
             thumbTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
-            progressBackgroundTintList = ColorStateList.valueOf(KokohoJourneyUi.borderSubtle(activity))
-            setPadding(dp(activity, 8), dp(activity, 6), dp(activity, 8), dp(activity, 6))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    confidencePctVal = progress.coerceIn(0, 100)
-                    confCaption.text = "Confidence: $confidencePctVal%"
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
+            progressTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
         }
-        form.addView(confCaption)
-        form.addView(confSeekBar)
-        form.addView(buildVerificationBasisSection())
+        body.addView(suspSeek)
 
-        form.addView(sectionCaption(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, "2. Parent Entity Type", "2. Tipo de Entidad")))
-        val subjectTabsRow = LinearLayout(activity).apply {
+        val ticksRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { bottomMargin = dp(activity, 4) }
         }
+        listOf("-1.0", "-0.5", "0.0", "+0.5", "+1.0").forEachIndexed { i, lbl ->
+            ticksRow.addView(TextView(activity).apply {
+                text = lbl
+                textSize = 10.5f
+                setTextColor(KokohoJourneyUi.inkMuted(activity))
+                gravity = when (i) {
+                    0 -> Gravity.START
+                    4 -> Gravity.END
+                    else -> Gravity.CENTER_HORIZONTAL
+                }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+        }
+        body.addView(ticksRow)
+
+        fun updateSuspicionDisplay() {
+            val idx = KokohoReportCatalog.suspicionIndexFromValue(cat, suspicionRating)
+            val lvl = cat.suspicionLevels.getOrElse(idx) { cat.suspicionLevels[2] }
+            val sign = if (lvl.value > 0.0) "+" else ""
+            suspValueTv.text = String.format(Locale.US, "%s (%s%.1f)", t(activity, lvl.en, lvl.es), sign, lvl.value)
+            suspValueTv.setTextColor(
+                when {
+                    lvl.value <= -0.5 -> 0xFF10B981.toInt()
+                    lvl.value >= 0.5 -> 0xFFEF4444.toInt()
+                    else -> KokohoJourneyUi.accentFill(activity)
+                }
+            )
+            if (suspSeek.progress != idx) {
+                suspSeek.progress = idx
+            }
+        }
+        updateSuspicionDisplay()
+        suspSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val lvl = cat.suspicionLevels.getOrElse(progress) { cat.suspicionLevels[2] }
+                    suspicionRating = lvl.value
+                    updateSuspicionDisplay()
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        // Confidence Slider
+        val confLbl = makeSubLabel(activity, "${t(activity, "Confidence:", "Confianza:")} $confidencePct%")
+        body.addView(confLbl)
+        val confSeek = SeekBar(activity).apply {
+            max = 100
+            progress = confidencePct.coerceIn(0, 100)
+            thumbTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            progressTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    confidencePct = progress
+                    confLbl.text = "${t(activity, "Confidence:", "Confianza:")} $confidencePct%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        body.addView(confSeek)
+
+        // ============================================================
+        // SECTION 2: ENTITY TYPE + CONTEXTUAL FIELDS + AUTOCOMPLETE
+        // ============================================================
+        body.addView(makeSectionLabel(activity, t(activity, "2. Entity Type", "2. Tipo de Entidad")))
+        val subjectTabsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         val subjectTabsScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { bottomMargin = dp(activity, 6) }
             addView(subjectTabsRow)
         }
+        body.addView(subjectTabsScroll)
 
-        val agentSection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val vehicleSection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val aircraftSection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val facilitySection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val accessorySection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val entityFieldsHost = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(entityFieldsHost)
 
-        val subjectButtons = LinkedHashMap<SubjectKind, TextView>()
-        fun syncSubjectTabs() {
-            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
-            for ((kind, tv) in subjectButtons) {
-                val active = kind == selectedSubject
-                tv.background = KokohoJourneyUi.pillDrawable(
-                    activity,
-                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
-                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
-                    radiusDp = 10
-                )
-                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
-            }
-            agentSection.visibility = if (selectedSubject == SubjectKind.AGENT) View.VISIBLE else View.GONE
-            vehicleSection.visibility = if (selectedSubject == SubjectKind.VEHICLE) View.VISIBLE else View.GONE
-            aircraftSection.visibility = if (selectedSubject == SubjectKind.AIRCRAFT) View.VISIBLE else View.GONE
-            facilitySection.visibility = if (selectedSubject == SubjectKind.FACILITY) View.VISIBLE else View.GONE
-            accessorySection.visibility = if (selectedSubject == SubjectKind.ACCESSORY) View.VISIBLE else View.GONE
-        }
-
-        for (kind in SubjectKind.entries) {
-            val tab = TextView(activity).apply {
-                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, kind.label, kind.esLabel)
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setPadding(dp(activity, 12), dp(activity, 9), dp(activity, 12), dp(activity, 9))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = if (kind != SubjectKind.entries.last()) dp(activity, 6) else 0
-                }
-                setOnClickListener {
-                    selectedSubject = kind
-                    syncSubjectTabs()
-                }
-            }
-            subjectButtons[kind] = tab
-            subjectTabsRow.addView(tab)
-        }
-        form.addView(subjectTabsScroll)
-
-        // -- A. Agent / Individual Fields + Offline AZ Directory Autocomplete + "More details" Popup --
-        val agentNameInput = styledInput("Full Name (e.g. John Doe)", existing?.agentName.orEmpty())
-        val suggestionsBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(0, dp(activity, 4), 0, 0)
-        }
-        val agentTitleInput = styledInput("Title / Role (e.g. Deportation Officer, Special Agent)", existing?.titleOrRole.orEmpty())
-        val agentBadgeInput = styledInput("Badge # (leave blank if unobserved)", existing?.badgeNumber.orEmpty())
-
-        // Extraneous Person fields hidden by default under Google-Contacts-style "+ More details" button
-        val extraEmailInput = styledInput("Work / Contact Email", existing?.email.orEmpty()).apply {
-            visibility = if (existing?.email.isNullOrBlank()) View.GONE else View.VISIBLE
-        }
-        val extraPhoneInput = styledInput("Phone / Mobile Number", existing?.phone.orEmpty()).apply {
-            visibility = if (existing?.phone.isNullOrBlank()) View.GONE else View.VISIBLE
-        }
-        val extraSuiteInput = styledInput("Station / Suite / Street Address", existing?.suiteOrAddress.orEmpty()).apply {
-            visibility = if (existing?.suiteOrAddress.isNullOrBlank()) View.GONE else View.VISIBLE
-        }
-        val extraManagedByInput = styledInput("Managed By (Supervisor)", existing?.managedBy.orEmpty()).apply {
-            visibility = if (existing?.managedBy.isNullOrBlank()) View.GONE else View.VISIBLE
-        }
-
-        val moreDetailsBtn = KokohoJourneyUi.secondaryActionButton(activity, "+ More details") {
-            val hiddenOptions = ArrayList<KokohoJourneyUi.SubjourneyMenuItem>()
-            if (extraEmailInput.visibility != View.VISIBLE) {
-                hiddenOptions += KokohoJourneyUi.SubjourneyMenuItem("Email") {
-                    extraEmailInput.visibility = View.VISIBLE
-                    extraEmailInput.requestFocus()
-                }
-            }
-            if (extraPhoneInput.visibility != View.VISIBLE) {
-                hiddenOptions += KokohoJourneyUi.SubjourneyMenuItem("Phone / Mobile") {
-                    extraPhoneInput.visibility = View.VISIBLE
-                    extraPhoneInput.requestFocus()
-                }
-            }
-            if (extraSuiteInput.visibility != View.VISIBLE) {
-                hiddenOptions += KokohoJourneyUi.SubjourneyMenuItem("Suite / Street Address") {
-                    extraSuiteInput.visibility = View.VISIBLE
-                    extraSuiteInput.requestFocus()
-                }
-            }
-            if (extraManagedByInput.visibility != View.VISIBLE) {
-                hiddenOptions += KokohoJourneyUi.SubjourneyMenuItem("Managed By") {
-                    extraManagedByInput.visibility = View.VISIBLE
-                    extraManagedByInput.requestFocus()
-                }
-            }
-            if (hiddenOptions.isEmpty()) {
-                Toast.makeText(activity, "All additional person fields are already shown", Toast.LENGTH_SHORT).show()
-            } else {
-                KokohoJourneyUi.showActionSheetModal(activity, "Add Person Detail Field", hiddenOptions)
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(activity, 8) }
-        }
-
-        var suppressAutocomplete = false
-        agentNameInput.doAfterTextChanged { ed ->
-            if (suppressAutocomplete) return@doAfterTextChanged
-            val q = ed?.toString()?.trim().orEmpty()
-            suggestionsBox.removeAllViews()
-            if (q.length < 2 || !DeviceTrustManager.hasIntelligenceAccess(activity)) {
-                suggestionsBox.visibility = View.GONE
-                return@doAfterTextChanged
-            }
-            val matches = KokohoDirectory.searchPersons(activity, q, agencyHint = selectedAgency, limit = 5)
-            if (matches.isEmpty()) {
-                suggestionsBox.visibility = View.GONE
-                return@doAfterTextChanged
-            }
-            suggestionsBox.visibility = View.VISIBLE
-            for (person in matches) {
-                val chip = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.accentFill(activity), 8)
-                    setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(activity, 4) }
-                    setOnClickListener {
-                        suppressAutocomplete = true
-                        selectedPersonId = person.personId
-                        agentNameInput.setText(person.fullName)
-                        agentNameInput.setSelection(person.fullName.length)
-                        if (person.title.isNotBlank()) agentTitleInput.setText(person.title)
-                        selectedAgency = person.agency
-                        selectedAgencyPills.clear()
-                        val hit = CHILD_TO_PARENT[selectedAgency.friendlyLabel.lowercase()]
-                        if (hit != null) {
-                            selectedAgencyPills.add(hit.first)
-                            selectedAgencyPills.add(hit.second)
-                        } else {
-                            selectedAgencyPills.add(selectedAgency.friendlyLabel)
-                        }
-                        renderAgencyPills()
-                        if (person.email.isNotBlank()) {
-                            extraEmailInput.setText(person.email)
-                            extraEmailInput.visibility = View.VISIBLE
-                        }
-                        val ph = person.mobilePhone.ifBlank { person.primaryPhone }
-                        if (ph.isNotBlank()) {
-                            extraPhoneInput.setText(ph)
-                            extraPhoneInput.visibility = View.VISIBLE
-                        }
-                        if (person.suite.isNotBlank() || person.streetAddress.isNotBlank()) {
-                            extraSuiteInput.setText(listOf(person.suite, person.streetAddress).filter { it.isNotBlank() }.joinToString(" · "))
-                            extraSuiteInput.visibility = View.VISIBLE
-                        }
-                        suggestionsBox.removeAllViews()
-                        suggestionsBox.visibility = View.GONE
-                        suppressAutocomplete = false
-                    }
-                }
-                val line1 = TextView(activity).apply {
-                    text = "${person.fullName} (${person.resolvedAgencyDisplay})"
-                    textSize = 13.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(KokohoJourneyUi.inkPrimary(activity))
-                }
-                val line2 = TextView(activity).apply {
-                    text = listOf(person.title, person.suite).filter { it.isNotBlank() }.joinToString(" · ")
-                    textSize = 12f
-                    setTextColor(KokohoJourneyUi.inkSecondary(activity))
-                    visibility = if (text.isBlank()) View.GONE else View.VISIBLE
-                }
-                chip.addView(line1)
-                chip.addView(line2)
-                suggestionsBox.addView(chip)
-            }
-        }
-
-        agentSection.addView(agentNameInput)
-        agentSection.addView(suggestionsBox)
-        agentSection.addView(agentTitleInput)
-        agentSection.addView(agentBadgeInput)
-        agentSection.addView(extraEmailInput)
-        agentSection.addView(extraPhoneInput)
-        agentSection.addView(extraSuiteInput)
-        agentSection.addView(extraManagedByInput)
-        agentSection.addView(moreDetailsBtn)
-        form.addView(agentSection)
-
-        // -- B. Vehicle Fields (Separated Plate/State/Partial + Color/Body Type/Make/Model + Fleet #) --
-        fun sideBySideRow(left: EditText, right: EditText, leftWeight: Float = 1f, rightWeight: Float = 1f): LinearLayout =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(activity, 8) }
-                left.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, leftWeight).apply {
-                    marginEnd = dp(activity, 6)
-                }
-                right.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, rightWeight)
-                addView(left)
-                addView(right)
-            }
-
-        val T = { en: String, es: String -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, en, es) }
-
-        fun attachMutuallyFilteringPills(
-            parentLayout: LinearLayout,
-            catalog: List<CraftSpec>,
-            makeInput: EditText,
-            modelInput: EditText,
-            bodyInput: EditText
-        ) {
-            val sugWrap = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(activity, 4), 0, dp(activity, 4))
-            }
-            val sugScroll = HorizontalScrollView(activity).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(sugWrap)
-            }
-            parentLayout.addView(sugScroll)
-            var suppress = false
-            fun refreshSuggestions() {
-                if (suppress) return
-                val mkQ = makeInput.text?.toString()?.trim().orEmpty()
-                val mdQ = modelInput.text?.toString()?.trim().orEmpty()
-                val bdQ = bodyInput.text?.toString()?.trim().orEmpty()
-                val matches = catalog.filter { s ->
-                    (mkQ.isEmpty() || s.make.contains(mkQ, ignoreCase = true)) &&
-                        (mdQ.isEmpty() || s.model.contains(mdQ, ignoreCase = true)) &&
-                        (bdQ.isEmpty() || s.bodyOrAirframe.contains(bdQ, ignoreCase = true))
-                }
-                sugWrap.removeAllViews()
-                for (spec in matches.take(8)) {
-                    val pill = TextView(activity).apply {
-                        text = "${spec.make} ${spec.model} (${spec.bodyOrAirframe})"
-                        textSize = 11.5f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(KokohoJourneyUi.inkPrimary(activity))
-                        setPadding(dp(activity, 9), dp(activity, 5), dp(activity, 9), dp(activity, 5))
-                        background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), radiusDp = 999)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            marginEnd = dp(activity, 6)
-                        }
-                        setOnClickListener {
-                            suppress = true
-                            makeInput.setText(spec.make)
-                            modelInput.setText(spec.model)
-                            bodyInput.setText(spec.bodyOrAirframe)
-                            suppress = false
-                            refreshSuggestions()
-                        }
-                    }
-                    sugWrap.addView(pill)
-                }
-            }
-            makeInput.doAfterTextChanged { refreshSuggestions() }
-            modelInput.doAfterTextChanged { refreshSuggestions() }
-            bodyInput.doAfterTextChanged { refreshSuggestions() }
-            refreshSuggestions()
-        }
-
-        // -- B1. Vehicle Fields (Wheeled) --
-        val derivedPlateRaw = threat?.activePlate?.takeIf { it.isNotBlank() }
-            ?: (if (selectedSubject == SubjectKind.VEHICLE) {
-                derivedCard?.derivedIdentifier?.takeIf {
-                    it.isNotBlank() && !it.contains(':') && !it.startsWith("ICAO ", ignoreCase = true)
-                }
-            } else null)
-        val (prefillStateFromDerived, prefillPlateFromDerived) = run {
-            val raw = derivedPlateRaw?.trim().orEmpty()
-            val parts = raw.split(Regex("\\s+"), limit = 2)
-            if (parts.size == 2 && parts[0].length in 2..3 && parts[0].all { it.isLetter() }) {
-                parts[0] to parts[1]
-            } else {
-                "" to raw
-            }
-        }
-        val initialVehPlate = existing?.plateNumber?.takeIf { it.isNotBlank() } ?: prefillPlateFromDerived
-        val initialVehState = existing?.plateState?.takeIf { it.isNotBlank() } ?: prefillStateFromDerived
-        val initialMake = existing?.vehicleMake?.takeIf { it.isNotBlank() } ?: derivedCard?.derivedMake.orEmpty()
-        val initialModel = existing?.vehicleModel?.takeIf { it.isNotBlank() } ?: derivedCard?.derivedModel.orEmpty()
-        val initialAirTail = existing?.vehicleNumber?.takeIf { it.isNotBlank() }
-            ?: (if (selectedSubject == SubjectKind.AIRCRAFT) derivedCard?.derivedIdentifier.orEmpty() else "")
-
-        val vehiclePlateInput = styledInput(T("License Plate #", "Placa #"), initialVehPlate)
-        val vehicleStateInput = styledInput(T("State (AZ, SO, Fed)", "Estado (AZ, SO, Fed)"), normalizePlateState(initialVehState))
-        val vehicleNumInput = styledInput(T("Fleet / Unit # (optional)", "Unidad / Flotilla # (opcional)"), existing?.vehicleNumber.orEmpty())
-        val partialPlateCheck = CheckBox(activity).apply {
-            text = T("Partial plate", "Placa parcial")
-            textSize = 13.5f
-            setTextColor(KokohoJourneyUi.inkSecondary(activity))
-            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
-            isChecked = existing?.partialPlate == true
-            setPadding(dp(activity, 4), dp(activity, 4), 0, dp(activity, 2))
-        }
-        val vehicleYearInput = styledInput(T("Year (e.g. 2023)", "Ano (ej. 2023)"), "")
-        val vehicleColorInput = styledInput(T("Color (e.g. White)", "Color (ej. Blanco)"), existing?.vehicleColor.orEmpty())
-        val vehicleMakeInput = styledInput(T("Make (e.g. Chevrolet)", "Marca (ej. Chevrolet)"), if (selectedSubject == SubjectKind.VEHICLE) initialMake else existing?.vehicleMake.orEmpty())
-        val vehicleModelInput = styledInput(T("Model (e.g. Tahoe)", "Modelo (ej. Tahoe)"), if (selectedSubject == SubjectKind.VEHICLE) initialModel else existing?.vehicleModel.orEmpty())
-        val vehicleBodyInput = styledInput(T("Body Type (SUV, Pickup, Van)", "Carroceria (SUV, Pickup, Van)"), existing?.vehicleBodyType.orEmpty())
-
-        vehicleSection.addView(sideBySideRow(vehiclePlateInput, vehicleStateInput, 2.2f, 1f))
-        vehicleSection.addView(vehicleNumInput)
-        vehicleSection.addView(partialPlateCheck)
-        vehicleSection.addView(sideBySideRow(vehicleYearInput, vehicleColorInput, 1f, 1.4f))
-        vehicleSection.addView(sideBySideRow(vehicleMakeInput, vehicleModelInput))
-        vehicleSection.addView(vehicleBodyInput)
-        attachMutuallyFilteringPills(vehicleSection, WHEELED_CATALOG, vehicleMakeInput, vehicleModelInput, vehicleBodyInput)
-        form.addView(vehicleSection)
-
-        // -- B2. Aircraft Fields (Flown) --
-        val aircraftTailInput = styledInput(T("Tail / N-Number (e.g. N12345)", "Matricula / Cola (ej. N12345)"), initialAirTail)
-        val aircraftCallsignInput = styledInput(T("Callsign (optional)", "Indicativo (opcional)"), "")
-        val aircraftYearInput = styledInput(T("Year (optional)", "Ano (opcional)"), "")
-        val aircraftColorInput = styledInput(T("Color / Livery", "Color / Pintura"), existing?.vehicleColor.orEmpty())
-        val aircraftMakeInput = styledInput(T("Manufacturer (Bell, Airbus, Cessna)", "Fabricante (Bell, Airbus, Cessna)"), if (selectedSubject == SubjectKind.AIRCRAFT) initialMake else existing?.vehicleMake.orEmpty())
-        val aircraftModelInput = styledInput(T("Aircraft Model (407, H125, C208)", "Modelo (407, H125, C208)"), if (selectedSubject == SubjectKind.AIRCRAFT) initialModel else existing?.vehicleModel.orEmpty())
-        val aircraftAirframeInput = styledInput(T("Airframe (Helicopter, Turboprop)", "Tipo (Helicoptero, Turboprop)"), existing?.vehicleBodyType.orEmpty())
-
-        aircraftSection.addView(sideBySideRow(aircraftTailInput, aircraftCallsignInput, 1.3f, 1f))
-        aircraftSection.addView(sideBySideRow(aircraftYearInput, aircraftColorInput, 1f, 1.4f))
-        aircraftSection.addView(sideBySideRow(aircraftMakeInput, aircraftModelInput))
-        aircraftSection.addView(aircraftAirframeInput)
-        attachMutuallyFilteringPills(aircraftSection, FLOWN_CATALOG, aircraftMakeInput, aircraftModelInput, aircraftAirframeInput)
-        form.addView(aircraftSection)
-
-        // -- C. Accessory Fields (LE: Fleet Router, Tactical Drone, etc. | Civilian/Commercial: Router, etc.) --
-        val accessoryPickerBtn = KokohoJourneyUi.secondaryActionButton(activity, "${T("Accessory", "Equipo")}: $selectedAccessoryType  ▾") {}
-        accessoryPickerBtn.setOnClickListener {
-            val isCivOrComm = selectedAgencyPills.any { it == "Civilian" || it == "Commercial" }
-            val choices = if (isCivOrComm) CIVILIAN_ACCESSORY_TYPES else LE_ACCESSORY_TYPES
-            KokohoJourneyUi.showActionSheetModal(
-                activity,
-                T("Select Accessory / Kit Type", "Seleccionar Tipo de Equipo"),
-                choices.map { kind ->
-                    KokohoJourneyUi.SubjourneyMenuItem(kind) {
-                        selectedAccessoryType = kind
-                        accessoryPickerBtn.text = "${T("Accessory", "Equipo")}: $selectedAccessoryType  ▾"
-                    }
-                }
-            )
-        }
-        accessoryPickerBtn.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(activity, 8) }
-        accessorySection.addView(accessoryPickerBtn)
-        form.addView(accessorySection)
-
-        // -- D. Facility Fields (Street address separate from GPS point) --
-        val facilityAddressInput = styledInput(
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                activity,
-                "Facility Street Address (separate from GPS pin)",
-                "Direccion de la Instalacion (aparte del pin GPS)"
-            ),
-            existing?.suiteOrAddress.orEmpty()
-        )
-        facilitySection.addView(facilityAddressInput)
-        form.addView(facilitySection)
-
-        // Unified Details unstructured input box + Photos
-        val notesInput = styledInput("Details…", existing?.notes.orEmpty(), multiLine = true)
-        form.addView(notesInput)
-
-        val photosRow = LinearLayout(activity).apply {
+        // ============================================================
+        // SECTION 3: LOCATION (Coords | Cross-streets | Address)
+        // ============================================================
+        body.addView(makeSectionLabel(activity, t(activity, "3. Location", "3. Ubicacion")))
+        val locTabsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(activity, 8), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(activity, 6) }
         }
-        val photosScroll = HorizontalScrollView(activity).apply {
-            addView(photosRow)
-        }
+        body.addView(locTabsRow)
 
-        fun rebuildPhotosRow() {
-            photosRow.removeAllViews()
-            for ((idx, url) in attachedPhotos.withIndex()) {
-                val bmp = KokohoJourneyUi.decodeDataUrlBitmap(url, maxSidePx = 256, context = activity) ?: continue
-                val cell = FrameLayout(activity).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(activity, 64), dp(activity, 64)).apply {
-                        marginEnd = dp(activity, 8)
-                    }
-                }
-                val iv = ImageView(activity).apply {
-                    setImageBitmap(bmp)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                    setOnClickListener {
-                        KokohoJourneyUi.showPhotoCarouselModal(activity, attachedPhotos, idx)
-                    }
-                }
-                val del = TextView(activity).apply {
-                    text = "✕"
-                    textSize = 11f
+        val locInputHost = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(locInputHost)
+
+        fun renderLocationSection() {
+            locTabsRow.removeAllViews()
+            LocationTab.entries.forEachIndexed { idx, tab ->
+                val active = tab == locationTab
+                val tv = TextView(activity).apply {
+                    text = t(activity, tab.en, tab.es)
+                    textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
-                    background = KokohoJourneyUi.pillDrawable(activity, 0xCC000000.toInt(), Color.WHITE)
-                    layoutParams = FrameLayout.LayoutParams(dp(activity, 22), dp(activity, 22), Gravity.TOP or Gravity.END)
+                    setPadding(dp(activity, 8), dp(activity, 8), dp(activity, 8), dp(activity, 8))
+                    background = KokohoJourneyUi.pillDrawable(
+                        activity,
+                        if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
+                        if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.borderSubtle(activity),
+                        radiusDp = 10
+                    )
+                    setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = dp(activity, 6)
+                    }
                     setOnClickListener {
-                        attachedPhotos.removeAt(idx)
-                        rebuildPhotosRow()
+                        locationTab = tab
+                        renderLocationSection()
                     }
                 }
-                cell.addView(iv)
-                cell.addView(del)
-                photosRow.addView(cell)
+                locTabsRow.addView(tv)
             }
-        }
-        rebuildPhotosRow()
 
-        if (requestPickPhoto != null) {
-            val addPhotoBtn = KokohoJourneyUi.secondaryActionButton(activity, "+ Attach Photo") {
-                requestPickPhoto { encoded ->
-                    attachedPhotos += encoded
-                    rebuildPhotosRow()
-                }
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(activity, 8) }
-            }
-            form.addView(addPhotoBtn)
-            form.addView(photosScroll)
-        }
-
-        val (nearbySignalsWrap, shareAllNearbyCheck) = buildNearbySignalsOptInSection()
-        form.addView(nearbySignalsWrap)
-
-        syncSubjectTabs()
-
-        // Action Footer
-        val footerRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(activity, 14), 0, 0)
-        }
-        val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, "Cancel") {
-            dialog.dismiss()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(activity, 8)
-            }
-        }
-        val saveBtn = KokohoJourneyUi.primaryActionButton(activity, "Save Report") {
-            val nameVal = if (selectedSubject == SubjectKind.AGENT) agentNameInput.text?.toString()?.trim().orEmpty() else ""
-            val titleVal = if (selectedSubject == SubjectKind.AGENT) agentTitleInput.text?.toString()?.trim().orEmpty() else ""
-            val badgeVal = if (selectedSubject == SubjectKind.AGENT) agentBadgeInput.text?.toString()?.trim().orEmpty() else ""
-            val emailVal = if (selectedSubject == SubjectKind.AGENT) extraEmailInput.text?.toString()?.trim().orEmpty() else ""
-            val phoneVal = if (selectedSubject == SubjectKind.AGENT) extraPhoneInput.text?.toString()?.trim().orEmpty() else ""
-            val suiteVal = when (selectedSubject) {
-                SubjectKind.AGENT -> extraSuiteInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.FACILITY -> facilityAddressInput.text?.toString()?.trim().orEmpty()
-                else -> ""
-            }
-            val mgrVal = if (selectedSubject == SubjectKind.AGENT) extraManagedByInput.text?.toString()?.trim().orEmpty() else ""
-
-            val vehVal = when (selectedSubject) {
-                SubjectKind.VEHICLE -> vehicleNumInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.AIRCRAFT -> listOf(
-                    aircraftTailInput.text?.toString()?.trim()?.uppercase().orEmpty(),
-                    aircraftCallsignInput.text?.toString()?.trim()?.uppercase().orEmpty()
-                ).filter { it.isNotEmpty() }.joinToString(" / ")
-                else -> ""
-            }
-            val plateVal = if (selectedSubject == SubjectKind.VEHICLE) vehiclePlateInput.text?.toString()?.trim()?.uppercase().orEmpty() else ""
-            val plateStateVal = if (selectedSubject == SubjectKind.VEHICLE) normalizePlateState(vehicleStateInput.text?.toString().orEmpty()) else "AZ"
-            val partialVal = selectedSubject == SubjectKind.VEHICLE && partialPlateCheck.isChecked
-            val yearVal = when (selectedSubject) {
-                SubjectKind.VEHICLE -> vehicleYearInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.AIRCRAFT -> aircraftYearInput.text?.toString()?.trim().orEmpty()
-                else -> ""
-            }
-            val colorVal = when (selectedSubject) {
-                SubjectKind.VEHICLE -> vehicleColorInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.AIRCRAFT -> aircraftColorInput.text?.toString()?.trim().orEmpty()
-                else -> ""
-            }
-            val bodyVal = when (selectedSubject) {
-                SubjectKind.VEHICLE -> vehicleBodyInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.AIRCRAFT -> aircraftAirframeInput.text?.toString()?.trim().orEmpty()
-                else -> ""
-            }
-            val makeVal = when (selectedSubject) {
-                SubjectKind.VEHICLE -> vehicleMakeInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.AIRCRAFT -> aircraftMakeInput.text?.toString()?.trim().orEmpty()
-                else -> ""
-            }
-            val modelVal = when (selectedSubject) {
-                SubjectKind.VEHICLE -> vehicleModelInput.text?.toString()?.trim().orEmpty()
-                SubjectKind.AIRCRAFT -> aircraftModelInput.text?.toString()?.trim().orEmpty()
-                else -> ""
-            }
-            val vehDescVal = listOf(yearVal, colorVal, makeVal, modelVal, bodyVal).filter { it.isNotEmpty() }.joinToString(" ")
-            val accVal = if (selectedSubject == SubjectKind.ACCESSORY) selectedAccessoryType else ""
-            val notesVal = notesInput.text?.toString()?.trim().orEmpty()
-            val isFpSubmission = selectedAgencyPills.any { it in FP_AGENCIES }
-            val agencySummary = selectedAgencyPills.joinToString(" / ").ifBlank { selectedAgency.friendlyLabel }
-
-            var resolvedPid: String? = null
-            if (selectedSubject == SubjectKind.AGENT && nameVal.isNotEmpty() && DeviceTrustManager.hasIntelligenceAccess(activity)) {
-                val pid = selectedPersonId ?: "user-${UUID.randomUUID().toString().take(8)}"
-                resolvedPid = pid
-                val existingPerson = KokohoDirectory.personById(activity, pid)
-                KokohoDirectory.saveUserPerson(
-                    activity,
-                    KokohoDirectory.PersonRecord(
-                        personId = pid,
-                        fullName = nameVal,
-                        title = titleVal.ifBlank { existingPerson?.title.orEmpty() },
-                        agencyCode = selectedAgency.id,
-                        agencyDisplay = selectedAgency.friendlyLabel,
-                        locationId = existingPerson?.locationId.orEmpty(),
-                        streetAddress = existingPerson?.streetAddress.orEmpty(),
-                        suite = suiteVal.ifBlank { existingPerson?.suite.orEmpty() },
-                        email = emailVal.ifBlank { existingPerson?.email.orEmpty() },
-                        secondEmail = existingPerson?.secondEmail.orEmpty(),
-                        primaryPhone = existingPerson?.primaryPhone.orEmpty(),
-                        mobilePhone = phoneVal.ifBlank { existingPerson?.mobilePhone.orEmpty() },
-                        badgeNumber = badgeVal.ifBlank { existingPerson?.badgeNumber.orEmpty() },
-                        managedByNameOrId = mgrVal.ifBlank { existingPerson?.managedByNameOrId.orEmpty() }
+            locInputHost.removeAllViews()
+            when (locationTab) {
+                LocationTab.COORDS -> {
+                    val gpsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val coordsInp = makeInput(
+                        activity,
+                        t(activity, "Latitude, Longitude (e.g. 32.22260, -110.97470)", "Latitud, Longitud"),
+                        coordsText
                     )
-                )
-            }
-
-            val submitNowMs = System.currentTimeMillis()
-            val packetJson = buildPacketSnapshotJson(activity, targetUuid, threat, derivedCard, submitNowMs)
-            val rec = WitnessReportRecord(
-                targetKey = targetUuid,
-                entityUuid = targetUuid,
-                agencyCode = if (isFpSubmission) selectedAgencyPills.firstOrNull().orEmpty().ifBlank { "Civilian" } else selectedAgency.id,
-                department = titleVal.ifBlank { selectedAgencyPills.drop(1).joinToString(", ") },
-                badgeNumber = badgeVal,
-                agentName = nameVal,
-                vehicleNumber = vehVal,
-                notes = notesVal,
-                photoDataUrl = attachedPhotos.firstOrNull(),
-                status = "PENDING",
-                reportKind = if (isFpSubmission) "FALSE_POSITIVE" else "SIGHTING",
-                subjectKind = selectedSubject.id,
-                personId = resolvedPid,
-                titleOrRole = titleVal,
-                email = emailVal,
-                phone = phoneVal,
-                suiteOrAddress = suiteVal,
-                managedBy = mgrVal,
-                plateNumber = plateVal,
-                plateState = plateStateVal,
-                partialPlate = partialVal,
-                vehicleColor = colorVal,
-                vehicleBodyType = bodyVal,
-                vehicleMake = makeVal,
-                vehicleModel = modelVal,
-                confidencePct = confidencePctVal,
-                vehicleDescription = vehDescVal,
-                accessoryKind = accVal,
-                photoDataUrls = attachedPhotos.toList(),
-                lat = droppedLat ?: existing?.lat,
-                lon = droppedLon ?: existing?.lon,
-                nearbySignals = RecentSignalRingBuffer.snapshotDtosForReport(
-                    context = activity,
-                    nowMs = submitNowMs,
-                    includeAmbient = shareAllNearbyCheck.isChecked
-                ),
-                verificationBasis = selectedVerificationBasis.code,
-                packetSnapshotJson = packetJson
-            )
-            KokohoSignatures.saveWitnessReport(activity, rec, syncRemote = true)
-            if (!panicId.isNullOrBlank()) {
-                org.tucsoncommunity.kokoho.posture.PanicAlertManager.upgradePanic(
-                    context = activity,
-                    panicId = panicId,
-                    agency = agencySummary,
-                    entityType = selectedSubject.label,
-                    summary = "$agencySummary · ${selectedSubject.label}",
-                    details = notesVal.ifBlank { suiteVal }
-                )
-            }
-            org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordUserInteraction(
-                context = activity,
-                action = "SUBMIT_REPORT_${mode.name}",
-                targetKey = targetUuid,
-                detail = "${selectedAgency.id}:${selectedSubject.id}"
-            )
-            dialog.dismiss()
-            onSubmitted("kokoho:$targetUuid")
-        }
-        footerRow.addView(cancelBtn)
-        footerRow.addView(saveBtn)
-        outer.addView(footerRow)
-
-        val modalW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
-        outer.minimumWidth = modalW
-        org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(activity, outer)
-        dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
-        dialog.show()
-        dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
-        KokohoJourneyUi.attachKeyboardScrollPadding(dialog, outer)
-    }
-
-    private val BUG_CATEGORIES = listOf(
-        "App / UI",
-        "Map",
-        "Detection",
-        "RTL-SDR",
-        "Crash / Freeze",
-        "Other"
-    )
-
-    /**
-     * Opens a standalone generic Bug Report modal from the root Hamburger Menu (`☰`),
-     * queuing reports durably and uploading to `/v1/bugs` on `kokoho-hub` for batch review.
-     */
-    fun openGenericBugReportModal(activity: AppCompatActivity): android.app.Dialog {
-        val modalWidthPx = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt()
-        val dialog = KokohoJourneyUi.createCustomModal(activity)
-        val outer = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            minimumWidth = modalWidthPx
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
-            setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16))
-        }
-
-        val headerRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(activity, 8))
-        }
-        val titleTv = TextView(activity).apply {
-            text = "Submit Bug Report"
-            textSize = 17.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.inkPrimary(activity))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val closeBtn = ImageButton(activity).apply {
-            contentDescription = "Cancel"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
-            layoutParams = LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36))
-            setOnClickListener { dialog.dismiss() }
-        }
-        headerRow.addView(titleTv)
-        headerRow.addView(closeBtn)
-        outer.addView(headerRow)
-
-        val subtitleTv = TextView(activity).apply {
-            text = "Pick an area and describe what happened so we can review and fix it:"
-            textSize = 13.5f
-            setTextColor(KokohoJourneyUi.inkSecondary(activity))
-            setPadding(0, 0, 0, dp(activity, 8))
-        }
-        outer.addView(subtitleTv)
-
-        var selectedCategory = BUG_CATEGORIES.first()
-        val catButtons = LinkedHashMap<String, TextView>()
-        val catRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val catScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(activity, 8) }
-            addView(catRow)
-        }
-
-        fun syncCategoryPills() {
-            val activeStroke = if (KokohoJourneyUi.isDarkUi(activity)) KokohoJourneyUi.INK_PRIMARY else 0xFFB45309.toInt()
-            for ((cat, tv) in catButtons) {
-                val active = cat == selectedCategory
-                tv.background = KokohoJourneyUi.pillDrawable(
-                    activity,
-                    if (active) KokohoJourneyUi.accentFill(activity) else KokohoJourneyUi.surfaceCard(activity),
-                    if (active) activeStroke else KokohoJourneyUi.borderSubtle(activity),
-                    radiusDp = 999
-                )
-                tv.setTextColor(if (active) KokohoJourneyUi.onAccentFill(activity) else KokohoJourneyUi.inkPrimary(activity))
-            }
-        }
-
-        for (cat in BUG_CATEGORIES) {
-            val pill = TextView(activity).apply {
-                text = cat
-                textSize = 12.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(activity, 12), dp(activity, 6), dp(activity, 12), dp(activity, 6))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(activity, 6) }
-                setOnClickListener {
-                    selectedCategory = cat
-                    syncCategoryPills()
+                    fun syncGpsButton() {
+                        gpsRow.removeAllViews()
+                        // Show Use My GPS ONLY on Coords tab AND ONLY when coords are empty
+                        if (coordsText.trim().isEmpty()) {
+                            gpsRow.visibility = View.VISIBLE
+                            gpsRow.addView(
+                                KokohoJourneyUi.secondaryActionButton(activity, t(activity, "Use My GPS", "Usar Mi GPS")) {
+                                    val loc = PanicAlertManager.currentDeviceLatLon(activity)
+                                    if (loc == null) {
+                                        Toast.makeText(activity, t(activity, "GPS unavailable.", "GPS no disponible."), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        coordsText = formatCoords(loc.first, loc.second)
+                                        coordsInp.setText(coordsText)
+                                        syncGpsButton()
+                                    }
+                                }
+                            )
+                        } else {
+                            gpsRow.visibility = View.GONE
+                        }
+                    }
+                    coordsInp.doAfterTextChanged {
+                        coordsText = it?.toString().orEmpty()
+                        syncGpsButton()
+                    }
+                    locInputHost.addView(coordsInp)
+                    locInputHost.addView(gpsRow)
+                    syncGpsButton()
+                }
+                LocationTab.CROSS_STREETS -> {
+                    val csInp = makeInput(
+                        activity,
+                        t(activity, "Cross-streets (e.g. Speedway & Campbell)", "Cruce de calles (ej. Speedway y Campbell)"),
+                        crossStreetsText
+                    )
+                    csInp.doAfterTextChanged { crossStreetsText = it?.toString().orEmpty() }
+                    locInputHost.addView(csInp)
+                }
+                LocationTab.ADDRESS -> {
+                    val addrInp = makeInput(
+                        activity,
+                        t(activity, "Street address (e.g. 4400 E Broadway Blvd, Tucson, AZ)", "Direccion"),
+                        addressText
+                    )
+                    addrInp.doAfterTextChanged { addressText = it?.toString().orEmpty() }
+                    locInputHost.addView(addrInp)
                 }
             }
-            catButtons[cat] = pill
-            catRow.addView(pill)
         }
-        syncCategoryPills()
-        outer.addView(catScroll)
 
-        val detailsInput = EditText(activity).apply {
-            hint = "What happened? (e.g. screen you were on, what you tapped, or what looked wrong)…"
-            textSize = 14.5f
-            setTextColor(KokohoJourneyUi.inkPrimary(activity))
-            setHintTextColor(KokohoJourneyUi.inkMuted(activity))
-            minLines = 4
-            gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(activity, 14), dp(activity, 11), dp(activity, 14), dp(activity, 11))
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceCard(activity), KokohoJourneyUi.borderSubtle(activity), 10)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+        // Dynamic renderers for Section 1 & Section 2
+        lateinit var renderEntityFields: () -> Unit
+
+        fun renderAffiliationSection() {
+            val selViews = selectedPills.map { pill ->
+                makePill(activity, "$pill x", selected = true) {
+                    selectedPills.remove(pill)
+                    cat.affiliationHierarchy[pill]?.let { kids -> selectedPills.removeAll(kids.toSet()) }
+                    suspicionRating = KokohoReportCatalog.defaultSuspicionForPills(cat, selectedPills)
+                    updateSuspicionDisplay()
+                    val pool = KokohoReportCatalog.accessoryTypesForPills(cat, selectedPills)
+                    if (accessoryKind !in pool && pool.isNotEmpty()) accessoryKind = pool.first()
+                    renderAffiliationSection()
+                    renderEntityFields()
+                }
+            }
+            populateWrapRows(activity, selectedAffContainer, selViews)
+
+            val q = affFilterInput.text?.toString()?.trim()?.lowercase(Locale.US).orEmpty()
+            val selectedParents = selectedPills.filter { (cat.affiliationHierarchy[it]?.isNotEmpty()) == true }
+            val candidates = ArrayList<String>()
+            fun pushCand(v: String) {
+                if (v !in selectedPills && v !in candidates) candidates += v
+            }
+            if (selectedParents.isNotEmpty()) {
+                selectedParents.forEach { p -> cat.affiliationHierarchy[p].orEmpty().forEach(::pushCand) }
+            } else {
+                for ((parent, kids) in cat.affiliationHierarchy) {
+                    pushCand(parent)
+                    if (q.isNotEmpty()) {
+                        kids.filter { it.lowercase(Locale.US).contains(q) }.forEach(::pushCand)
+                    }
+                }
+            }
+            val filtered = (if (q.isEmpty()) candidates else candidates.filter { it.lowercase(Locale.US).contains(q) }).take(12)
+            populateWrapRows(
+                activity,
+                candidateAffContainer,
+                filtered.map { cand ->
+                    makePill(activity, "+ $cand") {
+                        val hit = cat.childToParent[cand.lowercase(Locale.US)]
+                        if (hit != null) {
+                            if (hit.first !in selectedPills) selectedPills += hit.first
+                            if (hit.second !in selectedPills) selectedPills += hit.second
+                        } else if (cand !in selectedPills) {
+                            selectedPills += cand
+                        }
+                        affFilterInput.setText("")
+                        suspicionRating = KokohoReportCatalog.defaultSuspicionForPills(cat, selectedPills)
+                        updateSuspicionDisplay()
+                        val pool = KokohoReportCatalog.accessoryTypesForPills(cat, selectedPills)
+                        if (accessoryKind !in pool && pool.isNotEmpty()) accessoryKind = pool.first()
+                        renderAffiliationSection()
+                        renderEntityFields()
+                    }
+                }
             )
-        }
-        outer.addView(detailsInput)
 
-        val diagCheck = CheckBox(activity).apply {
-            text = "Include app version, sensor status & crash log (no GPS location)"
-            textSize = 13f
-            setTextColor(KokohoJourneyUi.inkSecondary(activity))
-            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
-            isChecked = true
-            setPadding(dp(activity, 4), dp(activity, 8), 0, dp(activity, 4))
+            when {
+                KokohoReportCatalog.isBenignSelected(cat, selectedPills) -> {
+                    affHintBanner.visibility = View.VISIBLE
+                    affHintBanner.text = t(
+                        activity,
+                        "Benign affiliation selected. This will log as benign / false positive.",
+                        "Afiliacion civil seleccionada. Se registrara como benigno / falso positivo."
+                    )
+                    affHintBanner.background = KokohoJourneyUi.cardDrawable(activity, 0x2210B981, 0xFF10B981.toInt(), 10)
+                    affHintBanner.setTextColor(if (KokohoJourneyUi.isDarkUi(activity)) 0xFFA7F3D0.toInt() else 0xFF065F46.toInt())
+                }
+                KokohoReportCatalog.isMilitarySelected(cat, selectedPills) -> {
+                    affHintBanner.visibility = View.VISIBLE
+                    affHintBanner.text = t(
+                        activity,
+                        "Military selected: rated +1.0 suspicious and hidden by default unless Military filter is enabled.",
+                        "Militar seleccionado: +1.0 sospechoso y oculto por defecto salvo filtro Militar."
+                    )
+                    affHintBanner.background = KokohoJourneyUi.cardDrawable(activity, 0x22F59E0B, 0xFFF59E0B.toInt(), 10)
+                    affHintBanner.setTextColor(if (KokohoJourneyUi.isDarkUi(activity)) 0xFFFDE68A.toInt() else 0xFF92400E.toInt())
+                }
+                else -> affHintBanner.visibility = View.GONE
+            }
         }
-        outer.addView(diagCheck)
+        affFilterInput.doAfterTextChanged { renderAffiliationSection() }
 
+        fun addCatalogAutocompleteBlock(host: LinearLayout) {
+            val selWrap = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val sugWrap = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+            fun renderSelectedCatalogPills() {
+                val chips = ArrayList<View>()
+                if (catalogMake.isNotBlank()) {
+                    chips += makePill(activity, "$catalogMake x", selected = true) {
+                        catalogMake = ""
+                        catalogModel = ""
+                        catalogVersion = ""
+                        catalogIcao = ""
+                        catalogAirframe = ""
+                        renderSelectedCatalogPills()
+                    }
+                }
+                if (catalogModel.isNotBlank()) {
+                    chips += makePill(activity, "$catalogModel x", selected = true) {
+                        catalogModel = ""
+                        catalogVersion = ""
+                        catalogIcao = ""
+                        renderSelectedCatalogPills()
+                    }
+                }
+                if (catalogVersion.isNotBlank() && !catalogVersion.equals(catalogModel, true)) {
+                    val vLbl = if (catalogIcao.isNotBlank()) "$catalogVersion [$catalogIcao] x" else "$catalogVersion x"
+                    chips += makePill(activity, vLbl, selected = true) {
+                        catalogVersion = ""
+                        catalogIcao = ""
+                        renderSelectedCatalogPills()
+                    }
+                } else if (catalogIcao.isNotBlank()) {
+                    chips += makePill(activity, "ICAO $catalogIcao x", selected = true) {
+                        catalogIcao = ""
+                        renderSelectedCatalogPills()
+                    }
+                }
+                customTags.forEach { tag ->
+                    chips += makePill(activity, "$tag x", custom = true) {
+                        customTags.remove(tag)
+                        renderSelectedCatalogPills()
+                    }
+                }
+                populateWrapRows(activity, selWrap, chips)
+            }
+
+            val hintTxt = when (subjectKind) {
+                "AIRCRAFT" -> t(activity, "Type aircraft make, model, version, or ICAO (e.g. AS350, B407, C208)...", "Escribe marca, modelo, version o ICAO...")
+                "DRONE" -> t(activity, "Type drone make, model, or variant (e.g. M30T, Skydio X10)...", "Escribe marca, modelo o variante...")
+                else -> t(activity, "Type vehicle make, model, or body (e.g. Tahoe, Explorer, F-150)...", "Escribe marca, modelo o carroceria...")
+            }
+            val searchBox = makeInput(activity, hintTxt, catalogQuery).apply {
+                imeOptions = EditorInfo.IME_ACTION_DONE
+            }
+
+            fun syncCatalogSuggestions() {
+                val q = catalogQuery.trim()
+                if (q.isEmpty()) {
+                    // Empty by default until typing starts!
+                    sugWrap.removeAllViews()
+                    sugWrap.visibility = View.GONE
+                    return
+                }
+                val matches = KokohoReportCatalog.searchCatalog(cat, subjectKind, q, catalogMake, catalogModel)
+                val views = ArrayList<View>()
+                for (m in matches) {
+                    views += makePill(activity, "+ ${m.label}") {
+                        if (m.make.isNotBlank()) catalogMake = m.make
+                        if (m.model.isNotBlank()) catalogModel = m.model
+                        if (m.version.isNotBlank()) catalogVersion = m.version
+                        if (m.icao.isNotBlank()) catalogIcao = m.icao
+                        if (m.airframe.isNotBlank()) catalogAirframe = m.airframe
+                        catalogQuery = ""
+                        searchBox.setText("")
+                        renderSelectedCatalogPills()
+                        syncCatalogSuggestions()
+                    }
+                }
+                if (matches.isEmpty()) {
+                    views += makePill(activity, "+ Add \"$q\"", custom = true) {
+                        if (q !in customTags && customTags.size < 8) customTags += q
+                        catalogQuery = ""
+                        searchBox.setText("")
+                        renderSelectedCatalogPills()
+                        syncCatalogSuggestions()
+                    }
+                }
+                populateWrapRows(activity, sugWrap, views)
+            }
+
+            searchBox.doAfterTextChanged {
+                catalogQuery = it?.toString().orEmpty()
+                syncCatalogSuggestions()
+            }
+            searchBox.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_NEXT) {
+                    val q = catalogQuery.trim()
+                    if (q.isNotEmpty()) {
+                        val matches = KokohoReportCatalog.searchCatalog(cat, subjectKind, q, catalogMake, catalogModel)
+                        if (matches.size == 1) {
+                            val m = matches.first()
+                            if (m.make.isNotBlank()) catalogMake = m.make
+                            if (m.model.isNotBlank()) catalogModel = m.model
+                            if (m.version.isNotBlank()) catalogVersion = m.version
+                            if (m.icao.isNotBlank()) catalogIcao = m.icao
+                            if (m.airframe.isNotBlank()) catalogAirframe = m.airframe
+                        } else if (q !in customTags && customTags.size < 8) {
+                            customTags += q
+                        }
+                        catalogQuery = ""
+                        searchBox.setText("")
+                        renderSelectedCatalogPills()
+                        syncCatalogSuggestions()
+                    }
+                    true
+                } else false
+            }
+
+            renderSelectedCatalogPills()
+            host.addView(selWrap)
+            host.addView(searchBox)
+            host.addView(sugWrap)
+            syncCatalogSuggestions()
+        }
+
+        renderEntityFields = {
+            subjectTabsRow.removeAllViews()
+            for (sk in cat.subjectKinds) {
+                subjectTabsRow.addView(
+                    makePill(activity, t(activity, sk.en, sk.es), selected = subjectKind == sk.id) {
+                        if (subjectKind != sk.id) {
+                            subjectKind = sk.id
+                            catalogQuery = ""
+                            catalogMake = ""
+                            catalogModel = ""
+                            catalogVersion = ""
+                            catalogAirframe = ""
+                            catalogIcao = ""
+                            customTags.clear()
+                            if (sk.id == "FACILITY" && coordsText.isBlank() && locationTab == LocationTab.COORDS) {
+                                locationTab = LocationTab.ADDRESS
+                                renderLocationSection()
+                            }
+                            renderEntityFields()
+                        }
+                    }
+                )
+            }
+
+            entityFieldsHost.removeAllViews()
+            when (subjectKind) {
+                "VEHICLE" -> {
+                    val plateRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val plateInp = makeInput(activity, t(activity, "License Plate #", "Placa #"), plateNumber).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply {
+                            marginEnd = dp(activity, 6)
+                            bottomMargin = dp(activity, 6)
+                        }
+                        doAfterTextChanged { plateNumber = it?.toString().orEmpty() }
+                    }
+                    val stateInp = makeInput(activity, "AZ", plateState).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            bottomMargin = dp(activity, 6)
+                        }
+                        doAfterTextChanged { plateState = it?.toString().orEmpty() }
+                    }
+                    plateRow.addView(plateInp)
+                    plateRow.addView(stateInp)
+                    entityFieldsHost.addView(plateRow)
+
+                    val stateQuick = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                    populateWrapRows(activity, stateQuick, QUICK_STATES.map { code ->
+                        makePill(activity, code, selected = normalizePlateState(plateState) == code) {
+                            plateState = code
+                            stateInp.setText(code)
+                            renderEntityFields()
+                        }
+                    })
+                    entityFieldsHost.addView(stateQuick)
+
+                    val partialChk = CheckBox(activity).apply {
+                        text = t(activity, "Partial plate", "Placa parcial")
+                        textSize = 13f
+                        setTextColor(KokohoJourneyUi.inkSecondary(activity))
+                        buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+                        isChecked = partialPlate
+                        setOnCheckedChangeListener { _, checked -> partialPlate = checked }
+                    }
+                    entityFieldsHost.addView(partialChk)
+
+                    entityFieldsHost.addView(
+                        makeInput(activity, t(activity, "Fleet / Unit # (optional)", "Unidad / Flotilla # (opcional)"), vehicleNumber).apply {
+                            doAfterTextChanged { vehicleNumber = it?.toString().orEmpty() }
+                        }
+                    )
+                    val ycRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    ycRow.addView(
+                        makeInput(activity, t(activity, "Year (e.g. 2023)", "Ano"), vehicleYear).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = dp(activity, 6)
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { vehicleYear = it?.toString().orEmpty() }
+                        }
+                    )
+                    ycRow.addView(
+                        makeInput(activity, t(activity, "Color (e.g. White)", "Color"), vehicleColor).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { vehicleColor = it?.toString().orEmpty() }
+                        }
+                    )
+                    entityFieldsHost.addView(ycRow)
+                    addCatalogAutocompleteBlock(entityFieldsHost)
+                }
+                "AIRCRAFT" -> {
+                    val tcRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    tcRow.addView(
+                        makeInput(activity, t(activity, "Tail / N-Number (e.g. N12345)", "Matricula / Cola"), aircraftTail).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = dp(activity, 6)
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { aircraftTail = it?.toString().orEmpty() }
+                        }
+                    )
+                    tcRow.addView(
+                        makeInput(activity, t(activity, "Callsign (optional)", "Indicativo"), aircraftCallsign).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { aircraftCallsign = it?.toString().orEmpty() }
+                        }
+                    )
+                    entityFieldsHost.addView(tcRow)
+
+                    val aycRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    aycRow.addView(
+                        makeInput(activity, t(activity, "Year (optional)", "Ano"), vehicleYear).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = dp(activity, 6)
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { vehicleYear = it?.toString().orEmpty() }
+                        }
+                    )
+                    aycRow.addView(
+                        makeInput(activity, t(activity, "Color / Livery", "Color / Pintura"), vehicleColor).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { vehicleColor = it?.toString().orEmpty() }
+                        }
+                    )
+                    entityFieldsHost.addView(aycRow)
+                    addCatalogAutocompleteBlock(entityFieldsHost)
+                }
+                "DRONE" -> {
+                    entityFieldsHost.addView(
+                        makeInput(activity, t(activity, "FAA Remote ID / Serial (optional)", "Remote ID / Serie"), droneSerial).apply {
+                            doAfterTextChanged { droneSerial = it?.toString().orEmpty() }
+                        }
+                    )
+                    addCatalogAutocompleteBlock(entityFieldsHost)
+                }
+                "AGENT" -> {
+                    entityFieldsHost.addView(
+                        makeInput(activity, t(activity, "Agent Name (optional)", "Nombre del Agente"), agentName).apply {
+                            doAfterTextChanged { agentName = it?.toString().orEmpty() }
+                        }
+                    )
+                    val rbRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    rbRow.addView(
+                        makeInput(activity, t(activity, "Title / Role (optional)", "Cargo / Rol"), agentRole).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = dp(activity, 6)
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { agentRole = it?.toString().orEmpty() }
+                        }
+                    )
+                    rbRow.addView(
+                        makeInput(activity, t(activity, "Badge # (optional)", "Placa #"), badgeNumber).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                bottomMargin = dp(activity, 6)
+                            }
+                            doAfterTextChanged { badgeNumber = it?.toString().orEmpty() }
+                        }
+                    )
+                    entityFieldsHost.addView(rbRow)
+                }
+                "ACCESSORY" -> {
+                    val pool = KokohoReportCatalog.accessoryTypesForPills(cat, selectedPills)
+                    if (accessoryKind !in pool && pool.isNotEmpty()) accessoryKind = pool.first()
+                    val accWrap = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                    populateWrapRows(activity, accWrap, pool.map { kind ->
+                        makePill(activity, kind, selected = accessoryKind == kind) {
+                            accessoryKind = kind
+                            renderEntityFields()
+                        }
+                    })
+                    entityFieldsHost.addView(accWrap)
+                }
+                else -> {
+                    // FACILITY uses Section 3 Location (Coords | Cross-streets | Address)
+                }
+            }
+        }
+
+        renderAffiliationSection()
+        renderEntityFields()
+        renderLocationSection()
+
+        // ============================================================
+        // SECTION 4: ADDITIONAL DETAILS + PHOTOS
+        // ============================================================
+        body.addView(makeSectionLabel(activity, t(activity, "4. Additional Details", "4. Detalles Adicionales")))
+        val notesInp = makeInput(
+            activity,
+            t(activity, "Details (direction of travel, markings, activity...)", "Detalles..."),
+            notesText,
+            singleLine = false
+        ).apply {
+            minLines = 3
+            gravity = Gravity.TOP or Gravity.START
+            doAfterTextChanged { notesText = it?.toString().orEmpty() }
+        }
+        body.addView(notesInp)
+
+        val photoRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(activity, 4), 0, dp(activity, 4))
+        }
+        body.addView(photoRow)
+
+        fun renderPhotosRow() {
+            photoRow.removeAllViews()
+            if (requestPickPhoto != null) {
+                val addBtn = KokohoJourneyUi.secondaryActionButton(
+                    activity,
+                    "${t(activity, "+ Add Photo", "+ Agregar Foto")} (${attachedPhotos.size}/$MAX_PHOTOS)"
+                ) {
+                    if (attachedPhotos.size >= MAX_PHOTOS) {
+                        Toast.makeText(activity, t(activity, "Up to 3 photos allowed.", "Maximo 3 fotos."), Toast.LENGTH_SHORT).show()
+                    } else {
+                        requestPickPhoto { dataUrl ->
+                            if (dataUrl.isNotBlank() && attachedPhotos.size < MAX_PHOTOS) {
+                                attachedPhotos += dataUrl
+                                renderPhotosRow()
+                            }
+                        }
+                    }
+                }
+                addBtn.isEnabled = attachedPhotos.size < MAX_PHOTOS
+                photoRow.addView(addBtn)
+            }
+            attachedPhotos.forEachIndexed { idx, _ ->
+                photoRow.addView(
+                    makePill(activity, "${t(activity, "Photo", "Foto")} ${idx + 1} x", selected = true) {
+                        attachedPhotos.removeAt(idx)
+                        renderPhotosRow()
+                    }.apply {
+                        (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(activity, 6)
+                    }
+                )
+            }
+        }
+        renderPhotosRow()
+
+        // Footer Actions
         val footerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(0, dp(activity, 10), 0, 0)
         }
-        val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, "Cancel") {
+        val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, t(activity, "Cancel", "Cancelar")) {
             dialog.dismiss()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1987,27 +1126,156 @@ object KokohoReportWizard {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(activity, 8) }
         }
-        val submitBtn = KokohoJourneyUi.primaryActionButton(activity, "Submit Bug Report") {
-            val summary = detailsInput.text?.toString()?.trim().orEmpty()
-            if (summary.isEmpty()) {
-                Toast.makeText(activity, "Please enter bug report details", Toast.LENGTH_SHORT).show()
+        val submitBtn = KokohoJourneyUi.primaryActionButton(activity, t(activity, "Submit Report", "Enviar Reporte")) {
+            val pendingCustom = catalogQuery.trim()
+            if (pendingCustom.isNotEmpty() && pendingCustom !in customTags && customTags.size < 8) {
+                customTags += pendingCustom
+            }
+
+            val parsedCoords = if (locationTab == LocationTab.COORDS && coordsText.isNotBlank()) {
+                KokohoReportCatalog.parseCoordsText(coordsText)
+            } else null
+            if (locationTab == LocationTab.COORDS && coordsText.isNotBlank() && parsedCoords == null) {
+                Toast.makeText(
+                    activity,
+                    t(activity, "Enter valid lat, lon coordinates (e.g. 32.22260, -110.97470).", "Coordenadas invalidas."),
+                    Toast.LENGTH_SHORT
+                ).show()
                 return@primaryActionButton
             }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.submitBugReport(
-                context = activity,
-                category = selectedCategory,
-                summary = summary,
-                targetKey = null,
-                includeDiagnostics = diagCheck.isChecked
-            ) { uploadedNow ->
-                val msg = if (uploadedNow) {
-                    "Bug report submitted. Thank you!"
-                } else {
-                    "Bug report saved. It will send automatically when connected."
-                }
-                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+
+            val finalLocationText = when (locationTab) {
+                LocationTab.COORDS -> ""
+                LocationTab.CROSS_STREETS -> crossStreetsText.trim()
+                LocationTab.ADDRESS -> addressText.trim()
             }
+
+            val isBenign = KokohoReportCatalog.isBenignSelected(cat, selectedPills)
+            val isMil = KokohoReportCatalog.isMilitarySelected(cat, selectedPills)
+            val snappedSusp = KokohoReportCatalog.snapSuspicionRating(suspicionRating)
+            val isFp = (isBenign && snappedSusp <= 0.0) || (!isMil && snappedSusp <= -0.5)
+            val agencyCode = KokohoReportCatalog.resolveAgencyCode(selectedPills)
+            val department = selectedPills.filter { it !in cat.affiliationHierarchy.keys }.joinToString(", ")
+
+            val notesParts = ArrayList<String>()
+            if (subjectKind == "AIRCRAFT" && aircraftCallsign.isNotBlank()) notesParts += "Callsign: ${aircraftCallsign.trim()}"
+            if (subjectKind == "AGENT" && agentRole.isNotBlank()) notesParts += "Role: ${agentRole.trim()}"
+            if (notesText.isNotBlank()) notesParts += notesText.trim()
+            val finalNotes = notesParts.joinToString("\n")
+
+            val resolvedVehNum = when (subjectKind) {
+                "AIRCRAFT" -> aircraftTail.trim().uppercase(Locale.US)
+                "DRONE" -> droneSerial.trim().uppercase(Locale.US)
+                "VEHICLE" -> vehicleNumber.trim()
+                else -> ""
+            }
+            val resolvedMake = if (subjectKind in setOf("VEHICLE", "AIRCRAFT", "DRONE")) catalogMake.trim() else ""
+            var resolvedModel = if (subjectKind in setOf("VEHICLE", "AIRCRAFT", "DRONE")) catalogModel.trim() else ""
+            val resolvedVersion = if (subjectKind in setOf("VEHICLE", "AIRCRAFT", "DRONE")) catalogVersion.trim() else ""
+            val resolvedBody = if (subjectKind in setOf("VEHICLE", "AIRCRAFT", "DRONE")) {
+                catalogAirframe.trim().ifBlank { if (subjectKind == "VEHICLE") resolvedVersion else "" }
+            } else ""
+            if (resolvedMake.isBlank() && resolvedModel.isBlank() && customTags.isNotEmpty() && subjectKind in setOf("VEHICLE", "AIRCRAFT", "DRONE")) {
+                resolvedModel = customTags.first()
+            }
+
+            val hasSignal = finalNotes.isNotBlank() ||
+                plateNumber.isNotBlank() ||
+                resolvedVehNum.isNotBlank() ||
+                resolvedMake.isNotBlank() ||
+                resolvedModel.isNotBlank() ||
+                resolvedVersion.isNotBlank() ||
+                customTags.isNotEmpty() ||
+                finalLocationText.isNotBlank() ||
+                selectedPills.isNotEmpty() ||
+                attachedPhotos.isNotEmpty() ||
+                parsedCoords != null
+
+            if (!hasSignal) {
+                Toast.makeText(
+                    activity,
+                    t(activity, "Select an affiliation, add details/location, or attach a photo.", "Agrega detalles antes de enviar."),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@primaryActionButton
+            }
+
+            val record = WitnessReportRecord(
+                targetKey = targetUuid,
+                entityUuid = existingEntityUuid?.let { KokohoSignatures.normalizeEntityId(it) },
+                agencyCode = agencyCode,
+                department = department,
+                badgeNumber = if (subjectKind == "AGENT") badgeNumber.trim() else "",
+                agentName = if (subjectKind == "AGENT") agentName.trim() else "",
+                vehicleNumber = resolvedVehNum,
+                notes = finalNotes,
+                photoDataUrl = attachedPhotos.firstOrNull(),
+                photoDataUrls = attachedPhotos.toList().takeIf { it.isNotEmpty() },
+                updatedAtMs = System.currentTimeMillis(),
+                status = "PENDING",
+                reportKind = if (isFp) "FALSE_POSITIVE" else "SIGHTING",
+                subjectKind = subjectKind,
+                titleOrRole = if (subjectKind == "AGENT") agentRole.trim() else "",
+                suiteOrAddress = if (subjectKind == "FACILITY" && locationTab == LocationTab.ADDRESS) finalLocationText else "",
+                plateNumber = if (subjectKind == "VEHICLE") plateNumber.trim().uppercase(Locale.US) else "",
+                plateState = if (subjectKind == "VEHICLE") normalizePlateState(plateState) else "AZ",
+                partialPlate = if (subjectKind == "VEHICLE") partialPlate else false,
+                vehicleYear = if (subjectKind in setOf("VEHICLE", "AIRCRAFT")) vehicleYear.trim() else "",
+                vehicleColor = if (subjectKind in setOf("VEHICLE", "AIRCRAFT")) vehicleColor.trim() else "",
+                vehicleBodyType = resolvedBody,
+                vehicleMake = resolvedMake,
+                vehicleModel = resolvedModel,
+                vehicleVersion = resolvedVersion,
+                icaoType = if (subjectKind == "AIRCRAFT") catalogIcao.trim().uppercase(Locale.US) else "",
+                customTags = customTags.toList().takeIf { it.isNotEmpty() },
+                agencyPills = selectedPills.toList().takeIf { it.isNotEmpty() },
+                suspicionRating = snappedSusp,
+                confidencePct = confidencePct.coerceIn(0, 100),
+                accessoryKind = when (subjectKind) {
+                    "ACCESSORY" -> accessoryKind
+                    "DRONE" -> "Tactical Drone"
+                    else -> ""
+                },
+                locationMode = locationTab.id,
+                location = finalLocationText,
+                lat = parsedCoords?.first,
+                lon = parsedCoords?.second,
+                nearbySignals = RecentSignalRingBuffer.snapshotDtosForReport(context = activity).takeIf { it.isNotEmpty() }
+            )
+
+            KokohoSignatures.saveWitnessReport(activity, record, syncRemote = true)
+            if (existingEntityUuid != null) {
+                KokohoSignatures.saveSuspicionFeedback(
+                    context = activity,
+                    record = KokohoSignatures.SuspicionFeedbackRecord(
+                        targetKey = targetUuid,
+                        entityUuid = targetUuid,
+                        aircraftHex = threat?.aircraftHex,
+                        facetKeys = threat?.evidenceSources?.map { it.facetKey }.orEmpty(),
+                        weight = snappedSusp,
+                        reasonTags = emptyList(),
+                        muteAlerts = snappedSusp <= -1.0,
+                        notes = finalNotes
+                    )
+                )
+            }
+            if (!panicId.isNullOrBlank()) {
+                PanicAlertManager.upgradePanic(
+                    context = activity,
+                    panicId = panicId,
+                    agency = selectedPills.joinToString(" / ").ifBlank { agencyCode },
+                    entityType = subjectKind,
+                    summary = listOf(selectedPills.joinToString(" "), subjectKind).filter { it.isNotBlank() }.joinToString(" "),
+                    details = finalNotes
+                )
+            }
+            Toast.makeText(
+                activity,
+                t(activity, "Report submitted for community review. Thank you!", "Reporte enviado. Gracias!"),
+                Toast.LENGTH_SHORT
+            ).show()
             dialog.dismiss()
+            onSubmitted(targetUuid)
         }
         footerRow.addView(cancelBtn)
         footerRow.addView(submitBtn)
@@ -2017,5 +1285,124 @@ object KokohoReportWizard {
         dialog.show()
         dialog.window?.setLayout(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
         return dialog
+    }
+
+    private fun populateBugReportModal(
+        activity: AppCompatActivity,
+        dialog: android.app.Dialog,
+        outer: LinearLayout,
+        body: LinearLayout,
+        targetKey: String?,
+        droppedLat: Double?,
+        droppedLon: Double?,
+        onSubmitted: (String) -> Unit
+    ) {
+        body.addView(makeSectionLabel(activity, t(activity, "1. Category", "1. Categoria")))
+        var selectedCategory = BUG_CATEGORIES.first().first
+        val catWrap = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        fun renderCats() {
+            populateWrapRows(activity, catWrap, BUG_CATEGORIES.map { (id, lbl) ->
+                makePill(activity, lbl, selected = selectedCategory == id) {
+                    selectedCategory = id
+                    renderCats()
+                }
+            })
+        }
+        renderCats()
+        body.addView(catWrap)
+
+        body.addView(makeSectionLabel(activity, t(activity, "2. What Happened?", "2. Que Sucedio?")))
+        val detailsInp = makeInput(
+            activity,
+            t(activity, "Describe what happened or behaved unexpectedly...", "Describe lo que ocurrio..."),
+            "",
+            singleLine = false
+        ).apply {
+            minLines = 4
+            gravity = Gravity.TOP or Gravity.START
+        }
+        body.addView(detailsInp)
+
+        var coordsText = formatCoords(droppedLat, droppedLon)
+        val coordsInp = makeInput(activity, t(activity, "Coordinates (optional)", "Coordenadas (opcional)"), coordsText)
+        val gpsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        fun syncBugGps() {
+            gpsRow.removeAllViews()
+            if (coordsText.trim().isEmpty()) {
+                gpsRow.visibility = View.VISIBLE
+                gpsRow.addView(
+                    KokohoJourneyUi.secondaryActionButton(activity, t(activity, "Use My GPS", "Usar Mi GPS")) {
+                        val loc = PanicAlertManager.currentDeviceLatLon(activity)
+                        if (loc != null) {
+                            coordsText = formatCoords(loc.first, loc.second)
+                            coordsInp.setText(coordsText)
+                            syncBugGps()
+                        } else {
+                            Toast.makeText(activity, t(activity, "GPS unavailable.", "GPS no disponible."), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+            } else {
+                gpsRow.visibility = View.GONE
+            }
+        }
+        coordsInp.doAfterTextChanged {
+            coordsText = it?.toString().orEmpty()
+            syncBugGps()
+        }
+        body.addView(coordsInp)
+        body.addView(gpsRow)
+        syncBugGps()
+
+        val diagCheck = CheckBox(activity).apply {
+            text = t(activity, "Include app version, sensor status & crash log", "Incluir version y diagnosticos")
+            textSize = 13f
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
+            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            isChecked = true
+        }
+        body.addView(diagCheck)
+
+        val footerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(activity, 10), 0, 0)
+        }
+        footerRow.addView(
+            KokohoJourneyUi.secondaryActionButton(activity, t(activity, "Cancel", "Cancelar")) {
+                dialog.dismiss()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(activity, 8) }
+            }
+        )
+        footerRow.addView(
+            KokohoJourneyUi.primaryActionButton(activity, t(activity, "Submit Bug Report", "Enviar Reporte")) {
+                val summary = detailsInp.text?.toString()?.trim().orEmpty()
+                if (summary.replace(Regex("\\s+"), "").length < 8) {
+                    Toast.makeText(activity, t(activity, "Please enter a brief bug description.", "Describe el problema."), Toast.LENGTH_SHORT).show()
+                    return@primaryActionButton
+                }
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.submitBugReport(
+                    context = activity,
+                    category = selectedCategory,
+                    summary = summary,
+                    targetKey = targetKey,
+                    includeDiagnostics = diagCheck.isChecked
+                ) { uploadedNow ->
+                    val msg = if (uploadedNow) {
+                        t(activity, "Bug report submitted. Thank you!", "Reporte de error enviado. Gracias!")
+                    } else {
+                        t(activity, "Bug report saved. It will send when connected.", "Guardado para envio.")
+                    }
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                }
+                dialog.dismiss()
+                onSubmitted(targetKey.orEmpty())
+            }
+        )
+        outer.addView(footerRow)
     }
 }

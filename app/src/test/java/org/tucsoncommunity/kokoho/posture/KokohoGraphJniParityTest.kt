@@ -439,7 +439,7 @@ class KokohoGraphJniParityTest {
             hostAct.setTheme(R.style.Theme_Kokoho)
             KokohoReportWizard.open(
                 activity = hostAct,
-                mode = KokohoReportWizard.Mode.CONFIRM_REFINE,
+                mode = KokohoReportWizard.Mode.CONFIRM_ADJUST,
                 existingEntityUuid = susp.uuid,
                 initialAgency = susp.agency,
                 droppedLat = 32.2217,
@@ -667,22 +667,24 @@ class KokohoGraphJniParityTest {
         assertNotNull("peekImmediateMapSnapshot must return immediately from RAM", immediateSnap)
         assertTrue(immediateSnap!!.mapThreats.any { it.uuid == singleVehicle.uuid })
 
-        // 4. Report Wizard VerificationBasis + packet_snapshot_json serialization
-        val packetJson = KokohoReportWizard.buildPacketSnapshotJson(ctx, singleVehicle.uuid, singleVehicle, singleVehicle.derivedCard, nowMs)
+        // 4. Converged Report Wizard normalized fields serialization
         val serializedWitness = KokohoHubClient.serializeWitnessReportJson(
             WitnessReportRecord(
                 targetKey = singleVehicle.uuid,
                 entityUuid = singleVehicle.uuid,
-                agencyCode = "POLICE",
-                reportKind = "LE",
+                agencyCode = "CITY_POLICE",
+                agencyPills = listOf("Local LE", "Police"),
+                suspicionRating = 1.0,
+                reportKind = "SIGHTING",
                 subjectKind = "VEHICLE",
-                verificationBasis = KokohoReportWizard.VerificationBasis.VISUAL_ID.code,
-                packetSnapshotJson = packetJson
+                locationMode = "COORDS",
+                lat = 32.2226,
+                lon = -110.9747
             )
         )
-        assertTrue(serializedWitness.contains("\"verification_basis\":\"VISUAL_ID\""))
-        assertTrue(serializedWitness.contains("\"packet_snapshot_json\":"))
-        assertTrue(packetJson.contains(routerMac))
+        assertTrue(serializedWitness.contains("\"suspicion_rating\":1.0"))
+        assertTrue(serializedWitness.contains("\"location_mode\":\"COORDS\""))
+        assertTrue(serializedWitness.contains("\"agency_pills\":[\"Local LE\",\"Police\"]"))
 
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
         KokohoHubClient.clearCachedObjects()

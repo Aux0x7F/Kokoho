@@ -1562,18 +1562,9 @@ class MapFragment : Fragment() {
         } else {
             when (sel) {
                 is RfMap.MapSelection.Detection -> {
-                    addWeighted(makeFooterButton("Confirm/Refine", primary = true) {
+                    addWeighted(makeFooterButton("Confirm/Adjust", primary = true) {
                         launchWizardFromFooter(
-                            KokohoReportWizard.Mode.CONFIRM_REFINE,
-                            sel.entityUuid,
-                            sel.agencyCode,
-                            sel.lat,
-                            sel.lon
-                        )
-                    })
-                    addWeighted(makeFooterButton("False Positive") {
-                        launchWizardFromFooter(
-                            KokohoReportWizard.Mode.FALSE_POSITIVE,
+                            KokohoReportWizard.Mode.CONFIRM_ADJUST,
                             sel.entityUuid,
                             sel.agencyCode,
                             sel.lat,
@@ -1591,9 +1582,9 @@ class MapFragment : Fragment() {
                     })
                 }
                 is RfMap.MapSelection.DroppedPoint -> {
-                    addWeighted(makeFooterButton("Law Enforcement", primary = true) {
+                    addWeighted(makeFooterButton("New Sighting", primary = true) {
                         launchWizardFromFooter(
-                            KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                            KokohoReportWizard.Mode.NEW_SIGHTING,
                             null,
                             null,
                             sel.lat,
@@ -1611,9 +1602,9 @@ class MapFragment : Fragment() {
                     })
                 }
                 is RfMap.MapSelection.Facility -> {
-                    addWeighted(makeFooterButton("Law Enforcement", primary = true) {
+                    addWeighted(makeFooterButton("New Sighting", primary = true) {
                         launchWizardFromFooter(
-                            KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                            KokohoReportWizard.Mode.NEW_SIGHTING,
                             null,
                             sel.location.agencyCode,
                             sel.location.lat,

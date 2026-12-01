@@ -557,7 +557,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         try {
             KokohoReportWizard.open(
                 activity = act,
-                mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                mode = KokohoReportWizard.Mode.NEW_SIGHTING,
                 droppedLat = 32.2226,
                 droppedLon = -110.9747
             ) {}
@@ -595,7 +595,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             // Re-open wizard, CHECK the opt-in box, and submit -> AMBIENT included!
             KokohoReportWizard.open(
                 activity = act,
-                mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                mode = KokohoReportWizard.Mode.NEW_SIGHTING,
                 droppedLat = 32.2226,
                 droppedLon = -110.9747
             ) {}

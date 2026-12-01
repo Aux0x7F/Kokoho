@@ -2812,7 +2812,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             if (actCompat != null) {
                 KokohoReportWizard.open(
                     activity = actCompat,
-                    mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                    mode = KokohoReportWizard.Mode.NEW_SIGHTING,
                     droppedLat = panicPin.lat,
                     droppedLon = panicPin.lon,
                     panicId = pid
