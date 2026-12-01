@@ -488,4 +488,267 @@ class Slice45UiAndSensorsTest {
 
         ctrl.pause().stop().destroy()
     }
+
+    @Test
+    fun mapBarAircraftToggleZeroCautionPillAndFlightParityWithCautionPolicy() {
+        val ctrl = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
+        val act = ctrl.get()
+        try {
+            KokohoHubClient.clearCachedObjects()
+            KokohoPostureEngine.clearLocalState()
+            KokohoSignatures.setMapAircraftVisible(act, true)
+            KokohoSignatures.setMapMilitaryEnabled(act, false)
+            KokohoSignatures.setMapTimeWindow(act, KokohoSignatures.MapTimeWindow.HOURS_24)
+            org.tucsoncommunity.kokoho.util.Prefs.setCautionLevel(act, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE)
+
+            // 1. Map bar contains ONLY [ Sat | Heat | Airplane | Wi-Fi | 3D ] and ZERO map_opt_caution
+            val bar = org.tucsoncommunity.kokoho.ui.MapFragment.buildConsolidatedMapOptionsRow(
+                context = act,
+                capsuleBackground = { android.graphics.drawable.GradientDrawable() },
+                pillHighlightDrawable = { if (it) android.graphics.drawable.GradientDrawable() else null },
+                pillTextColor = { if (it) 0xFFFFFFFF.toInt() else 0xFF000000.toInt() }
+            )
+            assertEquals(1, bar.row.childCount)
+            assertEquals(5, bar.primaryPill.childCount)
+            assertEquals("map_opt_sat", bar.primaryPill.getChildAt(0).tag)
+            assertEquals("map_opt_heat", bar.primaryPill.getChildAt(1).tag)
+            assertEquals("map_opt_aircraft", bar.primaryPill.getChildAt(2).tag)
+            assertEquals("map_opt_detections", bar.primaryPill.getChildAt(3).tag)
+            assertEquals("map_opt_3d", bar.primaryPill.getChildAt(4).tag)
+            assertNull(bar.row.findViewWithTag("map_opt_caution"))
+            assertNull(bar.row.findViewWithTag("map_caution_options_pill"))
+
+            // 2. Toggling aircraft quick-toggle leaves enabled_aircraft_agencies untouched
+            val agenciesBefore = KokohoSignatures.getEnabledAircraftAgencies(act)
+            bar.aircraftToggleBtn.performClick()
+            assertFalse(KokohoSignatures.isMapAircraftVisible(act))
+            assertEquals(agenciesBefore, KokohoSignatures.getEnabledAircraftAgencies(act))
+            bar.aircraftToggleBtn.performClick()
+            assertTrue(KokohoSignatures.isMapAircraftVisible(act))
+
+            // 3. Caution Level still lives inside Filters (navigation menu)
+            var filtersChanged = false
+            val dlg = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showRootSandwichMenu(
+                activity = act,
+                onFiltersChanged = { filtersChanged = true }
+            )
+            val cautionRow = dlg.window?.decorView?.findViewWithTag<android.view.View>("filters_caution_row")
+            val cautionPill = dlg.window?.decorView?.findViewWithTag<android.widget.TextView>("filters_caution_pill")
+            assertNotNull("Caution Level row must still exist inside Filters", cautionRow)
+            assertNotNull("Caution Level pill must still exist inside Filters", cautionPill)
+            cautionRow!!.performClick()
+            assertEquals(org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID, org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(act))
+            assertTrue(filtersChanged)
+            dlg.dismiss()
+            org.tucsoncommunity.kokoho.util.Prefs.setCautionLevel(act, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE)
+
+            // 4. /v1/flights includes min_threat matching Caution Level and since_ms=0 for ALL_TIME
+            val nowMs = 1_796_300_000_000L
+            assertTrue(KokohoHubClient.buildFlightsRequestPath(act, windowMs = 24L * 3_600_000L, nowMs = nowMs).contains("min_threat=3"))
+            assertTrue(KokohoHubClient.buildFlightsRequestPath(act, windowMs = 0L, nowMs = nowMs).contains("since_ms=0"))
+            org.tucsoncommunity.kokoho.util.Prefs.setCautionLevel(act, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID)
+            assertTrue(KokohoHubClient.buildFlightsRequestPath(act, windowMs = 24L * 3_600_000L, nowMs = nowMs).contains("min_threat=2"))
+            org.tucsoncommunity.kokoho.util.Prefs.setCautionLevel(act, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE)
+
+            // 5. Incremental /v1/trends sync MUST NOT wipe cached flight tracks; explicit window sync cleanly replaces
+            KokohoSignatures.setMapTimeWindow(act, KokohoSignatures.MapTimeWindow.MIN_30)
+            assertEquals(3L * 3_600_000L, KokohoHubClient.activeMapTrendsWindowMs(act))
+            KokohoSignatures.setMapTimeWindow(act, KokohoSignatures.MapTimeWindow.ALL_TIME)
+            assertEquals(0L, KokohoHubClient.activeMapTrendsWindowMs(act))
+            assertTrue(KokohoHubClient.buildTrendsRequestPath(act, explicitWindowMs = 0L, nowMs = nowMs).contains("since_ms=0"))
+            KokohoSignatures.setMapTimeWindow(act, KokohoSignatures.MapTimeWindow.HOURS_24)
+
+            val trackStart = nowMs - 20 * 60_000L
+            val trackEnd = nowMs - 2 * 60_000L
+            val fullTrendsJson = """
+                {
+                  "server_time_ms": $nowMs,
+                  "tracks": [
+                    {
+                      "track_uuid": "trk-dhs-1",
+                      "entity_uuid": "ent-dhs-air-1",
+                      "category": "DHS_AMO",
+                      "label": "DHS Air",
+                      "started_at_ms": $trackStart,
+                      "ended_at_ms": $trackEnd,
+                      "avg_velocity_mps": 1.2,
+                      "threat_level": 4,
+                      "simplified_polyline": [[32.3300, -110.9747, $trackStart], [32.3350, -110.9700, $trackEnd]]
+                    },
+                    {
+                      "track_uuid": "trk-susp-low",
+                      "entity_uuid": "ent-susp-low",
+                      "category": "SUSPICIOUS",
+                      "label": "Unattributed GA",
+                      "started_at_ms": $trackStart,
+                      "ended_at_ms": $trackEnd,
+                      "avg_velocity_mps": 40.0,
+                      "threat_level": 2,
+                      "simplified_polyline": [[32.3400, -110.9747, $trackStart], [32.3450, -110.9700, $trackEnd]]
+                    }
+                  ],
+                  "entities": []
+                }
+            """.trimIndent()
+            KokohoHubClient.applyTrendsSnapshotJsonForTest(act, fullTrendsJson, nowMs = nowMs, explicitWindowMs = 24L * 3_600_000L)
+            assertEquals("Valid slow-hovering DHS Air track must NOT be dropped", 2, KokohoHubClient.cachedFlightTracks().size)
+
+            // Incremental delta with 0 tracks must NOT wipe the 2 cached tracks!
+            val emptyDeltaJson = """{"server_time_ms":${nowMs + 30_000L},"tracks":[],"entities":[]}"""
+            KokohoHubClient.applyTrendsSnapshotJsonForTest(act, emptyDeltaJson, nowMs = nowMs + 30_000L, explicitWindowMs = null)
+            assertEquals("Incremental /v1/trends delta must NEVER wipe cached tracks", 2, KokohoHubClient.cachedFlightTracks().size)
+
+            // Authoritative explicit-window sync (e.g. after switching Caution Level) cleanly replaces tracks
+            val attentiveOnlyJson = """
+                {
+                  "server_time_ms": ${nowMs + 60_000L},
+                  "tracks": [
+                    {
+                      "track_uuid": "trk-dhs-1",
+                      "entity_uuid": "ent-dhs-air-1",
+                      "category": "DHS_AMO",
+                      "label": "DHS Air",
+                      "started_at_ms": $trackStart,
+                      "ended_at_ms": $trackEnd,
+                      "avg_velocity_mps": 1.2,
+                      "threat_level": 4,
+                      "simplified_polyline": [[32.3300, -110.9747, $trackStart], [32.3350, -110.9700, $trackEnd]]
+                    }
+                  ],
+                  "entities": []
+                }
+            """.trimIndent()
+            KokohoHubClient.applyTrendsSnapshotJsonForTest(act, attentiveOnlyJson, nowMs = nowMs + 60_000L, explicitWindowMs = 24L * 3_600_000L)
+            assertEquals("Authoritative window sync must replace stale tracks", 1, KokohoHubClient.cachedFlightTracks().size)
+
+            // 6. Map visibility shows distant DHS flight 12 km outside 1.5 mi alert radius,
+            //    while Monitor alerts STILL enforce circling-in-radius and comb/grid-approach CPA gates.
+            val userFix = Location("gps").apply {
+                latitude = 32.2226
+                longitude = -110.9747
+                accuracy = 5f
+                time = nowMs
+            }
+            ScanForegroundService.setLastFixForTest(userFix)
+            val distantTrack = KokohoHubClient.cachedFlightTracks().first()
+            assertTrue(
+                "Map flight visibility must NOT drop DHS flight 12 km outside 1.5 mi radius",
+                KokohoPostureEngine.isRemoteTrackAllowedOnMapByCautionPolicy(act, distantTrack)
+            )
+            // Render RfMap with Aircraft toggle ON vs OFF (must hide manned aircraft while keeping Drones visible)
+            val engine = FakeMapEngine(act, zoomLevel = 12.0)
+            val rfMap = RfMap(act, engine)
+            val liveAir = EvaluatedThreat(
+                uuid = "ent-dhs-air-1",
+                trackUuid = "trk-dhs-1",
+                agency = KokohoAgency.DHS_AMO,
+                label = "CBP AS350",
+                posture = PostureColor.YELLOW,
+                overallConfidence = 88,
+                classificationConfidence = 90,
+                spatialConfidence = 90,
+                estimatedDistanceM = 12_000,
+                uncertaintyRadiusM = 30,
+                bearingDeg = 0,
+                closingVelocityMps = 35.0,
+                recurrenceSummary = "CBP AS350",
+                evidenceSources = emptyList(),
+                updatedAtMs = nowMs - 30_000L,
+                lat = 32.3350,
+                lon = -110.9700,
+                isPinpointed = true,
+                isAircraft = true,
+                whatCode = "HELICOPTER",
+                spatialResolution = SpatialResolution.PINPOINT,
+                threatLevel = 4
+            )
+            val liveDrone = EvaluatedThreat(
+                uuid = "ent-drone-1",
+                trackUuid = "ent-drone-1",
+                agency = KokohoAgency.DRONE,
+                label = "DJI Matrice 30",
+                posture = PostureColor.ORANGE,
+                overallConfidence = 88,
+                classificationConfidence = 90,
+                spatialConfidence = 90,
+                estimatedDistanceM = 200,
+                uncertaintyRadiusM = 20,
+                bearingDeg = 90,
+                closingVelocityMps = 8.0,
+                recurrenceSummary = "DJI Matrice 30",
+                evidenceSources = emptyList(),
+                updatedAtMs = nowMs - 10_000L,
+                lat = 32.2240,
+                lon = -110.9735,
+                isPinpointed = true,
+                isDrone = true,
+                whatCode = "DRONE",
+                spatialResolution = SpatialResolution.PINPOINT,
+                threatLevel = 4
+            )
+            val mapSnap = PostureSnapshot(
+                color = PostureColor.ORANGE,
+                headline = "Drone",
+                subheadline = "",
+                distanceAndBearingText = "",
+                bottomConfidenceText = "",
+                primaryThreat = liveDrone,
+                activeThreats = listOf(liveDrone),
+                monitorGroups = emptyList(),
+                mapThreats = listOf(liveAir, liveDrone),
+                enabledScopeText = "All",
+                evaluatedAtMs = nowMs
+            )
+            KokohoSignatures.setMapAircraftVisible(act, true)
+            rfMap.drawLive(emptyList(), precomputedSnap = mapSnap)
+            assertTrue("Aircraft layer must render live air puck when map aircraft toggle is ON", engine.dataBySource["rf-aircraft"].orEmpty().contains("ent-dhs-air-1"))
+            assertTrue("Tracks layer must render distant DHS flight track when map aircraft toggle is ON", engine.dataBySource["rf-flight-tracks"].orEmpty().contains("ent-dhs-air-1"))
+            assertTrue("Drones layer must render drone when map aircraft toggle is ON", engine.dataBySource["rf-drones"].orEmpty().contains("ent-drone-1"))
+
+            KokohoSignatures.setMapAircraftVisible(act, false)
+            rfMap.drawLive(emptyList(), precomputedSnap = mapSnap)
+            assertFalse("Aircraft layer must hide manned aircraft when map aircraft toggle is OFF", engine.dataBySource["rf-aircraft"].orEmpty().contains("ent-dhs-air-1"))
+            assertFalse("Tracks layer must hide manned aircraft track when map aircraft toggle is OFF", engine.dataBySource["rf-flight-tracks"].orEmpty().contains("ent-dhs-air-1"))
+            assertTrue("Drones must remain visible when map aircraft toggle is OFF", engine.dataBySource["rf-drones"].orEmpty().contains("ent-drone-1"))
+            KokohoSignatures.setMapAircraftVisible(act, true)
+            rfMap.destroy()
+
+            // Monitor alert gates: circling elsewhere (orbitActive=false) never alerts even overhead,
+            // while comb/grid aircraft approaching radius within 5-min CPA DOES alert.
+            val inactiveOrbitDecision = CautionPolicy.evaluateFlight(
+                threatLevel = 4,
+                isConfirmed = false,
+                distanceM = 400.0,
+                radiusM = CautionPolicy.DEFAULT_RADIUS_M,
+                caution = org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE,
+                isCircling = true,
+                orbitActive = false,
+                observerLat = 32.2226,
+                observerLon = -110.9747
+            )
+            assertFalse("Inactive earlier orbit must NOT alert on Monitor", inactiveOrbitDecision.alert)
+            assertTrue("Inactive earlier orbit still shows on Map", inactiveOrbitDecision.showOnMap)
+
+            val combApproachingDecision = CautionPolicy.evaluateFlight(
+                threatLevel = 4,
+                isConfirmed = false,
+                distanceM = 4_500.0,
+                radiusM = CautionPolicy.DEFAULT_RADIUS_M,
+                caution = org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE,
+                isCombGrid = true,
+                aircraftLat = 32.2630,
+                aircraftLon = -110.9747,
+                headingDeg = 180.0,
+                speedMps = 45.0,
+                observerLat = 32.2226,
+                observerLon = -110.9747
+            )
+            assertTrue("Comb/grid survey aircraft closing into 5-min CPA MUST alert on Monitor", combApproachingDecision.alert)
+        } finally {
+            ScanForegroundService.setLastFixForTest(null)
+            KokohoHubClient.clearCachedObjects()
+            KokohoPostureEngine.clearLocalState()
+            ctrl.pause().stop().destroy()
+        }
+    }
 }

@@ -133,18 +133,17 @@ class MapFragment : Fragment() {
         internal data class ConsolidatedOptionsBar(
             val row: android.widget.LinearLayout,
             val primaryPill: android.widget.LinearLayout,
-            val cautionPill: android.widget.LinearLayout,
             val satToggleBtn: android.widget.ImageView,
             val heatToggleTv: android.widget.TextView,
+            val aircraftToggleBtn: android.widget.ImageView,
             val detectionsToggleBtn: android.widget.ImageView,
             val bldg3dToggleTv: android.widget.TextView,
-            val cautionToggleTv: android.widget.TextView,
             val refreshStyles: () -> Unit
         )
 
         /**
          * Builds the consolidated secondary map options row:
-         * `[ Sat | Heat | Wi-Fi | 3D ]` + `[ Caution ]` (zero Confirmed/Unconfirmed second pill).
+         * `[ Sat | Heat | Airplane | Wi-Fi | 3D ]` (zero Caution or Confirmed/Unconfirmed second pill).
          */
         internal fun buildConsolidatedMapOptionsRow(
             context: android.content.Context,
@@ -154,9 +153,9 @@ class MapFragment : Fragment() {
             onRefreshParent: () -> Unit = {},
             onToggleSatellite: (Boolean) -> Unit = {},
             onToggleHeat: (Boolean) -> Unit = {},
+            onToggleAircraft: (Boolean) -> Unit = {},
             onToggleDetections: (Boolean) -> Unit = {},
-            onToggle3d: (Boolean) -> Unit = {},
-            onCycleCaution: (Prefs.FlightCautionLevel) -> Unit = {}
+            onToggle3d: (Boolean) -> Unit = {}
         ): ConsolidatedOptionsBar {
             val density = context.resources.displayMetrics.density
             val secondaryRow = android.widget.LinearLayout(context).apply {
@@ -198,6 +197,16 @@ class MapFragment : Fragment() {
                 setPadding(ph, pv, ph, pv)
             }
 
+            val aircraftBtn = android.widget.ImageView(context).apply {
+                tag = "map_opt_aircraft"
+                contentDescription = "Toggle aircraft visibility on map"
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle aircraft visibility on map")
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                val ph = (9 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
             val detBtn = android.widget.ImageView(context).apply {
                 tag = "map_opt_detections"
                 contentDescription = "Wireless RF / Wi-Fi / BLE / ADS-B detections"
@@ -220,51 +229,10 @@ class MapFragment : Fragment() {
                 setPadding(ph, pv, ph, pv)
             }
 
-            val cautionPillWrap = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                tag = "map_caution_options_pill"
-                val hPad = (4 * density).toInt()
-                val vPad = (3 * density).toInt()
-                setPadding(hPad, vPad, hPad, vPad)
-                background = capsuleBackground()
-                elevation = 6f * density
-            }
-            val cautionToggleTv = android.widget.TextView(context).apply {
-                tag = "map_opt_caution"
-                textSize = 11.5f
-                isSingleLine = true
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                val ph = (10 * density).toInt()
-                val pv = (4 * density).toInt()
-                setPadding(ph, pv, ph, pv)
-            }
-
-            var refreshCautionText: (() -> Unit)? = null
-            fun styleCautionPill() {
-                val level = Prefs.cautionLevel(context)
-                val isElevated = level == Prefs.FlightCautionLevel.PARANOID
-                cautionPillWrap.background = capsuleBackground()
-                refreshCautionText?.invoke()
-                cautionToggleTv.isSelected = true
-                cautionToggleTv.setTextColor(pillTextColor(true))
-                cautionToggleTv.background = if (isElevated) {
-                    android.graphics.drawable.GradientDrawable().apply {
-                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                        cornerRadius = 999f
-                        setColor(0xFFD97706.toInt())
-                    }
-                } else {
-                    pillHighlightDrawable(level == Prefs.FlightCautionLevel.ATTENTIVE)
-                }
-                if (level == Prefs.FlightCautionLevel.CASUAL) {
-                    cautionToggleTv.setTextColor(pillTextColor(false))
-                }
-            }
-
             fun refreshStyles() {
                 val satOn = Prefs.mapSatellite(context)
                 val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                val airOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(context)
                 val detOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
                 val b3dOn = Prefs.mapBuildings3d(context) && !heatOn
                 val darkUi = KokohoJourneyUi.isDarkUi(context)
@@ -293,6 +261,23 @@ class MapFragment : Fragment() {
                 heatToggleTv.setTextColor(pillTextColor(heatOn))
                 heatToggleTv.background = pillHighlightDrawable(heatOn)
 
+                aircraftBtn.isSelected = airOn
+                aircraftBtn.background = pillHighlightDrawable(airOn)
+                aircraftBtn.setImageDrawable(
+                    KokohoJourneyUi.VectorIconDrawable(
+                        context,
+                        KokohoJourneyUi.VectorIconKind.AIRCRAFT,
+                        strokeColor = when {
+                            airOn -> 0xFFFFFFFF.toInt()
+                            darkUi -> 0xFF94A3B8.toInt()
+                            else -> 0xFF475569.toInt()
+                        }
+                    )
+                )
+                val airDesc = if (airOn) "Aircraft visible on map (tap to hide)" else "Aircraft hidden on map (tap to show)"
+                aircraftBtn.contentDescription = airDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(aircraftBtn, airDesc)
+
                 detBtn.isSelected = detOn
                 detBtn.background = pillHighlightDrawable(detOn)
                 detBtn.setImageDrawable(
@@ -319,7 +304,6 @@ class MapFragment : Fragment() {
                 }
                 bldg3dToggleTv.contentDescription = b3dDesc
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(bldg3dToggleTv, b3dDesc)
-                styleCautionPill()
             }
 
             satToggleBtn.setOnClickListener {
@@ -333,6 +317,12 @@ class MapFragment : Fragment() {
                 org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapHeatOverlayEnabled(context, next)
                 refreshStyles()
                 onToggleHeat(next)
+            }
+            aircraftBtn.setOnClickListener {
+                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(context)
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapAircraftVisible(context, next)
+                refreshStyles()
+                onToggleAircraft(next)
             }
             detBtn.setOnClickListener {
                 val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
@@ -348,10 +338,6 @@ class MapFragment : Fragment() {
                 refreshStyles()
                 onToggle3d(next)
             }
-            refreshCautionText = bindInlineCautionPill(context, cautionToggleTv) { next ->
-                styleCautionPill()
-                onCycleCaution(next)
-            }
 
             primaryPill.addView(satToggleBtn, android.widget.LinearLayout.LayoutParams(
                 (33 * density).toInt(),
@@ -360,6 +346,10 @@ class MapFragment : Fragment() {
             primaryPill.addView(heatToggleTv, android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(aircraftBtn, android.widget.LinearLayout.LayoutParams(
+                (34 * density).toInt(),
+                (26 * density).toInt()
             ).apply { marginStart = (2 * density).toInt() })
             primaryPill.addView(detBtn, android.widget.LinearLayout.LayoutParams(
                 (34 * density).toInt(),
@@ -370,32 +360,20 @@ class MapFragment : Fragment() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = (2 * density).toInt() })
 
-            cautionPillWrap.addView(cautionToggleTv, android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
-
             secondaryRow.addView(primaryPill, android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ))
-            secondaryRow.addView(cautionPillWrap, android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = (6 * density).toInt()
-            })
 
             refreshStyles()
             return ConsolidatedOptionsBar(
                 row = secondaryRow,
                 primaryPill = primaryPill,
-                cautionPill = cautionPillWrap,
                 satToggleBtn = satToggleBtn,
                 heatToggleTv = heatToggleTv,
+                aircraftToggleBtn = aircraftBtn,
                 detectionsToggleBtn = detBtn,
                 bldg3dToggleTv = bldg3dToggleTv,
-                cautionToggleTv = cautionToggleTv,
                 refreshStyles = ::refreshStyles
             )
         }
@@ -852,12 +830,11 @@ class MapFragment : Fragment() {
                 pendingFocusTarget = null
                 focusDetectionOnMap(uuid, hLat, hLon)
             }
-            val activeWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act)
-            val explicitWin = if (activeWin.windowMs > 24L * 3_600_000L) activeWin.windowMs else null
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = activeWin.windowMs) {
+            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(act)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = trendsWindowMs) {
                 if (alive) renderLive()
             }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act, explicitWindowMs = explicitWin) {
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act, explicitWindowMs = trendsWindowMs) {
                 if (alive) renderLive()
             }
             r.safe("static") { r.maybeRedrawStatic(force = true) }
@@ -1039,11 +1016,11 @@ class MapFragment : Fragment() {
                     needsImmediateCachedRender = true
                     rf?.onTimeWindowChanged(win)
                     renderLive()
-                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = win.windowMs) {
+                    val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(act)
+                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = trendsWindowMs) {
                         if (alive) renderLive()
                     }
-                    val explicitWin = if (win.windowMs > 24L * 3_600_000L) win.windowMs else null
-                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act, explicitWindowMs = explicitWin) {
+                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act, explicitWindowMs = trendsWindowMs) {
                         if (alive) renderLive()
                     }
                 }
@@ -1069,7 +1046,7 @@ class MapFragment : Fragment() {
             addView(bar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        // Secondary compact bar immediately below time window: [Sat | Heat | Wi-Fi | 3D] + [Caution]
+        // Secondary compact bar immediately below time window: [Sat | Heat | Airplane | Wi-Fi | 3D]
         val optionsBar = buildConsolidatedMapOptionsRow(
             context = act,
             capsuleBackground = ::capsuleBackground,
@@ -1087,6 +1064,10 @@ class MapFragment : Fragment() {
                 needsImmediateCachedRender = true
                 renderLive()
             },
+            onToggleAircraft = {
+                needsImmediateCachedRender = true
+                renderLive()
+            },
             onToggleDetections = {
                 needsImmediateCachedRender = true
                 renderLive()
@@ -1095,17 +1076,6 @@ class MapFragment : Fragment() {
                 // Strict rule: never force-change camera orbit/tilt angle; only toggle 3D rendering when user orbits.
                 map?.setBuildings3d(next)
                 styleBuildings3dButton()
-            },
-            onCycleCaution = {
-                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(act, urgent = true)
-                org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(act) {
-                    if (alive) renderLive()
-                }
-                org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
-                    if (alive) renderLive()
-                }
-                needsImmediateCachedRender = true
-                renderLive()
             }
         )
         syncModeCapsuleUi = optionsBar.refreshStyles

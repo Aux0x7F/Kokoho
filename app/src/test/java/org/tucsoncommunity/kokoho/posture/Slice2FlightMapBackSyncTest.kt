@@ -13,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -429,7 +430,7 @@ class Slice2FlightMapBackSyncTest {
     }
 
     @Test
-    fun mapOptionsBarConsolidatesToSinglePrimaryPillPlusCautionPill() {
+    fun mapOptionsBarConsolidatesToSinglePrimaryPillWithAircraftToggleAndZeroCautionPill() {
         val bar = MapFragment.buildConsolidatedMapOptionsRow(
             context = ctx,
             capsuleBackground = { GradientDrawable() },
@@ -437,22 +438,25 @@ class Slice2FlightMapBackSyncTest {
             pillTextColor = { if (it) 0xFFFFFFFF.toInt() else 0xFF000000.toInt() }
         )
 
-        // Row must contain ONLY 2 pills: primary [Sat | Heat | Wi-Fi | 3D] + Caution pill (no Confirmed/Unconfirmed second pill).
-        assertEquals(2, bar.row.childCount)
+        // Row must contain ONLY 1 pill: primary [Sat | Heat | Airplane | Wi-Fi | 3D] (zero Caution or Confirmed/Unconfirmed pill).
+        assertEquals(1, bar.row.childCount)
         assertEquals(bar.primaryPill, bar.row.getChildAt(0))
-        assertEquals(bar.cautionPill, bar.row.getChildAt(1))
+        assertNull("map_opt_caution must NOT exist on the map bar", bar.row.findViewWithTag("map_opt_caution"))
+        assertNull("map_caution_options_pill must NOT exist on the map bar", bar.row.findViewWithTag("map_caution_options_pill"))
 
-        // Primary pill order must be strictly [ Sat | Heat | Wi-Fi | 3D ]
-        assertEquals(4, bar.primaryPill.childCount)
+        // Primary pill order must be strictly [ Sat | Heat | Airplane | Wi-Fi | 3D ]
+        assertEquals(5, bar.primaryPill.childCount)
         assertEquals("map_opt_sat", bar.primaryPill.getChildAt(0).tag)
         assertEquals("map_opt_heat", bar.primaryPill.getChildAt(1).tag)
-        assertEquals("map_opt_detections", bar.primaryPill.getChildAt(2).tag)
-        assertEquals("map_opt_3d", bar.primaryPill.getChildAt(3).tag)
+        assertEquals("map_opt_aircraft", bar.primaryPill.getChildAt(2).tag)
+        assertEquals("map_opt_detections", bar.primaryPill.getChildAt(3).tag)
+        assertEquals("map_opt_3d", bar.primaryPill.getChildAt(4).tag)
         assertEquals("Heat", (bar.primaryPill.getChildAt(1) as TextView).text.toString())
         assertTrue(bar.primaryPill.getChildAt(2) is ImageView)
-        assertEquals("3D", (bar.primaryPill.getChildAt(3) as TextView).text.toString())
+        assertTrue(bar.primaryPill.getChildAt(3) is ImageView)
+        assertEquals("3D", (bar.primaryPill.getChildAt(4) as TextView).text.toString())
 
-        // Verify zero Confirmed (✓) or Unconfirmed (?) views exist anywhere in the row.
+        // Verify zero Confirmed, Unconfirmed, or Caution text views exist anywhere in the row.
         fun collectTexts(v: View, out: MutableList<String>) {
             if (v is TextView) out += v.text.toString()
             if (v is ViewGroup) {
@@ -463,14 +467,20 @@ class Slice2FlightMapBackSyncTest {
         collectTexts(bar.row, allTexts)
         assertFalse("Confirmed toggle must be removed", allTexts.any { it == "✓" || it.contains("Confirmed", ignoreCase = true) })
         assertFalse("Unconfirmed toggle must be removed", allTexts.any { it == "?" || it.contains("Unconfirmed", ignoreCase = true) })
+        assertFalse("Caution pill must be removed from map bar", allTexts.any { it.equals("Attentive", true) || it.equals("Paranoid", true) || it.equals("Casual", true) })
 
-        // Tapping Wi-Fi icon toggles detections; tapping Caution cycles Attentive -> Paranoid.
+        // Tapping Airplane icon toggles map-only aircraft visibility WITHOUT touching enabled aircraft agencies.
+        val airAgenciesBefore = KokohoSignatures.getEnabledAircraftAgencies(ctx)
+        assertTrue(KokohoSignatures.isMapAircraftVisible(ctx))
+        bar.aircraftToggleBtn.performClick()
+        assertFalse(KokohoSignatures.isMapAircraftVisible(ctx))
+        assertEquals("Aircraft map toggle must NEVER modify enabled_aircraft_agencies", airAgenciesBefore, KokohoSignatures.getEnabledAircraftAgencies(ctx))
+        bar.aircraftToggleBtn.performClick()
+        assertTrue(KokohoSignatures.isMapAircraftVisible(ctx))
+
+        // Tapping Wi-Fi icon toggles detections.
         assertTrue(KokohoSignatures.isMapDetectionsEnabled(ctx))
         bar.detectionsToggleBtn.performClick()
         assertFalse(KokohoSignatures.isMapDetectionsEnabled(ctx))
-
-        assertEquals(Prefs.FlightCautionLevel.ATTENTIVE, Prefs.cautionLevel(ctx))
-        bar.cautionToggleTv.performClick()
-        assertEquals(Prefs.FlightCautionLevel.PARANOID, Prefs.cautionLevel(ctx))
     }
 }

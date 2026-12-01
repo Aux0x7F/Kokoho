@@ -50,7 +50,14 @@ object KokohoHubClient {
         @SerializedName("started_at_ms") val startedAtMs: Long = 0L,
         @SerializedName("ended_at_ms") val endedAtMs: Long = 0L,
         @SerializedName("avg_velocity_mps") val avgVelocityMps: Double = 0.0,
-        @SerializedName("simplified_polyline") val simplifiedPolyline: List<List<Double>> = emptyList()
+        @SerializedName("simplified_polyline") val simplifiedPolyline: List<List<Double>> = emptyList(),
+        @SerializedName("threat_level") val threatLevel: Int? = null,
+        @SerializedName("orbit_active") val orbitActive: Boolean? = null,
+        @SerializedName("orbit_center_lat") val orbitCenterLat: Double? = null,
+        @SerializedName("orbit_center_lon") val orbitCenterLon: Double? = null,
+        @SerializedName("heading_deg") val headingDeg: Double? = null,
+        @SerializedName("speed_mps") val speedMps: Double? = null,
+        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null
     ) {
         val points: List<Pair<Double, Double>>
             get() = simplifiedPolyline.mapNotNull { if (it.size >= 2) it[0] to it[1] else null }
@@ -434,10 +441,20 @@ object KokohoHubClient {
     @Volatile private var latestCheckpoints: List<KokohoGraphBridge.EpochCheckpoint> = emptyList()
     private val entityPrimaryFacetByUuid = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val entityFacetsByUuid = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val entityThreatLevelByUuid = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     fun cachedFlightTracks(): List<RemoteFlightTrack> = latestTrendsTracks
     fun cachedHeatmapCells(): List<RemoteHeatmapCell> = latestHeatmapCells
     fun cachedCheckpoints(): List<KokohoGraphBridge.EpochCheckpoint> = latestCheckpoints
+    fun threatLevelForEntity(entityUuid: String): Int? {
+        if (entityUuid.isBlank()) return null
+        entityThreatLevelByUuid[entityUuid]?.takeIf { it in 1..5 }?.let { return it }
+        objects[entityUuid]?.threatLevel?.takeIf { it in 1..5 }?.let { return it }
+        return null
+    }
+    fun clearFlightTracksForFilterChange() {
+        latestTrendsTracks = emptyList()
+    }
     fun primaryFacetForEntity(entityUuid: String): String? {
         if (entityUuid.isBlank()) return null
         entityPrimaryFacetByUuid[entityUuid]?.let { return it }
@@ -542,7 +559,12 @@ object KokohoHubClient {
                 objects.remove(normObj.uuid)
                 continue
             }
-            if (normObj.uuid.isNotBlank()) objects[normObj.uuid] = normObj
+            if (normObj.uuid.isNotBlank()) {
+                objects[normObj.uuid] = normObj
+                if (normObj.threatLevel in 1..5) {
+                    entityThreatLevelByUuid[normObj.uuid] = normObj.threatLevel
+                }
+            }
         }
         val filteredCps = if (milAllowed) {
             snap.checkpoints.orEmpty()
@@ -714,6 +736,9 @@ object KokohoHubClient {
         val obj = normalizeRemoteThreatObject(parsed)
         if (obj.uuid.isNotBlank()) {
             objects[obj.uuid] = obj
+            if (obj.threatLevel in 1..5) {
+                entityThreatLevelByUuid[obj.uuid] = obj.threatLevel
+            }
         }
         return obj
     }
@@ -741,6 +766,11 @@ object KokohoHubClient {
 
     fun clearCachedObjects() {
         objects.clear()
+        entityPrimaryFacetByUuid.clear()
+        entityFacetsByUuid.clear()
+        entityThreatLevelByUuid.clear()
+        latestTrendsTracks = emptyList()
+        latestHeatmapCells = emptyList()
         latestCheckpoints = emptyList()
         latestActiveOperations = emptyList()
         lastPublishedSensorPayloadJsonForTest = null
@@ -751,6 +781,9 @@ object KokohoHubClient {
 
     fun clearAllOnRevocation(context: Context) {
         objects.clear()
+        entityPrimaryFacetByUuid.clear()
+        entityFacetsByUuid.clear()
+        entityThreatLevelByUuid.clear()
         latestCheckpoints = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
@@ -962,9 +995,13 @@ object KokohoHubClient {
                                         l.startsWith("data:") -> {
                                             val data = l.removePrefix("data:").trim()
                                             runCatching {
-                                                val obj = gson.fromJson(data, RemoteThreatObject::class.java)
-                                                if (obj != null && obj.uuid.isNotBlank()) {
+                                                val parsedObj = gson.fromJson(data, RemoteThreatObject::class.java)
+                                                if (parsedObj != null && parsedObj.uuid.isNotBlank()) {
+                                                    val obj = normalizeRemoteThreatObject(parsedObj)
                                                     objects[obj.uuid] = obj
+                                                    if (obj.threatLevel in 1..5) {
+                                                        entityThreatLevelByUuid[obj.uuid] = obj.threatLevel
+                                                    }
                                                     if (currentId > lastSeq) lastSeq = currentId
                                                 }
                                             }
@@ -1105,6 +1142,16 @@ object KokohoHubClient {
     }
 
     private const val COLD_START_TRENDS_WINDOW_MS = 24L * 3_600_000L
+    private const val MIN_ACTIVE_TRENDS_WINDOW_MS = 3L * 3_600_000L
+
+    /**
+     * Maps the active [KokohoSignatures.MapTimeWindow] 1:1 to `/app`'s `/v1/trends` window:
+     * `ALL_TIME` -> `0L` (`since_ms=0`), otherwise `max(3h, windowMs)`.
+     */
+    internal fun activeMapTrendsWindowMs(context: Context): Long {
+        val win = KokohoSignatures.getMapTimeWindow(context)
+        return if (win == KokohoSignatures.MapTimeWindow.ALL_TIME) 0L else maxOf(MIN_ACTIVE_TRENDS_WINDOW_MS, win.windowMs)
+    }
 
     internal fun minThreatForCurrentCaution(context: Context): Int {
         return when (org.tucsoncommunity.kokoho.util.Prefs.flightCautionLevel(context)) {
@@ -1158,6 +1205,7 @@ object KokohoHubClient {
         val includeMilitary = KokohoSignatures.isMapMilitaryEnabled(context)
         val minThreat = minThreatForCurrentCaution(context)
         val sinceMs = when {
+            explicitWindowMs == 0L -> 0L
             explicitWindowMs != null && explicitWindowMs > 0L -> (nowMs - explicitWindowMs).coerceAtLeast(0L)
             else -> readTrendsCursorMs(context, minThreat, includeMilitary)
                 ?: (nowMs - COLD_START_TRENDS_WINDOW_MS).coerceAtLeast(0L)
@@ -1177,7 +1225,7 @@ object KokohoHubClient {
         applyTrendsSnapshotBody(context, body, nowMs, minThreat, includeMilitary, explicitWindowMs)
     }
 
-    /** Synchronizes persisted derived entities from `/v1/trends` using persisted incremental cursor (or explicit wider window for `1wk`/`1mo`/`Heat`). */
+    /** Synchronizes persisted derived entities from `/v1/trends` using persisted incremental cursor (or explicit active map window). */
     fun syncHistoricalEntities(
         context: Context,
         explicitWindowMs: Long? = null,
@@ -1226,20 +1274,38 @@ object KokohoHubClient {
             if (candidateCursor > prevCursor && (explicitWindowMs == null || prevCursor == 0L || candidateCursor > prevCursor)) {
                 writeTrendsCursorMs(app, minThreat, includeMilitary, candidateCursor, nowMs)
             }
-            latestTrendsTracks = snap.tracks.filterNot { tr ->
-                (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label)) ||
-                    KokohoSignatures.isAnomalousUnattributedAirRecord(
-                        primaryKey = "adsb:",
-                        category = tr.category,
-                        label = tr.label,
-                        facets = emptyList(),
-                        avgVelocityMps = tr.avgVelocityMps
-                    )
+            val incomingTracks = snap.tracks.filterNot { tr ->
+                !milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label)
             }
-            latestHeatmapCells = if (milAllowed) {
+            if (explicitWindowMs != null) {
+                // Authoritative full-window response for the active (minThreat, includeMilitary, window):
+                // replace cleanly so switching Caution Level or Military immediately drops lower-tier tracks.
+                latestTrendsTracks = incomingTracks
+            } else {
+                // Incremental delta response: merge new/updated tracks without wiping cached window tracks.
+                val merged = LinkedHashMap<String, RemoteFlightTrack>()
+                for (t in incomingTracks) {
+                    val k = t.trackUuid.ifBlank { "${t.entityUuid}:${t.startedAtMs}" }
+                    merged[k] = t
+                }
+                for (t in latestTrendsTracks) {
+                    if (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.category, t.label)) continue
+                    val k = t.trackUuid.ifBlank { "${t.entityUuid}:${t.startedAtMs}" }
+                    merged.putIfAbsent(k, t)
+                }
+                latestTrendsTracks = merged.values.toList()
+            }
+            val incomingHeatmap = if (milAllowed) {
                 snap.heatmapCells
             } else {
                 snap.heatmapCells.filterNot { KokohoAgency.fromCode(it.category) == KokohoAgency.MILITARY }
+            }
+            latestHeatmapCells = if (explicitWindowMs != null || incomingHeatmap.isNotEmpty()) {
+                incomingHeatmap
+            } else if (milAllowed) {
+                latestHeatmapCells
+            } else {
+                latestHeatmapCells.filterNot { KokohoAgency.fromCode(it.category) == KokohoAgency.MILITARY }
             }
             if (snap.checkpoints.isNotEmpty()) {
                 val cps = if (milAllowed) snap.checkpoints else snap.checkpoints.filterNot {
@@ -1349,12 +1415,15 @@ object KokohoHubClient {
             }
             val trendSpatialRes = (e.spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING
             val trendThreatLevel = if (e.threatLevel in 1..5) e.threatLevel else 1
+            if (e.entityUuid.isNotBlank() && e.threatLevel in 1..5) {
+                entityThreatLevelByUuid[e.entityUuid] = trendThreatLevel
+            }
             if (isAir) {
                 val latestTrack = latestTrendsTracks
                     .filter { it.entityUuid.equals(e.entityUuid, ignoreCase = true) && it.points.isNotEmpty() }
                     .maxByOrNull { it.endedAtMs }
                 val latestAirTs = maxOf(e.lastSeenMs, latestTrack?.endedAtMs ?: 0L)
-                if (nowMs - latestAirTs > 3 * 60_000L) continue
+                if (nowMs - latestAirTs > KokohoPostureEngine.LIVE_AIRCRAFT_HEAD_MAX_AGE_MS) continue
                 val existingAir = objects[e.entityUuid]
                 if (existingAir != null && existingAir.updatedAtMs >= latestAirTs - 5_000L) continue
                 val latestTrackHead = latestTrack?.points?.lastOrNull()
@@ -1590,14 +1659,18 @@ object KokohoHubClient {
         windowMs: Long? = null,
         nowMs: Long = System.currentTimeMillis()
     ): String {
-        val params = ArrayList<String>(3)
+        val params = ArrayList<String>(4)
         if (!target.isNullOrBlank()) {
             params += "target=" + java.net.URLEncoder.encode(target.trim(), "UTF-8")
         }
-        if (windowMs != null && windowMs > 0L) {
-            val sinceMs = (nowMs - windowMs).coerceAtLeast(0L)
-            params += "since_ms=$sinceMs"
+        when {
+            windowMs == 0L -> params += "since_ms=0"
+            windowMs != null && windowMs > 0L -> {
+                val sinceMs = (nowMs - windowMs).coerceAtLeast(0L)
+                params += "since_ms=$sinceMs"
+            }
         }
+        params += "min_threat=${minThreatForCurrentCaution(context)}"
         if (KokohoSignatures.isMapMilitaryEnabled(context)) {
             params += "include_military=1"
         }
@@ -1616,19 +1689,14 @@ object KokohoHubClient {
         scope.launch {
             val nowMs = System.currentTimeMillis()
             val tracks = runCatching {
+                val milAllowed = KokohoSignatures.isMapMilitaryEnabled(app)
                 val flightsPath = buildFlightsRequestPath(app, target, windowMs, nowMs)
                 val envResp = DeviceTrustManager.executeEnvelopedGet(app, flightsPath)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
                     lastHubFlightSyncAtMs = nowMs
                     val type = object : com.google.gson.reflect.TypeToken<List<RemoteFlightTrack>>() {}.type
                     val parsed = (gson.fromJson<List<RemoteFlightTrack>>(envResp.body, type) ?: emptyList()).filterNot { tr ->
-                        KokohoSignatures.isAnomalousUnattributedAirRecord(
-                            primaryKey = "adsb:",
-                            category = tr.category,
-                            label = tr.label,
-                            facets = emptyList(),
-                            avgVelocityMps = tr.avgVelocityMps
-                        )
+                        !milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label)
                     }
                     if (parsed.isNotEmpty()) {
                         val merged = LinkedHashMap<String, RemoteFlightTrack>()
@@ -1637,11 +1705,11 @@ object KokohoHubClient {
                             merged[k] = t
                         }
                         for (t in latestTrendsTracks) {
+                            if (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.category, t.label)) continue
                             val k = t.trackUuid.ifBlank { "${t.entityUuid}:${t.startedAtMs}" }
                             merged.putIfAbsent(k, t)
                         }
                         latestTrendsTracks = merged.values.toList()
-                        KokohoPostureEngine.prewarmRemoteTracksCautionAsync(app, latestTrendsTracks)
                     }
                     parsed
                 } else {

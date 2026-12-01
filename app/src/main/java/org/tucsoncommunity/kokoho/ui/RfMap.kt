@@ -1125,10 +1125,19 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             isUnpinpointedDrone(it) &&
                 !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isFlockCamera(it.hardwareIdentifier, it.title)
         }
-        val pinpointedAirThreats = windowFilteredThreats.filter { isPinpointedAircraft(it) }
-        val unpinpointedAirThreats = windowFilteredThreats.filter {
-            isUnpinpointedAircraft(it) &&
-                !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isFlockCamera(it.hardwareIdentifier, it.title)
+        val mapAircraftVisible = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(activity)
+        val pinpointedAirThreats = if (mapAircraftVisible) {
+            windowFilteredThreats.filter { isPinpointedAircraft(it) }
+        } else {
+            emptyList()
+        }
+        val unpinpointedAirThreats = if (mapAircraftVisible) {
+            windowFilteredThreats.filter {
+                isUnpinpointedAircraft(it) &&
+                    !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isFlockCamera(it.hardwareIdentifier, it.title)
+            }
+        } else {
+            emptyList()
         }
         val zoom = map.camera.zoom
         val zoomMergeM = org.tucsoncommunity.kokoho.posture.KokohoSignatures.zoomGravityMergeRadiusM(zoom)
@@ -1679,6 +1688,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val lat = t.lat ?: fallbackLat
             val lon = t.lon ?: fallbackLon
             puckCoords[t.uuid] = lat to lon
+            val isLiveAirHead = (nowMs - t.lastSeenMs) <= org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.LIVE_AIRCRAFT_HEAD_MAX_AGE_MS
             val compactAirLabel = formatCompactAirbornePuckLabel(
                 agency = t.agency,
                 rawLabel = t.label,
@@ -1686,7 +1696,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 aircraftHex = t.aircraftHex,
                 altitudeFt = t.altitudeFtAgl,
                 isDrone = false,
-                isLive = true
+                isLive = isLiveAirHead
             )
             val kind = if (t.isHelicopter) MapIcons.BadgeIconKind.HELICOPTER else MapIcons.BadgeIconKind.SMALL_PLANE
             ensureBadgeIcon(kind, t.agency.mapColorArgb, t.agency.id)
@@ -1702,9 +1712,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             )
         }
 
-        // Build 3D airborne overlay scene (pinpointed aircraft/drone pucks + unpinpointed 3D drone & aircraft spheres)
+        // Build 3D airborne overlay scene (live pinpointed aircraft/drone pucks + unpinpointed 3D drone & aircraft spheres)
         val airborneTargets = ArrayList<Airborne3dOverlayView.AirborneTarget>(pinpointedAirThreats.size + droneThreats.size)
         for (t in pinpointedAirThreats) {
+            if ((nowMs - t.lastSeenMs) > org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.LIVE_AIRCRAFT_HEAD_MAX_AGE_MS) continue
             val lat = t.lat ?: fallbackLat
             val lon = t.lon ?: fallbackLon
             val compactAirLabel = formatCompactAirbornePuckLabel(
@@ -1911,21 +1922,23 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
 
         val milAllowed = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(activity)
-        val userFixForTracks = MapGps.best(
-            listOf(ScanForegroundService.lastFix, org.tucsoncommunity.kokoho.nav.Navigator.lastFix),
-            nowMs
-        )
         val winBucket = if (trackWindowMs >= 6 * 3_600_000L) trackWindowMs else (nowMs / 30_000L)
         for (tr in cachedTracks) {
             if (!trackMatchesConfirmFilter(tr.entityUuid, tr.category, tr.label)) continue
             val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(tr.category)
                 ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.DHS_AMO
+            if (!mapAircraftVisible && ag != org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE) {
+                continue
+            }
             if (!milAllowed && (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY ||
                     org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label))) {
                 continue
             }
             val allowed = when {
                 ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE -> ag in mapVisibleAgencies
+                ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.SUSPICIOUS ->
+                    (ag in enabledAirAgencies || enabledAirAgencies.any { it.isDhs || it == org.tucsoncommunity.kokoho.posture.KokohoAgency.FEDERAL }) &&
+                        (ag in mapVisibleAgencies || mapVisibleAgencies.any { it.isDhs || it == org.tucsoncommunity.kokoho.posture.KokohoAgency.FEDERAL })
                 ag.isDhs -> enabledAirAgencies.any { it.isDhs } && mapVisibleAgencies.any { it.isDhs }
                 else -> ag in enabledAirAgencies && ag in mapVisibleAgencies
             }
@@ -1934,14 +1947,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 (selectedEntityId != null && selectedEntityId.equals(tr.entityUuid, ignoreCase = true))
             if (!isExplicitlySelectedTrack &&
                 ag != org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE &&
-                !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.qualifiesRemoteTrackForFlightCaution(
-                    context = activity,
-                    track = tr,
-                    userLat = userFixForTracks?.latitude,
-                    userLon = userFixForTracks?.longitude,
-                    nowMs = nowMs,
-                    windowMs = trackWindowMs
-                )
+                !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.isRemoteTrackAllowedOnMapByCautionPolicy(activity, tr)
             ) {
                 continue
             }

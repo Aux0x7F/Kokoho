@@ -1646,6 +1646,7 @@ object KokohoSignatures {
     private const val KEY_MAP_CONFIRMED_ENABLED = "map_toggle_confirmed_v1"
     private const val KEY_MAP_UNCONFIRMED_ENABLED = "map_toggle_unconfirmed_v1"
     private const val KEY_MAP_DETECTIONS_ENABLED = "map_toggle_detections_v1"
+    private const val KEY_MAP_AIRCRAFT_VISIBLE = "map_toggle_aircraft_v1"
 
     fun isMapConfirmedEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MAP_CONFIRMED_ENABLED, true)
@@ -1671,6 +1672,16 @@ object KokohoSignatures {
     fun setMapDetectionsEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             putBoolean(KEY_MAP_DETECTIONS_ENABLED, enabled)
+        }
+    }
+
+    /** Visibility-only quick toggle for manned aircraft on the Map (strictly downstream of Filters; never affects Monitor alerts or Drones). */
+    fun isMapAircraftVisible(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MAP_AIRCRAFT_VISIBLE, true)
+
+    fun setMapAircraftVisible(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putBoolean(KEY_MAP_AIRCRAFT_VISIBLE, enabled)
         }
     }
 

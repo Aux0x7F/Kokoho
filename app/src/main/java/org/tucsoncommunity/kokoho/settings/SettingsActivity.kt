@@ -572,6 +572,12 @@ class SettingsActivity : AppCompatActivity() {
         ) { subTv ->
             val next = Prefs.cycleCautionLevel(this)
             subTv.text = cautionRowSubtitle(next)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearFlightTracksForFilterChange()
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
+            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(this)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(this) {}
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(this, explicitWindowMs = trendsWindowMs) {}
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(this, target = null, windowMs = trendsWindowMs) {}
         }
 
         addSwitchRow(

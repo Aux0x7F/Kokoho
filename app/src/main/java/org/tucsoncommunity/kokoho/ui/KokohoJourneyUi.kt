@@ -680,16 +680,18 @@ object KokohoJourneyUi {
         fun toggleMilitaryFromFilters() {
             val next = !KokohoSignatures.isMapMilitaryEnabled(activity)
             KokohoSignatures.setMapMilitaryEnabled(activity, next)
-            val curWin = KokohoSignatures.getMapTimeWindow(activity)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(activity, target = null, windowMs = curWin.windowMs) {
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearFlightTracksForFilterChange()
+            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(activity)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(activity, target = null, windowMs = trendsWindowMs) {
                 onFiltersChanged()
             }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity) {
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity, explicitWindowMs = trendsWindowMs) {
                 onFiltersChanged()
             }
             org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(activity) {
                 onFiltersChanged()
             }
+            onFiltersChanged()
         }
 
         fun addOrgUnitNodes(parent: LinearLayout, nodes: List<KokohoSignatures.OrgUnitNode>, depth: Int) {
@@ -841,6 +843,7 @@ object KokohoJourneyUi {
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, level.label, level.esLabel)
 
         val cautionRow = LinearLayout(activity).apply {
+            tag = "filters_caution_row"
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = cardDrawable(activity, surfaceCard(activity), borderSubtle(activity), 10)
@@ -865,6 +868,7 @@ object KokohoJourneyUi {
         }
         val curCautionInit = org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(activity)
         val cautionPillTv = TextView(activity).apply {
+            tag = "filters_caution_pill"
             text = cautionName(curCautionInit)
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -877,8 +881,18 @@ object KokohoJourneyUi {
         cautionRow.setOnClickListener {
             val nextLevel = org.tucsoncommunity.kokoho.util.Prefs.cycleCautionLevel(activity)
             cautionPillTv.text = cautionName(nextLevel)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(activity) {}
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity) {}
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearFlightTracksForFilterChange()
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(activity, urgent = true)
+            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(activity)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(activity) {
+                onFiltersChanged()
+            }
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity, explicitWindowMs = trendsWindowMs) {
+                onFiltersChanged()
+            }
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(activity, target = null, windowMs = trendsWindowMs) {
+                onFiltersChanged()
+            }
             onFiltersChanged()
         }
         airAlertCard.addView(cautionRow)

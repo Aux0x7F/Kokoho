@@ -816,6 +816,7 @@ object KokohoPostureEngine {
     private const val LOCAL_SENSOR_CACHE_TTL_MS = 24 * 3_600_000L
     private const val LOCAL_AIRCRAFT_CACHE_TTL_MS = 5 * 60_000L
     const val LIVE_AIRCRAFT_MAX_AGE_MS = 5 * 60_000L
+    const val LIVE_AIRCRAFT_HEAD_MAX_AGE_MS = 10 * 60_000L
     private const val LOCAL_TRIANGULATION_DECAY_MS = 45 * 60_000L
     private const val KIT_FUSION_WINDOW_MS = 15_000L
 
@@ -888,9 +889,6 @@ object KokohoPostureEngine {
         }
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
-        lastAirVisibilityByUuid.clear()
-        remoteTrackOrbitMemo.clear()
-        remoteTrackCautionMemo.clear()
     }
 
     fun recentPinpointFlightTrack4D(
@@ -949,9 +947,6 @@ object KokohoPostureEngine {
         }
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
-        lastAirVisibilityByUuid.clear()
-        remoteTrackOrbitMemo.clear()
-        remoteTrackCautionMemo.clear()
     }
 
     /**
@@ -1048,7 +1043,7 @@ object KokohoPostureEngine {
                                     it.facetKey.startsWith("ICAO:", ignoreCase = true)
                             }
                         )
-                if (isAir && nowMs - remote.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) continue
+                if (isAir && nowMs - remote.updatedAtMs > mapVisibilityMs) continue
                 val ag = KokohoAgency.fromCode(remote.classification.category) ?: KokohoAgency.UNKNOWN
                 val uncertM = remote.location.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
                 val badges = remote.classification.evidenceSources.map {
@@ -1116,7 +1111,6 @@ object KokohoPostureEngine {
         }
 
         val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
-        val fastUserLoc = org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix ?: cachedFallbackLocation
         val mapThreats = byUuid.values
             .filter { t ->
                 if (KokohoSignatures.isEntityWhitelisted(context, t.uuid)) return@filter false
@@ -1125,15 +1119,10 @@ object KokohoPostureEngine {
                     return@filter false
                 }
                 val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
-                val withinWindow = if (t.isAircraft) {
-                    ageMs <= min(mapVisibilityMs, LIVE_AIRCRAFT_MAX_AGE_MS)
-                } else {
-                    ageMs <= mapVisibilityMs
-                }
+                val withinWindow = ageMs <= mapVisibilityMs
                 withinWindow && when {
-                    t.isAircraft -> KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, airEnabled) &&
-                        KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible) &&
-                        (lastAirVisibilityByUuid[t.uuid] ?: evaluateThreatFlightCaution(context, t, fastUserLoc, nowMs).qualifiesForVisibility)
+                    t.isAircraft -> isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, mapVisible) &&
+                        isAircraftAllowedOnMapByCautionPolicy(context, t)
                     t.isDrone -> KokohoAgency.DRONE in mapVisible &&
                         isDroneAllowedByCautionPolicy(context, t, forAlert = false) &&
                         KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }) > -0.85
@@ -1289,9 +1278,6 @@ object KokohoPostureEngine {
         latestSnapshotWindow = null
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
-        lastAirVisibilityByUuid.clear()
-        remoteTrackOrbitMemo.clear()
-        remoteTrackCautionMemo.clear()
     }
 
     private fun resolveUserLocation(context: Context, refNowMs: Long = System.currentTimeMillis()): android.location.Location? {
@@ -1456,49 +1442,118 @@ object KokohoPostureEngine {
         )
     }
 
-    private val lastAirVisibilityByUuid = ConcurrentHashMap<String, Boolean>()
-    private val remoteTrackOrbitMemo = ConcurrentHashMap<String, PoliceAircraft.OrbitEvaluation>(512)
-    private val remoteTrackCautionMemo = ConcurrentHashMap<String, Boolean>(1024)
-    private val prewarmingTracksInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    fun prewarmRemoteTracksCautionAsync(
-        context: Context,
-        tracks: List<KokohoHubClient.RemoteFlightTrack> = KokohoHubClient.cachedFlightTracks()
-    ) {
-        if (tracks.isEmpty()) return
-        val app = context.applicationContext ?: context
-        if (isSynchronousTestEnv()) {
-            val nowMs = System.currentTimeMillis()
-            val loc = org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix ?: cachedFallbackLocation
-            val winMs = KokohoSignatures.getMapTimeWindow(app).windowMs
-            for (tr in tracks) {
-                qualifiesRemoteTrackForFlightCaution(app, tr, loc?.latitude, loc?.longitude, nowMs, winMs)
-            }
-            return
+    /**
+     * Checks whether a manned aircraft agency is allowed on the Map (or Monitor alarm set).
+     * Mirrors `/app`: `SUSPICIOUS` aircraft show when `SUSPICIOUS` or DHS/Federal is enabled.
+     */
+    fun isAircraftAgencyAllowedForMap(
+        agency: KokohoAgency,
+        label: String,
+        airEnabled: Set<KokohoAgency>,
+        surfaceAgencies: Set<KokohoAgency>
+    ): Boolean {
+        if (agency == KokohoAgency.SUSPICIOUS) {
+            val airOk = KokohoAgency.SUSPICIOUS in airEnabled ||
+                airEnabled.any { it.isDhs || it == KokohoAgency.FEDERAL }
+            val surfaceOk = KokohoAgency.SUSPICIOUS in surfaceAgencies ||
+                surfaceAgencies.any { it.isDhs || it == KokohoAgency.FEDERAL }
+            return airOk && surfaceOk
         }
-        if (!prewarmingTracksInFlight.compareAndSet(false, true)) return
-        enrichmentWorker.execute {
-            try {
-                val nowMs = System.currentTimeMillis()
-                val loc = resolveUserLocation(app, nowMs)
-                val winMs = KokohoSignatures.getMapTimeWindow(app).windowMs
-                for (tr in tracks) {
-                    qualifiesRemoteTrackForFlightCaution(app, tr, loc?.latitude, loc?.longitude, nowMs, winMs)
-                }
-            } catch (_: Throwable) {
-            } finally {
-                prewarmingTracksInFlight.set(false)
-            }
-        }
+        return KokohoSignatures.isEntityAllowedByAgencies(agency, label, airEnabled) &&
+            KokohoSignatures.isEntityAllowedByAgencies(agency, label, surfaceAgencies)
     }
 
-    fun qualifiesRemoteTrackForFlightCaution(
+    /**
+     * Deterministic fallback ThreatLevel (1..5) matching Hub `derive_hub_threat_level` when a
+     * local or legacy aircraft record lacks an explicit Hub `threat_level`.
+     */
+    fun deriveFallbackThreatLevel(
+        agency: KokohoAgency,
+        label: String,
+        isConfirmed: Boolean = false,
+        isCircling: Boolean = false,
+        isCombGrid: Boolean = false
+    ): Int {
+        if (isConfirmed) return CautionPolicy.THREAT_VERY_HIGH
+        val isAttributed = agency != KokohoAgency.SUSPICIOUS &&
+            agency != KokohoAgency.UNKNOWN &&
+            agency != KokohoAgency.DRONE &&
+            !label.contains("Unattributed", ignoreCase = true)
+        if (isAttributed) return CautionPolicy.THREAT_HIGH
+        if (isCombGrid || isCircling) return CautionPolicy.THREAT_MEDIUM
+        return CautionPolicy.THREAT_LOW
+    }
+
+    fun resolveEffectiveAircraftThreatLevel(
+        explicitThreatLevel: Int?,
+        entityUuid: String,
+        agency: KokohoAgency,
+        label: String,
+        isConfirmed: Boolean = false,
+        isCircling: Boolean = false,
+        isCombGrid: Boolean = false
+    ): Int {
+        if (isConfirmed) return CautionPolicy.THREAT_VERY_HIGH
+        explicitThreatLevel?.takeIf { it in 2..5 }?.let { return it }
+        if (entityUuid.isNotBlank()) {
+            KokohoHubClient.threatLevelForEntity(entityUuid)?.takeIf { it in 2..5 }?.let { return it }
+        }
+        return deriveFallbackThreatLevel(
+            agency = agency,
+            label = label,
+            isConfirmed = false,
+            isCircling = isCircling,
+            isCombGrid = isCombGrid
+        )
+    }
+
+    /**
+     * Single-source Map visibility gate for manned aircraft aligned 1:1 with Hub and `/app`.
+     * Evaluates `CautionPolicy.evaluate(..., distanceM = 0.0, ...).showOnMap` so Map visibility
+     * is NEVER gated by observer distance, while still honoring Military toggle and user mute.
+     */
+    fun isAircraftAllowedOnMapByCautionPolicy(
         context: Context,
-        track: KokohoHubClient.RemoteFlightTrack,
-        userLat: Double?,
-        userLon: Double?,
-        nowMs: Long,
-        windowMs: Long
+        threat: EvaluatedThreat
+    ): Boolean {
+        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
+        if (!milAllowed && (threat.agency == KokohoAgency.MILITARY ||
+                KokohoSignatures.isMilitaryOrPmcLabelOrCategory(threat.agency.id, "${threat.label} ${threat.recurrenceSummary}"))) {
+            return false
+        }
+        val facetKeys = threat.evidenceSources.map { it.facetKey }
+        if (KokohoSignatures.isEntityFeedbackMuted(context, threat.uuid, threat.aircraftHex, facetKeys)) {
+            return false
+        }
+        val isConfirmed = KokohoSignatures.isThreatConfirmedForMap(context, threat)
+        val resolvedTl = resolveEffectiveAircraftThreatLevel(
+            explicitThreatLevel = threat.threatLevel.takeIf { it in 2..5 },
+            entityUuid = threat.uuid,
+            agency = threat.agency,
+            label = "${threat.label} ${threat.recurrenceSummary}",
+            isConfirmed = isConfirmed,
+            isCircling = threat.isCircling || threat.orbitActive == true,
+            isCombGrid = threat.isCombGrid
+        )
+        val cautionLevel = org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(context)
+        val radiusM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context)
+        return CautionPolicy.evaluate(
+            threatLevel = resolvedTl,
+            isConfirmed = isConfirmed,
+            distanceM = 0.0,
+            radiusM = radiusM,
+            caution = cautionLevel
+        ).showOnMap
+    }
+
+    /**
+     * Single-source Map visibility gate for remote Hub flight tracks aligned 1:1 with Hub and `/app`.
+     * Preserves Hub `threat_level` (from track, entity metadata, or ledger) with fallback to
+     * [deriveFallbackThreatLevel], and NEVER drops flights outside the user's alert radius.
+     */
+    fun isRemoteTrackAllowedOnMapByCautionPolicy(
+        context: Context,
+        track: KokohoHubClient.RemoteFlightTrack
     ): Boolean {
         val ag = KokohoAgency.fromCode(track.category) ?: KokohoAgency.DHS_AMO
         if (ag == KokohoAgency.DRONE) return true
@@ -1506,122 +1561,60 @@ object KokohoPostureEngine {
         if (!milAllowed && (ag == KokohoAgency.MILITARY || KokohoSignatures.isMilitaryOrPmcLabelOrCategory(track.category, track.label))) {
             return false
         }
-        val cautionLevel = org.tucsoncommunity.kokoho.util.Prefs.flightCautionLevel(context)
-        val radiusM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context)
-        val userGrid = if (userLat != null && userLon != null && userLat.isFinite() && userLon.isFinite()) {
-            "${(userLat * 200.0).roundToInt()},${(userLon * 200.0).roundToInt()}"
-        } else {
-            "none"
-        }
-        val winBucket = if (windowMs >= 6 * 3_600_000L) windowMs else (nowMs / 60_000L)
-        val trId = track.trackUuid.ifBlank { "${track.entityUuid}:${track.startedAtMs}" }
-        val cautionKey = "$trId|${track.endedAtMs}|$windowMs|$winBucket|${cautionLevel.ordinal}|${(radiusM / 50.0).roundToInt()}|$milAllowed|$userGrid|${KokohoSignatures.suspicionFeedbackRevision}"
-        remoteTrackCautionMemo[cautionKey]?.let { return it }
-
-        val onMainThread = !isSynchronousTestEnv() && runCatching {
-            val main = android.os.Looper.getMainLooper()
-            main != null && android.os.Looper.myLooper() == main
-        }.getOrDefault(false)
-        if (onMainThread) {
-            // Never run multi-window polyline orbit kinematics or asset GZIP loads on the UI thread!
-            // Kick off background pre-warm and use a zero-allocation O(1) bound check for this frame.
-            prewarmRemoteTracksCautionAsync(context)
-            val pts = track.points
-            if (pts.size < 2) return false
-            if (cautionLevel == org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID) {
-                return true
-            }
-            val endPt = pts.last()
-            if (userLat == null || userLon == null) {
-                return ag != KokohoAgency.SUSPICIOUS && ag != KokohoAgency.UNKNOWN
-            }
-            val endDistM = haversineMeters(userLat, userLon, endPt.first, endPt.second)
-            val startPt = pts.first()
-            val midPt = pts[pts.size / 2]
-            val minSampleDistM = minOf(
-                endDistM,
-                haversineMeters(userLat, userLon, startPt.first, startPt.second),
-                haversineMeters(userLat, userLon, midPt.first, midPt.second)
-            )
-            return minSampleDistM <= radiusM
-        }
-
-        val clipped = track.clippedPointsForWindow(nowMs, windowMs)
-        if (clipped.size < 2) {
-            remoteTrackCautionMemo[cautionKey] = false
-            return false
-        }
         val primaryFacet = KokohoHubClient.primaryFacetForEntity(track.entityUuid)
         val hexUpper = primaryFacet?.let { s ->
             val cand = s.substringAfterLast(':').trim().removePrefix("~").uppercase(Locale.US)
             cand.takeIf { it.length == 6 && it.all { c -> c.isDigit() || c in 'A'..'F' } }
         }
-        val refAir = hexUpper?.let { KokohoReferenceTables.lookupAircraft(it) }
-        val explicitLe = ag != KokohoAgency.SUSPICIOUS &&
-            ag != KokohoAgency.UNKNOWN &&
-            !track.label.contains("Unattributed", ignoreCase = true)
-        val orbitKey = "$trId|${track.endedAtMs}|${clipped.size}|$explicitLe"
-        val orbitEval = remoteTrackOrbitMemo[orbitKey] ?: PoliceAircraft.evaluatePolylineOrbitKinematics(
-            clipped,
-            explicitLeOrGov = explicitLe
-        ).also {
-            if (remoteTrackOrbitMemo.size > 1024) remoteTrackOrbitMemo.clear()
-            remoteTrackOrbitMemo[orbitKey] = it
+        if (KokohoSignatures.isEntityFeedbackMuted(context, track.entityUuid, hexUpper, listOfNotNull(primaryFacet))) {
+            return false
         }
-        val endPt = clipped.last()
-        val prevPt = clipped[clipped.size - 2]
-        val endTrackDeg = if (DeviceRegistry.metersBetween(prevPt.first, prevPt.second, endPt.first, endPt.second) >= 15.0) {
-            val dLon = Math.toRadians(endPt.second - prevPt.second)
-            val lat1 = Math.toRadians(prevPt.first)
-            val lat2 = Math.toRadians(endPt.first)
-            val y = sin(dLon) * cos(lat2)
-            val x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
-            ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0)
+        val isConfirmed = track.entityUuid.isNotBlank() &&
+            KokohoSignatures.hasApprovedWitnessReportForUuid(context, track.entityUuid)
+        val ledgerTl = if (track.entityUuid.isNotBlank()) {
+            KokohoEntityLedger.findByUuid(context, track.entityUuid)?.threatLevel?.takeIf { it in 2..5 }
         } else {
-            orbitEval.terminalHeadingDeg
+            null
         }
-        val minPolyDistM = if (userLat != null && userLon != null) {
-            clipped.minOfOrNull { pt -> haversineMeters(userLat, userLon, pt.first, pt.second) }
-        } else null
-        val isRecentEnd = track.endedAtMs > 0L && (nowMs - track.endedAtMs) <= 15 * 60_000L
-        val fbWeight = KokohoSignatures.suspicionFeedbackWeight(
-            context,
-            track.entityUuid,
-            hexUpper,
-            listOfNotNull(primaryFacet)
-        )
-        val fbMuted = KokohoSignatures.isEntityFeedbackMuted(
-            context,
-            track.entityUuid,
-            hexUpper,
-            listOfNotNull(primaryFacet)
-        )
-        val assessment = PoliceAircraft.evaluateFlightSuspicion(
-            owner = refAir?.owner,
-            registration = refAir?.registration,
-            callsign = null,
-            type = refAir?.icaoType,
-            hex = hexUpper,
-            label = track.label,
+        val explicitTl = track.threatLevel?.takeIf { it in 2..5 }
+            ?: KokohoHubClient.threatLevelForEntity(track.entityUuid)?.takeIf { it in 2..5 }
+            ?: ledgerTl
+        val resolvedTl = resolveEffectiveAircraftThreatLevel(
+            explicitThreatLevel = explicitTl,
+            entityUuid = track.entityUuid,
             agency = ag,
-            orbit = orbitEval,
-            observerLat = userLat,
-            observerLon = userLon,
-            aircraftLat = endPt.first,
-            aircraftLon = endPt.second,
-            speedMps = if (isRecentEnd) track.avgVelocityMps.takeIf { it >= 8.0 } else null,
-            trackDeg = if (isRecentEnd) endTrackDeg else null,
-            observerRadiusM = radiusM,
-            cautionLevel = cautionLevel,
-            feedbackWeight = fbWeight,
-            feedbackMuted = fbMuted,
-            polylineMinDistM = minPolyDistM
+            label = track.label,
+            isConfirmed = isConfirmed,
+            isCircling = track.orbitActive == true,
+            isCombGrid = track.isCombGrid == true
         )
-        val res = assessment.qualifiesForVisibility
-        if (remoteTrackCautionMemo.size > 2048) remoteTrackCautionMemo.clear()
-        remoteTrackCautionMemo[cautionKey] = res
-        return res
+        val cautionLevel = org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(context)
+        val radiusM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context)
+        return CautionPolicy.evaluate(
+            threatLevel = resolvedTl,
+            isConfirmed = isConfirmed,
+            distanceM = 0.0,
+            radiusM = radiusM,
+            caution = cautionLevel
+        ).showOnMap
     }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun prewarmRemoteTracksCautionAsync(
+        context: Context,
+        tracks: List<KokohoHubClient.RemoteFlightTrack> = KokohoHubClient.cachedFlightTracks()
+    ) {
+        // Map track visibility now runs O(1) CautionPolicy evaluation without background orbit prewarm.
+    }
+
+    fun qualifiesRemoteTrackForFlightCaution(
+        context: Context,
+        track: KokohoHubClient.RemoteFlightTrack,
+        @Suppress("UNUSED_PARAMETER") userLat: Double?,
+        @Suppress("UNUSED_PARAMETER") userLon: Double?,
+        @Suppress("UNUSED_PARAMETER") nowMs: Long,
+        @Suppress("UNUSED_PARAMETER") windowMs: Long
+    ): Boolean = isRemoteTrackAllowedOnMapByCautionPolicy(context, track)
 
     private fun updatePeakCpaAnchor(
         key: String,
@@ -1895,7 +1888,7 @@ object KokohoPostureEngine {
         if (ageMs > retentionWindowMs) return true
         if (t.isAircraft) {
             if (t.aircraftHex?.uppercase() in groundedHexes) return true
-            return ageMs > min(retentionWindowMs, LIVE_AIRCRAFT_MAX_AGE_MS)
+            return ageMs > min(retentionWindowMs, LIVE_AIRCRAFT_HEAD_MAX_AGE_MS)
         }
         if (t.agency == KokohoAgency.SUSPICIOUS && isTransientGroundPassBy(t) && ageMs > min(retentionWindowMs, SUSPICIOUS_TRANSIENT_EVICT_MS)) {
             return true
@@ -3906,28 +3899,23 @@ object KokohoPostureEngine {
                                 it.facetKey.startsWith("ICAO:", ignoreCase = true)
                         }
                     )
-            if (isAir && KokohoSignatures.isAnomalousUnattributedAirRecord(
-                    primaryKey = remote.classification.evidenceSources.firstOrNull()?.facetKey ?: "adsb:",
-                    category = remote.classification.category,
-                    label = remote.classification.label,
-                    facets = remote.classification.evidenceSources.map { it.facetKey },
-                    avgVelocityMps = remote.location.velocityMps
-                )
-            ) {
-                continue
-            }
             val remoteHex = remote.classification.evidenceSources
                 .firstOrNull { it.facetKey.startsWith("adsb:icao:", ignoreCase = true) || it.facetKey.startsWith("ICAO:", ignoreCase = true) }
                 ?.facetKey?.substringAfterLast(':')?.uppercase()
             if (isAir) {
-                if (nowMs - remote.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) continue
+                if (nowMs - remote.updatedAtMs > mapVisibilityMs) continue
                 if (remoteHex != null && remoteHex in groundedHexes) continue
             }
             val agency = KokohoAgency.fromCode(remote.classification.category) ?: KokohoAgency.UNKNOWN
             if (isAir) {
                 if (!KokohoSignatures.isAdsbEnabled(context)) continue
                 val airEnabled = KokohoSignatures.getEnabledAircraftAgencies(context)
-                val allowed = if (agency.isDhs) airEnabled.any { it.isDhs } else agency in airEnabled
+                val allowed = when {
+                    agency == KokohoAgency.SUSPICIOUS -> KokohoAgency.SUSPICIOUS in airEnabled ||
+                        airEnabled.any { it.isDhs || it == KokohoAgency.FEDERAL }
+                    agency.isDhs -> airEnabled.any { it.isDhs }
+                    else -> agency in airEnabled
+                }
                 if (!allowed) continue
             } else {
                 if (agency !in enabled) continue
@@ -8982,11 +8970,6 @@ object KokohoPostureEngine {
                 airAssessmentsByUuid[t.uuid] = evaluateThreatFlightCaution(context, t, userLoc, nowMs)
             }
         }
-        lastAirVisibilityByUuid.clear()
-        for ((u, a) in airAssessmentsByUuid) {
-            lastAirVisibilityByUuid[u] = a.qualifiesForVisibility
-        }
-        prewarmRemoteTracksCautionAsync(context)
         val mapThreats = allRetained
             .filter { t ->
                 val lat = t.lat
@@ -9000,15 +8983,10 @@ object KokohoPostureEngine {
                     context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }
                 )
                 val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
-                val withinMapWindow = if (t.isAircraft) {
-                    ageMs <= min(mapVisibilityMs, LIVE_AIRCRAFT_MAX_AGE_MS)
-                } else {
-                    ageMs <= mapVisibilityMs
-                }
+                val withinMapWindow = ageMs <= mapVisibilityMs
                 withinMapWindow && when {
-                    t.isAircraft -> KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, airEnabled) &&
-                        KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible) &&
-                        (airAssessmentsByUuid[t.uuid]?.qualifiesForVisibility == true)
+                    t.isAircraft -> isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, mapVisible) &&
+                        isAircraftAllowedOnMapByCautionPolicy(context, t)
                     t.isDrone -> KokohoAgency.DRONE in mapVisible &&
                         isDroneAllowedByCautionPolicy(context, t, forAlert = false) &&
                         fbWeight > -0.85
@@ -9050,9 +9028,41 @@ object KokohoPostureEngine {
                 }
                 if (t.isAircraft) {
                     if (nowMs - t.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) return@filter false
-                    val airAlarmAllowed = KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, airEnabled) &&
-                        KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, alarmEnabled)
-                    airAlarmAllowed && (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true)
+                    val airAlarmAllowed = isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, alarmEnabled)
+                    if (!airAlarmAllowed) return@filter false
+                    val isConfirmed = KokohoSignatures.isThreatConfirmedForMap(context, t)
+                    val resolvedTl = resolveEffectiveAircraftThreatLevel(
+                        explicitThreatLevel = t.threatLevel.takeIf { it in 2..5 },
+                        entityUuid = t.uuid,
+                        agency = t.agency,
+                        label = "${t.label} ${t.recurrenceSummary}",
+                        isConfirmed = isConfirmed,
+                        isCircling = t.isCircling || t.orbitActive == true,
+                        isCombGrid = t.isCombGrid
+                    )
+                    val policyAlert = CautionPolicy.evaluateFlight(
+                        threatLevel = resolvedTl,
+                        isConfirmed = isConfirmed,
+                        distanceM = t.effectiveProximityM.toDouble(),
+                        radiusM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context),
+                        caution = org.tucsoncommunity.kokoho.util.Prefs.cautionLevel(context),
+                        isCircling = t.isCircling,
+                        orbitActive = t.orbitActive,
+                        orbitCenterLat = t.orbitCenterLat,
+                        orbitCenterLon = t.orbitCenterLon,
+                        isCombGrid = t.isCombGrid,
+                        aircraftLat = t.lat,
+                        aircraftLon = t.lon,
+                        headingDeg = t.aircraftTrackDeg,
+                        speedMps = t.aircraftSpeedMps ?: t.closingVelocityMps,
+                        observerLat = userLoc?.latitude,
+                        observerLon = userLoc?.longitude
+                    ).alert
+                    when {
+                        t.orbitActive == false -> false
+                        t.isCombGrid -> policyAlert
+                        else -> (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true) && policyAlert
+                    }
                 } else {
                     val whatUp = t.whatCode?.trim()?.uppercase().orEmpty()
                     val isDroneMonitor = t.isDrone || whatUp == "UAS" || whatUp == "DRONE"
