@@ -1064,7 +1064,19 @@ class MapFragment : Fragment() {
                 needsImmediateCachedRender = true
                 renderLive()
             },
-            onToggleAircraft = {
+            onToggleAircraft = { next ->
+                if (!next) {
+                    val cur = currentSelection
+                    val isDroneSel = cur is RfMap.MapSelection.Detection && (
+                        cur.agencyCode.equals("DRONE", ignoreCase = true) ||
+                            cur.title.contains("Drone", ignoreCase = true)
+                        )
+                    if (cur is RfMap.MapSelection.Detection && !isDroneSel && rf?.isSelectedAircraftEntity(cur.entityUuid) == true) {
+                        selectOnMap(null)
+                    } else if (!isDroneSel && rf?.hasSelectedNonDroneFlightTrack() == true) {
+                        rf?.clearNonDroneFlightTrackSelection()
+                    }
+                }
                 needsImmediateCachedRender = true
                 renderLive()
             },

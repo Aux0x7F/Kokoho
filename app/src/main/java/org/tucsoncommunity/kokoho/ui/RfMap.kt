@@ -299,44 +299,45 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val fallbackLat = ScanForegroundService.lastFix?.latitude ?: map.camera.lat.takeIf { kotlin.math.abs(it) > 1e-4 } ?: 32.2226
         val fallbackLon = ScanForegroundService.lastFix?.longitude ?: map.camera.lon.takeIf { kotlin.math.abs(it) > 1e-4 } ?: -110.9747
 
+        val mapAircraftVisible = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(activity)
         val aircraftFeatures = ArrayList<JSONObject>(airThreatsByUuid.size + planes.size + 4)
-        for (t in airThreatsByUuid.values) {
-            if (!isPinpointedAircraft(t)) continue
-            val lat = t.lat ?: fallbackLat
-            val lon = t.lon ?: fallbackLon
-            val altOrDist = t.altitudeFtAgl?.let { "${it} ft" }
-                ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatShortDistance(activity, t.nearestEdgeDistanceM)
-            val cirTag = if (t.isCircling) " · CIRCLING" else ""
-            val kind = if (t.isHelicopter) MapIcons.BadgeIconKind.HELICOPTER else MapIcons.BadgeIconKind.SMALL_PLANE
-            val iconId = ensureBadgeIcon(kind, t.agency.mapColorArgb, t.agency.id)
-            aircraftFeatures += GeoJson.feature(
-                GeoJson.point(lat, lon),
-                "hex" to t.uuid,
-                "icon" to iconId,
-                "track" to (if (t.isHelicopter) 0.0 else (t.aircraftTrackDeg ?: 0.0)),
-                "color" to t.agency.mapColorHex,
-                "flagged" to true,
-                "clear" to true,
-                "label" to "${t.label}$cirTag · $altOrDist"
-            )
+        if (mapAircraftVisible) {
+            for (t in airThreatsByUuid.values) {
+                if (!isPinpointedAircraft(t)) continue
+                val lat = t.lat ?: fallbackLat
+                val lon = t.lon ?: fallbackLon
+                val altOrDist = t.altitudeFtAgl?.let { "${it} ft" }
+                    ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatShortDistance(activity, t.nearestEdgeDistanceM)
+                val cirTag = if (t.isCircling) " · CIRCLING" else ""
+                val kind = if (t.isHelicopter) MapIcons.BadgeIconKind.HELICOPTER else MapIcons.BadgeIconKind.SMALL_PLANE
+                val iconId = ensureBadgeIcon(kind, t.agency.mapColorArgb, t.agency.id)
+                aircraftFeatures += GeoJson.feature(
+                    GeoJson.point(lat, lon),
+                    "hex" to t.uuid,
+                    "icon" to iconId,
+                    "track" to (if (t.isHelicopter) 0.0 else (t.aircraftTrackDeg ?: 0.0)),
+                    "color" to t.agency.mapColorHex,
+                    "flagged" to true,
+                    "clear" to true,
+                    "label" to "${t.label}$cirTag · $altOrDist"
+                )
+            }
+            for ((hexKey, seen) in planes) {
+                if (hexKey in airThreatsByUuid) continue
+                val p = seen.plane
+                aircraftFeatures += GeoJson.feature(
+                    GeoJson.point(p.lat, p.lon),
+                    "hex" to hexKey,
+                    "icon" to "rf-plane-police",
+                    "track" to (p.trackDeg ?: 0.0),
+                    "color" to hex(MapIcons.POLICE_AIRCRAFT_COLOR),
+                    "flagged" to true,
+                    "clear" to true,
+                    "label" to (seen.hit?.label ?: p.registration ?: p.hex)
+                )
+            }
         }
-        for ((hexKey, seen) in planes) {
-            if (hexKey in airThreatsByUuid) continue
-            val p = seen.plane
-            aircraftFeatures += GeoJson.feature(
-                GeoJson.point(p.lat, p.lon),
-                "hex" to hexKey,
-                "icon" to "rf-plane-police",
-                "track" to (p.trackDeg ?: 0.0),
-                "color" to hex(MapIcons.POLICE_AIRCRAFT_COLOR),
-                "flagged" to true,
-                "clear" to true,
-                "label" to (seen.hit?.label ?: p.registration ?: p.hex)
-            )
-        }
-        if (aircraftFeatures.isNotEmpty()) {
-            set(AIRCRAFT, aircraftFeatures)
-        }
+        set(AIRCRAFT, aircraftFeatures)
 
         val droneFeatures = ArrayList<JSONObject>(droneThreatsByUuid.size + 4)
         val operatorFeatures = ArrayList<JSONObject>(droneThreatsByUuid.size + 4)
@@ -384,10 +385,11 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val trackFeatures = ArrayList<JSONObject>(flightTracksByEntityUuid.size + localDroneTrailsByUuid.size + 2)
         val coveredTrackEntities = HashSet<String>()
         for (tr in flightTracksByEntityUuid.values) {
-            val clippedPts = tr.clippedPointsForWindow(nowMs, trackWindowMs)
-            if (clippedPts.size < 2) continue
             val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(tr.category)
                 ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.DHS_AMO
+            if (!mapAircraftVisible && ag != org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE) continue
+            val clippedPts = tr.clippedPointsForWindow(nowMs, trackWindowMs)
+            if (clippedPts.size < 2) continue
             if (tr.entityUuid.isNotBlank()) coveredTrackEntities += tr.entityUuid
             trackFeatures += GeoJson.feature(
                 GeoJson.line(PoliceAircraft.chaikinSmooth(clippedPts, 2)),
@@ -408,13 +410,16 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (trackFeatures.isNotEmpty()) {
             set(FLIGHT_TRACKS, trackFeatures)
         }
-        if (cachedTrendFeatures.isNotEmpty()) {
+        if (mapAircraftVisible && cachedTrendFeatures.isNotEmpty()) {
             set(FLIGHT_TRENDS, cachedTrendFeatures)
         }
 
         val selUuid = selectedFlightTrackEntityUuid
         val selRec = selectedFlightTrackRecord ?: (selUuid?.let { flightTracksByEntityUuid[it] })
+        val selIsDrone = selRec?.category.equals("DRONE", ignoreCase = true) ||
+            (selUuid != null && (droneThreatsByUuid.containsKey(selUuid) || localDroneTrailsByUuid.containsKey(selUuid)))
         val selClipped = when {
+            !mapAircraftVisible && !selIsDrone -> emptyList()
             selRec != null -> selRec.clippedPointsForWindow(nowMs, trackWindowMs)
             selUuid != null && localDroneTrailsByUuid[selUuid] != null -> localDroneTrailsByUuid[selUuid]!!.points
             else -> emptyList()
@@ -483,6 +488,31 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         localDroneTrailsByUuid = emptyMap()
         renderedAirPuckCoordsByUuid = emptyMap()
         cachedTrendFeatures = emptyList()
+    }
+
+    internal fun isSelectedAircraftEntity(entityUuid: String): Boolean {
+        if (entityUuid.isBlank()) return false
+        if (droneThreatsByUuid.containsKey(entityUuid) || localDroneTrailsByUuid.containsKey(entityUuid)) return false
+        if (airThreatsByUuid.containsKey(entityUuid) || planes.containsKey(entityUuid)) return true
+        val tr = flightTracksByEntityUuid[entityUuid] ?: selectedFlightTrackRecord?.takeIf {
+            it.entityUuid.equals(entityUuid, ignoreCase = true)
+        }
+        return tr != null && !tr.category.equals("DRONE", ignoreCase = true)
+    }
+
+    internal fun hasSelectedNonDroneFlightTrack(): Boolean {
+        val selUuid = selectedFlightTrackEntityUuid ?: return false
+        val selRec = selectedFlightTrackRecord ?: flightTracksByEntityUuid[selUuid]
+        if (selRec?.category.equals("DRONE", ignoreCase = true)) return false
+        if (droneThreatsByUuid.containsKey(selUuid) || localDroneTrailsByUuid.containsKey(selUuid)) return false
+        return true
+    }
+
+    internal fun clearNonDroneFlightTrackSelection() {
+        if (!hasSelectedNonDroneFlightTrack()) return
+        selectedFlightTrackEntityUuid = null
+        selectedFlightTrackRecord = null
+        drawTrace(emptyList(), TRACE_COLOR)
     }
 
     internal fun seedCachedAirStateForTest(
@@ -2263,8 +2293,11 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
         val selUuid = selectedFlightTrackEntityUuid
         val selRecord = selectedFlightTrackRecord
+        val selIsDrone = selRecord?.category.equals("DRONE", ignoreCase = true) ||
+            (selUuid != null && (droneThreatsMap.containsKey(selUuid) || localDroneMap.containsKey(selUuid)))
         val selClipped = when {
             selUuid != null && !trackMatchesConfirmFilter(selUuid) -> emptyList()
+            !mapAircraftVisible && !selIsDrone -> emptyList()
             selRecord != null -> selRecord.clippedPointsForWindow(nowMs, trackWindowMs)
             selUuid != null -> {
                 val liveAir = airThreatsByUuid[selUuid]
@@ -2512,6 +2545,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             if (selectedFlightTrackEntityUuid != entityUuid) return@fetchFlightTracks
             val curWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(activity)
             val best = tracks.maxByOrNull { it.endedAtMs } ?: return@fetchFlightTracks
+            if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(activity) &&
+                !best.category.equals("DRONE", ignoreCase = true)
+            ) {
+                drawTrace(emptyList(), TRACE_COLOR)
+                return@fetchFlightTracks
+            }
             selectedFlightTrackRecord = best
             val clipped = best.clippedPointsForWindow(System.currentTimeMillis(), curWin.windowMs)
             if (clipped.size >= 2) {
