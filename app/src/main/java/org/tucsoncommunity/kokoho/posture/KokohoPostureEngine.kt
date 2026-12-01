@@ -93,7 +93,12 @@ data class EvaluatedThreat(
     val whatCode: String? = null,
     val operationId: String? = null,
     val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
-    val threatLevel: Int = 1
+    val threatLevel: Int = 1,
+    val orbitActive: Boolean? = null,
+    val orbitCenterLat: Double? = null,
+    val orbitCenterLon: Double? = null,
+    val aircraftSpeedMps: Double? = null,
+    val isCombGrid: Boolean = false
 ) {
     val friendlyLabel: String get() = label.ifBlank { agency.friendlyLabel }
     val lastSeenMs: Long get() = updatedAtMs
@@ -1096,7 +1101,15 @@ object KokohoPostureEngine {
                     whatCode = remote.whatCode,
                     operationId = remote.operationId,
                     spatialResolution = (remote.spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING,
-                    threatLevel = remoteThreatLevel
+                    threatLevel = remoteThreatLevel,
+                    orbitActive = remote.orbitActive,
+                    orbitCenterLat = remote.orbitCenterLat,
+                    orbitCenterLon = remote.orbitCenterLon,
+                    aircraftSpeedMps = remote.speedMps ?: remote.location.velocityMps,
+                    isCombGrid = remote.isCombGrid == true || badges.any {
+                        it.facetKey.equals("ALERT:COMB_GRID_SURVEY", ignoreCase = true) ||
+                            it.facetKey.equals("air:comb_grid", ignoreCase = true)
+                    }
                 )
                 existingCanonKeys.addAll(remoteCanon)
             }
@@ -1168,24 +1181,32 @@ object KokohoPostureEngine {
      */
     fun hasActiveNonRfVehicleOrAgent(
         context: Context? = null,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        lat: Double? = null,
+        lon: Double? = null
     ): Boolean {
         val activeCachedVehicleOrAgent = localThreatCache.values.any { t ->
             !t.isAircraft &&
                 !t.isDrone &&
                 t.agency != KokohoAgency.DRONE &&
-                nowMs - t.updatedAtMs <= 45_000L &&
+                abs(nowMs - t.updatedAtMs) <= 45_000L &&
+                spatiallyCompatible(lat, lon, t.lat, t.lon, 150.0) &&
                 t.evidenceSources.any { b ->
-                    !b.facetKey.startsWith("rf:chan:", ignoreCase = true) ||
-                        !b.facetKey.endsWith(":ANY", ignoreCase = true)
+                    val fk = b.facetKey.lowercase()
+                    !fk.startsWith("hw:kit:tpms:") && (
+                        !fk.startsWith("rf:chan:") || !fk.endsWith(":any")
+                    )
                 }
         }
         if (activeCachedVehicleOrAgent) return true
 
-        val liveDevs = DeviceRegistry.snapshot(nowMs).filter { nowMs - it.lastSeen <= 30_000L }
+        val liveDevs = DeviceRegistry.snapshot(nowMs).filter { abs(nowMs - it.lastSeen) <= 45_000L }
         for (snap in liveDevs) {
             if (snap.remoteId != null || KokohoSignatures.isTacticalOrRemoteIdDrone(snap.mac, snap.name, snap.vendor, false)) continue
             if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name)) continue
+            val sLat = snap.lastPosition?.lat ?: snap.place?.lat
+            val sLon = snap.lastPosition?.lon ?: snap.place?.lon
+            if (!spatiallyCompatible(lat, lon, sLat, sLon, 150.0)) continue
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             if (KokohoEntityLedger.isSuppressedFalsePositiveRow("", normMac, snap.name, snap.vendor.orEmpty(), forLedgerPersistence = false)) continue
             if (KokohoSignatures.isHiddenWifiAxonOuiInfra(normMac, snap.source, snap.name, snap.advert, snap.sources)) continue
@@ -1221,7 +1242,16 @@ object KokohoPostureEngine {
         }
         if (activeCachedGround) return true
 
-        val liveRf = RadioLog.current(nowMs).any { nowMs - it.lastSeen <= 30_000L }
+        val liveRf = RadioLog.current(nowMs).any { entry ->
+            if (nowMs - entry.lastSeen > 30_000L) return@any false
+            val isVerifiedP25 = entry.p25 || entry.p25Nac != null
+            if (!isVerifiedP25 && abs(entry.freqHz - 171_250_000L) <= 12_500L) return@any false
+            if (!isVerifiedP25 && entry.freqHz in 799_000_000L..814_000_000L) {
+                val catSig = KokohoSignatures.matchFrequency(entry.freqHz, snrDb = entry.peakSnrDb)
+                if (catSig?.nac == null) return@any false
+            }
+            true
+        }
         if (liveRf) return true
 
         val liveP25Input = SdrRadio.p25Log.rows().any { it.inputAt > 0L && nowMs - it.inputAt <= 30_000L }
@@ -3122,9 +3152,13 @@ object KokohoPostureEngine {
             AttestedSignalRef(kitAgency, snap.lastSeen, sLat, sLon)
         }
         val concurrentLeRfSignals = localRfHits.mapNotNull { rf ->
-            val explicitSig = KokohoSignatures.matchFrequency(rf.freqHz, snrDb = rf.peakSnrDb)
+            val isP25Verified = rf.p25 || rf.p25Nac != null
+            if (!isP25Verified && abs(rf.freqHz - 171_250_000L) <= 12_500L) return@mapNotNull null
+            val nacHex = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
+            val explicitSig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHex, snrDb = rf.peakSnrDb)
+                ?.takeIf { isP25Verified || rf.freqHz !in 799_000_000L..814_000_000L || it.nac != null }
             val rfSig = explicitSig
-                ?: if (!hasConcurrentExplicitDhsRf) {
+                ?: if (!hasConcurrentExplicitDhsRf && isP25Verified) {
                     KokohoSignatures.matchPublicSafetyMobileUplink(rf.freqHz, rf.peakSnrDb, enabled)
                 } else {
                     null
@@ -3949,15 +3983,25 @@ object KokohoPostureEngine {
             } else {
                 rawBadges
             }
-            val remoteIsCircling = isAir && (
-                remote.classification.label.contains("circling", ignoreCase = true) ||
-                    remote.classification.label.contains("orbit", ignoreCase = true) ||
-                    remote.classification.recurrenceSummary.contains("circling", ignoreCase = true) ||
-                    remote.classification.recurrenceSummary.contains("orbit", ignoreCase = true) ||
+            val remoteIsCombGrid = isAir && (
+                remote.isCombGrid == true ||
                     badges.any {
-                        it.detail.contains("circling", ignoreCase = true) ||
-                            it.facetKey.contains("ORBIT", ignoreCase = true)
+                        it.facetKey.equals("ALERT:COMB_GRID_SURVEY", ignoreCase = true) ||
+                            it.facetKey.equals("air:comb_grid", ignoreCase = true)
                     }
+                )
+            val remoteIsCircling = isAir && !remoteIsCombGrid && (
+                remote.orbitActive == true ||
+                    (remote.orbitActive == null && (
+                        remote.classification.label.contains("circling", ignoreCase = true) ||
+                            remote.classification.label.contains("orbit", ignoreCase = true) ||
+                            remote.classification.recurrenceSummary.contains("circling", ignoreCase = true) ||
+                            remote.classification.recurrenceSummary.contains("orbit", ignoreCase = true) ||
+                            badges.any {
+                                it.detail.contains("circling", ignoreCase = true) ||
+                                    it.facetKey.contains("ORBIT", ignoreCase = true)
+                            }
+                        ))
                 )
 
             val airAlertMaxM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context, isCircling = remoteIsCircling).toInt()
@@ -4093,7 +4137,7 @@ object KokohoPostureEngine {
                 isPinpointed = effectiveIsPinpointed,
                 isAircraft = isAir,
                 isHelicopter = remoteHeli,
-                aircraftTrackDeg = remote.location.bearingDeg ?: remoteFacetHdgDeg,
+                aircraftTrackDeg = remote.headingDeg ?: remote.location.bearingDeg ?: remoteFacetHdgDeg,
                 aircraftHex = remoteHex,
                 isCircling = remoteIsCircling,
                 isDrone = remoteIsDrone,
@@ -4110,7 +4154,12 @@ object KokohoPostureEngine {
                 whatCode = if (isRemoteFacility) "FACILITY" else remote.whatCode,
                 operationId = remote.operationId,
                 spatialResolution = resolvedRemoteSpatialRes,
-                threatLevel = resolvedRemoteThreatLevel
+                threatLevel = resolvedRemoteThreatLevel,
+                orbitActive = remote.orbitActive,
+                orbitCenterLat = remote.orbitCenterLat,
+                orbitCenterLon = remote.orbitCenterLon,
+                aircraftSpeedMps = remote.speedMps ?: remote.location.velocityMps,
+                isCombGrid = remoteIsCombGrid
             )
             if (!KokohoEntityLedger.isSuppressedFalsePositiveThreat(evaluatedRemote, forLedgerPersistence = false)) {
                 evaluated[remote.uuid] = evaluatedRemote
@@ -4476,19 +4525,24 @@ object KokohoPostureEngine {
             }
             if (agency !in enabled) continue
 
-            // Enrich an active co-located vehicle within <= 65 m & <= 45 s; never mint standalone threats for unverified :ANY
-            // or single-hit / repeater-capable < 30 dB bursts!
+            // Enrich an active co-located vehicle within <= 65 m (<= 150 m for unverified 799-816 MHz uplinks) & <= 45 s;
+            // never mint standalone threats for unverified :ANY 799-816 MHz bursts or single-hit / repeater-capable < 30 dB bursts!
+            val isUnverifiedPs700Or800Uplink = rf.freqHz in 799_000_000L..816_000_000L && !isP25Verified
+            val maxColocDistM = if (isUnverifiedPs700Or800Uplink) 150.0 else 65.0
             val colocatedUuid: String? = evaluated.values
                 .filter { target ->
                     target.uuid !in consumedRfUnitUuids &&
                         !target.isAircraft &&
                         !target.isDrone &&
                         !target.whatCode.equals("FACILITY", ignoreCase = true) &&
-                        target.evidenceSources.any { !it.facetKey.startsWith("rf:chan:", ignoreCase = true) } &&
+                        target.evidenceSources.any { b ->
+                            val fk = b.facetKey.lowercase()
+                            !fk.startsWith("rf:chan:") && !fk.startsWith("hw:kit:tpms:")
+                        } &&
                         abs(target.updatedAtMs - rf.lastSeen) <= 45_000L &&
                         rfObsLat != null && rfObsLon != null &&
                         target.lat != null && target.lon != null &&
-                        haversineMeters(rfObsLat, rfObsLon, target.lat, target.lon) <= 65.0
+                        haversineMeters(rfObsLat, rfObsLon, target.lat, target.lon) <= maxColocDistM
                 }
                 .minByOrNull { target ->
                     haversineMeters(rfObsLat!!, rfObsLon!!, target.lat!!, target.lon!!)
@@ -4654,6 +4708,8 @@ object KokohoPostureEngine {
                 }
                 continue
             }
+            // Unverified 799-816 MHz uplinks require colocated vehicle corroboration (never mint solo RF entity, even on ramp).
+            if (isUnverifiedPs700Or800Uplink) continue
             val isSustainedHostileProximityRamp =
                 !KokohoSignatures.isDmAfbTrunkChannel(rf.freqHz) &&
                 rf.hitCount >= 3 &&
@@ -5206,7 +5262,12 @@ object KokohoPostureEngine {
                 isCircling = isCircling,
                 altitudeFtAgl = p.altitudeFt,
                 hardwareIdentifier = identStr,
-                shouldPersistLedger = false
+                shouldPersistLedger = false,
+                orbitActive = if (isCircling) orbitEval.isSustainedCircling else null,
+                orbitCenterLat = orbitEval.orbitCenterLat,
+                orbitCenterLon = orbitEval.orbitCenterLon,
+                aircraftSpeedMps = velMps,
+                isCombGrid = orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY
             )
             upsertAndFuseThreat(evaluated, threat)
             if (hasExactGps) {
@@ -8323,7 +8384,12 @@ object KokohoPostureEngine {
                     capabilities = mergedCaps,
                     derivedCard = remoteThreat.derivedCard ?: localMatch.derivedCard,
                     shouldPersistLedger = false,
-                    whatCode = spatialWinner.whatCode ?: spatialSecondary.whatCode ?: if (localMatch.isHelicopter || remoteThreat.isHelicopter) "HELICOPTER" else "FIXED_WING"
+                    whatCode = spatialWinner.whatCode ?: spatialSecondary.whatCode ?: if (localMatch.isHelicopter || remoteThreat.isHelicopter) "HELICOPTER" else "FIXED_WING",
+                    orbitActive = remoteThreat.orbitActive ?: localMatch.orbitActive,
+                    orbitCenterLat = remoteThreat.orbitCenterLat ?: localMatch.orbitCenterLat,
+                    orbitCenterLon = remoteThreat.orbitCenterLon ?: localMatch.orbitCenterLon,
+                    aircraftSpeedMps = spatialWinner.aircraftSpeedMps ?: spatialSecondary.aircraftSpeedMps,
+                    isCombGrid = localMatch.isCombGrid || remoteThreat.isCombGrid
                 )
                 evaluated[canonUuid] = unifiedAir
                 continue

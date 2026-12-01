@@ -130,6 +130,276 @@ class MapFragment : Fragment() {
             return refresh
         }
 
+        internal data class ConsolidatedOptionsBar(
+            val row: android.widget.LinearLayout,
+            val primaryPill: android.widget.LinearLayout,
+            val cautionPill: android.widget.LinearLayout,
+            val satToggleBtn: android.widget.ImageView,
+            val heatToggleTv: android.widget.TextView,
+            val detectionsToggleBtn: android.widget.ImageView,
+            val bldg3dToggleTv: android.widget.TextView,
+            val cautionToggleTv: android.widget.TextView,
+            val refreshStyles: () -> Unit
+        )
+
+        /**
+         * Builds the consolidated secondary map options row:
+         * `[ Sat | Heat | Wi-Fi | 3D ]` + `[ Caution ]` (zero Confirmed/Unconfirmed second pill).
+         */
+        internal fun buildConsolidatedMapOptionsRow(
+            context: android.content.Context,
+            capsuleBackground: () -> android.graphics.drawable.GradientDrawable,
+            pillHighlightDrawable: (Boolean) -> android.graphics.drawable.GradientDrawable?,
+            pillTextColor: (Boolean) -> Int,
+            onRefreshParent: () -> Unit = {},
+            onToggleSatellite: (Boolean) -> Unit = {},
+            onToggleHeat: (Boolean) -> Unit = {},
+            onToggleDetections: (Boolean) -> Unit = {},
+            onToggle3d: (Boolean) -> Unit = {},
+            onCycleCaution: (Prefs.FlightCautionLevel) -> Unit = {}
+        ): ConsolidatedOptionsBar {
+            val density = context.resources.displayMetrics.density
+            val secondaryRow = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                tag = "map_secondary_options_row"
+            }
+
+            val primaryPill = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                tag = "map_primary_options_pill"
+                val hPad = (4 * density).toInt()
+                val vPad = (3 * density).toInt()
+                setPadding(hPad, vPad, hPad, vPad)
+                background = capsuleBackground()
+                elevation = 6f * density
+            }
+
+            val satToggleBtn = android.widget.ImageView(context).apply {
+                tag = "map_opt_sat"
+                contentDescription = "Toggle vector or satellite map"
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle vector or satellite map")
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                val ph = (8 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val heatToggleTv = android.widget.TextView(context).apply {
+                tag = "map_opt_heat"
+                text = "Heat"
+                textSize = 11.5f
+                isSingleLine = true
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                contentDescription = "Toggle heatmap overlay"
+                val ph = (10 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val detBtn = android.widget.ImageView(context).apply {
+                tag = "map_opt_detections"
+                contentDescription = "Wireless RF / Wi-Fi / BLE / ADS-B detections"
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Wireless RF / Wi-Fi / BLE / ADS-B detections")
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                val ph = (9 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val bldg3dToggleTv = android.widget.TextView(context).apply {
+                tag = "map_opt_3d"
+                text = "3D"
+                textSize = 11.5f
+                isSingleLine = true
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                contentDescription = "Toggle 3D buildings"
+                val ph = (9 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val cautionPillWrap = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                tag = "map_caution_options_pill"
+                val hPad = (4 * density).toInt()
+                val vPad = (3 * density).toInt()
+                setPadding(hPad, vPad, hPad, vPad)
+                background = capsuleBackground()
+                elevation = 6f * density
+            }
+            val cautionToggleTv = android.widget.TextView(context).apply {
+                tag = "map_opt_caution"
+                textSize = 11.5f
+                isSingleLine = true
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                val ph = (10 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            var refreshCautionText: (() -> Unit)? = null
+            fun styleCautionPill() {
+                val level = Prefs.cautionLevel(context)
+                val isElevated = level == Prefs.FlightCautionLevel.PARANOID
+                cautionPillWrap.background = capsuleBackground()
+                refreshCautionText?.invoke()
+                cautionToggleTv.isSelected = true
+                cautionToggleTv.setTextColor(pillTextColor(true))
+                cautionToggleTv.background = if (isElevated) {
+                    android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                        cornerRadius = 999f
+                        setColor(0xFFD97706.toInt())
+                    }
+                } else {
+                    pillHighlightDrawable(level == Prefs.FlightCautionLevel.ATTENTIVE)
+                }
+                if (level == Prefs.FlightCautionLevel.CASUAL) {
+                    cautionToggleTv.setTextColor(pillTextColor(false))
+                }
+            }
+
+            fun refreshStyles() {
+                val satOn = Prefs.mapSatellite(context)
+                val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                val detOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
+                val b3dOn = Prefs.mapBuildings3d(context) && !heatOn
+                val darkUi = KokohoJourneyUi.isDarkUi(context)
+                primaryPill.background = capsuleBackground()
+                onRefreshParent()
+
+                satToggleBtn.isSelected = satOn
+                satToggleBtn.background = pillHighlightDrawable(satOn)
+                val satIconStroke = when {
+                    satOn -> 0xFFFFFFFF.toInt()
+                    darkUi -> 0xFFE2E8F0.toInt()
+                    else -> 0xFF1E293B.toInt()
+                }
+                satToggleBtn.setImageDrawable(
+                    KokohoJourneyUi.VectorIconDrawable(
+                        context,
+                        if (satOn) KokohoJourneyUi.VectorIconKind.MAP_SATELLITE else KokohoJourneyUi.VectorIconKind.MAP_VECTOR,
+                        strokeColor = satIconStroke
+                    )
+                )
+                val satDesc = if (satOn) "Satellite imagery active (tap for vector map)" else "Switch to satellite imagery"
+                satToggleBtn.contentDescription = satDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(satToggleBtn, satDesc)
+
+                heatToggleTv.isSelected = heatOn
+                heatToggleTv.setTextColor(pillTextColor(heatOn))
+                heatToggleTv.background = pillHighlightDrawable(heatOn)
+
+                detBtn.isSelected = detOn
+                detBtn.background = pillHighlightDrawable(detOn)
+                detBtn.setImageDrawable(
+                    KokohoJourneyUi.VectorIconDrawable(
+                        context,
+                        KokohoJourneyUi.VectorIconKind.WIFI_SIGNAL,
+                        strokeColor = when {
+                            detOn -> 0xFFFFFFFF.toInt()
+                            darkUi -> 0xFF94A3B8.toInt()
+                            else -> 0xFF475569.toInt()
+                        }
+                    )
+                )
+
+                bldg3dToggleTv.isSelected = b3dOn
+                bldg3dToggleTv.isEnabled = !heatOn
+                bldg3dToggleTv.alpha = if (heatOn) 0.40f else 1.0f
+                bldg3dToggleTv.setTextColor(pillTextColor(b3dOn))
+                bldg3dToggleTv.background = pillHighlightDrawable(b3dOn)
+                val b3dDesc = when {
+                    heatOn -> "3D buildings disabled while Heat overlay is on"
+                    b3dOn -> "3D buildings enabled (tap to hide)"
+                    else -> "Toggle 3D buildings"
+                }
+                bldg3dToggleTv.contentDescription = b3dDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(bldg3dToggleTv, b3dDesc)
+                styleCautionPill()
+            }
+
+            satToggleBtn.setOnClickListener {
+                val next = !Prefs.mapSatellite(context)
+                Prefs.setMapSatellite(context, next)
+                refreshStyles()
+                onToggleSatellite(next)
+            }
+            heatToggleTv.setOnClickListener {
+                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapHeatOverlayEnabled(context, next)
+                refreshStyles()
+                onToggleHeat(next)
+            }
+            detBtn.setOnClickListener {
+                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapDetectionsEnabled(context, next)
+                refreshStyles()
+                onToggleDetections(next)
+            }
+            bldg3dToggleTv.setOnClickListener {
+                val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                if (heatOn) return@setOnClickListener
+                val next = !Prefs.mapBuildings3d(context)
+                Prefs.setMapBuildings3d(context, next)
+                refreshStyles()
+                onToggle3d(next)
+            }
+            refreshCautionText = bindInlineCautionPill(context, cautionToggleTv) { next ->
+                styleCautionPill()
+                onCycleCaution(next)
+            }
+
+            primaryPill.addView(satToggleBtn, android.widget.LinearLayout.LayoutParams(
+                (33 * density).toInt(),
+                (26 * density).toInt()
+            ))
+            primaryPill.addView(heatToggleTv, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(detBtn, android.widget.LinearLayout.LayoutParams(
+                (34 * density).toInt(),
+                (26 * density).toInt()
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(bldg3dToggleTv, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (2 * density).toInt() })
+
+            cautionPillWrap.addView(cautionToggleTv, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+
+            secondaryRow.addView(primaryPill, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            secondaryRow.addView(cautionPillWrap, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = (6 * density).toInt()
+            })
+
+            refreshStyles()
+            return ConsolidatedOptionsBar(
+                row = secondaryRow,
+                primaryPill = primaryPill,
+                cautionPill = cautionPillWrap,
+                satToggleBtn = satToggleBtn,
+                heatToggleTv = heatToggleTv,
+                detectionsToggleBtn = detBtn,
+                bldg3dToggleTv = bldg3dToggleTv,
+                cautionToggleTv = cautionToggleTv,
+                refreshStyles = ::refreshStyles
+            )
+        }
+
         /**
          * 3D camera zoom from speed: close street level in town, wider on fast roads so the next
          * kilometre stays on screen (vector zoom levels: 17 up to 30 km/h, 15.4 from 110 km/h).
@@ -799,273 +1069,55 @@ class MapFragment : Fragment() {
             addView(bar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        // Secondary compact bar immediately below time window: [Map/Sat | Heat | 3D] + [Confirmed | Unconfirmed | Detections]
-        val secondaryRow = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-
-        val heatPillWrap = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
-        }
-
-        val satToggleBtn = android.widget.ImageView(act).apply {
-            contentDescription = "Toggle vector or satellite map"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle vector or satellite map")
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            val ph = (8 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        val heatToggleTv = android.widget.TextView(act).apply {
-            text = "Heat"
-            textSize = 11.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Toggle heatmap overlay"
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        val bldg3dToggleTv = android.widget.TextView(act).apply {
-            text = "3D"
-            textSize = 11.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Toggle 3D buildings"
-            val ph = (9 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        var styleLayerTogglesRef: (() -> Unit)? = null
-        var styleCautionPillRef: (() -> Unit)? = null
-
-        fun refreshModeCapsuleStyles() {
-            val satOn = Prefs.mapSatellite(act)
-            val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act)
-            val b3dOn = Prefs.mapBuildings3d(act) && !heatOn
-            val darkUi = KokohoJourneyUi.isDarkUi(act)
-            heatPillWrap.background = capsuleBackground()
-            stylePills(org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act))
-
-            satToggleBtn.isSelected = satOn
-            satToggleBtn.background = pillHighlightDrawable(satOn)
-            val satIconStroke = when {
-                satOn -> 0xFFFFFFFF.toInt()
-                darkUi -> 0xFFE2E8F0.toInt()
-                else -> 0xFF1E293B.toInt()
+        // Secondary compact bar immediately below time window: [Sat | Heat | Wi-Fi | 3D] + [Caution]
+        val optionsBar = buildConsolidatedMapOptionsRow(
+            context = act,
+            capsuleBackground = ::capsuleBackground,
+            pillHighlightDrawable = ::pillHighlightDrawable,
+            pillTextColor = ::pillTextColor,
+            onRefreshParent = {
+                stylePills(org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act))
+            },
+            onToggleSatellite = {
+                loadStyle()
+            },
+            onToggleHeat = { next ->
+                map?.setBuildings3d(Prefs.mapBuildings3d(act) && !next)
+                styleBuildings3dButton()
+                needsImmediateCachedRender = true
+                renderLive()
+            },
+            onToggleDetections = {
+                needsImmediateCachedRender = true
+                renderLive()
+            },
+            onToggle3d = { next ->
+                // Strict rule: never force-change camera orbit/tilt angle; only toggle 3D rendering when user orbits.
+                map?.setBuildings3d(next)
+                styleBuildings3dButton()
+            },
+            onCycleCaution = {
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(act, urgent = true)
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(act) {
+                    if (alive) renderLive()
+                }
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
+                    if (alive) renderLive()
+                }
+                needsImmediateCachedRender = true
+                renderLive()
             }
-            satToggleBtn.setImageDrawable(
-                KokohoJourneyUi.VectorIconDrawable(
-                    act,
-                    if (satOn) KokohoJourneyUi.VectorIconKind.MAP_SATELLITE else KokohoJourneyUi.VectorIconKind.MAP_VECTOR,
-                    strokeColor = satIconStroke
-                )
-            )
-            val satDesc = if (satOn) "Satellite imagery active (tap for vector map)" else "Switch to satellite imagery"
-            satToggleBtn.contentDescription = satDesc
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(satToggleBtn, satDesc)
-
-            heatToggleTv.isSelected = heatOn
-            heatToggleTv.setTextColor(pillTextColor(heatOn))
-            heatToggleTv.background = pillHighlightDrawable(heatOn)
-
-            bldg3dToggleTv.isSelected = b3dOn
-            bldg3dToggleTv.isEnabled = !heatOn
-            bldg3dToggleTv.alpha = if (heatOn) 0.40f else 1.0f
-            bldg3dToggleTv.setTextColor(pillTextColor(b3dOn))
-            bldg3dToggleTv.background = pillHighlightDrawable(b3dOn)
-            val b3dDesc = when {
-                heatOn -> "3D buildings disabled while Heat overlay is on"
-                b3dOn -> "3D buildings enabled (tap to hide)"
-                else -> "Toggle 3D buildings"
-            }
-            bldg3dToggleTv.contentDescription = b3dDesc
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(bldg3dToggleTv, b3dDesc)
-            styleLayerTogglesRef?.invoke()
-            styleCautionPillRef?.invoke()
-        }
-        syncModeCapsuleUi = ::refreshModeCapsuleStyles
-
-        satToggleBtn.setOnClickListener {
-            val next = !Prefs.mapSatellite(act)
-            Prefs.setMapSatellite(act, next)
-            refreshModeCapsuleStyles()
-            loadStyle()
-        }
-
-        heatToggleTv.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapHeatOverlayEnabled(act, next)
-            refreshModeCapsuleStyles()
-            map?.setBuildings3d(Prefs.mapBuildings3d(act) && !next)
-            styleBuildings3dButton()
-            needsImmediateCachedRender = true
-            renderLive()
-        }
-
-        bldg3dToggleTv.setOnClickListener {
-            val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act)
-            if (heatOn) return@setOnClickListener
-            val next = !Prefs.mapBuildings3d(act)
-            Prefs.setMapBuildings3d(act, next)
-            // Strict rule: never force-change camera orbit/tilt angle; only toggle 3D rendering when user orbits.
-            map?.setBuildings3d(next)
-            refreshModeCapsuleStyles()
-            styleBuildings3dButton()
-        }
-
-        heatPillWrap.addView(satToggleBtn, android.widget.LinearLayout.LayoutParams(
-            (33 * density).toInt(),
-            (26 * density).toInt()
-        ))
-        heatPillWrap.addView(heatToggleTv, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (2 * density).toInt() })
-        heatPillWrap.addView(bldg3dToggleTv, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (2 * density).toInt() })
-        refreshModeCapsuleStyles()
-
+        )
+        syncModeCapsuleUi = optionsBar.refreshStyles
         val milPillWrap = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
+            visibility = View.GONE
+            addView(android.widget.TextView(act).apply { text = "Mil" })
         }
-
-        val milToggleTv = android.widget.TextView(act).apply {
-            text = "Mil"
-            textSize = 11.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Toggle military airspace"
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        fun styleMilPill(enabled: Boolean) {
-            milToggleTv.isSelected = enabled
-            milToggleTv.setTextColor(if (enabled) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
-            milToggleTv.background = pillHighlightDrawable(enabled)
-        }
-
-        val refreshMilVisibility = {
-            // Military visibility is controlled strictly inside Filters -> Federal -> Military (Owner & Intelligence only), never as a map pill.
-            milPillWrap.visibility = View.GONE
-        }
-        syncMilPillState = refreshMilVisibility
-
-        milToggleTv.setOnClickListener {
-            if (!org.tucsoncommunity.kokoho.posture.DeviceTrustManager.hasIntelligenceAccess(act)) {
-                refreshMilVisibility()
-                return@setOnClickListener
-            }
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapMilitaryEnabled(act, next)
-            styleMilPill(next)
-            val curWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = curWin.windowMs) {
-                if (alive) renderLive()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
-                if (alive) renderLive()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(act) {
-                if (alive) renderLive()
-            }
-            renderLive()
-        }
-        milPillWrap.addView(milToggleTv)
-        refreshMilVisibility()
+        syncMilPillState = { milPillWrap.visibility = View.GONE }
         stopTrustStateListener?.invoke()
         stopTrustStateListener = org.tucsoncommunity.kokoho.posture.DeviceTrustManager.addTrustStateListener {
             if (alive) syncMilPillState?.invoke()
         }
-
-        val confirmBar = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
-        }
-
-        val confBtn = android.widget.TextView(act).apply {
-            text = "✓"
-            textSize = 13f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Confirmed sightings & corroborated reports"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Confirmed sightings & reports")
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-        val unconfBtn = android.widget.TextView(act).apply {
-            text = "?"
-            textSize = 13f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Unconfirmed sightings & reports"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Unconfirmed sightings & reports")
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-        val detBtn = android.widget.ImageView(act).apply {
-            contentDescription = "Wireless RF / Wi-Fi / BLE / ADS-B detections"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Wireless RF / Wi-Fi / BLE / ADS-B detections")
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            val ph = (9 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        fun styleLayerToggles() {
-            val cOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapConfirmedEnabled(act)
-            val uOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapUnconfirmedEnabled(act)
-            val dOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(act)
-            val darkUi = KokohoJourneyUi.isDarkUi(act)
-            confirmBar.background = capsuleBackground()
-            confBtn.isSelected = cOn
-            confBtn.setTextColor(pillTextColor(cOn))
-            confBtn.background = pillHighlightDrawable(cOn)
-            unconfBtn.isSelected = uOn
-            unconfBtn.setTextColor(pillTextColor(uOn))
-            unconfBtn.background = pillHighlightDrawable(uOn)
-            detBtn.isSelected = dOn
-            detBtn.background = pillHighlightDrawable(dOn)
-            detBtn.setImageDrawable(
-                KokohoJourneyUi.VectorIconDrawable(
-                    act,
-                    KokohoJourneyUi.VectorIconKind.WIFI_SIGNAL,
-                    strokeColor = when {
-                        dOn -> 0xFFFFFFFF.toInt()
-                        darkUi -> 0xFF94A3B8.toInt()
-                        else -> 0xFF475569.toInt()
-                    }
-                )
-            )
-        }
-        styleLayerTogglesRef = ::styleLayerToggles
 
         stopThemeListener?.invoke()
         stopThemeListener = Prefs.addThemeListener {
@@ -1081,121 +1133,8 @@ class MapFragment : Fragment() {
                 }
             }
         }
-
-        confBtn.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapConfirmedEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapConfirmedEnabled(act, next)
-            styleLayerToggles()
-            needsImmediateCachedRender = true
-            renderLive()
-        }
-        unconfBtn.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapUnconfirmedEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapUnconfirmedEnabled(act, next)
-            styleLayerToggles()
-            needsImmediateCachedRender = true
-            renderLive()
-        }
-        detBtn.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapDetectionsEnabled(act, next)
-            styleLayerToggles()
-            needsImmediateCachedRender = true
-            renderLive()
-        }
-        confirmBar.addView(confBtn, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        confirmBar.addView(unconfBtn, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (2 * density).toInt() })
-        confirmBar.addView(detBtn, android.widget.LinearLayout.LayoutParams(
-            (34 * density).toInt(),
-            (26 * density).toInt()
-        ).apply { marginStart = (2 * density).toInt() })
-        styleLayerToggles()
-
-        val cautionPillWrap = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
-        }
-        val cautionToggleTv = android.widget.TextView(act).apply {
-            textSize = 11.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-        var refreshCautionText: (() -> Unit)? = null
-        fun styleCautionPill() {
-            val level = Prefs.cautionLevel(act)
-            val isElevated = level == Prefs.FlightCautionLevel.PARANOID
-            cautionPillWrap.background = capsuleBackground()
-            refreshCautionText?.invoke()
-            cautionToggleTv.isSelected = true
-            cautionToggleTv.setTextColor(pillTextColor(true))
-            cautionToggleTv.background = if (isElevated) {
-                android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = 999f
-                    setColor(0xFFD97706.toInt())
-                }
-            } else {
-                pillHighlightDrawable(level == Prefs.FlightCautionLevel.ATTENTIVE)
-            }
-            if (level == Prefs.FlightCautionLevel.CASUAL) {
-                cautionToggleTv.setTextColor(pillTextColor(false))
-            }
-        }
-        refreshCautionText = bindInlineCautionPill(act, cautionToggleTv) {
-            styleCautionPill()
-            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(act, urgent = true)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(act) {
-                if (alive) renderLive()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
-                if (alive) renderLive()
-            }
-            needsImmediateCachedRender = true
-            renderLive()
-        }
-        styleCautionPillRef = ::styleCautionPill
-        cautionPillWrap.addView(cautionToggleTv, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        styleCautionPill()
-
-        secondaryRow.addView(heatPillWrap, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        secondaryRow.addView(milPillWrap, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = (6 * density).toInt()
-        })
-        secondaryRow.addView(confirmBar, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = (6 * density).toInt()
-        })
-        secondaryRow.addView(cautionPillWrap, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = (6 * density).toInt()
-        })
+        val secondaryRow = optionsBar.row
+        secondaryRow.addView(milPillWrap)
 
         val secondaryScroller = android.widget.HorizontalScrollView(act).apply {
             isHorizontalScrollBarEnabled = false

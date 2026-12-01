@@ -1128,6 +1128,18 @@ object KokohoJourneyUi {
         }
         body.addView(webAuthHeader)
 
+        // ---- Entry 3b: BACK-SYNC (available to any seated user even when live sharing is OFF) ----
+        if (org.tucsoncommunity.kokoho.posture.DeviceTrustManager.isEnrolled(activity)) {
+            val backSyncHeader = buildMenuSectionButton(VectorIconKind.BACK_SYNC, "Back-sync", null).apply {
+                tag = "nav_menu_back_sync"
+                setOnClickListener {
+                    dialog.dismiss()
+                    showBackSyncModal(activity)
+                }
+            }
+            body.addView(backSyncHeader)
+        }
+
         // ---- Entry 4: SETTINGS ----
         val settingsHeader = buildMenuSectionButton(VectorIconKind.GEAR_SETTINGS, "Settings", null).apply {
             setOnClickListener {
@@ -1152,6 +1164,123 @@ object KokohoJourneyUi {
         dialog.show()
         dialog.window?.setLayout(menuWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
         return dialog
+    }
+
+    /**
+     * Minimal localized Back-sync modal (`30m | 1h | 3h | 6h`) for seated users,
+     * allowing manual upload of recent local detections even when live sharing is OFF.
+     */
+    fun showBackSyncModal(activity: AppCompatActivity) {
+        val T: (String, String) -> String = { en, es ->
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(activity, en, es)
+        }
+        showModal(
+            activity = activity,
+            title = T("Back-sync", "Sincronizar historial"),
+            subtitle = T(
+                "Share recent local detections from this device",
+                "Compartir detecciones locales recientes de este dispositivo"
+            )
+        ) { body, dismiss ->
+            body.tag = "back_sync_modal_body"
+            val buttonsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                tag = "back_sync_windows_row"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(activity, 12)
+                }
+            }
+
+            val statusTv = TextView(activity).apply {
+                text = ""
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(inkPrimary(activity))
+                tag = "back_sync_status_text"
+                visibility = View.GONE
+                setPadding(0, dp(activity, 2), 0, dp(activity, 8))
+            }
+
+            val windowButtons = ArrayList<TextView>()
+            val windows = listOf(
+                "30m" to (30L * 60_000L),
+                "1h" to (60L * 60_000L),
+                "3h" to (3L * 60L * 60_000L),
+                "6h" to (6L * 60L * 60_000L)
+            )
+            for ((idx, pair) in windows.withIndex()) {
+                val (label, windowMs) = pair
+                val btn = TextView(activity).apply {
+                    text = label
+                    tag = "back_sync_btn_$label"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(inkPrimary(activity))
+                    background = cardDrawable(activity, surfaceElevated(activity), borderStrong(activity), 10)
+                    setPadding(dp(activity, 8), dp(activity, 10), dp(activity, 8), dp(activity, 10))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = dp(activity, 6)
+                    }
+                    setOnClickListener {
+                        windowButtons.forEach { b ->
+                            b.isEnabled = false
+                            b.alpha = 0.55f
+                        }
+                        statusTv.visibility = View.VISIBLE
+                        statusTv.setTextColor(inkSecondary(activity))
+                        statusTv.text = T("Uploading...", "Subiendo...")
+                        org.tucsoncommunity.kokoho.posture.KokohoHubClient.backSyncRecentObservations(
+                            context = activity,
+                            windowMs = windowMs
+                        ) { result ->
+                            if (activity.isFinishing || activity.isDestroyed) return@backSyncRecentObservations
+                            windowButtons.forEach { b ->
+                                b.isEnabled = true
+                                b.alpha = 1.0f
+                            }
+                            statusTv.setTextColor(inkPrimary(activity))
+                            statusTv.text = if (result.totalCandidates == 0) {
+                                T("Uploaded 0, already shared 0", "Subidos 0, ya compartidos 0")
+                            } else if (result.failed > 0) {
+                                T(
+                                    "Uploaded ${result.uploaded}, already shared ${result.alreadyShared}, failed ${result.failed}",
+                                    "Subidos ${result.uploaded}, ya compartidos ${result.alreadyShared}, fallidos ${result.failed}"
+                                )
+                            } else {
+                                T(
+                                    "Uploaded ${result.uploaded}, already shared ${result.alreadyShared}",
+                                    "Subidos ${result.uploaded}, ya compartidos ${result.alreadyShared}"
+                                )
+                            }
+                        }
+                    }
+                }
+                windowButtons += btn
+                buttonsRow.addView(btn)
+            }
+
+            body.addView(buttonsRow)
+            body.addView(statusTv)
+            val closeAction = TextView(activity).apply {
+                text = T("Close", "Cerrar")
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(inkSecondary(activity))
+                background = cardDrawable(activity, surfaceCard(activity), borderSubtle(activity), 10)
+                setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
+                setOnClickListener { dismiss() }
+            }
+            body.addView(closeAction, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
     }
 
     /**
@@ -1296,6 +1425,7 @@ object KokohoJourneyUi {
         GEAR_SETTINGS,
         BUG_REPORT,
         QR_SCAN,
+        BACK_SYNC,
         MAP_VECTOR,
         MAP_SATELLITE,
         THUMB_UP,
@@ -1487,6 +1617,13 @@ object KokohoJourneyUi {
                     canvas.drawCircle(l + w * 0.78f, t + h * 0.78f, w * 0.05f, fillPaint)
                     canvas.drawCircle(l + w * 0.78f, t + h * 0.62f, w * 0.05f, fillPaint)
                     canvas.drawCircle(l + w * 0.62f, t + h * 0.78f, w * 0.05f, fillPaint)
+                }
+                VectorIconKind.BACK_SYNC -> {
+                    // Upward upload arrow inside a clock-arc representing historical back-sync
+                    canvas.drawArc(RectF(l + w * 0.16f, t + h * 0.18f, l + w * 0.84f, t + h * 0.86f), -35f, 250f, false, paint)
+                    canvas.drawLine(cx, t + h * 0.74f, cx, t + h * 0.28f, paint)
+                    canvas.drawLine(cx, t + h * 0.28f, cx - w * 0.16f, t + h * 0.44f, paint)
+                    canvas.drawLine(cx, t + h * 0.28f, cx + w * 0.16f, t + h * 0.44f, paint)
                 }
                 VectorIconKind.MAP_VECTOR,
                 VectorIconKind.MAP_SATELLITE -> {

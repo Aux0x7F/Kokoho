@@ -1478,6 +1478,243 @@ object KokohoDatabaseV2 {
         return byKey.values.sortedByDescending { it.timestamp }
     }
 
+    data class BackSyncObservation(
+        val primaryFacet: String,
+        val additionalFacets: List<String>,
+        val lat: Double,
+        val lon: Double,
+        val signalDb: Double,
+        val uncertaintyRadiusM: Double,
+        val timestampMs: Long,
+        val agencyCode: String,
+        val label: String,
+        val modality: String,
+        val propagationClass: String
+    )
+
+    val BACK_SYNC_WINDOWS_MS: List<Long> = listOf(
+        30L * 60_000L,
+        60L * 60_000L,
+        3L * 60L * 60_000L,
+        6L * 60L * 60_000L
+    )
+
+    private fun isEphemeralTelemetryFacet(facetKey: String): Boolean {
+        val low = facetKey.trim().lowercase(Locale.US)
+        return low.startsWith("uas:alt_ft_agl:") ||
+            low.startsWith("uas:alt_m_agl:") ||
+            low.startsWith("uas:op:") ||
+            low.startsWith("uas:hdg:") ||
+            low.startsWith("air:alt_ft_msl:") ||
+            low.startsWith("air:hdg:")
+    }
+
+    /**
+     * Queries local `kokoho_v2.db` for non-ephemeral, upload-eligible observations/encounters in
+     * `[nowMs - windowMs, nowMs]`, preserving each record's original device-assigned `timestampMs`
+     * (never `System.currentTimeMillis()`) and excluding retail/bystander clutter and false positives.
+     */
+    fun queryBackSyncObservations(
+        context: Context,
+        windowMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        maxRows: Int = 250
+    ): List<BackSyncObservation> {
+        val app = context.applicationContext ?: context
+        val database = getDatabase(app) ?: return emptyList()
+        val cutoffMs = nowMs - windowMs.coerceAtLeast(60_000L)
+        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(app) && DeviceTrustManager.hasIntelligenceAccess(app)
+
+        val stationaryClutterMacs = HashSet<String>()
+        runCatching {
+            database.rawQuery("SELECT mac_key FROM stationary_clutter", null).use { c ->
+                while (c.moveToNext()) {
+                    c.getString(0)?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let {
+                        stationaryClutterMacs += it
+                    }
+                }
+            }
+        }
+
+        val results = ArrayList<BackSyncObservation>()
+        val seenKeys = HashSet<String>()
+
+        fun isEligible(
+            entityUuid: String,
+            primaryFacet: String,
+            additionalFacets: List<String>,
+            lat: Double,
+            lon: Double,
+            timestampMs: Long,
+            agencyCode: String,
+            label: String,
+            whatCode: String?
+        ): Boolean {
+            if (timestampMs < cutoffMs || timestampMs > nowMs) return false
+            if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) return false
+            if (lat == 0.0 && lon == 0.0) return false
+            if (primaryFacet.isBlank() || isEphemeralTelemetryFacet(primaryFacet)) return false
+            val normAgency = normalizeAgencyCodeV2(agencyCode)
+            if (!milAllowed && (normAgency == "MILITARY" || KokohoSignatures.isMilitaryOrPmcLabelOrCategory(normAgency, label))) {
+                return false
+            }
+            val cleanKey = primaryFacet.removePrefix("hw:mac:").removePrefix("HW:MAC:").trim()
+            if (cleanKey.uppercase(Locale.US) in stationaryClutterMacs) return false
+            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(cleanKey, label)) return false
+            if (KokohoSignatures.isFlockCamera(cleanKey, label)) return false
+            if (KokohoEntityLedger.isSuppressedFalsePositiveRow(
+                    uuid = entityUuid,
+                    hwRaw = primaryFacet,
+                    summaryRaw = label,
+                    extraText = additionalFacets.joinToString(" "),
+                    forLedgerPersistence = false,
+                    whatCode = whatCode
+                )
+            ) {
+                return false
+            }
+            return true
+        }
+
+        fun modalityForFacet(facet: String): String {
+            val low = facet.lowercase(Locale.US)
+            return when {
+                low.startsWith("adsb:") || low.startsWith("icao:") -> "ADSB"
+                low.startsWith("uas:") -> "REMOTE_ID"
+                low.startsWith("rf:") || low.startsWith("p25:") -> "RF_P25"
+                low.startsWith("bt:") || low.startsWith("hw:kit:") -> "BLE"
+                else -> "WIFI"
+            }
+        }
+
+        fun propClassFor(facet: String, whatCode: String?): String {
+            val low = facet.lowercase(Locale.US)
+            val whatUp = whatCode?.trim()?.uppercase(Locale.US).orEmpty()
+            return if (low.startsWith("adsb:") || low.startsWith("icao:") || low.startsWith("uas:") ||
+                whatUp == "AIRCRAFT" || whatUp == "HELICOPTER" || whatUp == "FIXED_WING" || whatUp == "DRONE" || whatUp == "UAS"
+            ) {
+                "AIRBORNE"
+            } else {
+                "GROUND_DIRECT"
+            }
+        }
+
+        // 1. Primary source: chronological location_sightings in [cutoffMs, nowMs]
+        runCatching {
+            database.rawQuery(
+                "SELECT entity_uuid, facet_key, subject_key, lat, lon, uncertainty_m, seen_end_ms, peak_signal_db, what_code, agency_code, semantic_summary, co_present_facets_json " +
+                    "FROM location_sightings WHERE seen_end_ms >= ? AND seen_end_ms <= ? ORDER BY seen_end_ms ASC LIMIT ?",
+                arrayOf(cutoffMs.toString(), nowMs.toString(), (maxRows * 2).toString())
+            ).use { c ->
+                while (c.moveToNext() && results.size < maxRows) {
+                    val entityUuid = c.getString(0)?.trim().orEmpty()
+                    val rawFacet = c.getString(1)?.trim().orEmpty().ifBlank { c.getString(2)?.trim().orEmpty() }
+                    val primaryFacet = KokohoSignatures.canonicalFacetKey(rawFacet)
+                    val lat = c.getDouble(3)
+                    val lon = c.getDouble(4)
+                    val uncertaintyM = c.getDouble(5).takeIf { it.isFinite() && it > 0.0 } ?: 150.0
+                    val tsMs = c.getLong(6)
+                    val peakDb = if (c.isNull(7)) -65.0 else c.getInt(7).toDouble()
+                    val whatCode = c.getString(8)?.trim()
+                    val agencyCode = normalizeAgencyCodeV2(c.getString(9))
+                    val label = c.getString(10)?.trim().orEmpty()
+                    val coRaw = c.getString(11).orEmpty()
+                    val additional = runCatching {
+                        val arr = JSONArray(coRaw)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val fk = KokohoSignatures.canonicalFacetKey(arr.optString(i))
+                                if (fk.isNotEmpty() && fk != primaryFacet && !isEphemeralTelemetryFacet(fk)) {
+                                    add(fk)
+                                }
+                            }
+                        }.distinct()
+                    }.getOrDefault(emptyList())
+
+                    if (!isEligible(entityUuid, primaryFacet, additional, lat, lon, tsMs, agencyCode, label, whatCode)) {
+                        continue
+                    }
+                    val dedupeKey = "$primaryFacet@${tsMs / 10_000L}"
+                    if (!seenKeys.add(dedupeKey)) continue
+                    results += BackSyncObservation(
+                        primaryFacet = primaryFacet,
+                        additionalFacets = additional,
+                        lat = lat,
+                        lon = lon,
+                        signalDb = peakDb,
+                        uncertaintyRadiusM = uncertaintyM,
+                        timestampMs = tsMs,
+                        agencyCode = agencyCode,
+                        label = label.ifBlank { KokohoAgency.fromCode(agencyCode)?.friendlyLabel ?: agencyCode },
+                        modality = modalityForFacet(primaryFacet),
+                        propagationClass = propClassFor(primaryFacet, whatCode)
+                    )
+                }
+            }
+        }
+
+        // 2. Secondary source: surfaced entities in [cutoffMs, nowMs] not already represented
+        if (results.size < maxRows) {
+            runCatching {
+                database.rawQuery(
+                    "SELECT uuid, agency_code, label, updated_at_ms, lat, lon, base_radius_m, hardware_id, evidence_json, what_code " +
+                        "FROM entities WHERE updated_at_ms >= ? AND updated_at_ms <= ? AND lat IS NOT NULL AND lon IS NOT NULL ORDER BY updated_at_ms ASC LIMIT ?",
+                    arrayOf(cutoffMs.toString(), nowMs.toString(), maxRows.toString())
+                ).use { c ->
+                    while (c.moveToNext() && results.size < maxRows) {
+                        val uuid = c.getString(0)?.trim().orEmpty()
+                        val agencyCode = normalizeAgencyCodeV2(c.getString(1))
+                        val label = c.getString(2)?.trim().orEmpty()
+                        val tsMs = c.getLong(3)
+                        val lat = c.getDouble(4)
+                        val lon = c.getDouble(5)
+                        val radiusM = c.getInt(6).coerceAtLeast(15).toDouble()
+                        val hwId = c.getString(7)?.trim().orEmpty()
+                        val evJson = c.getString(8).orEmpty()
+                        val whatCode = c.getString(9)?.trim()
+
+                        val facetsFromEv = runCatching {
+                            val arr = JSONArray(evJson)
+                            buildList {
+                                for (i in 0 until arr.length()) {
+                                    val obj = arr.optJSONObject(i) ?: continue
+                                    val fk = KokohoSignatures.canonicalFacetKey(obj.optString("facetKey"))
+                                    if (fk.isNotEmpty() && !isEphemeralTelemetryFacet(fk)) add(fk)
+                                }
+                            }.distinct()
+                        }.getOrDefault(emptyList())
+
+                        val rawPrimary = facetsFromEv.firstOrNull()
+                            ?: hwId.takeIf { it.isNotBlank() }?.let { KokohoSignatures.canonicalFacetKey(it) }
+                            ?: ""
+                        if (rawPrimary.isBlank()) continue
+                        val additional = facetsFromEv.filter { it != rawPrimary }
+                        if (!isEligible(uuid, rawPrimary, additional, lat, lon, tsMs, agencyCode, label, whatCode)) {
+                            continue
+                        }
+                        val dedupeKey = "$rawPrimary@${tsMs / 10_000L}"
+                        if (!seenKeys.add(dedupeKey)) continue
+                        results += BackSyncObservation(
+                            primaryFacet = rawPrimary,
+                            additionalFacets = additional,
+                            lat = lat,
+                            lon = lon,
+                            signalDb = -65.0,
+                            uncertaintyRadiusM = radiusM,
+                            timestampMs = tsMs,
+                            agencyCode = agencyCode,
+                            label = label.ifBlank { KokohoAgency.fromCode(agencyCode)?.friendlyLabel ?: agencyCode },
+                            modality = modalityForFacet(rawPrimary),
+                            propagationClass = propClassFor(rawPrimary, whatCode)
+                        )
+                    }
+                }
+            }
+        }
+
+        return results.sortedBy { it.timestampMs }
+    }
+
     fun clearIntentionalHistory(context: Context, synchronous: Boolean = isSynchronousEnv()) {
         val app = context.applicationContext ?: context
         KokohoEntityLedger.clearAll(app, synchronous = synchronous)

@@ -1917,9 +1917,15 @@ class ScanForegroundService : Service() {
                     e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
                 )
         }
+        val curLocForRf = lastLocation ?: lastFix
         val isSoloUnverified700Or800Uplink = e.freqHz in 799_000_000L..816_000_000L &&
             !p25Verified &&
-            !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasActiveNonRfVehicleOrAgent(this, now)
+            !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasActiveNonRfVehicleOrAgent(
+                this,
+                now,
+                curLocForRf?.latitude,
+                curLocForRf?.longitude
+            )
         if (via == null) {
             val curLoc = lastLocation ?: lastFix
             org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordRawRadioPeak(

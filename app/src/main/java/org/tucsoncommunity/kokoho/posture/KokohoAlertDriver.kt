@@ -80,7 +80,9 @@ object KokohoAlertDriver {
         isEntityMuted: (EvaluatedThreat) -> Boolean = { false },
         cautionLevel: Prefs.FlightCautionLevel? = null,
         radiusM: Double = CautionPolicy.DEFAULT_RADIUS_M,
-        isAgencyAllowed: (EvaluatedThreat) -> Boolean = { true }
+        isAgencyAllowed: (EvaluatedThreat) -> Boolean = { true },
+        observerLat: Double? = null,
+        observerLon: Double? = null
     ): MonitorAlertAction {
         val retentionMs = max(dedupeWindowMs, 30 * 60_000L)
         val nextMemory = LinkedHashMap<String, EntityAlertMemory>()
@@ -103,13 +105,34 @@ object KokohoAlertDriver {
             if (requireMapPresence && threat.uuid !in mapUuidSet) continue
             if (!isAgencyAllowed(threat)) continue
             if (cautionLevel != null) {
-                val policyDecision = CautionPolicy.evaluate(
-                    threatLevel = threat.threatLevel,
-                    isConfirmed = false,
-                    distanceM = threat.effectiveProximityM.toDouble(),
-                    radiusM = radiusM,
-                    caution = cautionLevel
-                )
+                val policyDecision = if (threat.isAircraft) {
+                    CautionPolicy.evaluateFlight(
+                        threatLevel = threat.threatLevel,
+                        isConfirmed = false,
+                        distanceM = threat.effectiveProximityM.toDouble(),
+                        radiusM = radiusM,
+                        caution = cautionLevel,
+                        isCircling = threat.isCircling,
+                        orbitActive = threat.orbitActive,
+                        orbitCenterLat = threat.orbitCenterLat,
+                        orbitCenterLon = threat.orbitCenterLon,
+                        isCombGrid = threat.isCombGrid,
+                        aircraftLat = threat.lat,
+                        aircraftLon = threat.lon,
+                        headingDeg = threat.aircraftTrackDeg,
+                        speedMps = threat.aircraftSpeedMps ?: threat.closingVelocityMps,
+                        observerLat = observerLat,
+                        observerLon = observerLon
+                    )
+                } else {
+                    CautionPolicy.evaluate(
+                        threatLevel = threat.threatLevel,
+                        isConfirmed = false,
+                        distanceM = threat.effectiveProximityM.toDouble(),
+                        radiusM = radiusM,
+                        caution = cautionLevel
+                    )
+                }
                 if (!policyDecision.alert) continue
             }
 
@@ -229,6 +252,7 @@ object KokohoAlertDriver {
         }
         val enabledAgencies = KokohoSignatures.getEnabledAgencies(context)
         val enabledAirAgencies = KokohoSignatures.getEnabledAircraftAgencies(context)
+        val obsFix = org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix
         val action = synchronized(lock) {
             val computed = computeMonitorAlertAction(
                 snapshot = snapshot,
@@ -243,7 +267,9 @@ object KokohoAlertDriver {
                 isAgencyAllowed = { t ->
                     if (t.isAircraft) t.agency in enabledAirAgencies || t.agency in enabledAgencies
                     else t.agency in enabledAgencies
-                }
+                },
+                observerLat = obsFix?.latitude,
+                observerLon = obsFix?.longitude
             )
             memoryByUuid = computed.updatedMemory
             computed

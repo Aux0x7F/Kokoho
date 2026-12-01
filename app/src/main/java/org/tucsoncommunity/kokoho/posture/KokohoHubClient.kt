@@ -345,7 +345,13 @@ object KokohoHubClient {
         @SerializedName("what_code") val whatCode: String? = null,
         @SerializedName("operation_id") val operationId: String? = null,
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
-        @SerializedName("threat_level") val threatLevel: Int = 1
+        @SerializedName("threat_level") val threatLevel: Int = 1,
+        @SerializedName("orbit_active") val orbitActive: Boolean? = null,
+        @SerializedName("orbit_center_lat") val orbitCenterLat: Double? = null,
+        @SerializedName("orbit_center_lon") val orbitCenterLon: Double? = null,
+        @SerializedName("heading_deg") val headingDeg: Double? = null,
+        @SerializedName("speed_mps") val speedMps: Double? = null,
+        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null
     )
 
     private data class RemoteTrendEntity(
@@ -366,7 +372,13 @@ object KokohoHubClient {
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
         @SerializedName("what_code") val whatCode: String? = null,
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
-        @SerializedName("threat_level") val threatLevel: Int = 1
+        @SerializedName("threat_level") val threatLevel: Int = 1,
+        @SerializedName("orbit_active") val orbitActive: Boolean? = null,
+        @SerializedName("orbit_center_lat") val orbitCenterLat: Double? = null,
+        @SerializedName("orbit_center_lon") val orbitCenterLon: Double? = null,
+        @SerializedName("heading_deg") val headingDeg: Double? = null,
+        @SerializedName("speed_mps") val speedMps: Double? = null,
+        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null
     )
 
     data class RemoteHeatmapCell(
@@ -669,12 +681,27 @@ object KokohoHubClient {
         }
         val normRes = (raw.spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING
         val normThreat = if (raw.threatLevel in 1..5) raw.threatLevel else 1
+        val hasCombGridFacet = normSources.any {
+            it.facetKey.equals("ALERT:COMB_GRID_SURVEY", ignoreCase = true) ||
+                it.facetKey.equals("air:comb_grid", ignoreCase = true)
+        }
+        val hasTightOrbitFacet = normSources.any {
+            it.facetKey.equals("ALERT:TIGHT_ORBIT", ignoreCase = true)
+        }
+        val resolvedHeading = raw.headingDeg ?: raw.location.bearingDeg
+        val resolvedSpeed = raw.speedMps ?: raw.location.velocityMps
+        val resolvedCombGrid = raw.isCombGrid ?: if (hasCombGridFacet) true else null
+        val resolvedOrbitActive = raw.orbitActive ?: if (hasTightOrbitFacet) true else null
         return raw.copy(
             uuid = normUuid,
             trackUuid = normTrack,
             classification = raw.classification.copy(evidenceSources = normSources),
             spatialResolution = normRes,
-            threatLevel = normThreat
+            threatLevel = normThreat,
+            orbitActive = resolvedOrbitActive,
+            headingDeg = resolvedHeading,
+            speedMps = resolvedSpeed,
+            isCombGrid = resolvedCombGrid
         )
     }
 
@@ -1357,6 +1384,17 @@ object KokohoHubClient {
                     e.corroborationCount == 2 || e.sightingCount == 2 -> 0.78
                     else -> 0.62
                 }
+                val trendCombGrid = e.isCombGrid ?: if (
+                    allNormFacets.any {
+                        it.equals("ALERT:COMB_GRID_SURVEY", ignoreCase = true) ||
+                            it.equals("air:comb_grid", ignoreCase = true)
+                    }
+                ) true else null
+                val trendOrbitActive = e.orbitActive ?: if (
+                    allNormFacets.any { it.equals("ALERT:TIGHT_ORBIT", ignoreCase = true) }
+                ) true else null
+                val trendHeadingDeg = e.headingDeg ?: facetHdg
+                val trendSpeedMps = e.speedMps ?: latestTrack?.avgVelocityMps?.takeIf { it > 0.5 }
                 objects[e.entityUuid] = RemoteThreatObject(
                     uuid = e.entityUuid,
                     trackUuid = latestTrack?.trackUuid?.ifBlank { e.entityUuid } ?: e.entityUuid,
@@ -1371,8 +1409,8 @@ object KokohoHubClient {
                         lat = airLat,
                         lon = airLon,
                         uncertaintyRadiusM = e.uncertaintyRadiusM,
-                        bearingDeg = facetHdg,
-                        velocityMps = latestTrack?.avgVelocityMps?.takeIf { it > 0.5 },
+                        bearingDeg = trendHeadingDeg,
+                        velocityMps = trendSpeedMps,
                         altitudeFt = facetAltFt,
                         propagationClass = "AIRBORNE"
                     ),
@@ -1391,7 +1429,13 @@ object KokohoHubClient {
                     shouldPersistLedger = false,
                     whatCode = e.whatCode,
                     spatialResolution = trendSpatialRes,
-                    threatLevel = trendThreatLevel
+                    threatLevel = trendThreatLevel,
+                    orbitActive = trendOrbitActive,
+                    orbitCenterLat = e.orbitCenterLat,
+                    orbitCenterLon = e.orbitCenterLon,
+                    headingDeg = trendHeadingDeg,
+                    speedMps = trendSpeedMps,
+                    isCombGrid = trendCombGrid
                 )
                 continue
             }
@@ -2218,6 +2262,125 @@ object KokohoHubClient {
                         allowInvestigativeFlush = allowInvestigativeFlush
                     )
                 }
+            }
+        }
+    }
+
+    data class BackSyncResult(
+        val uploaded: Int,
+        val alreadyShared: Int,
+        val failed: Int,
+        val totalCandidates: Int
+    )
+
+    internal fun buildBackSyncIngestPayloadJson(
+        context: Context,
+        obs: KokohoDatabaseV2.BackSyncObservation
+    ): String {
+        val app = context.applicationContext ?: context
+        val rId = roomId(app)
+        val slot = sensorSlot(app)
+        val normPrimary = KokohoSignatures.canonicalFacetKey(obs.primaryFacet)
+        val normAdditional = obs.additionalFacets
+            .map { KokohoSignatures.canonicalFacetKey(it) }
+            .filter { it.isNotEmpty() && it != normPrimary }
+            .distinct()
+        val payload = linkedMapOf<String, Any>(
+            "room_id" to rId,
+            "sensor_slot" to slot,
+            "sensor_lat" to obs.lat,
+            "sensor_lon" to obs.lon,
+            "snr_db" to obs.signalDb,
+            "modality" to obs.modality,
+            "primary_facet" to normPrimary,
+            "additional_facets" to normAdditional,
+            "category" to obs.agencyCode,
+            "label" to obs.label,
+            "propagation_class" to obs.propagationClass,
+            "timestamp_ms" to obs.timestampMs,
+            "epoch_id" to (obs.timestampMs / 10_000L),
+            "uncertainty_radius_m" to obs.uncertaintyRadiusM,
+            "is_derived" to false,
+            "local_sightings" to 1,
+            "adapter_source" to "BACK_SYNC",
+            "back_sync" to true
+        )
+        return gson.toJson(payload)
+    }
+
+    /**
+     * Synchronous back-sync executor (usable directly in unit tests with a custom [postFn]).
+     * Works for any seated user even when live sharing (`isSensorContributor`) is currently OFF.
+     */
+    internal fun runBackSyncBlocking(
+        context: Context,
+        windowMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        postFn: (path: String, jsonBody: String, headers: Map<String, String>) -> Pair<Int, String?>? = { path, body, headers ->
+            val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, path, body, extraHeaders = headers)
+            resp?.let { it.code to it.body }
+        }
+    ): BackSyncResult {
+        val app = context.applicationContext ?: context
+        if (!DeviceTrustManager.isEnrolled(app)) {
+            return BackSyncResult(uploaded = 0, alreadyShared = 0, failed = 0, totalCandidates = 0)
+        }
+        val candidates = KokohoDatabaseV2.queryBackSyncObservations(app, windowMs = windowMs, nowMs = nowMs)
+        if (candidates.isEmpty()) {
+            return BackSyncResult(uploaded = 0, alreadyShared = 0, failed = 0, totalCandidates = 0)
+        }
+        val rKey = roomKey(app)
+        val headers = if (rKey.isNotEmpty()) mapOf("x-kokoho-room-key" to rKey) else emptyMap()
+        var uploaded = 0
+        var alreadyShared = 0
+        var failed = 0
+        for (obs in candidates) {
+            val json = buildBackSyncIngestPayloadJson(app, obs)
+            lastPublishedSensorPayloadJsonForTest = json
+            val res = runCatching { postFn("/v1/room/ingest", json, headers) }.getOrNull()
+            if (res == null) {
+                failed++
+                continue
+            }
+            val (code, body) = res
+            val isDuplicate = code == 409 || (!body.isNullOrBlank() && runCatching {
+                val obj = org.json.JSONObject(body)
+                obj.optBoolean("already_shared", false) ||
+                    obj.optBoolean("deduplicated", false) ||
+                    obj.optBoolean("duplicate", false) ||
+                    (obj.has("created") && !obj.optBoolean("created", true)) ||
+                    obj.optString("status").equals("already_shared", ignoreCase = true) ||
+                    obj.optString("status").equals("duplicate", ignoreCase = true)
+            }.getOrDefault(false))
+            when {
+                isDuplicate -> alreadyShared++
+                code in 200..299 -> uploaded++
+                else -> failed++
+            }
+        }
+        return BackSyncResult(
+            uploaded = uploaded,
+            alreadyShared = alreadyShared,
+            failed = failed,
+            totalCandidates = candidates.size
+        )
+    }
+
+    /**
+     * Asynchronously uploads local non-ephemeral observations in `[now - windowMs, now]`
+     * to `/v1/room/ingest` with `"back_sync": true` for any seated user (even when live sharing is OFF).
+     */
+    fun backSyncRecentObservations(
+        context: Context,
+        windowMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        onComplete: (BackSyncResult) -> Unit
+    ) {
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val result = runBackSyncBlocking(app, windowMs = windowMs, nowMs = nowMs)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                onComplete(result)
             }
         }
     }

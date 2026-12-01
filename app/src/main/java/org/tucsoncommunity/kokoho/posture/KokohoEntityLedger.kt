@@ -72,8 +72,8 @@ object KokohoEntityLedger {
         "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b)"
     )
 
-    private val verifiedP25NacFacetRegex = Regex("(?i)(?:\\brf:chan:\\d+:(?!ANY\\b)[0-9A-F]{1,4}\\b|\\bNAC[\\s:=]+0x?[0-9A-F]{1,4}\\b|\\bRF_P25\\b)")
-    private val nonRfCorroboratingFacetRegex = Regex("(?i)\\b(?:hw:mac:|hw:kit:|plate:|witness:|p25:unit:|rf:rid:)")
+    private val verifiedP25NacFacetRegex = Regex("(?i)(?:\\brf:chan:\\d+:(?!ANY\\b|NONE\\b)[0-9A-F]{1,4}\\b|\\bNAC[\\s:=]+0x?[0-9A-F]{1,4}\\b|\\bRF_P25\\b)")
+    private val nonRfCorroboratingFacetRegex = Regex("(?i)\\b(?:hw:mac:|hw:kit:(?!tpms:)|plate:|witness:|p25:unit:|rf:rid:|bt:uuid:|adsb:icao:|uas:mac:)")
     private val witnessOrPlateBackingRegex = Regex("(?i)(?:\\bwitness:|\\bplate:|\\bWITNESS_REPORT\\b|\\bLICENSE_PLATE\\b)")
     private val nonChanDurableFacetRegex = Regex("(?i)(?:\\bhw:mac:|\\bhw:kit:|\\bplate:|\\bwitness:|\\buas:|\\brf:rid:|\\bp25:unit:|\\badsb:)")
     private val rfChanOrRadioMhzRegex = Regex("(?i)(?:\\brf:chan:\\d+|\\bfreq:\\d+|\\bradio\\s+[0-9.]+\\s*mhz\\b|\\b[0-9]{3}\\.[0-9]{3,4}\\s*mhz\\b)")
@@ -88,7 +88,9 @@ object KokohoEntityLedger {
         "00:14:3E:B9:65:F0",
         "00:30:44:5E:8B:80"
     )
-    private val soloBlockedAnyRfRegex = Regex("(?i)\\brf:chan:(?:806987500|808625000|171250000):ANY\\b|\\b171\\.2500?\\b")
+    private val soloBlockedAnyRfRegex = Regex(
+        "(?i)(?:\\brf:chan:(?:799\\d{6}|80\\d{7}|81[0-3]\\d{6}|814000000|171250000)(?::ANY\\b|(?!:))|\\bfreq:(?:799\\d{6}|80\\d{7}|81[0-3]\\d{6}|814000000|171250000)\\b|\\b171\\.2500?\\b)"
+    )
     private val soloSuppressedRfRegex = Regex(
         "(?i)(?:\\b(?:806\\.9875|808\\.6250?)\\b|\\bPS-(?:700|800)-IN\\b|\\bPublic\\s+Safety\\s+(?:700|800)\\s+MHz\\s+Mobile\\s+Uplink\\b)"
     )
@@ -256,7 +258,13 @@ object KokohoEntityLedger {
         }
         val hasVerifiedOrVehicleFacet = hasNonRfVehicleOrAgent ||
             verifiedP25NacFacetRegex.containsMatchIn(combined)
-        if (!hasVerifiedOrVehicleFacet && soloSuppressedRfRegex.containsMatchIn(combined)) {
+        if (!hasVerifiedOrVehicleFacet && (
+            uuid.startsWith("96cafb1e", ignoreCase = true) ||
+                uuid.startsWith("d18a9334", ignoreCase = true) ||
+                uuid.startsWith("ee2b2de6", ignoreCase = true) ||
+                soloSuppressedRfRegex.containsMatchIn(combined)
+            )
+        ) {
             return true
         }
         if (Regex("(?i)\\bPEPLINK_[0-9A-F]{4}\\b").containsMatchIn(combined) &&
