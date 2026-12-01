@@ -931,6 +931,11 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     fun drawSelection(selection: MapSelection?) {
         activeSelection = selection
         val selectedUuid = (selection as? MapSelection.Detection)?.entityUuid
+        if (selectedUuid == null || !selectedUuid.equals(selectedFlightTrackEntityUuid, ignoreCase = true)) {
+            selectedFlightTrackEntityUuid = null
+            selectedFlightTrackRecord = null
+            if (ready()) drawTrace(emptyList(), TRACE_COLOR)
+        }
         airborneOverlay?.updateSelection(selectedUuid)
         if (!ready()) return
         when (selection) {
