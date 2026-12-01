@@ -32,6 +32,7 @@ object PanicAlertManager {
     private const val KEY_ORIGINATOR_TOKEN = "originator_token"
     private const val KEY_VOTER_ID = "panic_voter_id"
     private const val KEY_VOTED_IDS = "voted_all_clear_ids"
+    private const val KEY_DISMISSED_FA_IDS = "dismissed_false_alarm_ids"
     private const val CHANNEL_ID = "kokoho_panic_alarm_v1"
     private const val NOTIF_ID = 44091
 
@@ -87,6 +88,25 @@ object PanicAlertManager {
         val next = prefs.getStringSet(KEY_VOTED_IDS, emptySet()).orEmpty().toMutableSet()
         next.add(panicId)
         prefs.edit { putStringSet(KEY_VOTED_IDS, next) }
+    }
+
+    fun isFalseAlarmDismissed(context: Context, panicId: String): Boolean {
+        if (panicId.isBlank()) return false
+        val set = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_DISMISSED_FA_IDS, emptySet())
+            .orEmpty()
+        return set.contains(panicId)
+    }
+
+    fun dismissFalseAlarm(context: Context, panicId: String) {
+        if (panicId.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val next = prefs.getStringSet(KEY_DISMISSED_FA_IDS, emptySet()).orEmpty().toMutableSet()
+        next.add(panicId)
+        prefs.edit { putStringSet(KEY_DISMISSED_FA_IDS, next) }
+        if (localPendingPanic?.panicId == panicId) {
+            localPendingPanic = null
+        }
     }
 
     /** Uniform random point within 25 ft (7.62 m) of the true coordinates. */
@@ -243,6 +263,7 @@ object PanicAlertManager {
                     nearestActive = state
                 }
             } else if (p.status.equals("FALSE_ALARM", ignoreCase = true)) {
+                if (isFalseAlarmDismissed(context, p.panicId)) continue
                 if (nearestFalseAlarm == null || p.updatedAtMs > nearestFalseAlarm.panic.updatedAtMs) {
                     nearestFalseAlarm = state
                 }

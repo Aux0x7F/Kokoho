@@ -1253,12 +1253,23 @@ class KokohoViews(
         }
 
         if ((groups.isNotEmpty() && snap.primaryThreat != null) || operations.isNotEmpty()) {
-            postureBadge.text = if (panicState?.isFalseAlarmNotice == true) {
-                KokohoLocale.t(activity, "Area panic alert was a false alarm.", "La alerta de panico en la zona fue falsa alarma.")
-            } else if (groups.isNotEmpty()) {
-                snap.color.badgeLabel
+            if (panicState?.isFalseAlarmNotice == true) {
+                postureBadge.text = KokohoLocale.t(
+                    activity,
+                    "Area panic alert was a false alarm. · Dismiss",
+                    "La alerta de panico en la zona fue falsa alarma. · Cerrar"
+                )
+                postureBadge.setOnClickListener {
+                    PanicAlertManager.dismissFalseAlarm(activity, panicState.panic.panicId)
+                    updatePosture()
+                }
             } else {
-                KokohoLocale.t(activity, "ACTIVE OPERATION", "OPERACION ACTIVA")
+                postureBadge.text = if (groups.isNotEmpty()) {
+                    snap.color.badgeLabel
+                } else {
+                    KokohoLocale.t(activity, "ACTIVE OPERATION", "OPERACION ACTIVA")
+                }
+                postureBadge.setOnClickListener(null)
             }
             postureBadge.visibility = View.VISIBLE
 
@@ -1331,12 +1342,17 @@ class KokohoViews(
             if (panicState?.isFalseAlarmNotice == true) {
                 postureBadge.text = KokohoLocale.t(
                     activity,
-                    "Area panic alert was a false alarm.",
-                    "La alerta de panico en la zona fue falsa alarma."
+                    "Area panic alert was a false alarm. · Dismiss",
+                    "La alerta de panico en la zona fue falsa alarma. · Cerrar"
                 )
+                postureBadge.setOnClickListener {
+                    PanicAlertManager.dismissFalseAlarm(activity, panicState.panic.panicId)
+                    updatePosture()
+                }
                 postureBadge.visibility = View.VISIBLE
             } else {
                 postureBadge.text = ""
+                postureBadge.setOnClickListener(null)
                 postureBadge.visibility = View.GONE
             }
             postureHeadline.text = KokohoLocale.t(activity, "No threats detected", "Sin alertas activas")
