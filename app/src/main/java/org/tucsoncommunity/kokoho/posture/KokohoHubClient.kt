@@ -2544,14 +2544,16 @@ object KokohoHubClient {
         agency: String,
         entityType: String,
         summary: String,
-        details: String
+        details: String,
+        originatorToken: String = ""
     ): RemotePanicAlert? = runCatching {
         val body = gson.toJson(
             mapOf(
                 "agency" to agency,
                 "entity_type" to entityType,
                 "summary" to summary,
-                "details" to details
+                "details" to details,
+                "originator_token" to originatorToken
             )
         )
         val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/upgrade", body)

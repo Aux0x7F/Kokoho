@@ -2810,13 +2810,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val pid = panicPin.mac.removePrefix("panic:")
             val actCompat = activity as? androidx.appcompat.app.AppCompatActivity
             if (actCompat != null) {
-                KokohoReportWizard.open(
-                    activity = actCompat,
-                    mode = KokohoReportWizard.Mode.NEW_SIGHTING,
-                    droppedLat = panicPin.lat,
-                    droppedLon = panicPin.lon,
-                    panicId = pid
-                ) {}
+                showPanicDetailsModal(actCompat, panicPin.lat, panicPin.lon, pid)
             }
             return
         }
@@ -2888,6 +2882,141 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         cctv.firstNotNullOfOrNull { cctvs[it] }?.let { MapDialogs.showCctv(activity, it); return }
         tower.firstNotNullOfOrNull { towers[it] }?.let { MapDialogs.showTower(activity, it); return }
         onTapEmpty?.invoke()
+    }
+
+    /**
+     * Tapping a Panic marker on the Android map opens read-only Panic Details.
+     * Only the panic originator or an enrolled seated responder gets a Confirm / Adjust action.
+     */
+    private fun showPanicDetailsModal(
+        act: androidx.appcompat.app.AppCompatActivity,
+        fallbackLat: Double,
+        fallbackLon: Double,
+        panicId: String
+    ) {
+        val rec = org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedActivePanics()
+            .firstOrNull { it.panicId == panicId }
+        val status = rec?.status?.uppercase() ?: "ACTIVE"
+        val summary = rec?.upgradedSummary?.trim().orEmpty().ifBlank {
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                act,
+                "Urgent neighborhood warning (no agency details reported yet).",
+                "Alerta vecinal urgente (sin detalles de agencia todavia)."
+            )
+        }
+        val agency = rec?.upgradedAgency?.trim().orEmpty()
+        val entityType = rec?.upgradedEntityType?.trim().orEmpty()
+        val details = rec?.upgradedDetails?.trim().orEmpty()
+        val lat = rec?.lat ?: fallbackLat
+        val lon = rec?.lon ?: fallbackLon
+        val acCount = rec?.allClearCount ?: 0
+        val acReq = rec?.allClearRequired ?: 3
+        val canAdjust = org.tucsoncommunity.kokoho.posture.PanicAlertManager.canAdjustPanic(act, panicId)
+
+        val sb = StringBuilder()
+        sb.append(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Status: ", "Estado: "))
+            .append(status).append("\n")
+        sb.append(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Summary: ", "Resumen: "))
+            .append(summary).append("\n")
+        if (agency.isNotBlank()) {
+            sb.append(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Affiliation: ", "Afiliacion: "))
+                .append(agency).append("\n")
+        }
+        if (entityType.isNotBlank()) {
+            sb.append(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Entity Type: ", "Tipo de Entidad: "))
+                .append(entityType).append("\n")
+        }
+        if (details.isNotBlank()) {
+            sb.append(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Details: ", "Detalles: "))
+                .append(details).append("\n")
+        }
+        sb.append(
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                act,
+                "Approximate Area: %.5f, %.5f (25 ft privacy offset)\n",
+                "Zona Aproximada: %.5f, %.5f (desfase de privacidad de 25 pies)\n"
+            ).format(java.util.Locale.US, lat, lon)
+        )
+        sb.append(
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                act,
+                "All Clear Votes: %d / %d",
+                "Votos de Despejado: %d / %d"
+            ).format(java.util.Locale.US, acCount, acReq)
+        )
+
+        KokohoJourneyUi.showModal(
+            activity = act,
+            title = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Panic Alert Details", "Detalles de Alerta de Panico"),
+            subtitle = if (status == "ACTIVE") {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "PANIC ALARM ACTIVE", "ALARMA DE PANICO ACTIVA")
+            } else status
+        ) { body, dismiss ->
+            val dpPx = act.resources.displayMetrics.density
+            val tv = android.widget.TextView(act).apply {
+                text = sb.toString()
+                textSize = 14.5f
+                setTextColor(KokohoJourneyUi.inkPrimary(act))
+                setLineSpacing(0f, 1.3f)
+                setPadding(0, (4 * dpPx).toInt(), 0, (14 * dpPx).toInt())
+            }
+            body.addView(tv)
+
+            val kyrRow = KokohoJourneyUi.buildActionRow(
+                ctx = act,
+                title = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Know Your Rights", "Conoce Tus Derechos"),
+                subtitle = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    act,
+                    "Read bilingual guidance for urgent encounters",
+                    "Lee guia bilingue para encuentros urgentes"
+                ),
+                onClick = {
+                    dismiss()
+                    KokohoJourneyUi.showModal(
+                        activity = act,
+                        title = org.tucsoncommunity.kokoho.posture.KokohoLocale.kyrTitle(act)
+                    ) { kBody, kDismiss ->
+                        val msgTv = android.widget.TextView(act).apply {
+                            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.kyrBody(act)
+                            textSize = 14.5f
+                            setTextColor(KokohoJourneyUi.inkPrimary(act))
+                            setLineSpacing(0f, 1.3f)
+                            setPadding(0, (2 * dpPx).toInt(), 0, (14 * dpPx).toInt())
+                        }
+                        kBody.addView(msgTv)
+                        val closeBtn = KokohoJourneyUi.primaryActionButton(
+                            act,
+                            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Close", "Cerrar")
+                        ) { kDismiss() }
+                        kBody.addView(closeBtn)
+                    }
+                }
+            )
+            body.addView(kyrRow)
+
+            if (canAdjust && status == "ACTIVE") {
+                val adjRow = KokohoJourneyUi.buildActionRow(
+                    ctx = act,
+                    title = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(act, "Confirm / Adjust", "Confirmar / Ajustar"),
+                    subtitle = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                        act,
+                        "Update live panic details (originator or seated responder)",
+                        "Actualizar alerta en vivo (originador o respondedor)"
+                    ),
+                    onClick = {
+                        dismiss()
+                        KokohoReportWizard.open(
+                            activity = act,
+                            mode = KokohoReportWizard.Mode.CONFIRM_ADJUST,
+                            droppedLat = lat,
+                            droppedLon = lon,
+                            panicId = panicId
+                        ) {}
+                    }
+                )
+                body.addView(adjRow)
+            }
+        }
     }
 
     /** Opens what an aircraft / Waze link points at, when it's on the map now. */

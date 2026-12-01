@@ -188,6 +188,10 @@ object PanicAlertManager {
         }
     }
 
+    fun canAdjustPanic(context: Context, panicId: String): Boolean {
+        return isOriginatorOf(context, panicId) || DeviceTrustManager.isEnrolled(context)
+    }
+
     fun upgradePanic(
         context: Context,
         panicId: String,
@@ -196,9 +200,10 @@ object PanicAlertManager {
         summary: String,
         details: String
     ) {
+        val tok = if (isOriginatorOf(context, panicId)) originatorToken(context) else ""
         scope.launch {
             val updated = KokohoHubClient.upgradePanicAlert(
-                context, panicId, agency, entityType, summary, details
+                context, panicId, agency, entityType, summary, details, tok
             )
             if (updated != null && localPendingPanic?.panicId == panicId) {
                 localPendingPanic = updated
