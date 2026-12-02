@@ -1686,6 +1686,28 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "label" to compactDroneLabel
             )
         }
+        // Visually separate pilot badge from drone badge when < 18 m apart (keeps exact GPS in details)
+        fun visualPilotCoords(opLat: Double, opLon: Double, droneLat: Double?, droneLon: Double?): Pair<Double, Double> {
+            if (droneLat == null || droneLon == null || !droneLat.isFinite() || !droneLon.isFinite()) {
+                return opLat to opLon
+            }
+            val distM = DeviceRegistry.metersBetween(opLat, opLon, droneLat, droneLon)
+            if (!distM.isFinite() || distM >= 18.0) return opLat to opLon
+            val cosLat = kotlin.math.cos(Math.toRadians(opLat)).coerceAtLeast(0.1)
+            val offsetM = 14.0
+            var dLat = opLat - droneLat
+            var dLon = (opLon - droneLon) * cosLat
+            val norm = kotlin.math.hypot(dLat, dLon)
+            if (norm < 1e-7) {
+                dLat = -0.7071
+                dLon = -0.7071
+            } else {
+                dLat /= norm
+                dLon /= norm
+            }
+            return (droneLat + (dLat * offsetM) / 111132.0) to (droneLon + (dLon * offsetM) / (111320.0 * cosLat))
+        }
+
         // Operators NEVER have a bubble: render crisp pilot badges + dashed tethers for pinpointed drones,
         // unpinpointed drones with pilot GPS, standalone `uas:op:*` operator entities, and historical drone tracks.
         val operatorFeatures = ArrayList<JSONObject>(droneThreats.size + standaloneOperators.size + 4)
@@ -1693,8 +1715,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         for (t in (droneThreats + unpinpointedDrones)) {
             val opLat = t.operatorLat ?: continue
             val opLon = t.operatorLon ?: continue
+            val (visOpLat, visOpLon) = visualPilotCoords(opLat, opLon, t.lat, t.lon)
             if (emittedOpUuids.add(t.uuid)) {
-                operatorFeatures += GeoJson.feature(GeoJson.point(opLat, opLon), "mac" to t.uuid, "label" to "Drone Pilot")
+                operatorFeatures += GeoJson.feature(GeoJson.point(visOpLat, visOpLon), "mac" to t.uuid, "label" to "Drone Pilot")
             }
         }
         for (op in standaloneOperators) {
@@ -1710,7 +1733,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val lon = t.lon ?: continue
             val opLat = t.operatorLat ?: continue
             val opLon = t.operatorLon ?: continue
-            droneLineFeatures += GeoJson.feature(GeoJson.line(listOf(opLat to opLon, lat to lon)), "mac" to t.uuid)
+            val (visOpLat, visOpLon) = visualPilotCoords(opLat, opLon, lat, lon)
+            droneLineFeatures += GeoJson.feature(GeoJson.line(listOf(visOpLat to visOpLon, lat to lon)), "mac" to t.uuid)
         }
 
         // Pinpointed ADS-B & Circling Spy Planes (unpinpointed aircraft render in DRONE_DOME_2D / 3D spheres)
@@ -1747,8 +1771,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             )
         }
 
-        // Build 3D airborne overlay scene (live pinpointed aircraft/drone pucks + unpinpointed 3D drone & aircraft spheres)
-        val airborneTargets = ArrayList<Airborne3dOverlayView.AirborneTarget>(pinpointedAirThreats.size + droneThreats.size)
+        // Build 3D airborne overlay scene (live + historical pinpointed aircraft/drone pucks + unpinpointed 3D domes)
+        val airborneTargets = ArrayList<Airborne3dOverlayView.AirborneTarget>(pinpointedAirThreats.size + droneThreats.size + 8)
+        val airborneTargetUuids = HashSet<String>()
         for (t in pinpointedAirThreats) {
             if ((nowMs - t.lastSeenMs) > org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.LIVE_AIRCRAFT_HEAD_MAX_AGE_MS) continue
             val lat = t.lat ?: fallbackLat
@@ -1767,6 +1792,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val bmp = badgeBitmapsById[iconId] ?: MapIcons.classificationBadgeIcon(dp, kind, t.agency.mapColorArgb).also {
                 badgeBitmapsById[iconId] = it
             }
+            airborneTargetUuids += t.uuid
             airborneTargets += Airborne3dOverlayView.AirborneTarget(
                 entityUuid = t.uuid,
                 lat = lat,
@@ -1796,6 +1822,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val bmp = badgeBitmapsById[iconId] ?: MapIcons.classificationBadgeIcon(dp, MapIcons.BadgeIconKind.DRONE, t.agency.mapColorArgb).also {
                 badgeBitmapsById[iconId] = it
             }
+            val visOp = if (t.operatorLat != null && t.operatorLon != null) {
+                visualPilotCoords(t.operatorLat, t.operatorLon, lat, lon)
+            } else {
+                null
+            }
+            airborneTargetUuids += t.uuid
             airborneTargets += Airborne3dOverlayView.AirborneTarget(
                 entityUuid = t.uuid,
                 lat = lat,
@@ -1808,8 +1840,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 colorArgb = t.agency.mapColorArgb,
                 badgeBitmap = bmp,
                 label = compactDroneLabel,
-                operatorLat = t.operatorLat,
-                operatorLon = t.operatorLon
+                operatorLat = visOp?.first,
+                operatorLon = visOp?.second
             )
         }
         val unpinpointedDronesByUuid = unpinpointedDrones.associateBy { it.uuid }
@@ -1872,15 +1904,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             Airborne3dOverlayView.StandaloneOperatorPin(op.uuid, opLat, opLon)
         }
         val selectedEntityId = (activeSelection as? MapSelection.Detection)?.entityUuid
-        airborneOverlay?.updateScene(
-            airborneTargets,
-            droneDomes + aircraftDomes,
-            selectedEntityId,
-            cameraTopPaddingPx,
-            standaloneOpPins,
-            isDark = isDark
-        )
-        syncAirbornePitchState(cameraTopPaddingPx)
+        // Note: airborneOverlay?.updateScene(...) runs AFTER historical & local drone tracks are extracted below
+        // so historical drones (e.g. Jacobs Park) remain visible when tilting into 3D mode.
 
         // Chaikin-smoothed aircraft & pinpoint drone flight tracks strictly filtered and vertex-clipped
         // to `[nowMs - windowMs, nowMs]` across all rolling map time windows (`30m`, `3h`, `24h`, `1wk`, `1mo`).
@@ -2071,21 +2096,47 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     "label" to compactHistDroneLbl
                 )
                 val histLedgerDrone = org.tucsoncommunity.kokoho.posture.KokohoEntityLedger.findByUuid(activity, effectiveEntityUuid)
+                val histOpLat = histLedgerDrone?.operatorLat
+                val histOpLon = histLedgerDrone?.operatorLon
+                val histVisOp = if (histOpLat != null && histOpLon != null) {
+                    visualPilotCoords(histOpLat, histOpLon, endPt.first, endPt.second)
+                } else {
+                    null
+                }
                 if (histLedgerDrone != null) {
                     droneThreatsMap.putIfAbsent(effectiveEntityUuid, histLedgerDrone.copy(lat = endPt.first, lon = endPt.second))
-                    val opLat = histLedgerDrone.operatorLat
-                    val opLon = histLedgerDrone.operatorLon
-                    if (opLat != null && opLon != null && emittedOpUuids.add(effectiveEntityUuid)) {
+                    if (histVisOp != null && emittedOpUuids.add(effectiveEntityUuid)) {
                         operatorFeatures += GeoJson.feature(
-                            GeoJson.point(opLat, opLon),
+                            GeoJson.point(histVisOp.first, histVisOp.second),
                             "mac" to effectiveEntityUuid,
                             "label" to "Drone Pilot"
                         )
                         droneLineFeatures += GeoJson.feature(
-                            GeoJson.line(listOf(opLat to opLon, endPt.first to endPt.second)),
+                            GeoJson.line(listOf(histVisOp.first to histVisOp.second, endPt.first to endPt.second)),
                             "mac" to effectiveEntityUuid
                         )
                     }
+                }
+                if (airborneTargetUuids.add(effectiveEntityUuid)) {
+                    val iconId = ensureBadgeIcon(MapIcons.BadgeIconKind.DRONE, ag.mapColorArgb, ag.id)
+                    val bmp = badgeBitmapsById[iconId] ?: MapIcons.classificationBadgeIcon(dp, MapIcons.BadgeIconKind.DRONE, ag.mapColorArgb).also {
+                        badgeBitmapsById[iconId] = it
+                    }
+                    airborneTargets += Airborne3dOverlayView.AirborneTarget(
+                        entityUuid = effectiveEntityUuid,
+                        lat = endPt.first,
+                        lon = endPt.second,
+                        isAircraft = false,
+                        isDrone = true,
+                        rotateWithMap = false,
+                        trackDeg = 0.0,
+                        altitudeFtRaw = histLedgerDrone?.altitudeFtAgl,
+                        colorArgb = ag.mapColorArgb,
+                        badgeBitmap = bmp,
+                        label = compactHistDroneLbl,
+                        operatorLat = histVisOp?.first,
+                        operatorLon = histVisOp?.second
+                    )
                 }
             } else if (ag != org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE &&
                 effectiveEntityUuid.isNotBlank() &&
@@ -2246,9 +2297,47 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                         "dir" to 0.0,
                         "label" to "$prefix · $ageStr"
                     )
+                    if (airborneTargetUuids.add(dt.entityUuid)) {
+                        val drAg = org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE
+                        val iconId = ensureBadgeIcon(MapIcons.BadgeIconKind.DRONE, drAg.mapColorArgb, drAg.id)
+                        val bmp = badgeBitmapsById[iconId] ?: MapIcons.classificationBadgeIcon(dp, MapIcons.BadgeIconKind.DRONE, drAg.mapColorArgb).also {
+                            badgeBitmapsById[iconId] = it
+                        }
+                        val locVisOp = if (knownDroneThreat?.operatorLat != null && knownDroneThreat.operatorLon != null) {
+                            visualPilotCoords(knownDroneThreat.operatorLat, knownDroneThreat.operatorLon, endPt.first, endPt.second)
+                        } else {
+                            null
+                        }
+                        airborneTargets += Airborne3dOverlayView.AirborneTarget(
+                            entityUuid = dt.entityUuid,
+                            lat = endPt.first,
+                            lon = endPt.second,
+                            isAircraft = false,
+                            isDrone = true,
+                            rotateWithMap = false,
+                            trackDeg = 0.0,
+                            altitudeFtRaw = knownDroneThreat?.altitudeFtAgl,
+                            colorArgb = drAg.mapColorArgb,
+                            badgeBitmap = bmp,
+                            label = "$prefix · $ageStr",
+                            operatorLat = locVisOp?.first,
+                            operatorLon = locVisOp?.second
+                        )
+                    }
                 }
             }
         }
+
+        // Now that live + historical + local drones are all collected, push the complete 3D scene
+        airborneOverlay?.updateScene(
+            airborneTargets,
+            droneDomes + aircraftDomes,
+            selectedEntityId,
+            cameraTopPaddingPx,
+            standaloneOpPins,
+            isDark = isDark
+        )
+        syncAirbornePitchState(cameraTopPaddingPx)
 
         // Curvature-aware forward kinematic trend / prediction paths for live airborne aircraft (45s horizon, dashed)
         val trendFeatures = ArrayList<JSONObject>(pinpointedAirThreats.size)

@@ -27,6 +27,13 @@ class RecentMacs(private val windowMs: Long = HeardBy.WINDOW_MS) {
     fun within(mac: String, ms: Long, now: Long = System.currentTimeMillis()): Boolean =
         last[mac.uppercase()]?.let { now - it < ms } == true
 
+    /** All MACs heard within [windowMs]. */
+    fun recentKeys(now: Long = System.currentTimeMillis()): Set<String> =
+        last.entries.asSequence()
+            .filter { now - it.value < windowMs }
+            .map { it.key }
+            .toSet()
+
     fun clear() = last.clear()
 
     private companion object { const val MAX_MACS = 5_000 }

@@ -797,7 +797,7 @@ class KokohoViews(
         unregisterThemeListener = themeUnreg
 
         val usbUnregRef = AtomicReference<(() -> Unit)?>(null)
-        val usbUnreg = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.addListener { _ ->
+        val usbUnreg = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.addListener { usbState ->
             val v = selfRef.get()
             if (v == null || v.destroyed || v.activity.isDestroyed || v.activity.isFinishing) {
                 usbUnregRef.getAndSet(null)?.invoke()
@@ -805,6 +805,16 @@ class KokohoViews(
                 v.activity.runOnUiThread {
                     if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
                         v.syncHeaderSubtitle()
+                        if (usbState == org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.State.USB_DROPPED ||
+                            usbState == org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.State.ONBOARD_ONLY
+                        ) {
+                            KokohoPostureEngine.requestEvaluationAsync(v.activity, urgent = true)
+                            v.activity.window?.decorView?.postDelayed({
+                                if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                                    v.updatePosture()
+                                }
+                            }, 200L)
+                        }
                     }
                 }
             }

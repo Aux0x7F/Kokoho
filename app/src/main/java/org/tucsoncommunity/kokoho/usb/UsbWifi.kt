@@ -204,7 +204,7 @@ object UsbWifi {
         val ctx = appContext
         log("$tag: escalating ${elapsedMs} ms RX stall on ${s.device} to UsbSensorSupervisor drop")
         UsbSensorSupervisor.onUsbDropped(supervisorSourceId(s.device), "rx_stall_${elapsedMs}ms", ctx)
-        s.stop()
+        stopAdapter(s.device, "USB WiFi adapter stalled - reconnecting")
         if (ctx != null && receiver != null) {
             main.postDelayed({ if (receiver != null) connect(ctx, ask = false) }, 1_200L)
         }
@@ -703,10 +703,23 @@ object UsbWifi {
                 }
                 sessions -= s
                 // It ended on its own (an error, a failed start): its last word stays up while nothing else runs.
-                if (!s.stopped && sessions.isEmpty()) idle = last
+                if (sessions.isEmpty()) {
+                    if (!s.stopped) idle = last
+                    notifyUsbWifiDisconnected()
+                }
                 if (!s.stopped && sessions.isNotEmpty()) log("${chip.name} stopped; ${sessions.size} adapter${if (sessions.size == 1) "" else "s"} still running, taking over its channels")
             }
         }, "usb-wifi-${sessions.size}").also { it.start() }
+    }
+
+    private fun notifyUsbWifiDisconnected() {
+        val now = System.currentTimeMillis()
+        val usbExclusiveMacs = org.tucsoncommunity.kokoho.esp.HeardBy.usb
+            .recentKeys(now)
+            .filterTo(LinkedHashSet()) { !org.tucsoncommunity.kokoho.esp.HeardBy.phone.recent(it, now) }
+        activeDroneBeacons.clear()
+        org.tucsoncommunity.kokoho.esp.HeardBy.usb.clear() // unplugged or stopped: nothing is "heard by USB" any more
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onUsbWifiDisconnected(usbExclusiveMacs, now)
     }
 
     /** Stops the adapter [device], or all of them (null); [newStatus] shows once none is left. */
@@ -715,8 +728,7 @@ object UsbWifi {
         for (s in sessions.filter { device == null || it.device == device }) { s.stop(); sessions -= s }
         if (sessions.isEmpty()) {
             idle = newStatus
-            activeDroneBeacons.clear()
-            org.tucsoncommunity.kokoho.esp.HeardBy.usb.clear() // unplugged or stopped: nothing is "heard by USB" any more
+            notifyUsbWifiDisconnected()
         }
     }
 }

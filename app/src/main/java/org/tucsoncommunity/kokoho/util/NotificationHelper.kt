@@ -231,15 +231,18 @@ object NotificationHelper {
     fun updateServiceNotification(
         context: Context,
         text: String = "",
-        precomputedSnapshot: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null
+        precomputedSnapshot: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null,
+        force: Boolean = false
     ) {
         try {
             val now = System.currentTimeMillis()
-            if (now - lastNotifyAtMs < 4_500L) return
             val discreet = Prefs.discreetMode(context)
             val (titleLine, subLine) = currentPostureSummary(context, precomputedSnapshot = precomputedSnapshot)
             val sig = "$discreet|$titleLine|${subLine.orEmpty()}"
-            if (sig == lastNotifiedSignature && now - lastNotifyAtMs < 30_000L) return
+            val returningToGreen = titleLine.contains("No threats detected", ignoreCase = true) &&
+                sig != lastNotifiedSignature
+            if (!force && !returningToGreen && now - lastNotifyAtMs < 4_500L) return
+            if (!force && sig == lastNotifiedSignature && now - lastNotifyAtMs < 30_000L) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             if (!legacyCleanedOnce) {
                 legacyCleanedOnce = true

@@ -739,6 +739,9 @@ object KokohoPostureEngine {
     private val localThreatCache = ConcurrentHashMap<String, EvaluatedThreat>()
     private val seenRemoteIdDroneMacs = ConcurrentHashMap.newKeySet<String>()
     private val lastHeardByLocalHardwareAtMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastSdrDisconnectAtMs: Long = 0L
+    private val usbWifiDisconnectedAtByMac = ConcurrentHashMap<String, Long>()
     private val priorPeakRssiByUuid = ConcurrentHashMap<String, Int>()
     private val firstObsCoordsByUuid = ConcurrentHashMap<String, Pair<Double, Double>>()
     private val settledGraphCoordsByUuid = ConcurrentHashMap<String, Pair<Double, Double>>()
@@ -802,7 +805,16 @@ object KokohoPostureEngine {
                 do {
                     evalQueued.set(false)
                     val ctx = pendingEvalContext ?: break
-                    runCatching { evaluate(ctx) }
+                    val snap = runCatching { evaluate(ctx) }.getOrNull()
+                    if (snap != null && (urgent || snap.posture == PostureColor.GREEN)) {
+                        runCatching {
+                            org.tucsoncommunity.kokoho.util.NotificationHelper.updateServiceNotification(
+                                ctx,
+                                precomputedSnapshot = snap,
+                                force = urgent
+                            )
+                        }
+                    }
                 } while (evalQueued.get())
             }
         }
@@ -1267,17 +1279,74 @@ object KokohoPostureEngine {
         return false
     }
 
-    /** Clears transient local RF/P25 threats when the RTL-SDR hardware stops or is unplugged. */
-    fun onSdrDisconnected() {
-        org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
-        localThreatCache.entries.removeIf { (_, t) ->
-            t.evidenceSources.all { it.kind.startsWith("RF_") || it.kind == "P25_UNIT" || it.kind == "TPMS_CHASSIS" }
-        }
+    /**
+     * Non-destructively marks SDR hardware disconnected so SDR-only detections immediately
+     * clear off the Monitor alert surface without wiping RadioLog, TpmsLog, or Map history.
+     */
+    fun onSdrDisconnected(nowMs: Long = System.currentTimeMillis()) {
+        lastSdrDisconnectAtMs = nowMs
         lastEvaluateNowMs = 0L
         latestSnapshot = null
         latestSnapshotWindow = null
         cachedFallbackLocation = null
         cachedFallbackLocationAtMs = 0L
+    }
+
+    /**
+     * Non-destructively marks USB Wi-Fi hardware disconnected for MACs only heard via external
+     * USB Wi-Fi (never wiping logs or Map history).
+     */
+    fun onUsbWifiDisconnected(usbExclusiveMacs: Set<String>, nowMs: Long = System.currentTimeMillis()) {
+        for (rawMac in usbExclusiveMacs) {
+            val norm = KokohoSignatures.normalizeMac(rawMac)
+            if (norm.isNotEmpty()) {
+                usbWifiDisconnectedAtByMac[norm] = nowMs
+            }
+        }
+        lastEvaluateNowMs = 0L
+        latestSnapshot = null
+        latestSnapshotWindow = null
+    }
+
+    internal fun clearExternalSensorDisconnectStateForTests() {
+        lastSdrDisconnectAtMs = 0L
+        usbWifiDisconnectedAtByMac.clear()
+    }
+
+    internal fun isDisconnectedExternalSensorThreat(threat: EvaluatedThreat): Boolean {
+        if (threat.evidenceSources.isEmpty()) return false
+        val sdrOnly = threat.evidenceSources.all {
+            it.kind.startsWith("RF_") || it.kind == "P25_UNIT" || it.kind == "TPMS_CHASSIS"
+        }
+        if (sdrOnly) {
+            val sdrDisc = lastSdrDisconnectAtMs
+            if (sdrDisc > 0L && threat.updatedAtMs <= sdrDisc) return true
+        }
+        val wifiOrDroneOnly = threat.evidenceSources.all {
+            it.kind.startsWith("WIFI_") ||
+                it.kind == "REMOTE_ID_UAS" ||
+                it.kind == "REMOTE_ID_OP" ||
+                it.kind == "TACTICAL_DRONE_OUI"
+        }
+        if (wifiOrDroneOnly && usbWifiDisconnectedAtByMac.isNotEmpty()) {
+            val candidateMacs = buildList {
+                threat.hardwareIdentifier?.let { add(it) }
+                for (ev in threat.evidenceSources) {
+                    val fk = ev.facetKey.trim()
+                    if (fk.startsWith("hw:mac:", ignoreCase = true) || fk.startsWith("uas:mac:", ignoreCase = true)) {
+                        add(fk.substringAfterLast(':'))
+                    } else if (fk.count { it == ':' } == 5) {
+                        add(fk)
+                    }
+                }
+            }
+            for (raw in candidateMacs) {
+                val norm = KokohoSignatures.normalizeMac(raw)
+                val discAt = usbWifiDisconnectedAtByMac[norm] ?: continue
+                if (threat.updatedAtMs <= discAt) return true
+            }
+        }
+        return false
     }
 
     private fun resolveUserLocation(context: Context, refNowMs: Long = System.currentTimeMillis()): android.location.Location? {
@@ -2379,18 +2448,45 @@ object KokohoPostureEngine {
         return distM <= maxAlertM.coerceAtLeast(1_609)
     }
 
-    /** Ground and drone detections alert Monitor within ~0.75 mi (1,200 m) when fresh (<= 15m), and <= 450 m (~0.28 mi) once > 15m old. */
+    /** Ground and drone Monitor liveness defaults (user Caution radius + 1-minute local hardware cutoff). */
     const val MONITOR_GROUND_NEARBY_MAX_EDGE_M = 1_050.0
     const val MONITOR_GROUND_NEARBY_MAX_CENTER_M = 1_200
     const val MONITOR_STALE_GROUND_NEARBY_MAX_CENTER_M = 450
-    private const val MONITOR_LIVE_LOCAL_HARDWARE_MAX_CENTER_M = 2_414
+    const val MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS = 60_000L
 
     /** Wide-area air-to-ground RF detections alert Monitor and Notifications within 1.5 mi (2,414 m) nearest edge and 2.5 mi (4,023 m) center. */
     const val MONITOR_AIR_RF_NEARBY_MAX_EDGE_M = 2_414.0
     const val MONITOR_AIR_RF_NEARBY_MAX_CENTER_M = 4_023
 
     internal fun defaultDroneLabelForThreatLevel(threatLevel: Int): String =
-        if (threatLevel <= CautionPolicy.THREAT_LOW) "Consumer Drone" else "Tactical Drone"
+        if (threatLevel <= CautionPolicy.THREAT_LOW) "Consumer Drone" else "Enterprise Drone"
+
+    internal fun isEnterpriseDroneLabel(raw: String): Boolean {
+        val low = raw.trim().lowercase(Locale.US)
+        if (low.isEmpty()) return false
+        return low.contains("enterprise") ||
+            low.contains("tactical drone") ||
+            low.contains("tactical suas") ||
+            low.contains("matrice") ||
+            low.contains("mavic 3t") ||
+            low.contains("mavic 3e") ||
+            low.contains("mavic 3m") ||
+            low.contains("mavic 3ta") ||
+            low.contains("mavic 2 enterprise") ||
+            low.contains("skydio") ||
+            low.contains("brinc") ||
+            low.contains("lemur") ||
+            low.contains("anafi") ||
+            low.contains("evo max") ||
+            low.contains("inspire") ||
+            low.contains("freefly") ||
+            low.contains("teal") ||
+            low.contains("flir") ||
+            low.contains("aerovironment") ||
+            low.contains("shield ai") ||
+            low.contains("black hornet") ||
+            low.contains("wingtra")
+    }
 
     internal fun isDroneAllowedByCautionPolicy(
         context: Context,
@@ -2400,10 +2496,22 @@ object KokohoPostureEngine {
         val isConfirmed = threat.threatLevel >= CautionPolicy.THREAT_VERY_HIGH ||
             threat.evidenceSources.any { it.kind.equals("WITNESS_REPORT", ignoreCase = true) } ||
             KokohoSignatures.getWitnessReport(context, threat.uuid, approvedOnly = true)?.isSighting == true
+        val isStandaloneOp = isStandaloneDroneOperator(threat.evidenceSources, threat.hardwareIdentifier)
+        val effectiveThreatLevel = if (
+            threat.threatLevel <= CautionPolicy.THREAT_LOW && (
+                isEnterpriseDroneLabel(threat.label) ||
+                    isEnterpriseDroneLabel(threat.recurrenceSummary) ||
+                    (!forAlert && isStandaloneOp)
+                )
+        ) {
+            CautionPolicy.THREAT_MEDIUM
+        } else {
+            threat.threatLevel
+        }
         val distM = threat.estimatedDistanceM.toDouble().takeIf { it.isFinite() && it >= 0.0 }
             ?: Double.POSITIVE_INFINITY
         val decision = CautionPolicy.evaluate(
-            threatLevel = threat.threatLevel,
+            threatLevel = effectiveThreatLevel,
             isConfirmed = isConfirmed,
             distanceM = distM,
             radiusM = org.tucsoncommunity.kokoho.util.Prefs.cautionRadiusMeters(context),
@@ -2416,31 +2524,28 @@ object KokohoPostureEngine {
         threat: EvaluatedThreat,
         hasUserLoc: Boolean,
         nowMs: Long,
-        heardLocallyLive: Boolean
+        heardLocallyLive: Boolean,
+        maxRadiusM: Double = MONITOR_GROUND_NEARBY_MAX_CENTER_M.toDouble()
     ): Boolean {
         val ageMs = (nowMs - threat.updatedAtMs).coerceAtLeast(0L)
+        val effRadiusM = maxRadiusM.coerceAtLeast(250.0)
         if (threat.lat == null || threat.lon == null || !threat.lat.isFinite() || !threat.lon.isFinite()) {
             if (hasUserLoc) return false
             return heardLocallyLive &&
-                ageMs <= 90_000L &&
-                threat.estimatedDistanceM <= MONITOR_GROUND_NEARBY_MAX_CENTER_M
+                ageMs <= MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS &&
+                threat.estimatedDistanceM <= effRadiusM
         }
         if (!hasUserLoc) {
             return heardLocallyLive &&
-                ageMs <= 90_000L &&
-                threat.estimatedDistanceM <= MONITOR_GROUND_NEARBY_MAX_CENTER_M
+                ageMs <= MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS &&
+                threat.estimatedDistanceM <= effRadiusM
         }
         val isAirRf = threat.agency == KokohoAgency.DHS_AMO
-        val isLiveLocalDirect = heardLocallyLive && ageMs <= 90_000L && threat.uncertaintyRadiusM <= 600
-        val maxEdge = when {
-            isAirRf || isLiveLocalDirect -> MONITOR_AIR_RF_NEARBY_MAX_EDGE_M
-            else -> MONITOR_GROUND_NEARBY_MAX_EDGE_M
-        }
+        val maxEdge = if (isAirRf) maxOf(effRadiusM, MONITOR_AIR_RF_NEARBY_MAX_EDGE_M) else effRadiusM
         val maxCenter = when {
-            isAirRf -> MONITOR_AIR_RF_NEARBY_MAX_CENTER_M
-            isLiveLocalDirect -> MONITOR_LIVE_LOCAL_HARDWARE_MAX_CENTER_M
-            !heardLocallyLive && ageMs > 15 * 60_000L -> MONITOR_STALE_GROUND_NEARBY_MAX_CENTER_M
-            else -> MONITOR_GROUND_NEARBY_MAX_CENTER_M
+            isAirRf -> maxOf(effRadiusM, MONITOR_AIR_RF_NEARBY_MAX_CENTER_M.toDouble())
+            !heardLocallyLive && ageMs > 15 * 60_000L -> minOf(effRadiusM, MONITOR_STALE_GROUND_NEARBY_MAX_CENTER_M.toDouble())
+            else -> effRadiusM
         }
         return threat.nearestEdgeDistanceM <= maxEdge && threat.estimatedDistanceM <= maxCenter
     }
@@ -4313,11 +4418,24 @@ object KokohoPostureEngine {
                 )
             }
 
+            val isKnownConsumerDrone = resolvedDroneLabel != null && !isEnterpriseDroneLabel(resolvedDroneLabel)
+            val isEnterpriseDrone = !isKnownConsumerDrone && (
+                isEnterpriseDroneLabel(resolvedDroneLabel.orEmpty()) ||
+                    isEnterpriseDroneLabel(snap.vendor.orEmpty()) ||
+                    isEnterpriseDroneLabel(snap.name.orEmpty()) ||
+                    KokohoSignatures.isTacticalOrRemoteIdDrone(
+                        mac = snap.mac,
+                        ssidOrName = snap.name,
+                        vendor = snap.vendor,
+                        hasRemoteId = false
+                    )
+                )
+            val localDroneThreatLevel = if (isEnterpriseDrone) CautionPolicy.THREAT_MEDIUM else CautionPolicy.THREAT_LOW
             val threat = EvaluatedThreat(
                 uuid = uuid,
                 trackUuid = uuid,
                 agency = KokohoAgency.DRONE,
-                label = resolvedDroneLabel ?: KokohoAgency.DRONE.friendlyLabel,
+                label = resolvedDroneLabel ?: defaultDroneLabelForThreatLevel(localDroneThreatLevel),
                 posture = posture,
                 overallConfidence = 94,
                 classificationConfidence = 95,
@@ -4326,7 +4444,7 @@ object KokohoPostureEngine {
                 uncertaintyRadiusM = uncertM,
                 bearingDeg = rid?.directionDeg,
                 closingVelocityMps = rid?.speedMs,
-                recurrenceSummary = if (altFtAgl != null) "Airborne at $altFtAgl ft AGL" else "Tactical Drone Beacon",
+                recurrenceSummary = if (altFtAgl != null) "Airborne at $altFtAgl ft AGL" else if (isEnterpriseDrone) "Enterprise Drone Beacon" else "Consumer Drone Beacon",
                 evidenceSources = badges,
                 updatedAtMs = snap.lastSeen,
                 lat = droneLat,
@@ -4337,7 +4455,8 @@ object KokohoPostureEngine {
                 altitudeFtAgl = altFtAgl,
                 operatorLat = rid?.operatorLatitude,
                 operatorLon = rid?.operatorLongitude,
-                hardwareIdentifier = rid?.uasId?.takeIf { it.isNotBlank() } ?: normMac
+                hardwareIdentifier = rid?.uasId?.takeIf { it.isNotBlank() } ?: normMac,
+                threatLevel = localDroneThreatLevel
             )
             if (mintEntities) {
                 upsertAndFuseThreat(evaluated, threat)
@@ -9064,6 +9183,9 @@ object KokohoPostureEngine {
                         else -> (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true) && policyAlert
                     }
                 } else {
+                    if (isDisconnectedExternalSensorThreat(t)) {
+                        return@filter false
+                    }
                     val whatUp = t.whatCode?.trim()?.uppercase().orEmpty()
                     val isDroneMonitor = t.isDrone || whatUp == "UAS" || whatUp == "DRONE"
                     if (isDroneMonitor && nowMs - t.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) {
@@ -9077,9 +9199,17 @@ object KokohoPostureEngine {
                     if (isTransientGroundPassBy(t, context) && (nowMs - t.updatedAtMs) > TRANSIENT_PASSBY_SILENCE_MS) {
                         return@filter false
                     }
-                    val heardLocallyLive = (lastHeardByLocalHardwareAtMs[t.uuid] ?: 0L).let {
-                        it > 0L && (nowMs - it) <= 90_000L
+                    val localHeardAt = lastHeardByLocalHardwareAtMs[t.uuid] ?: 0L
+                    val isConfirmedForMonitor = t.threatLevel >= CautionPolicy.THREAT_VERY_HIGH ||
+                        KokohoSignatures.isThreatConfirmedForMap(context, t) ||
+                        t.evidenceSources.any { it.kind.equals("WITNESS_REPORT", ignoreCase = true) }
+                    if (!isConfirmedForMonitor &&
+                        localHeardAt > 0L &&
+                        (nowMs - t.updatedAtMs) > MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS
+                    ) {
+                        return@filter false
                     }
+                    val heardLocallyLive = localHeardAt > 0L && (nowMs - localHeardAt) <= MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS
                     val anyLeAlarmEnabled = alarmEnabled.any {
                         it.isDhs || it == KokohoAgency.FEDERAL || it == KokohoAgency.STATE_POLICE ||
                             it == KokohoAgency.CITY_POLICE || it == KokohoAgency.COUNTY_SHERIFF
@@ -9091,11 +9221,13 @@ object KokohoPostureEngine {
                     val groundAlarmAllowed = KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, alarmEnabled) ||
                         (t.agency == KokohoAgency.SUSPICIOUS && (t.evidenceSources.size >= 2 || t.shouldPersistLedger) && anyLeAlarmEnabled) ||
                         isVerifiedLiveBodycamAgent
+                    val monitorRadiusM = org.tucsoncommunity.kokoho.util.Prefs.cautionRadiusMeters(context)
                     groundAlarmAllowed && isGroundOrDroneNearbyForMonitor(
                         threat = t,
                         hasUserLoc = userLoc != null,
                         nowMs = nowMs,
-                        heardLocallyLive = heardLocallyLive
+                        heardLocallyLive = heardLocallyLive,
+                        maxRadiusM = monitorRadiusM
                     )
                 }
             }

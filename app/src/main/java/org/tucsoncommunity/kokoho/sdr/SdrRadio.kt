@@ -588,7 +588,6 @@ object SdrRadio {
         worker = null
         runningDevice = null
         status = newStatus
-        RadioLog.clear()
         org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onSdrDisconnected()
     }
 
@@ -784,7 +783,6 @@ object SdrRadio {
                         droppedOff()
                     }
                     status = if (net) "$deviceLabel: " + ((sdr as? RtlTcp)?.why?.let { "can't connect, $it" } ?: "connection lost") + ", retrying" else UNPLUGGED
-                    RadioLog.clear()
                     org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onSdrDisconnected()
                     if (!net) clearUnpluggedSoon()
                     // Plugged back in (it gets a new name), only stuck, or the network server may be back: try again shortly.
