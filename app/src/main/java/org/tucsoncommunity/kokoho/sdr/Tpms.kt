@@ -569,7 +569,8 @@ object TpmsLog {
         val firstLon: Double?,
         val lastLat: Double?,
         val lastLon: Double?,
-        val sightings: Int
+        val sightings: Int,
+        val lastSnrDb: Int = peakSnrDb
     )
 
     private val entries = ConcurrentHashMap<String, Entry>()
@@ -595,7 +596,8 @@ object TpmsLog {
                 firstLon = lon,
                 lastLat = lat,
                 lastLon = lon,
-                sightings = 1
+                sightings = 1,
+                lastSnrDb = roundedSnr
             )
         } else {
             prev.copy(
@@ -604,7 +606,8 @@ object TpmsLog {
                 lastSeen = nowMs,
                 lastLat = lat ?: prev.lastLat,
                 lastLon = lon ?: prev.lastLon,
-                sightings = prev.sightings + 1
+                sightings = prev.sightings + 1,
+                lastSnrDb = roundedSnr
             )
         }
         entries[fKey] = updated

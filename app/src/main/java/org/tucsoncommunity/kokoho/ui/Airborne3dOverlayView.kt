@@ -358,18 +358,22 @@ internal class Airborne3dOverlayView(context: Context) : View(context) {
         selectionRingBitmap = ringBitmap
     }
 
+    private var darkUi: Boolean = true
+
     fun updateScene(
         newTargets: List<AirborneTarget>,
         newDomes: List<DroneAirspaceDome>,
         selectedUuid: String?,
         cameraTopPaddingPx: Double = topPaddingPx,
-        newStandaloneOperators: List<StandaloneOperatorPin> = emptyList()
+        newStandaloneOperators: List<StandaloneOperatorPin> = emptyList(),
+        isDark: Boolean = darkUi
     ) {
         targets = newTargets
         domes = newDomes
         standaloneOperators = newStandaloneOperators
         selectedEntityUuid = selectedUuid
         topPaddingPx = cameraTopPaddingPx
+        darkUi = isDark
         syncVisibilityAndRedraw()
     }
 
@@ -768,7 +772,8 @@ internal class Airborne3dOverlayView(context: Context) : View(context) {
 
             if (d.label.isNotBlank()) {
                 val labelY = by + (bmp.height * 0.46f) + 13f * density
-                textHaloPaint.color = if (d.isAircraft) solidColor else 0xEE090D16.toInt()
+                textHaloPaint.color = if (darkUi) 0xF00F172A.toInt() else 0xF2FFFFFF.toInt()
+                textFillPaint.color = if (darkUi) 0xFFFFFFFF.toInt() else 0xFF1B1F27.toInt()
                 val prevTextAlpha = textFillPaint.alpha
                 textFillPaint.alpha = (opFactor * 255f).toInt().coerceIn(110, 255)
                 canvas.drawText(d.label, bx, labelY, textHaloPaint)
@@ -878,10 +883,11 @@ internal class Airborne3dOverlayView(context: Context) : View(context) {
             canvas.drawBitmap(bmp, -bmp.width * 0.5f, -bmp.height * 0.5f, bitmapPaint)
             canvas.restore()
 
-            // 6. Crisp altitude/agency label beneath the elevated puck
+            // 6. Crisp high-contrast altitude/agency label beneath the elevated puck
             if (t.label.isNotBlank()) {
                 val labelY = p.airY + (bmp.height * 0.5f * p.perspectiveScale) + 13.5f * density
-                textHaloPaint.color = if (t.isAircraft) solidColor else 0xF0090D16.toInt()
+                textHaloPaint.color = if (darkUi) 0xF00F172A.toInt() else 0xF2FFFFFF.toInt()
+                textFillPaint.color = if (darkUi) 0xFFFFFFFF.toInt() else 0xFF1B1F27.toInt()
                 canvas.drawText(t.label, p.airX, labelY, textHaloPaint)
                 canvas.drawText(t.label, p.airX, labelY, textFillPaint)
             }

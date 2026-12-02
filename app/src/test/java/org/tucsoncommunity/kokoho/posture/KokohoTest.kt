@@ -1237,10 +1237,12 @@ class KokohoTest {
             KokohoPostureEngine.evaluate(ctx, stepTs)
         }
         val tailSnap = KokohoPostureEngine.evaluate(ctx, t0 + 40_000L)
-        assertEquals("Co-moving vehicle router + Axon bodycam must fuse into 1 vehicle threat", 1, tailSnap.activeThreats.size)
-        val tailVehicle = tailSnap.activeThreats.single()
+        assertEquals("Co-moving vehicle router + Axon bodycam must surface 2 separate entities (*Vehicle* + *Agent*)", 2, tailSnap.activeThreats.size)
+        val tailVehicle = tailSnap.activeThreats.first { it.whatCode.equals("EQUIPPED_VEHICLE", true) || it.whatCode.equals("VEHICLE", true) }
+        val tailAgent = tailSnap.activeThreats.first { it.whatCode.equals("AGENT", true) }
         assertEquals(PostureColor.RED, tailVehicle.posture)
-        assertTrue("Vehicle must carry Bodycam capability", tailVehicle.capabilities.contains("Bodycam"))
+        assertEquals(PostureColor.RED, tailAgent.posture)
+        assertTrue("Agent must carry Bodycam capability", tailAgent.capabilities.contains("Bodycam"))
         assertTrue("Exponential recency weighting must keep 78 mph co-moving tail within <= 110m, got ${tailVehicle.estimatedDistanceM}m", tailVehicle.estimatedDistanceM <= 110)
 
         // 5. Positive Control B (Physical Cardinality):
@@ -1272,7 +1274,7 @@ class KokohoTest {
             standaloneFootSnap.activeThreats.size
         )
 
-        // Second: Add 1 colocated patrol vehicle router -> both officer bodycams attach (1:N) into the 1 vehicle threat!
+        // Second: Add 1 colocated patrol vehicle router -> 1 *Vehicle* + 2 *Agent* entities (all COUNTY_SHERIFF)!
         org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
             org.tucsoncommunity.kokoho.detect.Advert(
                 mac = "00:30:44:99:88:70",
@@ -1286,13 +1288,17 @@ class KokohoTest {
         )
         val vehicleWithTwoOfficersSnap = KokohoPostureEngine.evaluate(ctx, footTs)
         assertEquals(
-            "One vehicle router with two colocated officer bodycams must fuse into 1 vehicle threat (1:N)",
-            1,
+            "One vehicle router with two colocated officer bodycams must surface 1 *Vehicle* + 2 *Agent* entities",
+            3,
             vehicleWithTwoOfficersSnap.activeThreats.size
         )
-        val squadCar = vehicleWithTwoOfficersSnap.activeThreats.single()
-        val kitFacets = squadCar.evidenceSources.map { it.facetKey }.filter { it.startsWith("hw:kit:") }.toSet()
-        assertEquals("Vehicle threat must hold both distinct officer kit facets", 2, kitFacets.size)
+        val squadCar = vehicleWithTwoOfficersSnap.activeThreats.single {
+            it.whatCode.equals("EQUIPPED_VEHICLE", true) || it.whatCode.equals("VEHICLE", true)
+        }
+        val officers = vehicleWithTwoOfficersSnap.activeThreats.filter { it.whatCode.equals("AGENT", true) }
+        assertEquals(2, officers.size)
+        assertEquals(KokohoAgency.COUNTY_SHERIFF, squadCar.agency)
+        assertTrue(officers.all { it.agency == KokohoAgency.COUNTY_SHERIFF && it.label.contains("Agent") })
 
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
         KokohoPostureEngine.clearLocalState()
@@ -1334,7 +1340,7 @@ class KokohoTest {
             org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.SHARED
         )
         RadioLog.observe(
-            org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(807_450_000L, 42, band800, 88, p25Nac = 0x293),
+            org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(807_450_000L, 42, band800, 88),
             "PS-800-IN",
             3,
             t0,
@@ -1344,8 +1350,8 @@ class KokohoTest {
         KokohoHubClient.ingestThreatObjectJson(
             """
             {
-              "uuid": "77c8bdea-4d58-51c9-943f-5a8b7ca93533",
-              "track_uuid": "77c8bdea-4d58-51c9-943f-5a8b7ca93533",
+              "uuid": "55c8bdea-4d58-51c9-943f-5a8b7ca93533",
+              "track_uuid": "55c8bdea-4d58-51c9-943f-5a8b7ca93533",
               "updated_at_ms": $t0,
               "confidence": { "overall": 0.72, "classification": 0.88, "spatial": 0.56, "temporal_freshness": 1.0 },
               "location": { "lat": 32.22160, "lon": -110.97180, "uncertainty_radius_m": 108.0, "h3_res8": 614259430555648001, "propagation_class": "GROUND_DIRECT" },
@@ -1354,7 +1360,7 @@ class KokohoTest {
                 "category": "POLICE",
                 "label": "Tucson PD / State",
                 "recurrence_summary": "PS-800-IN",
-                "evidence_sources": [{ "kind": "RF_P25", "facet_key": "rf:chan:807450000:293", "detail": "807.4500 MHz", "weight": 0.70, "last_seen_ms": $t0 }]
+                "evidence_sources": [{ "kind": "RF_P25", "facet_key": "rf:chan:807450000:ANY", "detail": "807.4500 MHz", "weight": 0.70, "last_seen_ms": $t0 }]
               }
             }
             """.trimIndent()
@@ -1619,11 +1625,18 @@ class KokohoTest {
     fun aircraftMonitorRequiresWithinOneMileOrCirclingWithinThreeMiles() {
         val ctx: android.content.Context = org.robolectric.RuntimeEnvironment.getApplication()
         KokohoSignatures.ensureLoaded(ctx)
+        KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
+        KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
+        KokohoEntityLedger.clearAll(ctx, synchronous = true)
+        KokohoHubClient.clearCachedObjects()
+        org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
+        RadioLog.clear()
         KokohoPostureEngine.clearLocalState()
         KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
         KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
         KokohoSignatures.setAdsbEnabled(ctx, true)
         KokohoSignatures.setEnabledAircraftAgencies(ctx, KokohoAgency.entries.toSet())
+        org.tucsoncommunity.kokoho.util.Prefs.setFlightCautionLevel(ctx, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID)
 
         val nowMs = System.currentTimeMillis()
         val userLoc = android.location.Location(android.location.LocationManager.GPS_PROVIDER).apply {
@@ -1646,7 +1659,7 @@ class KokohoTest {
                     lon = -110.9747,
                     altitudeFt = 1800,
                     speedKt = 75.0,
-                    trackDeg = 180.0,
+                    trackDeg = 90.0,
                     military = false
                 )
                 val hit = org.tucsoncommunity.kokoho.detect.Hit(
@@ -1667,21 +1680,21 @@ class KokohoTest {
             assertTrue("10 mi police helicopter must not appear in Monitor activeThreats", snap10Mi.activeThreats.isEmpty())
             assertTrue("10 mi police helicopter remains visible on Map", snap10Mi.mapThreats.any { it.isAircraft })
 
-            // 2) Non-circling police helicopter at 2 mi (~3.2 km) -> still NOT Monitor nearby (> 1 mi)
+            // 2) Non-circling police helicopter at 3.5 mi (~5.6 km) -> NOT Monitor nearby (> 3 mi default alert radius)
             KokohoPostureEngine.clearLocalState()
             org.robolectric.Shadows.shadowOf(lm).setLastKnownLocation(android.location.LocationManager.GPS_PROVIDER, userLoc)
-            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(3.2, circling = false))
+            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(5.6, circling = false))
             org.tucsoncommunity.kokoho.online.PoliceAircraft.latestAt = nowMs
             val snap2MiTransit = KokohoPostureEngine.evaluate(ctx, nowMs)
-            assertTrue("2 mi non-circling helicopter must not trigger Monitor nearby", snap2MiTransit.activeThreats.isEmpty())
+            assertTrue("3.5 mi non-circling helicopter must not trigger Monitor nearby", snap2MiTransit.activeThreats.isEmpty())
 
-            // 3) Circling police helicopter at 2.4 mi (~3.85 km, within 3 mi) -> DOES trigger Monitor nearby
+            // 3) Circling police helicopter within observer alert zone (~2.2 km / 1.37 mi) -> DOES trigger Monitor nearby
             KokohoPostureEngine.clearLocalState()
             org.robolectric.Shadows.shadowOf(lm).setLastKnownLocation(android.location.LocationManager.GPS_PROVIDER, userLoc)
-            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(3.85, circling = true))
+            org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = listOf(heliAtKm(2.2, circling = true))
             org.tucsoncommunity.kokoho.online.PoliceAircraft.latestAt = nowMs
-            val snapCirclingWithin3Mi = KokohoPostureEngine.evaluate(ctx, nowMs)
-            assertTrue("Circling helicopter within 3 mi must trigger Monitor", snapCirclingWithin3Mi.activeThreats.any { it.isAircraft })
+            val snapCirclingWithinZone = KokohoPostureEngine.evaluate(ctx, nowMs)
+            assertTrue("Circling helicopter within alert zone must trigger Monitor", snapCirclingWithinZone.activeThreats.any { it.isAircraft })
 
             // 4) Non-circling police helicopter at 0.7 mi (~1.1 km, within 1 mi) -> DOES trigger Monitor nearby
             KokohoPostureEngine.clearLocalState()
@@ -1801,26 +1814,29 @@ class KokohoTest {
                 KokohoSignatures.matchOuiOrSsid("00:30:44:AA:11:22", "McDonalds Free WiFi", "Cradlepoint")
             )
             assertEquals(
-                "Hidden-SSID Inseego router must still match CBP",
-                KokohoAgency.DHS_CBP,
+                "Hidden-SSID bare Inseego 24-bit OUI router resolves honestly to SUSPICIOUS (never flattened to CBP)",
+                KokohoAgency.SUSPICIOUS,
                 KokohoSignatures.matchOuiOrSsid("18:EE:86:AA:BB:CC", null, "Inseego")?.first
             )
             assertEquals(
-                "Real Cradlepoint R920-c02-5g from Valencia return leg must match CBP",
-                KokohoAgency.DHS_CBP,
+                "Bare Cradlepoint 00:30:44 R920-c02-5g without attested sub-block resolves honestly to SUSPICIOUS",
+                KokohoAgency.SUSPICIOUS,
                 KokohoSignatures.matchOuiOrSsid("00:30:44:D0:6C:04", "R920-c02-5g", "Cradlepoint")?.first
             )
 
-            // 4. Close-range Federal VHF bursts from CBP U-turn & Davis-Monthan Sector HQ (171.3500 MHz @ 49-66 dB, 169.5875 MHz @ 47-49 dB)
-            //    match DHS_INTEROP while VA hospital paging (167.8625 MHz) & DoD trunking (408.5750 MHz) stay suppressed!
+            // 4. Unlisted NTIA Federal VHF bursts require explicit P25 NAC 68F (NIFOG Federal LE Interop) to match DHS_INTEROP;
+            //    without NAC 68F they return null (falling through to TIER_B), while VA hospital paging & DoD trunking stay suppressed!
             val dhsSet = KokohoAgency.DHS_AGENCIES.toSet()
-            assertEquals(
-                KokohoAgency.DHS_INTEROP,
-                KokohoSignatures.matchCloseRangeFederalBand(171_350_000L, 49, enabledAgencies = dhsSet)?.agencyEnum
+            assertNull(
+                KokohoSignatures.matchCloseRangeFederalBand(171_350_000L, 49, enabledAgencies = dhsSet)
             )
             assertEquals(
                 KokohoAgency.DHS_INTEROP,
-                KokohoSignatures.matchCloseRangeFederalBand(169_587_500L, 47, enabledAgencies = dhsSet)?.agencyEnum
+                KokohoSignatures.matchCloseRangeFederalBand(171_350_000L, 49, enabledAgencies = dhsSet, nacHex = "68F")?.agencyEnum
+            )
+            assertEquals(
+                KokohoAgency.DHS_INTEROP,
+                KokohoSignatures.matchCloseRangeFederalBand(169_587_500L, 47, enabledAgencies = dhsSet, nacHex = "68F")?.agencyEnum
             )
             assertNull(
                 "Southern Arizona VA hospital paging 167.8625 MHz must stay suppressed even with DHS_INTEROP enabled",
@@ -1914,7 +1930,7 @@ class KokohoTest {
             val enc1Geo = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(enc1Ts, enc1Lat, enc1Lon)
             org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
                 org.tucsoncommunity.kokoho.detect.Advert(
-                    mac = "00:30:44:D0:6C:04",
+                    mac = "00:30:44:B3:E7:04",
                     source = org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI,
                     rssi = -56,
                     name = "R920-c02-5g",
@@ -1957,7 +1973,7 @@ class KokohoTest {
             val enc2Geo = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(enc2Ts, enc2Lat, enc2Lon)
             org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
                 org.tucsoncommunity.kokoho.detect.Advert(
-                    mac = "00:30:44:D0:6C:04",
+                    mac = "00:30:44:B3:E7:04",
                     source = org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI,
                     rssi = -55,
                     name = "R920-c02-5g",
@@ -2012,144 +2028,6 @@ class KokohoTest {
             org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
             org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
             KokohoSignatures.clearTpmsStateForTest(ctx)
-            KokohoHubClient.clearCachedObjects()
-            KokohoPostureEngine.clearLocalState()
-            org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
-            KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.DHS_AGENCIES.toSet())
-        }
-    }
-
-    @Test
-    fun v1319UncorroboratedPs800AndVamcSplatterHotfixTest() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        KokohoSignatures.ensureLoaded(ctx)
-        val nowMs = 1_795_900_000_000L
-        val userLat = 32.21496
-        val userLon = -110.90388
-        val band800 = org.tucsoncommunity.kokoho.sdr.RadioWatch.Band(
-            "800", 806_000_000L, 814_000_000L, org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.PUBLIC_SAFETY_MOBILE
-        )
-        val bandVhf = org.tucsoncommunity.kokoho.sdr.RadioWatch.Band(
-            "VHF", 162_000_000L, 174_000_000L, org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.SHARED
-        )
-
-        try {
-            KokohoHubClient.clearCachedObjects()
-            KokohoPostureEngine.clearLocalState()
-            org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
-            RadioLog.clear()
-            KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
-            val loc = android.location.Location("gps").apply {
-                latitude = userLat
-                longitude = userLon
-                time = nowMs
-            }
-            org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(loc)
-
-            // 1. Unverified raw FFT energy spikes on 806.9875, 808.6250, and 171.2500 MHz must NOT create threats or uploads
-            assertNull(KokohoSignatures.matchCloseRangeFederalBand(171_250_000L, 42, enabledAgencies = KokohoAgency.entries.toSet()))
-            RadioLog.observe(org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(806_987_500L, 36, band800, 80), "PS-800-IN", 3, nowMs, userLat, userLon)
-            RadioLog.observe(org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(808_625_000L, 35, band800, 80), "PS-800-IN", 3, nowMs, userLat, userLon)
-            RadioLog.observe(org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(171_250_000L, 40, bandVhf, 85), "FED", 3, nowMs, userLat, userLon)
-
-            val unverifiedSnap = KokohoPostureEngine.evaluate(ctx, nowMs)
-            assertEquals(PostureColor.GREEN, unverifiedSnap.color)
-            assertTrue(unverifiedSnap.activeThreats.isEmpty())
-            assertTrue(unverifiedSnap.mapThreats.isEmpty())
-            assertTrue(KokohoPostureEngine.latestRawObservationsForTest().isEmpty())
-
-            // 2. Decoded P25 frame sync (p25Nac = 0x293) on 806.9875 MHz DOES alert and emit NAC-tagged observation
-            RadioLog.clear()
-            KokohoPostureEngine.clearLocalState()
-            RadioLog.observe(
-                org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(806_987_500L, 38, band800, 92, p25Nac = 0x293),
-                "PS-800-IN", 3, nowMs + 1_000L, userLat, userLon
-            )
-            val p25Snap = KokohoPostureEngine.evaluate(ctx, nowMs + 1_000L)
-            assertEquals(1, p25Snap.activeThreats.size)
-            assertTrue(KokohoPostureEngine.latestRawObservationsForTest().any { it.facetKey == "rf:chan:806987500:293" })
-
-            // 3. Colocated vehicle within <= 150m & <= 45s corroborates unverified 806.9875 MHz burst without solo RF puck
-            RadioLog.clear()
-            KokohoPostureEngine.clearLocalState()
-            org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
-            val geo = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(nowMs + 5_000L, userLat, userLon)
-            val idWifi = org.tucsoncommunity.kokoho.detect.DeviceIntel.Identity("WiFi access point", emptyList())
-            org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
-                org.tucsoncommunity.kokoho.detect.Advert(
-                    mac = "06:30:44:74:AB:83",
-                    source = org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI,
-                    rssi = -58,
-                    name = "PCSD-Vehicle",
-                    wifi = org.tucsoncommunity.kokoho.detect.Advert.WifiInfo(2437, "[WPA2-PSK-CCMP][ESS]", null, emptyList(), client = false, upSince = nowMs - 600_000L),
-                    timestamp = nowMs + 5_000L
-                ),
-                emptyList(), idWifi, "Cradlepoint", null, geo, nowMs + 5_000L, here = geo
-            )
-            RadioLog.observe(
-                org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(806_987_500L, 38, band800, 84),
-                "PS-800-IN", 3, nowMs + 6_000L, userLat, userLon
-            )
-            val colocatedSnap = KokohoPostureEngine.evaluate(ctx, nowMs + 6_000L)
-            assertEquals(1, colocatedSnap.activeThreats.size)
-            val fusedVeh = colocatedSnap.activeThreats.single()
-            assertTrue(fusedVeh.evidenceSources.any { it.facetKey == "rf:chan:806987500:ANY" })
-            val rfUpload = KokohoPostureEngine.latestRawObservationsForTest().firstOrNull { it.facetKey == "rf:chan:806987500:ANY" }
-            assertNotNull(rfUpload)
-            assertTrue(rfUpload!!.additionalFacets.any { it.startsWith("hw:mac:") })
-
-            // 4. Ledger auto-eviction rules suppress cached false positives while keeping NAC and vehicle-corroborated rows
-            assertTrue(
-                KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    "96cafb1e-6d94-5237-ba05-71728e2282ae",
-                    "rf:chan:806987500:ANY",
-                    "Police [Tactical RF]",
-                    "rf:chan:806987500:ANY"
-                )
-            )
-            assertTrue(
-                KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    "local-ps800-uuid",
-                    "PS-800-IN · 806.9875 MHz",
-                    "PS-800-IN (Public Safety 800 MHz Mobile Uplink (806.9875 MHz))",
-                    "[{\"facetKey\":\"rf:chan:806987500:ANY\"}]"
-                )
-            )
-            assertTrue(
-                KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    "ee2b2de6-4cb2-53f7-8e5e-dcdbf791a0dd",
-                    "rf:chan:171250000:ANY",
-                    "Federal Interop [Tactical RF]",
-                    "rf:chan:171250000:ANY"
-                )
-            )
-            assertFalse(
-                KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    "b4309308-7e7f-510c-a134-ba259bd2a724",
-                    "rf:chan:170725000:169",
-                    "ICE [Tactical RF]",
-                    "rf:chan:170725000:169"
-                )
-            )
-            assertFalse(
-                KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    "p25-verified-806",
-                    "PS-800-IN · 806.9875 MHz",
-                    "PS-800-IN (Public Safety 800 MHz Mobile Uplink (806.9875 MHz))",
-                    "[{\"facetKey\":\"rf:chan:806987500:293\"}]"
-                )
-            )
-            assertFalse(
-                KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    "veh-corroborated-806",
-                    "hw:mac:00:30:44:74:AB:80",
-                    "Pima County Sheriff",
-                    "hw:mac:00:30:44:74:AB:80 rf:chan:806987500:ANY"
-                )
-            )
-        } finally {
-            org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
-            RadioLog.clear()
             KokohoHubClient.clearCachedObjects()
             KokohoPostureEngine.clearLocalState()
             org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()

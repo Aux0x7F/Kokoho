@@ -29,9 +29,7 @@ import org.tucsoncommunity.kokoho.KokohoApp
 import org.tucsoncommunity.kokoho.alpr.AlprStore
 import org.tucsoncommunity.kokoho.alpr.KnownCameras
 import org.tucsoncommunity.kokoho.data.AlertKind
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.DetectionEntity
-import org.tucsoncommunity.kokoho.data.DeviceDetailsEntity
 import org.tucsoncommunity.kokoho.data.KnownDeviceEntity
 import org.tucsoncommunity.kokoho.data.LastHeard
 import org.tucsoncommunity.kokoho.data.WhitelistCache
@@ -102,29 +100,29 @@ class ScanForegroundService : Service() {
         /** Re-applies Sentinel Link (joined, left, sharing switched) to a running scan. */
         const val ACTION_REFRESH_LINK = "org.tucsoncommunity.kokoho.action.REFRESH_LINK"
         const val ACTION_RESCAN = "org.tucsoncommunity.kokoho.action.RESCAN"
-        /** Saves a snapshot of the device list now, without opening the app (the notification's button, the car). */
+        /** Legacy snapshot action (no-op after Unified DB v2 removed RF Sentinel Snapshots). */
         const val ACTION_SNAPSHOT = "org.tucsoncommunity.kokoho.action.SNAPSHOT"
 
-        /** [ACTION_SNAPSHOT] from anywhere; [said] gets the line to show ("Snapshot saved: 42 devices"). */
         fun snapshotNow(context: Context, said: (String) -> Unit) {
-            val app = context.applicationContext
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                val n = runCatching { org.tucsoncommunity.kokoho.data.Snapshots.saveNow(app) }.getOrDefault(-1)
-                val msg = when {
-                    n < 0 -> "Couldn't save the snapshot"
-                    n == 0 -> "The list is empty: nothing to save"
-                    else -> "Snapshot saved: $n device${if (n == 1) "" else "s"}"
-                }
-                android.os.Handler(Looper.getMainLooper()).post { said(msg) }
-            }
+            android.os.Handler(Looper.getMainLooper()).post { said("Snapshots removed in Unified DB v2") }
         }
 
         /** Android downgrades an unfiltered BLE scan to opportunistic after ~30 min; restart before. */
         private const val BLE_RESTART_INTERVAL_MS = 25 * 60 * 1000L
         /** Bluetooth back on this soon after it went off: Android restarting it after a crash, not you turning it off. */
         private const val BT_RESTART_MS = 15_000L
-        /** Watchdog: a scanner silent this long is restarted. */
-        private const val BLE_SILENCE_MS = 2 * 60_000L
+        /** Active BLE zero-packet stall watchdog thresholds: 18 s while moving (>= 1.5 m/s), 30 s stationary. */
+        internal const val BLE_SILENCE_MOVING_MS = 18_000L
+        internal const val BLE_SILENCE_STATIONARY_MS = 30_000L
+        internal const val BLE_MOVING_SPEED_MPS = 1.5f
+        private const val BLE_SILENCE_MS = BLE_SILENCE_STATIONARY_MS
+
+        internal fun computeBleSilenceThresholdMs(speedMps: Float?): Long =
+            if (speedMps != null && speedMps.isFinite() && speedMps >= BLE_MOVING_SPEED_MPS) {
+                BLE_SILENCE_MOVING_MS
+            } else {
+                BLE_SILENCE_STATIONARY_MS
+            }
         /** After the screen comes on, the unfiltered BLE scan should be delivering again within this long. */
         private const val SCREEN_ON_CHECK_MS = 10_000L
         private const val WIFI_SILENCE_MS = 3 * 60_000L
@@ -332,26 +330,22 @@ class ScanForegroundService : Service() {
 
         /**
          * Applies the Pedestrian+ kinematic gate to local history persistence:
-         * on `!isDebug` while `STATIONARY` (`!allowUnflaggedHistory`), unflagged ambient `KnownDeviceEntity`
-         * and `DeviceDetailsEntity` rows are skipped so stationary home/work dwell never logs ambient devices.
+         * on `!isDebug` while `STATIONARY` (`!allowUnflaggedHistory`), unflagged ambient snapshots
+         * are skipped so stationary home/work dwell never logs ambient devices.
          */
         @androidx.annotation.VisibleForTesting
         internal fun filterHistoryForKinematicGate(
             seen: List<DeviceRegistry.Snapshot>,
-            details: List<DeviceDetailsEntity>,
             allowUnflaggedHistory: Boolean
-        ): Pair<List<DeviceRegistry.Snapshot>, List<DeviceDetailsEntity>> {
-            if (allowUnflaggedHistory) return seen to details
-            val keptSeen = seen.filter { s ->
+        ): List<DeviceRegistry.Snapshot> {
+            if (allowUnflaggedHistory) return seen
+            return seen.filter { s ->
                 s.hits.isNotEmpty() ||
                     s.remoteId != null ||
                     s.known?.favorite == true ||
                     !s.known?.alias.isNullOrBlank() ||
                     !s.known?.note.isNullOrBlank()
             }
-            val keptMacs = keptSeen.map { it.mac }.toHashSet()
-            val keptDetails = details.filter { it.mac in keptMacs }
-            return keptSeen to keptDetails
         }
     }
 
@@ -376,6 +370,7 @@ class ScanForegroundService : Service() {
     private var nanRemoteId: NanRemoteId? = null
 
     private val classified = ConcurrentHashMap<String, Classified>()
+    private val stationaryClutterRecordedThisSession = ConcurrentHashMap.newKeySet<String>()
     private val lastAlerted = ConcurrentHashMap<String, Long>()
     private val lastLogged = ConcurrentHashMap<String, Long>()
     private val lastDroneOverhead = ConcurrentHashMap<String, Long>()
@@ -470,7 +465,6 @@ class ScanForegroundService : Service() {
         if (it.hasSpeed() && isRunning && wifiWanted()) {
             PassByWifiScanScheduler.onSpeedSample(it.speed.toDouble(), sysNow) { wifiEngine.requestScan() }
         }
-        TripRecorder.onLocation(it)
         checkKnownAlpr(it)
         cellMonitor?.onLocation(it)
     }
@@ -508,22 +502,11 @@ class ScanForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         NotificationHelper.createChannels(this)
+        org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.attachContext(this)
         serviceScope.launch(Dispatchers.IO) {
             OuiWatchlist.load(this@ScanForegroundService)
-            val rolling24hAgo = System.currentTimeMillis() - 24L * 3_600_000L
-            val db = AppDatabase.getInstance(this@ScanForegroundService)
-            runCatching {
-                val familiarMacs = db.knownDeviceDao().familiarFixed(org.tucsoncommunity.kokoho.detect.FixedRouter.MIN_SESSIONS, rolling24hAgo)
-                val spots = if (familiarMacs.isEmpty()) emptyList() else familiarMacs.chunked(500).flatMap { db.detectionDao().spots(it) }
-                org.tucsoncommunity.kokoho.detect.FixedRouter.load(familiarMacs, spots)
-            }
-            // Maintain bounded 48-hour unfiltered evidence ring in SQLite
-            runCatching {
-                db.openHelper.writableDatabase.execSQL(
-                    "DELETE FROM known_devices WHERE favorite = 0 AND alias IS NULL AND note IS NULL AND lastSeen < ?",
-                    arrayOf<Any>(System.currentTimeMillis() - 48L * 3_600_000L)
-                )
-            }
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.getDatabase(this@ScanForegroundService)
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.hydrateFixedRouter(this@ScanForegroundService)
         }
 
         pipelineThread = HandlerThread("rf-pipeline").apply { start() }
@@ -532,16 +515,24 @@ class ScanForegroundService : Service() {
             val t = System.currentTimeMillis()
             lastBleResultAt = t
             bleResults.incrementAndGet()
-            bleWatchdogRestartAt?.let { onRecovered("Bluetooth", it, t); bleWatchdogRestartAt = null; bleSilenceMs = BLE_SILENCE_MS }
+            bleWatchdogRestartAt?.let {
+                onRecovered("Bluetooth", it, t)
+                bleWatchdogRestartAt = null
+                bleSilenceMs = computeBleSilenceThresholdMs(lastFix?.takeIf { fix -> fix.hasSpeed() }?.speed)
+            }
             // Another Sentinel's link advert: handled by Sentinel Link, not a device to list.
             if (org.tucsoncommunity.kokoho.link.PhoneLink.onScanResult(r)) return@BleScanEngine
             pipeline.post { AdvertFactory.fromBle(r)?.let(::processPhone) }
         }
-        wifiEngine = WifiScanEngine(this) { results ->
+        wifiEngine = WifiScanEngine(this, callbackHandler = pipeline) { results ->
             val t = System.currentTimeMillis()
             lastWifiResultAt = t
             wifiWatchdogRestartAt?.let { onRecovered("WiFi", it, t); wifiWatchdogRestartAt = null; wifiSilenceMs = WIFI_SILENCE_MS }
-            pipeline.post { results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) } }
+            if (android.os.Looper.myLooper() == pipeline.looper) {
+                results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) }
+            } else {
+                pipeline.post { results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) } }
+            }
         }
 
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -591,11 +582,9 @@ class ScanForegroundService : Service() {
         }
 
         if (!isRunning) {
-            if (Prefs.autoRecordTrace(this) && !TripRecorder.isRecording && hasFineLocation()) {
-                serviceScope.launch { TripRecorder.start(this@ScanForegroundService); updateLocationOnMain() }
-            }
             DeviceRegistry.startSession()
             classified.clear()
+            stationaryClutterRecordedThisSession.clear()
             lastGoodGpsAt = 0L
             gpsAt = 0L; gpsAccuracyM = null
             AlertPlayer.preload(this)
@@ -890,11 +879,11 @@ class ScanForegroundService : Service() {
     fun updateLocationUpdates() {
         val locating = Prefs.pinpointFlagged(this) && System.currentTimeMillis() < locatingUntil
         val wanted = hasFineLocation() &&
-            (ownOn() || Prefs.gpsTaggingEnabled(this) || Prefs.followerAlerts(this) || TripRecorder.isRecording || knownAlprActive() ||
+            (ownOn() || Prefs.gpsTaggingEnabled(this) || Prefs.followerAlerts(this) || knownAlprActive() ||
                 mapVisible || onlineActive() || locating)
-        // Frequent fixes while scanning on Monitor, recording a trace, or watching for known cameras
+        // Frequent fixes while scanning on Monitor or watching for known cameras
         // (at highway speed a 20 s interval could skip right past one).
-        val fast = ownOn() || TripRecorder.isRecording || knownAlprActive() || mapVisible || locating
+        val fast = ownOn() || knownAlprActive() || mapVisible || locating
         val mode = when { locating -> 2; fast -> 1; else -> 0 }
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
         if (locationListening && (!wanted || mode != locationMode)) {
@@ -1130,14 +1119,6 @@ class ScanForegroundService : Service() {
         }
         // Over the mesh too (Meshtastic node): not the user's own whitelisted devices.
         if (toMesh && sharing() && !WhitelistCache.contains(mac)) { meshOutbox?.add(a, c.hits, now); mqttOutbox?.add(a, c.hits, now) }
-        if (TripRecorder.isRecording) {
-            TripRecorder.onDevice(
-                mac, a.rssi, a.source.name,
-                if (WhitelistCache.contains(mac)) null else c.hits.firstOrNull(),
-                a.name, c.vendor, c.identity.type, placedLoc, now,
-                org.tucsoncommunity.kokoho.usb.ProbeIntel.of(mac)?.probed.orEmpty()
-            )
-        }
 
         if (via == null) remoteId?.let { info -> if (loc != null) maybeAlertDroneOverhead(a, info, loc, now) }
         if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
@@ -1154,6 +1135,18 @@ class ScanForegroundService : Service() {
                 this, mac, trackerHit.label, a.rssi, now, DeviceRegistry.linkedFrom(mac))
         ) return
         if (WhitelistCache.contains(mac)) return
+        if (via == null && placedLoc != null &&
+            (org.tucsoncommunity.kokoho.detect.FixedRouter.routerOnly(c.hits) || c.hits.any { it.category == Category.MOBILE_PRINTER }) &&
+            stationaryClutterRecordedThisSession.add(mac)
+        ) {
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.recordStationaryClutter(
+                context = this,
+                mac = mac,
+                lat = placedLoc.latitude,
+                lon = placedLoc.longitude,
+                nowMs = now
+            )
+        }
         if (!org.tucsoncommunity.kokoho.detect.FixedRouter.quiet(
                 mac, c.hits, a.name, a.wifi?.capabilities, placedLoc?.latitude, placedLoc?.longitude
             )
@@ -1169,19 +1162,7 @@ class ScanForegroundService : Service() {
         val followM = Prefs.followMinMeters(this).toDouble()
         // Followers that stay in range, and ones that keep turning up at places along your way.
         if (placedLoc != null && !best.listOnly) placeFollow.heard(mac, DeviceRegistry.linkedFrom(mac), now, placedLoc.latitude, placedLoc.longitude)
-        // A tag that can't say it's with its owner (Tile, SmartTag, Chipolo...) and never leaves a phone's
-        // side is that phone owner's, like an AirTag near its iPhone: no follow alert while that holds.
-        val withOwner = loc != null && best.category == Category.TRACKER && !SignatureEngine.reportsOwnerState(best) &&
-            ownerPhone(mac, now) != null
-        if (loc != null && Prefs.followerAlerts(this) && !trackerPaused && !best.listOnly && !withOwner &&
-            (DeviceRegistry.checkFollowing(mac, followMs, followM).also { if (it) placeFollow.alertedNow(mac, now) } ||
-                placeFollow.follower(mac, now, followMs, followM).also { if (it) DeviceRegistry.markFollowing(mac) }) &&
-            !org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, mac, now)
-        ) {
-            val off = alertsOff(best.category, mac, c.hits)
-            NotificationHelper.sendAlert(this, mac, best, a.rssi, following = true, banner = AlertKind.BANNER !in off)
-            AlertPlayer.play(this, best.tier, org.tucsoncommunity.kokoho.util.Spoken.device(this, best, following = true), following = true, off = off)
-        }
+        // Legacy checkFollowing direct alerts are intentionally disabled under KokohoAlertDriver.
     }
 
     /** [DeviceRegistry.ownerPhone] per tracker, rechecked every [OWNER_CHECK_MS]. */
@@ -1212,7 +1193,7 @@ class ScanForegroundService : Service() {
         // Where it was asked for: this phone's position, when the fix is fresh and good enough to place devices.
         val at = lastFix?.takeIf { usableForPlacing(it) }
             ?.let { it.latitude to it.longitude }
-        org.tucsoncommunity.kokoho.data.ProbeLog.record(this, mac, ssids, rssi, now, force = TripRecorder.isRecording,
+        org.tucsoncommunity.kokoho.data.ProbeLog.record(this, mac, ssids, rssi, now, force = false,
             wps = wps, fingerprint = fingerprint, at = at, traits = traits)
         val hits = OuiWatchlist.probeHits(ssids) + OuiWatchlist.fingerprintHits(fingerprint) + OuiWatchlist.wpsHits(wps) +
             OuiWatchlist.fingerprintHits(skeleton?.let { org.tucsoncommunity.kokoho.usb.ProbeIntel.shapeKey(it) }) +
@@ -1563,15 +1544,19 @@ class ScanForegroundService : Service() {
 
     /** Resolves manufacturer/service-UUID vendors (even for randomized BLE adverts such as Axon BWC/Signal). */
     private fun advertVendors(a: Advert, macVendor: String?): Pair<List<String>, String?> {
+        val isRandomStaticBle = a.isBle && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isRandomStaticBleMac(a.mac)
         val companyVendors = a.manufacturerData.keys.mapNotNull { id ->
-            when (id) {
-                0x067C -> "Axon Enterprise"
+            when {
+                id == 0x067C -> "Axon Enterprise"
+                isRandomStaticBle && id == 0x04EC -> null
                 else -> VendorDb.company(id)
             }
         }
         val serviceVendors = a.serviceUuids.mapNotNull { uuid ->
             when (Advert.shortOf(uuid)) {
-                0xFE6C -> "Axon Enterprise"
+                0xFE6C, 0xFC81, 0xFE6B -> "Axon Enterprise"
+                0xFE79, 0xFD66 -> "Zebra Technologies"
+                0xFD8E, 0xFE04 -> if (isRandomStaticBle) null else "Motorola Solutions"
                 else -> null
             }
         }
@@ -1627,19 +1612,20 @@ class ScanForegroundService : Service() {
     }
 
     private fun logDetection(
-        mac: String, source: String, hit: Hit, now: Long, latitude: Double?, longitude: Double?,
-        rssi: Int = 0, vendor: String? = null, deviceName: String? = null, radio: String? = null, heardBy: String? = null
+        @Suppress("UNUSED_PARAMETER") mac: String,
+        @Suppress("UNUSED_PARAMETER") source: String,
+        @Suppress("UNUSED_PARAMETER") hit: Hit,
+        @Suppress("UNUSED_PARAMETER") now: Long,
+        @Suppress("UNUSED_PARAMETER") latitude: Double?,
+        @Suppress("UNUSED_PARAMETER") longitude: Double?,
+        @Suppress("UNUSED_PARAMETER") rssi: Int = 0,
+        @Suppress("UNUSED_PARAMETER") vendor: String? = null,
+        @Suppress("UNUSED_PARAMETER") deviceName: String? = null,
+        @Suppress("UNUSED_PARAMETER") radio: String? = null,
+        @Suppress("UNUSED_PARAMETER") heardBy: String? = null
     ) {
-        val tag = Prefs.gpsTaggingEnabled(this)
-        val row = DetectionEntity(
-            mac = mac, label = hit.label, source = source, rssi = rssi, timestamp = now,
-            latitude = if (tag) latitude else null, longitude = if (tag) longitude else null,
-            category = hit.category.name, confidence = hit.confidence, evidence = hit.evidence,
-            vendor = vendor, deviceName = deviceName, radio = radio, heardBy = heardBy
-        )
-        serviceScope.launch {
-            AppDatabase.getInstance(this@ScanForegroundService).detectionDao().insert(row)
-        }
+        // Intentional detections are persisted exclusively via KokohoDatabaseV2 (KokohoEntityLedger + user_reports);
+        // raw debug telemetry is handled by FieldTelemetryLogger on BuildConfig.DEBUG builds.
     }
 
     /**
@@ -1650,10 +1636,10 @@ class ScanForegroundService : Service() {
         Prefs.categoryAlertsOff(this, category) + (if (mac != null) OuiWatchlist.alertsOff(mac, hits) else emptySet())
 
     private fun maybeAlert(a: Advert, best: Hit, hits: List<Hit>, now: Long, via: String? = null) {
-        // Someone else's tracker nearby is normal; trackers only alert when they follow you.
+        // Single-brain Monitor parity: raw sensor hits NEVER fire AlertPlayer or NotificationHelper directly.
+        // Instead, trigger KokohoPostureEngine.evaluate so PostureAlertSubscriber alerts strictly on Monitor surface/escalation.
         if (best.category == Category.TRACKER) return
         if (best.listOnly || best.confidence < Prefs.alertThreshold(this, best.category)) return
-        // Traffic cabinets, fixed routers (>48h TSF uptime), and open guest Wi-Fi VAPs: collected and logged, never alerted.
         if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isIgnoredInfrastructureOrRetail(a.mac, a.name)) return
         val wifi = a.wifi
         if (wifi != null && !wifi.client && !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(a.name)) {
@@ -1661,22 +1647,16 @@ class ScanForegroundService : Service() {
             if (upSince != null && now > upSince && (now - upSince) > org.tucsoncommunity.kokoho.posture.KokohoSignatures.MAX_MOBILE_BEACON_UPTIME_MS) return
             if (!a.name.isNullOrBlank() && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isOpenPublicWifiCapabilities(wifi.capabilities)) return
         }
-        // A shop's router you pass every day near its home spot: listed and logged, no alert (re-alerts if it moves!).
         val alertPos = lastLocation ?: lastFix
         if (org.tucsoncommunity.kokoho.detect.FixedRouter.quiet(
                 a.mac, hits, a.name, a.wifi?.capabilities, alertPos?.latitude, alertPos?.longitude
             )
         ) return
-        // Acknowledged from the list: listed and logged, no alert.
         if (org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, a.mac, now)) return
-        val window = Prefs.dedupeWindowMs(this)
-        val last = lastAlerted[a.mac] ?: 0L
-        if (now - last <= window) return
         lastAlerted[a.mac] = now
-        // The ways your watchlist entry for it says not to alert.
-        val off = alertsOff(best.category, a.mac, hits)
-        NotificationHelper.sendAlert(this, a.mac, best, a.rssi, via = via, banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, best.tier, org.tucsoncommunity.kokoho.util.Spoken.device(this, best, via = via), off = off)
+        if (via == null) {
+            requestImmediatePostureEvaluation(now)
+        }
     }
 
     private fun knownAlprActive() = (Prefs.knownAlprAlerts(this) || Prefs.speedCameraAlerts(this)) &&
@@ -1692,153 +1672,40 @@ class ScanForegroundService : Service() {
      * Runs on the main thread with each location fix; the lookup is a cheap
      * bounding-box filter.
      */
-    private fun checkKnownAlpr(loc: Location) {
-        if (!knownAlprActive()) return
-        val now = System.currentTimeMillis()
-        val speed = if (loc.hasSpeed()) loc.speed else null
-        // Search out to the larger (speed camera) radius, then apply each kind's own.
-        val radius = KnownCameras.warnRadius(speed, org.tucsoncommunity.kokoho.alpr.KnownCamera.Kind.SPEED)
-        // Moving (~7 km/h or more): a camera facing across your way watches a cross street, not you.
-        val heading = if (loc.hasBearing() && (speed ?: 0f) >= 2f) loc.bearing.toDouble() else null
-        val near = KnownCameras.near(AlprStore.cameras, loc.latitude, loc.longitude, radius)
-            .filter { (cam, d) ->
-                wantsAlert(cam.type) && d <= KnownCameras.warnRadius(speed, cam.type) && KnownCameras.watchesYourWay(cam, heading, org.tucsoncommunity.kokoho.alpr.CameraDirections.of(this, cam)) &&
-                    !org.tucsoncommunity.kokoho.alpr.IgnoredCameras.contains(this, cam.osmId) // silenced from the map
-            }
-        val nearIds = near.map { it.first.osmId }.toSet()
-        alprLastDistance.keys.retainAll(nearIds)
-        alprLastAlert.entries.removeAll { now - it.value >= KNOWN_ALPR_REPEAT_MS } // a long drive passes many cameras
-        for ((cam, d) in near) {
-            val prev = alprLastDistance.put(cam.osmId, d)
-            // Only once a second fix shows you getting closer: a camera you just passed
-            // (or one near where the scan started) mustn't warn.
-            val approaching = prev != null && d < prev - 3
-            if (!approaching || now - (alprLastAlert[cam.osmId] ?: 0L) < KNOWN_ALPR_REPEAT_MS) continue
-            alprLastAlert[cam.osmId] = now
-            val alpr = cam.type == org.tucsoncommunity.kokoho.alpr.KnownCamera.Kind.ALPR
-            val hit = Hit(
-                Category.ALPR, if (alpr) "Known plate camera ahead" else "${cam.label} ahead", 80,
-                "${cam.label}, ~${org.tucsoncommunity.kokoho.util.Units.distance(d)} away" + (cam.operator?.let { ", operated by $it" } ?: "") +
-                    ". Mapped in OpenStreetMap" + (if (alpr) " - it may not broadcast any signal." else "."),
-                "OpenStreetMap (" + (if (alpr) "surveillance:type=ALPR" else "highway=speed_camera / enforcement") + "), ODbL"
-            )
-            val off = alertsOff(hit.category)
-            NotificationHelper.sendMapAlert(this, "alpr:" + cam.osmId, hit, lat = cam.lat, lon = cam.lon, banner = AlertKind.BANNER !in off)
-            AlertPlayer.play(this, hit.tier, org.tucsoncommunity.kokoho.util.Spoken.camera(this, cam), off = off)
-            break // one warning per fix is enough
-        }
+    private fun checkKnownAlpr(@Suppress("UNUSED_PARAMETER") loc: Location) {
+        // Legacy ALPR camera sidecar notifications are disabled; all alerts route strictly through KokohoAlertDriver.
     }
 
-    /** Remote ID puts the drone within ~200 m of you: alert once per drone per 5 minutes. */
+    /** Remote ID drone proximity triggers immediate single-brain Monitor evaluation rather than a separate out-of-band beep. */
     private fun maybeAlertDroneOverhead(a: Advert, info: RemoteId.Info, loc: Location, now: Long) {
         if (!Prefs.categoryEnabled(this, Category.DRONE) || WhitelistCache.contains(a.mac)) return
         if (org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, a.mac, now)) return
-        val hit = DroneProximity.overheadHit(info, loc.latitude, loc.longitude) ?: return
-        val last = lastDroneOverhead[a.mac] ?: 0L
-        if (now - last < DRONE_OVERHEAD_REPEAT_MS) return
+        DroneProximity.overheadHit(info, loc.latitude, loc.longitude) ?: return
         lastDroneOverhead[a.mac] = now
-        val off = alertsOff(hit.category, a.mac)
-        NotificationHelper.sendAlert(this, a.mac, hit, a.rssi, banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, hit.tier, "Drone overhead", off = off)
+        requestImmediatePostureEvaluation(now)
     }
 
     // ---- History & housekeeping -----------------------------------------------
 
-    private suspend fun loadHistory(mac: String) {
-        val known = AppDatabase.getInstance(this).knownDeviceDao().get(mac)
-        DeviceRegistry.setKnown(mac, known)
+    private suspend fun loadHistory(@Suppress("UNUSED_PARAMETER") mac: String) {
+        // Ambient per-MAC Room history lookup disabled under Unified DB v2 (`kokoho_v2.db`).
     }
 
     /**
      * Keeps the CPU awake for one short slice of periodic work (a WiFi scan
-     * request, a status/trace/history update). The lock is never held between
+     * request, a status/trace update). The lock is never held between
      * slices, so the phone can still deep-sleep; BLE results wake it by themselves.
      */
     private fun holdAwake() {
         runCatching { wakeLock?.acquire(WAKE_SLICE_MS) }
     }
 
-    /** Sightings to merge into known_devices, and the pages to save ([LastHeard]), taken synchronously from memory. */
-    private class HistoryBatch(val seen: List<DeviceRegistry.Snapshot>, val sessionStart: Long, val details: List<DeviceDetailsEntity>)
-
-    /** When each device's page was last saved, and the matches it had then. */
-    private val detailsSaved = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
-
-    /** [final]: the scan is stopping, so every page with something newer is saved. */
-    private fun takeHistory(final: Boolean = false): HistoryBatch? {
-        val since = lastHistoryFlush
-        val now = System.currentTimeMillis()
-        lastHistoryFlush = now
-        // Forget long-unsaved devices (rotating addresses): one heard again is just saved again.
-        detailsSaved.values.removeIf { now - it.first > 2 * DETAILS_SAVE_MS }
-        // Settings › Sentinel Link: devices only a linked Sentinel heard are saved only when that's on.
-        val saveLinked = Prefs.saveLinked(this)
-        val seen = DeviceRegistry.summaries(since).filter {
-            (it.hits.isNotEmpty() || it.remoteId != null ||
-                org.tucsoncommunity.kokoho.posture.KokohoSignatures.isRelevantBleOrWifiCandidate(it.mac, it.name, it.vendor, it.remoteId != null, false)) &&
-                (saveLinked || !org.tucsoncommunity.kokoho.esp.HeardBy.peer.recent(it.mac) || org.tucsoncommunity.kokoho.esp.HeardBy.ownRecent(it.mac))
-        }
-        if (seen.isEmpty()) return null
-        // A page is saved when first heard, when its matches change, and otherwise every few minutes.
-        val details = seen.mapNotNull { sum ->
-            val (savedAt, hits) = detailsSaved[sum.mac] ?: (0L to 0)
-            val due = savedAt == 0L || hits != sum.hits.hashCode() ||
-                (if (final) sum.lastSeen > savedAt else now - savedAt >= DETAILS_SAVE_MS)
-            if (!due) return@mapNotNull null
-            val s = DeviceRegistry.get(sum.mac) ?: return@mapNotNull null
-            runCatching { DeviceDetailsEntity(s.mac, now, LastHeard.toJson(LastHeard.of(this, s))) }
-                .onFailure { Log.w(TAG, "Device page save failed", it) }.getOrNull()
-                ?.also { detailsSaved[s.mac] = now to s.hits.hashCode() }
-        }
-        return HistoryBatch(seen, DeviceRegistry.sessionStart, details)
-    }
-
-    /** Merges this session's sightings into known_devices (throttled, batched). */
     private suspend fun flushHistory() {
-        val since = lastHistoryFlush
-        val batch = takeHistory() ?: return
-        try {
-            writeHistory(batch)
-        } catch (e: Exception) {
-            // Taking the batch moved the clock on: without this, what failed would never be written.
-            lastHistoryFlush = since
-            batch.details.forEach { detailsSaved.remove(it.mac) }
-            throw e
-        }
-    }
-
-    private suspend fun writeHistory(batch: HistoryBatch) {
-        val allowUnflagged = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.shouldWriteUnflaggedHistory()
-        val (keptSeen, keptDetails) = filterHistoryForKinematicGate(batch.seen, batch.details, allowUnflagged)
-        if (keptSeen.isEmpty() && keptDetails.isEmpty()) return
-        val dao = AppDatabase.getInstance(this).knownDeviceDao()
-        val sessionStart = batch.sessionStart
-        keptSeen.chunked(400).forEach { chunk ->
-            dao.recordSightings(chunk.map { s ->
-                KnownDeviceEntity(
-                    mac = s.mac,
-                    firstSeen = s.firstSeen,
-                    lastSeen = s.lastSeen,
-                    sessions = 1,
-                    detectCount = 1,
-                    name = s.name,
-                    vendor = s.vendor,
-                    deviceType = s.deviceType
-                )
-            }, sessionStart)
-        }
-        keptDetails.chunked(200).forEach { AppDatabase.getInstance(this).deviceDetailsDao().upsertAll(it) }
+        // Ambient known_devices/device_details flushing disabled under Unified DB v2.
     }
 
     private suspend fun pruneOldData() {
-        val db = AppDatabase.getInstance(this)
-        db.deviceDetailsDao().keepNewest(DETAILS_KEEP)
-        val days = Prefs.retentionDays(this)
-        if (days <= 0) return
-        val before = System.currentTimeMillis() - days * 24L * 60 * 60 * 1000
-        db.detectionDao().prune(before)
-        db.knownDeviceDao().prune(before)
-        db.deviceDetailsDao().pruneOrphans()
+        // Intentional entity/sighting retention is managed by KokohoDatabaseV2 (`kokoho_v2.db`).
     }
 
     private fun startHousekeeping() {
@@ -1854,8 +1721,6 @@ class ScanForegroundService : Service() {
                     (org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Hold?.let { " · holding P25 talkgroup $it" } ?: "")
                 NotificationHelper.updateServiceNotification(this@ScanForegroundService, text)
                 StatusWidget.updateAll(this@ScanForegroundService, devices.size, flagged)
-                runCatching { TripRecorder.flush(this@ScanForegroundService) }
-                    .onFailure { Log.w(TAG, "Trace flush failed", it) }
                 // Settings > Data > Live export: files another mapping app can read (every 30 s).
                 runCatching {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1931,6 +1796,10 @@ class ScanForegroundService : Service() {
         val adapterOn = runCatching {
             (getSystemService(BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager).adapter?.isEnabled == true
         }.getOrDefault(false)
+        val baseBleSilenceMs = computeBleSilenceThresholdMs(lastFix?.takeIf { it.hasSpeed() }?.speed)
+        if (bleWatchdogRestartAt == null) {
+            bleSilenceMs = baseBleSilenceMs
+        }
         if (interactive && adapterOn && bleWanted() &&
             now - maxOf(lastBleResultAt, bleStartedAt) > bleSilenceMs
         ) {
@@ -1968,8 +1837,12 @@ class ScanForegroundService : Service() {
             }
         }
         wasInteractive = interactive
-        val wifiOn = runCatching { (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager).isScanAlwaysAvailable ||
-            (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager).isWifiEnabled }.getOrDefault(false)
+        val wifiOn = runCatching {
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            val scanAlways = wm.isScanAlwaysAvailable
+            scanAlways || wm.isWifiEnabled
+        }.getOrDefault(false)
         if (wifiOn && wifiWanted() &&
             now - maxOf(lastWifiResultAt, wifiStartedAt) > maxOf(wifiSilenceMs, 4 * Prefs.scanIntervalMs(this))
         ) {
@@ -2008,21 +1881,8 @@ class ScanForegroundService : Service() {
      */
     private fun checkServingCellChange() {
         val serving = CellTowerStore.current.firstOrNull { it.registered && it.cellId != null } ?: return
-        val prev = lastServing
         lastServing = serving
-        if (prev == null || prev.key == serving.key || !Prefs.cellChangeAlerts(this)) return
-        val now = System.currentTimeMillis()
-        val detail = "Your phone moved from ${prev.rat.label} cell ${prev.cellId} (area ${prev.area ?: "?"}) to " +
-            "${serving.rat.label} cell ${serving.cellId} (area ${serving.area ?: "?"})" +
-            (serving.operator?.let { " on $it" } ?: "") + (serving.dbm?.let { ", $it dBm" } ?: "") +
-            ". Normal while moving; a change while you're parked is worth a look."
-        val hit = Hit(Category.CELL_ANOMALY, "Cell tower changed", 30, detail, "Android cell info")
-        val off = alertsOff(hit.category)
-        NotificationHelper.sendMapAlert(this, "cellchange", hit, org.tucsoncommunity.kokoho.ui.CellTowersActivity::class.java, banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, hit.tier, "Cell tower changed", off = off)
-        val loc = lastLocation
-        logDetection("CELL " + serving.key, "CELL", hit, now, loc?.latitude, loc?.longitude,
-            rssi = serving.dbm ?: 0)
+        // Cell tower change alerts are disabled; KokohoAlertDriver is the sole alert dispatcher.
     }
 
     /**
@@ -2034,55 +1894,38 @@ class ScanForegroundService : Service() {
         val now = System.currentTimeMillis()
         if (!Prefs.categoryEnabled(this, Category.RADIO)) return
         val enabledAgencies = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getEnabledAgencies(this)
-        val catalogAny = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(e.freqHz, includeRepeaters = true)
+        val nacHex = e.p25Nac?.let { "%03X".format(java.util.Locale.US, it) }
+        val p25Verified = e.p25Nac != null
+        val isUnverifiedVamcSplatter = kotlin.math.abs(e.freqHz - 171_250_000L) <= 6_250L && !p25Verified
+        val catalogAny = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(
+            e.freqHz,
+            nacHex = nacHex,
+            includeRepeaters = true
+        )
         if (catalogAny != null && catalogAny.agencyEnum in enabledAgencies && catalogAny.role.equals("REPEATER", ignoreCase = true)) {
             org.tucsoncommunity.kokoho.sdr.RadioLog.recordRepeaterBurst(now)
         }
-        val nacHex = e.p25Nac?.let { "%03X".format(java.util.Locale.US, it) }
-        val rawExplicitFreq = org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(
-            e.freqHz, nacHex = nacHex, snrDb = e.snrDb
-        )
-        val curLocForRf = lastLocation ?: lastFix
-        val hasColocatedVehicleOrKit = e.p25Nac != null ||
-            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasRecentColocatedVehicleOrKit(
-                context = this,
-                lat = curLocForRf?.latitude,
-                lon = curLocForRf?.longitude,
-                nowMs = now
-            )
-        val isUnverified700Or800Any = e.p25Nac == null &&
-            e.freqHz in 799_000_000L..814_000_000L &&
-            rawExplicitFreq?.nac == null
-        val explicitFreq = if (isUnverified700Or800Any) null else rawExplicitFreq
-        val psUplinkFreq = if (explicitFreq == null) {
-            rawExplicitFreq ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchPublicSafetyMobileUplink(
-                e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
-            )
-        } else {
+        // Solidly exclude unknown commercial/municipal VHF/UHF, 171.250 MHz VAMC splatter, and repeater downlinks
+        val kokohoFreq = if (isUnverifiedVamcSplatter) {
             null
+        } else {
+            org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(e.freqHz, nacHex = nacHex, snrDb = e.snrDb)
+                ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchPublicSafetyMobileUplink(
+                    e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
+                )
+                ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchCloseRangeFederalBand(
+                    e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
+                )
         }
-        val kokohoFreq = explicitFreq
-            ?: (if (hasColocatedVehicleOrKit) psUplinkFreq else null)
-            ?: org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchCloseRangeFederalBand(
-                e.freqHz, e.snrDb, enabledAgencies = enabledAgencies
-            )
-        if (kokohoFreq == null && psUplinkFreq != null && via == null) {
-            // Record candidate 700/800 MHz burst in RadioLog (with p25 = false) and cue Wi-Fi scan in case a
-            // patrol vehicle router appears within <= 45s & <= 150m, without firing a solo false-positive alert.
-            val radioGeo = curLocForRf?.takeIf { usableForPlacing(it) }?.let { placeAt(now, it) }
-            org.tucsoncommunity.kokoho.sdr.RadioLog.observe(
-                e,
-                "${psUplinkFreq.alpha} (${psUplinkFreq.description})",
-                Prefs.radioTrendDb(this),
+        val curLocForRf = lastLocation ?: lastFix
+        val isSoloUnverified700Or800Uplink = e.freqHz in 799_000_000L..816_000_000L &&
+            !p25Verified &&
+            !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasActiveNonRfVehicleOrAgent(
+                this,
                 now,
-                radioGeo?.lat,
-                radioGeo?.lon
+                curLocForRf?.latitude,
+                curLocForRf?.longitude
             )
-            if (!e.repeat) {
-                triggerPassByWifiCue("SDR_RF_CUE", now)
-            }
-            return
-        }
         if (via == null) {
             val curLoc = lastLocation ?: lastFix
             org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordRawRadioPeak(
@@ -2126,19 +1969,18 @@ class ScanForegroundService : Service() {
         if (!kokohoFreq.isAlertableDirectOrMobile) return
         if (resolvedAgency !in enabledAgencies) return
 
-        if (via == null && sharing()) linkOutbox?.addRadio(LinkCodec.Radio(e.freqHz, e.snrDb, e.band.label, e.band.startHz, e.band.endHz,
-            e.band.kind.name, e.confidence, e.target?.label, e.repeat, e.tdma, now))
-
         val name = "${kokohoFreq.alpha} (${kokohoFreq.description})"
-        if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
-            maybeEvaluatePostureForSharing(now)
-        }
         val threshold = Prefs.alertThreshold(this, Category.RADIO)
         val radioGeo = if (via != null) null else (lastLocation ?: lastFix)?.takeIf { usableForPlacing(it) }?.let { placeAt(now, it) }
         val trend = org.tucsoncommunity.kokoho.sdr.RadioLog.observe(e, name, Prefs.radioTrendDb(this), now, radioGeo?.lat, radioGeo?.lon)
-        if (trend != null && e.confidence >= threshold && via == null) {
-            AlertPlayer.callout(this, "Radio ${spokenMhz(e.freqHz)} " +
-                if (trend == org.tucsoncommunity.kokoho.sdr.RadioLog.Trend.CLOSER) "getting closer" else "moving away")
+        if (isSoloUnverified700Or800Uplink) {
+            return
+        }
+        if (via == null && sharing()) linkOutbox?.addRadio(LinkCodec.Radio(e.freqHz, e.snrDb, e.band.label, e.band.startHz, e.band.endHz,
+            e.band.kind.name, e.confidence, e.target?.label, e.repeat, e.tdma, now))
+
+        if (via == null) {
+            requestImmediatePostureEvaluation(now)
         }
         if (e.repeat) {
             return
@@ -2148,7 +1990,7 @@ class ScanForegroundService : Service() {
         val label = "${resolvedAgency.friendlyLabel}: ${kokohoFreq.alpha}" + (via?.let { " · via $it" } ?: "")
         val hit = Hit(Category.RADIO, label, e.confidence, detail, "SDR direct/mobile tactical signature")
         val spoken = if (Prefs.radioSpeakFreq(this)) "Radio ${spokenMhz(e.freqHz)}, $name" else "${resolvedAgency.friendlyLabel} radio nearby"
-        radioDetection(hit, "RADIO " + e.mhz + " MHz", e.snrDb, now, "radio:" + e.freqHz, spoken, e.confidence >= threshold && !quiet, via)
+        radioDetection(hit, "RADIO " + e.mhz + " MHz", e.snrDb, now, "radio:" + e.freqHz, spoken, false, via)
     }
 
     /**
@@ -2194,36 +2036,36 @@ class ScanForegroundService : Service() {
         triggerPassByWifiCue("TPMS_PASS_BY_CUE", now)
         val verified = org.tucsoncommunity.kokoho.posture.KokohoSignatures.lookupVerifiedAgentTpms(this, reading.canonicalFacetKey)
         if (verified != null) {
-            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this, now)
-            NotificationHelper.updateServiceNotification(this)
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
         } else if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
             maybeEvaluatePostureForSharing(now)
         }
     }
 
     @Volatile private var lastPostureShareEvalAt = 0L
+    @Volatile private var lastImmediatePostureEvalAt = 0L
+
+    private fun requestImmediatePostureEvaluation(now: Long) {
+        if (now - lastImmediatePostureEvalAt < 250L) return
+        lastImmediatePostureEvalAt = now
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
+    }
 
     private fun maybeEvaluatePostureForSharing(now: Long) {
         if (now - lastPostureShareEvalAt < 15_000L) return
         lastPostureShareEvalAt = now
-        serviceScope.launch {
-            runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this@ScanForegroundService, now) }
-        }
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = false)
     }
 
-    /** A radio [hit] into the detection history (tagged with where you are), and alerted when [alert]. [talkgroup]: a P25
-     *  alert, which also follows Settings › RTL-SDR radio › Talkgroup alerts. */
-    private fun radioDetection(hit: Hit, mac: String, rssi: Int, now: Long, key: String, spoken: String, alert: Boolean,
-                               via: String? = null, talkgroup: Boolean = false) {
+    /** Logs a radio [hit] into detection history and delegates alerting strictly to single-brain [KokohoPostureEngine]. */
+    private fun radioDetection(hit: Hit, mac: String, rssi: Int, now: Long, @Suppress("UNUSED_PARAMETER") key: String, @Suppress("UNUSED_PARAMETER") spoken: String, @Suppress("UNUSED_PARAMETER") alert: Boolean,
+                               via: String? = null, @Suppress("UNUSED_PARAMETER") talkgroup: Boolean = false) {
         val loc = lastLocation ?: lastFix
         if (via == null || Prefs.saveLinked(this))
             logDetection(mac, "SDR", hit, now, loc?.latitude, loc?.longitude, rssi = rssi, heardBy = via?.let { "via $it" })
-        // Dismissed from the list (swiped left): logged, no alert.
-        if (!alert || org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, key, now)) return
-        val off = alertsOff(hit.category) + (if (talkgroup) Prefs.p25AlertsOff(this) else emptySet())
-        NotificationHelper.sendMapAlert(this, key, hit, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java,
-            banner = AlertKind.BANNER !in off)
-        AlertPlayer.play(this, hit.tier, spoken, off = off)
+        if (via == null) {
+            requestImmediatePostureEvaluation(now)
+        }
     }
 
     /** A call started on a P25 talkgroup: reported when it is one you watch (Settings > RTL-SDR radio). */
@@ -2256,15 +2098,8 @@ class ScanForegroundService : Service() {
         val key = "pager:" + (watch.capcode ?: watch.words)
         val now = System.currentTimeMillis()
         if (now - (pagerAlertAt[key] ?: 0L) < PAGER_ALERT_GAP_MS) return
-        if (P25_CONFIDENCE < Prefs.alertThreshold(this, Category.RADIO) || org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, key, now)) return
         pagerAlertAt[key] = now
-        val called = watch.name.ifEmpty { "capcode ${watch.capcode}" }
-        val hit = Hit(Category.RADIO, "Pager watch: $called", P25_CONFIDENCE,
-            "A page matched your watch. Read it in Tools › Pager messages.", "Pager messages")
-        val off = alertsOff(hit.category) + Prefs.pagerAlertsOff(this)
-        NotificationHelper.sendMapAlert(this, key, hit, org.tucsoncommunity.kokoho.ui.PagerActivity::class.java, banner = AlertKind.BANNER !in off,
-            shown = page.text.takeIf { it.isNotEmpty() && Prefs.pagerAlertText(this) })
-        AlertPlayer.play(this, hit.tier, "Pager watch $called", off = off)
+        // Direct pager notifications/audio disabled; KokohoAlertDriver is the sole alert dispatcher.
     }
 
     /** A call's radio heard strongly on the site's input: it is keying up close to you. */
@@ -2326,9 +2161,7 @@ class ScanForegroundService : Service() {
             lastPostureShareEvalAt = 0L // evaluate immediately for an exact radio GPS fix
             maybeEvaluatePostureForSharing(now)
         } else {
-            serviceScope.launch {
-                runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this@ScanForegroundService, now) }
-            }
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
         }
         if (!Prefs.categoryEnabled(this, Category.RADIO)) return
         val tg = org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Log.talkgroupOf(pos.radio)
@@ -2383,13 +2216,10 @@ class ScanForegroundService : Service() {
     private fun spokenMhz(hz: Long): String =
         "%.3f".format(java.util.Locale.US, hz / 1e6).trimEnd('0').trimEnd('.')
 
-    /** Police aircraft (ADS-B) and Waze reports: internet sources, both off by default. */
+    /** Police aircraft (ADS-B) feed: alerts route strictly through KokohoPostureEngine -> KokohoAlertDriver. */
     private val onlineWatchLazy = lazy {
         org.tucsoncommunity.kokoho.online.OnlineWatch(this, serviceScope, { lastLocation ?: lastFix },
-            onCallout = { text -> pipeline.post {
-                // Waze "getting closer" call-outs follow the category's Voice chip too.
-                if (AlertKind.VOICE !in alertsOff(Category.POLICE_REPORT)) AlertPlayer.callout(this, text)
-            } }) { alert ->
+            onCallout = { _ -> /* Legacy Waze callout disabled */ }) { alert ->
             pipeline.post { onOnlineHit(alert) }
         }
     }
@@ -2398,38 +2228,11 @@ class ScanForegroundService : Service() {
     private fun onlineActive() = Prefs.categoryEnabled(this, Category.AIRCRAFT) ||
         (Prefs.categoryEnabled(this, Category.POLICE_REPORT) && Prefs.wazeReady(this))
 
-    /**
-     * A police aircraft overhead or a Waze report: logged, and an alert above the threshold. What the alert
-     * does depends on its level (sound and voice, a notification only, or nothing beyond the log).
-     */
     private fun onOnlineHit(alert: org.tucsoncommunity.kokoho.online.OnlineWatch.Alert) {
         val hit = alert.hit
         if (!Prefs.categoryEnabled(this, hit.category)) return
-        val now = System.currentTimeMillis()
-        val tag = Prefs.gpsTaggingEnabled(this)
-        // Logged where it was (the aircraft's own ADS-B position, the Waze report's spot), so its row opens the map there.
-        if (alert.log) serviceScope.launch {
-            AppDatabase.getInstance(this@ScanForegroundService).detectionDao().insert(
-                DetectionEntity(
-                    mac = alert.key.substringBefore(':').uppercase() + " " + alert.key.substringAfter(':'), label = hit.label,
-                    source = "ONLINE", rssi = 0, timestamp = now,
-                    latitude = if (tag) alert.lat else null, longitude = if (tag) alert.lon else null,
-                    category = hit.category.name, confidence = hit.confidence, evidence = hit.evidence
-                )
-            )
-        }
-        // An aircraft or Waze report hidden from the list (swiped left): logged, no alert.
-        if (alert.level != org.tucsoncommunity.kokoho.online.WazePolice.Level.LOG &&
-            // A circling aircraft you asked to hear about (Settings) alerts below the threshold: it's never strong.
-            (hit.confidence >= Prefs.alertThreshold(this, hit.category) || hit.label == org.tucsoncommunity.kokoho.online.PoliceAircraft.CIRCLING) &&
-            !org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, alert.key, now)) {
-            val off = alertsOff(hit.category)
-            NotificationHelper.sendMapAlert(this, alert.key, hit, lat = alert.lat, lon = alert.lon, online = alert.key,
-                banner = AlertKind.BANNER !in off)
-            if (alert.level == org.tucsoncommunity.kokoho.online.WazePolice.Level.LOUD) {
-                AlertPlayer.play(this, hit.tier, alert.spoken ?: org.tucsoncommunity.kokoho.util.Spoken.shortWord(hit), off = off)
-            }
-        }
+        // Aircraft alerts and evaluation route strictly through KokohoPostureEngine -> KokohoAlertDriver.
+        requestImmediatePostureEvaluation(System.currentTimeMillis())
     }
 
     private var gnssWatching = false
@@ -2445,17 +2248,8 @@ class ScanForegroundService : Service() {
         else if (!want && gnssWatching) { GnssWatch.stop(this, gnssListener); gnssWatching = false }
     }
 
-    private fun onGnssAnomaly(a: org.tucsoncommunity.kokoho.detect.GnssAnalyzer.Anomaly) {
-        if (!Prefs.categoryEnabled(this, Category.GNSS)) return
-        val now = System.currentTimeMillis()
-        val hit = Hit(Category.GNSS, a.title, a.confidence, a.detail, "Phone satellite receiver (heuristic, not proof)")
-        val loc = lastLocation
-        logDetection("GNSS " + a.key, "GNSS", hit, now, loc?.latitude, loc?.longitude)
-        if (a.confidence >= Prefs.alertThreshold(this, hit.category)) {
-            val off = alertsOff(hit.category)
-            NotificationHelper.sendMapAlert(this, "gnss:" + a.key, hit, org.tucsoncommunity.kokoho.ui.GnssActivity::class.java, banner = AlertKind.BANNER !in off)
-            AlertPlayer.play(this, hit.tier, a.title, off = off)
-        }
+    private fun onGnssAnomaly(@Suppress("UNUSED_PARAMETER") a: org.tucsoncommunity.kokoho.detect.GnssAnalyzer.Anomaly) {
+        // Legacy GNSS heuristic sidecar alerts disabled; KokohoAlertDriver is the sole alert dispatcher.
     }
 
     /** A WiFi deauthentication flood heard by the USB WiFi adapter (Hacking tools category). */
@@ -2505,15 +2299,17 @@ class ScanForegroundService : Service() {
             org.tucsoncommunity.kokoho.esp.HeardBy.tag(f.sample, Advert.Source.BLE))
     }
 
-    /** An attack heard over time rather than one device: logged, and alerted like a detection. */
-    private fun reportAttack(mac: String, source: String, hit: Hit, name: String?, key: String, spoken: String, now: Long, heardBy: String) {
-        val loc = lastLocation
-        logDetection(mac, source, hit, now, loc?.latitude, loc?.longitude, deviceName = name, heardBy = heardBy)
-        if (hit.confidence >= Prefs.alertThreshold(this, hit.category)) {
-            val off = alertsOff(hit.category)
-            NotificationHelper.sendMapAlert(this, key, hit, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java, banner = AlertKind.BANNER !in off)
-            AlertPlayer.play(this, hit.tier, spoken, off = off)
-        }
+    private fun reportAttack(
+        @Suppress("UNUSED_PARAMETER") mac: String,
+        @Suppress("UNUSED_PARAMETER") source: String,
+        @Suppress("UNUSED_PARAMETER") hit: Hit,
+        @Suppress("UNUSED_PARAMETER") name: String?,
+        @Suppress("UNUSED_PARAMETER") key: String,
+        @Suppress("UNUSED_PARAMETER") spoken: String,
+        @Suppress("UNUSED_PARAMETER") now: Long,
+        @Suppress("UNUSED_PARAMETER") heardBy: String
+    ) {
+        // Legacy attack sidecar alerts disabled; KokohoAlertDriver is the sole alert dispatcher.
     }
 
     private fun onCellAnomaly(a: org.tucsoncommunity.kokoho.detect.CellAnalyzer.Anomaly) {
@@ -2521,43 +2317,16 @@ class ScanForegroundService : Service() {
         if (now - (lastCellAlert[a.key] ?: 0L) < CELL_REPEAT_MS) return
         lastCellAlert[a.key] = now
         CellMonitor.lastAnomaly = now to a
-        val hit = Hit(Category.CELL_ANOMALY, a.title, a.confidence, a.detail, "Android cell info (heuristic, not proof)")
-        val loc = lastLocation
-        logDetection("CELL " + a.key.substringAfter(':'), "CELL", hit, now, loc?.latitude, loc?.longitude)
-        if (a.confidence >= Prefs.alertThreshold(this, hit.category)) {
-            val off = alertsOff(hit.category)
-            NotificationHelper.sendMapAlert(this, "cell:" + a.key, hit, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java, banner = AlertKind.BANNER !in off)
-            AlertPlayer.play(this, hit.tier, "Cell network warning", off = off)
-        }
+        // Cell tower heuristic notifications/audio are disabled; KokohoAlertDriver is the sole alert dispatcher.
     }
 
     /**
-     * Radar-detector beeps: after a device alert, tick faster as the flagged device's
-     * signal gets stronger and stop when it's gone. Each alerted device beeps for at
-     * most [RADAR_HOLD_MS], so one parked next to you doesn't beep forever; it starts
-     * again when the device re-alerts.
+     * Single-brain Monitor audio parity: raw DeviceRegistry radar-beep ticks are disabled so
+     * zero phantom ticks fire without a surfaced Monitor entity or escalation.
      */
     private fun startRadarBeep() {
         radarJob?.cancel()
-        radarJob = serviceScope.launch {
-            while (isActive) {
-                val ctx = this@ScanForegroundService
-                val now = System.currentTimeMillis()
-                // Silent while Locate beeps, so the two never play over each other.
-                val target = if (!Prefs.radarBeep(ctx) || org.tucsoncommunity.kokoho.ui.LiveRead.locating != null) null else lastAlerted.entries
-                    .filter { now - it.value in RADAR_QUIET_MS..RADAR_HOLD_MS && !WhitelistCache.contains(it.key) &&
-                        !org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(ctx, it.key, now) }
-                    .mapNotNull { DeviceRegistry.get(it.key) }
-                    .filter { s -> org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(s, now) &&
-                        AlertKind.BEEP !in (s.best?.let { alertsOff(it.category, s.mac, s.hits) } ?: OuiWatchlist.alertsOff(s.mac, s.hits)) }
-                    .maxByOrNull { it.rssi }
-                if (target == null) delay(1_000L)
-                else {
-                    AlertPlayer.tick(ctx)
-                    delay(org.tucsoncommunity.kokoho.util.Beeper.tickIntervalMs(target.rssi))
-                }
-            }
-        }
+        radarJob = null
     }
 
     /**
@@ -2624,8 +2393,6 @@ class ScanForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        // Take the final history first, while the extra info its saved pages show (USB probes...) is still here.
-        val history = runCatching { takeHistory(final = true) }.onFailure { Log.w(TAG, "History take failed", it) }.getOrNull()
         org.tucsoncommunity.kokoho.ui.LiveRead.reset()
         org.tucsoncommunity.kokoho.usb.DeauthWatch.onAttack = null
         org.tucsoncommunity.kokoho.usb.DeauthWatch.clear()
@@ -2637,6 +2404,7 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.usb.UsbWifi.stop(this)
         org.tucsoncommunity.kokoho.usb.UsbBluetooth.stop(this)
         org.tucsoncommunity.kokoho.sdr.SdrRadio.stop(this)
+        org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onAllStopped()
         // Its hooks point into this service: cleared, so a stopped scan isn't kept in memory by them.
         org.tucsoncommunity.kokoho.sdr.SdrRadio.onAircraft = null
         org.tucsoncommunity.kokoho.sdr.SdrRadio.onPagerPage = null
@@ -2672,14 +2440,6 @@ class ScanForegroundService : Service() {
         cellMonitor?.close()
         org.tucsoncommunity.kokoho.ui.ThreatBubble.hide(this)
         org.tucsoncommunity.kokoho.ui.FloatingMap.hide(this)
-        // The final history (taken above) and trace are taken synchronously, so a scan restarted right
-        // away (new session, new trace) can't clear or reuse them; written after.
-        val trip = TripRecorder.detach() // stopping the scanner ends the trace recording too
-        val app = application as KokohoApp
-        app.appScope.launch {
-            history?.let { runCatching { writeHistory(it) }.onFailure { e -> Log.w(TAG, "History flush failed", e) } }
-            trip?.let { runCatching { TripRecorder.persist(app, it) }.onFailure { e -> Log.w(TAG, "Trace save failed", e) } }
-        }
         wakeLock?.let { if (it.isHeld) it.release() }
         Prefs.setStartedByCar(this, false)
         lastFix = null // only true while scanning: kept, it would pass for your position hours later

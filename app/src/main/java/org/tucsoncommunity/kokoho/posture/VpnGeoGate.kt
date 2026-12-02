@@ -1,6 +1,7 @@
 package org.tucsoncommunity.kokoho.posture
 
 import android.content.Context
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,30 +14,37 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Client-resolved Tucson GeoIP VPN gate for Seated Kokoho installs (`v1.3.14`).
+ * Role-scoped observer-city GeoIP VPN gate for elevated Kokoho seats.
  *
- *  - Verifies that seated devices (holding a seat identity or actively claiming/authorizing a seat)
- *    are not routing directly from a Tucson metropolitan IP address before opening outbound
- *    connections to Kokoho Hub.
- *  - Requires an active VPN routed to an exit outside
- *    Southern Arizona.
- *  - Listens to [ConnectivityManager.NetworkCallback] (`TRANSPORT_VPN` and active network changes)
- *    to invalidate cached verdicts immediately and auto-resume Hub sync when the user connects
- *    their VPN.
+ *  - Standard functions (scanning, map/state sync, app updates, sharing, witness sightings, bug reports,
+ *    and `RESPONDER`-only seats) NEVER require a VPN.
+ *  - Elevated seats (`VALIDATOR`, `INTELLIGENCE`, `MANAGER`, `ADMIN`, `DEV`, `OWNER`) operating from an
+ *    egress IP inside the observer's current city (`< 45 km` from observer GPS) gracefully cap standard
+ *    Hub requests to `STANDARD` scope (`X-Kokoho-Scope-Cap: STANDARD`) and surface a silent notice
+ *    when accessing validation, editing, or intelligence features.
  */
 object VpnGeoGate {
 
     enum class Verdict {
         ALLOWED,
         BLOCKED_TUCSON,
-        UNSEATED
+        UNSEATED;
+
+        companion object {
+            val BLOCKED_OBSERVER_CITY: Verdict get() = BLOCKED_TUCSON
+        }
     }
 
     data class GeoSample(
@@ -47,18 +55,26 @@ object VpnGeoGate {
         val lon: Double = Double.NaN
     )
 
-    const val STATUS_VPN_REQUIRED_TUCSON = "VPN_REQUIRED_TUCSON"
+    const val STATUS_VPN_REQUIRED_OBSERVER_CITY = "VPN_REQUIRED_OBSERVER_CITY"
+    const val STATUS_VPN_REQUIRED_TUCSON = STATUS_VPN_REQUIRED_OBSERVER_CITY
 
-    const val TUCSON_VPN_ADVISORY_MESSAGE =
-        "Tucson network detected without an active VPN. Hub sync, enrollment, and sharing are paused. " +
-            "Connect your VPN to an exit outside Southern Arizona, then tap Re-Check VPN."
+    const val OBSERVER_METRO_RADIUS_KM = 45.0
+
+    const val VPN_NOTICE_TEXT_EN = "VPN needed for elevated features"
+    const val VPN_NOTICE_TEXT_ES = "Se requiere VPN para funciones elevadas"
+
+    const val VPN_ADVISORY_MESSAGE =
+        "Local metro network detected without an active VPN. Standard scanning, map updates, and sharing remain active, " +
+            "while elevated validation, editing, and intelligence features require a VPN exit outside your current city."
+
+    const val TUCSON_VPN_ADVISORY_MESSAGE = VPN_ADVISORY_MESSAGE
 
     private const val ALLOWED_TTL_MS = 90_000L
     private const val BLOCKED_TTL_MS = 20_000L
     private const val CONNECT_TIMEOUT_MS = 3_500
     private const val READ_TIMEOUT_MS = 3_500
 
-    private val TUCSON_CITY_REGEX = Regex(
+    private val FALLBACK_LOCAL_METRO_REGEX = Regex(
         "\\b(tucson|south tucson|oro valley|marana|sahuarita|vail|catalina|cortaro|" +
             "green valley|rita ranch|flowing wells|casas adobes|tanque verde|" +
             "drexel heights|picture rocks|three points|corona de tucson)\\b",
@@ -78,7 +94,7 @@ object VpnGeoGate {
     private var cachedAtMs: Long = 0L
 
     @Volatile
-    private var lastObservedBlockedTucson: Boolean = false
+    private var lastObservedBlockedMetro: Boolean = false
 
     @Volatile
     private var lastVpnTransportActive: Boolean? = null
@@ -87,16 +103,30 @@ object VpnGeoGate {
     @Volatile
     internal var testOverrideVerdict: Verdict? = null
 
-    fun isBlockedTucson(): Boolean = lastObservedBlockedTucson
+    /** Optional deterministic observer coordinates override for unit tests. */
+    @Volatile
+    internal var testObserverCoords: Pair<Double, Double>? = null
 
-    fun addListener(listener: (blockedTucson: Boolean) -> Unit): () -> Unit {
+    fun isBlockedObserverCity(): Boolean = lastObservedBlockedMetro
+
+    fun isBlockedTucson(): Boolean = isBlockedObserverCity()
+
+    /**
+     * Strict elevated-only UI gate for the VPN notice pill:
+     * visible ONLY when the device holds an elevated role (VALIDATOR, MANAGER, ADMIN, DEV, INTELLIGENCE, OWNER)
+     * AND egress is in the observer's local metro. Unseated and RESPONDER-only users ALWAYS get false.
+     */
+    fun shouldShowVpnNotice(context: Context): Boolean =
+        DeviceTrustManager.hasElevatedRole(context) && isBlockedObserverCity()
+
+    fun addListener(listener: (blockedMetro: Boolean) -> Unit): () -> Unit {
         listeners.add(listener)
         return { listeners.remove(listener) }
     }
 
     private fun updateBlockedFlagAndNotify(blocked: Boolean) {
-        val changed = lastObservedBlockedTucson != blocked
-        lastObservedBlockedTucson = blocked
+        val changed = lastObservedBlockedMetro != blocked
+        lastObservedBlockedMetro = blocked
         if (!changed && listeners.isEmpty()) return
         if (changed) {
             val dispatch = Runnable {
@@ -124,9 +154,41 @@ object VpnGeoGate {
     internal fun resetForTest() {
         scopeJob.cancelChildren()
         testOverrideVerdict = null
+        testObserverCoords = null
         invalidateCache()
-        lastObservedBlockedTucson = false
+        lastObservedBlockedMetro = false
         lastVpnTransportActive = null
+    }
+
+    internal fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val rKm = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2.0) * sin(dLat / 2.0) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLon / 2.0) * sin(dLon / 2.0)
+        val c = 2.0 * atan2(sqrt(a), sqrt((1.0 - a).coerceAtLeast(0.0)))
+        return rKm * c
+    }
+
+    /**
+     * Generalized observer-city GeoIP check (`< 45 km` from observer's current GPS coordinates).
+     * Falls back to [isTucsonGeo] only when observer GPS coordinates are unavailable.
+     */
+    fun isObserverCurrentMetro(
+        sample: GeoSample?,
+        observerLat: Double?,
+        observerLon: Double?
+    ): Boolean {
+        if (sample == null) return false
+        if (observerLat != null && observerLon != null &&
+            observerLat.isFinite() && observerLon.isFinite() &&
+            sample.lat.isFinite() && sample.lon.isFinite() &&
+            (sample.lat != 0.0 || sample.lon != 0.0)
+        ) {
+            return haversineKm(observerLat, observerLon, sample.lat, sample.lon) < OBSERVER_METRO_RADIUS_KM
+        }
+        return isTucsonGeo(sample)
     }
 
     fun isTucsonGeo(sample: GeoSample?): Boolean {
@@ -143,7 +205,24 @@ object VpnGeoGate {
         val city = sample.city.trim()
         val isUs = country.isEmpty() || country == "US" || country == "USA" || country == "UNITED STATES"
         val isAz = region.isEmpty() || region == "AZ" || region == "ARIZONA" || region == "US-AZ"
-        return isUs && isAz && city.isNotEmpty() && TUCSON_CITY_REGEX.containsMatchIn(city)
+        return isUs && isAz && city.isNotEmpty() && FALLBACK_LOCAL_METRO_REGEX.containsMatchIn(city)
+    }
+
+    private fun resolveObserverCoords(context: Context): Pair<Double, Double>? {
+        testObserverCoords?.let { return it }
+        ScanForegroundService.lastFix?.let { fix ->
+            if (fix.latitude.isFinite() && fix.longitude.isFinite()) {
+                return fix.latitude to fix.longitude
+            }
+        }
+        return runCatching {
+            val lm = context.getSystemService(LocationManager::class.java) ?: return@runCatching null
+            val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            providers.mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+                .filter { it.latitude.isFinite() && it.longitude.isFinite() }
+                .maxByOrNull { it.time }
+                ?.let { it.latitude to it.longitude }
+        }.getOrNull()
     }
 
     internal fun isLoopbackHubUrl(hubUrl: String): Boolean {
@@ -182,11 +261,11 @@ object VpnGeoGate {
         if (caps != null) {
             lastVpnTransportActive = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
-        val wasBlocked = lastObservedBlockedTucson
+        val wasBlocked = lastObservedBlockedMetro
         invalidateCache()
-        if (wasBlocked || DeviceTrustManager.loadOrExtractSeatIdentity(app) != null) {
+        if (wasBlocked || DeviceTrustManager.hasElevatedRole(app)) {
             scope.launch {
-                val verdict = checkHubEgressAllowedBlocking(app, forceSeatedCheck = wasBlocked, bypassCache = true)
+                val verdict = checkHubEgressAllowedBlocking(app, forceSeatedCheck = false, bypassCache = true)
                 if (wasBlocked && verdict == Verdict.ALLOWED) {
                     DeviceTrustManager.ensureEnrolledAsync(app)
                     if (KokohoSignatures.isAuxnetEnabled(app)) {
@@ -198,11 +277,11 @@ object VpnGeoGate {
     }
 
     /**
-     * Checks whether outbound Hub communication is permitted for this client.
+     * Evaluates whether full elevated scope is permitted or must gracefully cap to `STANDARD`
+     * because egress originates inside the observer's current metro without VPN.
      *
-     * @param forceSeatedCheck true when claiming an invitation or granting a web session before
-     *                         `seat_identity.json` has been persisted.
-     * @param bypassCache true when user explicitly taps Re-Check VPN or network topology changed.
+     * Unseated installs return [Verdict.UNSEATED]; `RESPONDER`-only seats return [Verdict.ALLOWED]
+     * unless [forceSeatedCheck] is explicitly requested during pre-enrollment checks.
      */
     fun checkHubEgressAllowedBlocking(
         context: Context,
@@ -212,14 +291,19 @@ object VpnGeoGate {
         val app = context.applicationContext ?: context
         ensureNetworkCallbackRegistered(app)
 
-        val isSeated = forceSeatedCheck || DeviceTrustManager.loadOrExtractSeatIdentity(app) != null
-        if (!isSeated) {
+        val hasSeat = DeviceTrustManager.loadOrExtractSeatIdentity(app) != null
+        if (!forceSeatedCheck && !hasSeat) {
             updateBlockedFlagAndNotify(false)
             return Verdict.UNSEATED
         }
+        val isElevated = DeviceTrustManager.hasElevatedRole(app)
+        if (!forceSeatedCheck && !isElevated) {
+            updateBlockedFlagAndNotify(false)
+            return Verdict.ALLOWED
+        }
 
         testOverrideVerdict?.let { override ->
-            updateBlockedFlagAndNotify(override == Verdict.BLOCKED_TUCSON)
+            updateBlockedFlagAndNotify(isElevated && override == Verdict.BLOCKED_TUCSON)
             return override
         }
 
@@ -236,15 +320,16 @@ object VpnGeoGate {
                 if (cur != null) {
                     val ttl = if (cur == Verdict.BLOCKED_TUCSON) BLOCKED_TTL_MS else ALLOWED_TTL_MS
                     if (now - cachedAtMs in 0..ttl) {
-                        updateBlockedFlagAndNotify(cur == Verdict.BLOCKED_TUCSON)
+                        updateBlockedFlagAndNotify(isElevated && cur == Verdict.BLOCKED_TUCSON)
                         return cur
                     }
                 }
             }
         }
 
+        val obs = resolveObserverCoords(app)
         val sample = resolveClientGeoBlocking()
-        val resolvedVerdict = if (sample != null && isTucsonGeo(sample)) {
+        val resolvedVerdict = if (sample != null && isObserverCurrentMetro(sample, obs?.first, obs?.second)) {
             Verdict.BLOCKED_TUCSON
         } else {
             Verdict.ALLOWED
@@ -254,13 +339,13 @@ object VpnGeoGate {
             cachedVerdict = resolvedVerdict
             cachedAtMs = System.currentTimeMillis()
         }
-        updateBlockedFlagAndNotify(resolvedVerdict == Verdict.BLOCKED_TUCSON)
+        updateBlockedFlagAndNotify(isElevated && resolvedVerdict == Verdict.BLOCKED_TUCSON)
         return resolvedVerdict
     }
 
     fun recheckAsync(
         context: Context,
-        forceSeatedCheck: Boolean = true,
+        forceSeatedCheck: Boolean = false,
         onResult: ((Verdict) -> Unit)? = null
     ) {
         val app = context.applicationContext ?: context

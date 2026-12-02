@@ -97,6 +97,7 @@ abstract class SafeScreen(carContext: CarContext) : Screen(carContext) {
     } catch (e: Exception) {
         Log.w("CarScreen", "${javaClass.simpleName} failed to render", e)
         lastError = "${javaClass.simpleName}: ${e.javaClass.simpleName}"
+        @Suppress("DEPRECATION")
         MessageTemplate.Builder("Something went wrong showing this screen. Go back and try again.")
             .setTitle("Kokoho")
             .setHeaderAction(Action.BACK)

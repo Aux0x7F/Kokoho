@@ -278,8 +278,8 @@ object Prefs {
 
     fun rotation(context: Context): Rotation =
         sp(context).getString("rotation_mode", null)?.let { v -> Rotation.entries.firstOrNull { it.name == v } }
-            // The earlier on/off switch.
-            ?: if (bool(context, "upside_down", false)) Rotation.UPSIDE_DOWN else Rotation.NORMAL
+            // The earlier on/off switch; unset defaults to ALL_WAYS (180-degree reverse-portrait auto-rotation).
+            ?: if (bool(context, "upside_down", false)) Rotation.UPSIDE_DOWN else Rotation.ALL_WAYS
     fun setRotation(context: Context, value: Rotation) = sp(context).edit { putString("rotation_mode", value.name) }
 
     /** How tall the device list's and History's rows are (Settings › Appearance › List size). */
@@ -376,8 +376,109 @@ object Prefs {
     const val AIRCRAFT_POLL_MIN = 10
     const val AIRCRAFT_POLL_MAX = 120
 
-    fun aircraftAlertKm(context: Context): Int = int(context, "aircraft_alert_km", 5).coerceIn(1, 20)
-    fun setAircraftAlertKm(context: Context, km: Int) = setInt(context, "aircraft_alert_km", km.coerceIn(1, 20))
+    const val AIRCRAFT_ALERT_MIN_MI = 1
+    const val AIRCRAFT_ALERT_MAX_MI = 25
+    const val AIRCRAFT_ALERT_DEFAULT_MI = 2
+    const val AIRCRAFT_DEFAULT_RADIUS_MI = 1.5f
+    const val CAUTION_DEFAULT_RADIUS_MI = AIRCRAFT_DEFAULT_RADIUS_MI
+    const val CAUTION_DEFAULT_RADIUS_M = 2414.0
+    const val AIRCRAFT_NON_CIRCLING_DEFAULT_MI = AIRCRAFT_DEFAULT_RADIUS_MI
+    const val METERS_PER_MILE = 1609.344
+
+    enum class FlightCautionLevel(val id: String, val label: String, val esLabel: String) {
+        PARANOID("PARANOID", "Paranoid", "Paranoico"),
+        ATTENTIVE("ATTENTIVE", "Attentive", "Atento"),
+        CASUAL("CASUAL", "Casual", "Casual");
+
+        fun next(): FlightCautionLevel = when (this) {
+            ATTENTIVE -> PARANOID
+            PARANOID -> CASUAL
+            CASUAL -> ATTENTIVE
+        }
+
+        companion object {
+            fun fromId(raw: String?): FlightCautionLevel {
+                if (raw.isNullOrBlank()) return ATTENTIVE
+                return entries.firstOrNull { it.id.equals(raw.trim(), ignoreCase = true) } ?: ATTENTIVE
+            }
+        }
+    }
+
+    /** Global Caution Level governing all detections (Paranoid, Attentive, Casual; default Attentive). */
+    fun cautionLevel(context: Context): FlightCautionLevel = flightCautionLevel(context)
+
+    fun setCautionLevel(context: Context, level: FlightCautionLevel) = setFlightCautionLevel(context, level)
+
+    fun cycleCautionLevel(context: Context): FlightCautionLevel = cycleFlightCautionLevel(context)
+
+    fun flightCautionLevel(context: Context): FlightCautionLevel =
+        FlightCautionLevel.fromId(sp(context).getString("flight_caution_level", FlightCautionLevel.ATTENTIVE.id))
+
+    fun setFlightCautionLevel(context: Context, level: FlightCautionLevel) {
+        sp(context).edit { putString("flight_caution_level", level.id) }
+    }
+
+    fun cycleFlightCautionLevel(context: Context): FlightCautionLevel {
+        val next = flightCautionLevel(context).next()
+        setFlightCautionLevel(context, next)
+        return next
+    }
+
+    /** Single global observer Radius in miles (default 1.5 mi / 2,414 m, migrating untouched 3.0 mi defaults to 1.5 mi). */
+    fun cautionRadiusMilesFloat(context: Context): Float = aircraftAlertMilesFloat(context)
+
+    fun setCautionRadiusMilesFloat(context: Context, miles: Float) = setAircraftAlertMilesFloat(context, miles)
+
+    fun cautionRadiusMeters(context: Context): Double = aircraftAlertDistanceMeters(context, isCircling = false)
+
+    /** Single user-configurable observer radius in miles for flight caution visibility and alerts (default 1.5 mi, range 1.0..25.0 mi). */
+    fun aircraftAlertMilesFloat(context: Context): Float {
+        val prefs = sp(context)
+        if (prefs.contains("aircraft_alert_miles_v2")) {
+            return prefs.getFloat("aircraft_alert_miles_v2", AIRCRAFT_DEFAULT_RADIUS_MI)
+                .coerceIn(AIRCRAFT_ALERT_MIN_MI.toFloat(), AIRCRAFT_ALERT_MAX_MI.toFloat())
+        }
+        if (prefs.contains("aircraft_alert_miles")) {
+            val legacy = prefs.getInt("aircraft_alert_miles", 3)
+            if (legacy != 3) {
+                return legacy.toFloat().coerceIn(AIRCRAFT_ALERT_MIN_MI.toFloat(), AIRCRAFT_ALERT_MAX_MI.toFloat())
+            }
+        }
+        return AIRCRAFT_DEFAULT_RADIUS_MI
+    }
+
+    fun setAircraftAlertMilesFloat(context: Context, miles: Float) {
+        val clamped = (kotlin.math.round(miles * 2f) / 2f)
+            .coerceIn(AIRCRAFT_ALERT_MIN_MI.toFloat(), AIRCRAFT_ALERT_MAX_MI.toFloat())
+        sp(context).edit {
+            putFloat("aircraft_alert_miles_v2", clamped)
+            putInt("aircraft_alert_miles", kotlin.math.round(clamped).toInt().coerceIn(AIRCRAFT_ALERT_MIN_MI, AIRCRAFT_ALERT_MAX_MI))
+            putInt("aircraft_alert_km", kotlin.math.round(clamped * 1.609344f).toInt().coerceIn(1, 41))
+        }
+    }
+
+    /** Integer miles accessor for legacy callers (rounds 1.5 mi -> 2 mi). */
+    fun aircraftAlertMiles(context: Context): Int =
+        kotlin.math.round(aircraftAlertMilesFloat(context)).toInt()
+            .coerceIn(AIRCRAFT_ALERT_MIN_MI, AIRCRAFT_ALERT_MAX_MI)
+
+    fun setAircraftAlertMiles(context: Context, miles: Int) {
+        setAircraftAlertMilesFloat(context, miles.toFloat())
+    }
+
+    /**
+     * Single user-configurable observer radius in meters (default 1.5 miles / 2,414 m) defining
+     * the observer-centered zone for spatial interactions across all [FlightCautionLevel] modes.
+     */
+    @JvmOverloads
+    fun aircraftAlertDistanceMeters(context: Context, @Suppress("UNUSED_PARAMETER") isCircling: Boolean = false): Double {
+        return aircraftAlertMilesFloat(context) * METERS_PER_MILE
+    }
+
+    fun aircraftAlertKm(context: Context): Int =
+        kotlin.math.round(aircraftAlertMilesFloat(context) * 1.609344f).toInt().coerceIn(1, 41)
+    fun setAircraftAlertKm(context: Context, km: Int) =
+        setAircraftAlertMilesFloat(context, (km / 1.609344).toFloat())
 
     fun aircraftRadiusKm(context: Context): Int = int(context, "aircraft_radius_km", 30).coerceIn(10, 50)
     fun setAircraftRadiusKm(context: Context, km: Int) = setInt(context, "aircraft_radius_km", km.coerceIn(10, 50))
@@ -716,13 +817,37 @@ object Prefs {
     /** The RTL-SDR as an ADS-B aircraft receiver on 1090 MHz (off by default). */
     fun sdrAdsb(context: Context): Boolean = bool(context, "sdr_adsb", false)
     fun setSdrAdsb(context: Context, v: Boolean) { keepSdrSweep(context); setBool(context, "sdr_adsb", v) }
+    const val KEY_SDR_P25_DEFAULT_OFF_V1408 = "sdr_p25_default_off_v1408_migrated"
+
+    private fun ensureSdrP25DefaultOffMigrated(context: Context) {
+        val p = sp(context)
+        if (!p.getBoolean(KEY_SDR_P25_DEFAULT_OFF_V1408, false)) {
+            p.edit {
+                putBoolean("sdr_p25", false)
+                if (!p.contains("sdr_sweep") && !p.getBoolean("sdr_adsb", false) && !p.getBoolean("sdr_pager", false)) {
+                    putBoolean("sdr_sweep", true)
+                }
+                putBoolean(KEY_SDR_P25_DEFAULT_OFF_V1408, true)
+            }
+        }
+    }
+
     /** The SDR's radio-activity sweep: on by default, unless ADS-B or P25 was switched on when they replaced it. */
-    fun sdrSweep(context: Context): Boolean = bool(context, "sdr_sweep", !sdrAdsb(context) && !bool(context, "sdr_p25", false))
+    fun sdrSweep(context: Context): Boolean {
+        ensureSdrP25DefaultOffMigrated(context)
+        return bool(context, "sdr_sweep", !sdrAdsb(context) && !bool(context, "sdr_p25", false))
+    }
     fun setSdrSweep(context: Context, v: Boolean) = setBool(context, "sdr_sweep", v)
-    /** The SDR follows a P25 control channel: on by default where P25 is used (the United States or Canada region picked). */
-    fun sdrP25(context: Context): Boolean = bool(context, "sdr_p25",
-        org.tucsoncommunity.kokoho.oui.OuiWatchlist.getEnabledPresets(context).any { it == "us" || it == "canada" })
-    fun setSdrP25(context: Context, v: Boolean) { keepSdrSweep(context); setBool(context, "sdr_p25", v) }
+    /** The SDR follows a P25 control channel: off by default so ground sweeps + NAC checks + TPMS get 100% duty cycle unless opted in. */
+    fun sdrP25(context: Context): Boolean {
+        ensureSdrP25DefaultOffMigrated(context)
+        return bool(context, "sdr_p25", false)
+    }
+    fun setSdrP25(context: Context, v: Boolean) {
+        ensureSdrP25DefaultOffMigrated(context)
+        keepSdrSweep(context)
+        setBool(context, "sdr_p25", v)
+    }
     /** The SDR decodes pager messages (off by default); they stay in memory ([org.tucsoncommunity.kokoho.sdr.PagerLog]). */
     fun sdrPager(context: Context): Boolean = bool(context, "sdr_pager", false)
     fun setSdrPager(context: Context, v: Boolean) { keepSdrSweep(context); setBool(context, "sdr_pager", v) }
@@ -953,10 +1078,94 @@ object Prefs {
     fun mapTerrain(context: Context): Boolean = bool(context, "map_terrain", false)
     fun setMapTerrain(context: Context, value: Boolean) = setBool(context, "map_terrain", value)
 
-    /** Light or dark map tiles (the map's sun / moon button); null = follow the phone's dark mode. */
-    fun mapDark(context: Context): Boolean? =
-        if (sp(context).contains("map_dark")) sp(context).getBoolean("map_dark", false) else null
-    fun setMapDark(context: Context, value: Boolean) = setBool(context, "map_dark", value)
+    /** Self-hosted USGS National Map / NAIP hybrid satellite imagery mode on the map. */
+    fun mapSatellite(context: Context): Boolean = bool(context, "map_satellite", false)
+    fun setMapSatellite(context: Context, value: Boolean) = setBool(context, "map_satellite", value)
+
+    const val THEME_SYSTEM = "system"
+    const val THEME_DAY_NIGHT = "day_night"
+    const val THEME_LIGHT = "light"
+    const val THEME_DARK = "dark"
+
+    private val themeListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun addThemeListener(listener: () -> Unit): () -> Unit {
+        themeListeners.add(listener)
+        return { themeListeners.remove(listener) }
+    }
+
+    /** App & map theme mode ("system" default, "day_night", "light", "dark"). */
+    fun themeMode(context: Context): String {
+        val raw = sp(context).getString("kokoho_theme_mode", THEME_SYSTEM) ?: THEME_SYSTEM
+        return when (raw) {
+            THEME_SYSTEM, THEME_DAY_NIGHT, THEME_LIGHT, THEME_DARK -> raw
+            else -> THEME_SYSTEM
+        }
+    }
+
+    fun setThemeMode(context: Context, mode: String) {
+        val clean = when (mode) {
+            THEME_SYSTEM, THEME_DAY_NIGHT, THEME_LIGHT, THEME_DARK -> mode
+            else -> THEME_SYSTEM
+        }
+        sp(context).edit().putString("kokoho_theme_mode", clean).apply()
+        runCatching { org.tucsoncommunity.kokoho.ui.ThemeManager.syncFromPrefs(context) }
+        themeListeners.forEach { runCatching { it.invoke() } }
+    }
+
+    /** Offline NOAA solar sunrise/sunset calculation for Southern Arizona (32.2226, -110.9747). */
+    fun isSolarNightNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = nowMs
+        }
+        val doy = cal.get(java.util.Calendar.DAY_OF_YEAR)
+        val gamma = (2.0 * Math.PI / 365.0) * (doy - 1).toDouble()
+        val eqTimeMin = 229.18 * (
+            0.000075 +
+                0.001868 * kotlin.math.cos(gamma) -
+                0.032077 * kotlin.math.sin(gamma) -
+                0.014615 * kotlin.math.cos(2.0 * gamma) -
+                0.040849 * kotlin.math.sin(2.0 * gamma)
+            )
+        val declRad =
+            0.006918 -
+                0.399912 * kotlin.math.cos(gamma) +
+                0.070257 * kotlin.math.sin(gamma) -
+                0.006758 * kotlin.math.cos(2.0 * gamma) +
+                0.000907 * kotlin.math.sin(2.0 * gamma) -
+                0.002697 * kotlin.math.cos(3.0 * gamma) +
+                0.00148 * kotlin.math.sin(3.0 * gamma)
+        val latRad = Math.toRadians(32.2226)
+        val zenithRad = Math.toRadians(90.833)
+        val cosHa = (kotlin.math.cos(zenithRad) / (kotlin.math.cos(latRad) * kotlin.math.cos(declRad))) -
+            (kotlin.math.tan(latRad) * kotlin.math.tan(declRad))
+        val haDeg = Math.toDegrees(kotlin.math.acos(cosHa.coerceIn(-1.0, 1.0)))
+        val lonDeg = -110.9747
+        val sr = (((720.0 - 4.0 * (lonDeg + haDeg) - eqTimeMin) % 1440.0) + 1440.0) % 1440.0
+        val ss = (((720.0 - 4.0 * (lonDeg - haDeg) - eqTimeMin) % 1440.0) + 1440.0) % 1440.0
+        val nowUtcMin = (cal.get(java.util.Calendar.HOUR_OF_DAY) * 60.0) +
+            cal.get(java.util.Calendar.MINUTE).toDouble() +
+            (cal.get(java.util.Calendar.SECOND) / 60.0)
+        return if (sr < ss) {
+            !(nowUtcMin >= sr && nowUtcMin < ss)
+        } else {
+            nowUtcMin >= ss && nowUtcMin < sr
+        }
+    }
+
+    fun resolveEffectiveDark(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
+        when (themeMode(context)) {
+            THEME_LIGHT -> false
+            THEME_DARK -> true
+            THEME_DAY_NIGHT -> isSolarNightNow(nowMs)
+            else -> (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+
+    /** Light or dark map tiles; delegates to [resolveEffectiveDark] unless legacy override set. */
+    fun mapDark(context: Context): Boolean? = resolveEffectiveDark(context)
+    fun setMapDark(context: Context, value: Boolean) =
+        setThemeMode(context, if (value) THEME_DARK else THEME_LIGHT)
 
     /**
      * How close the map follows you: the zoom (vector map's level) at street speed; the 3D driving view

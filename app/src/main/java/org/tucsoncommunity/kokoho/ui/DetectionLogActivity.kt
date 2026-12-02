@@ -10,9 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.FalseAlerts
-import org.tucsoncommunity.kokoho.data.KnownDeviceDao
 import org.tucsoncommunity.kokoho.databinding.ActivityLogBinding
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.util.Exporter
@@ -41,7 +39,7 @@ class DetectionLogActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityLogBinding.inflate(layoutInflater)
         val bg = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this)
-        binding.root.setBackgroundColor(bg)
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         (binding.filterChips.parent as? View)?.visibility = View.GONE
         val headerTitle = if (falseAlerts) "False alerts" else "Logs"
         val header = KokohoJourneyUi.wrapActivityWithSubjourneyHeader(
@@ -79,14 +77,18 @@ class DetectionLogActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        binding.root.setBackgroundColor(org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this))
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         search(now = true)
     }
 
-    /** All, Today, then one chip per kind of equipment in the log. */
+    /** All, Today, then one chip per agency/category present in `kokoho_v2.db`. */
     private fun buildChips() = lifecycleScope.launch {
-        val present = if (falseAlerts) FalseAlerts.rows(this@DetectionLogActivity).map { it.category }.toSet()
-            else AppDatabase.getInstance(this@DetectionLogActivity).detectionDao().categories().toSet()
+        val rows = if (falseAlerts) {
+            FalseAlerts.rows(this@DetectionLogActivity)
+        } else {
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.intentionalDetectionRows(this@DetectionLogActivity)
+        }
+        val present = rows.map { it.category }.filter { it.isNotBlank() }.toSet()
         binding.filterChips.removeAllViews()
         if (category != null && category !in present) category = null
         fun add(label: String, checked: Boolean, pick: () -> Unit) {
@@ -99,10 +101,15 @@ class DetectionLogActivity : AppCompatActivity() {
         }
         add("All", !today && category == null) { today = false; category = null }
         add("Today", today) { today = true; category = null }
-        for (c in Category.entries) if (c.name in present) add(chipLabel(c), category == c.name) { today = false; category = c.name }
+        for (cat in present) {
+            val label = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(cat)?.friendlyLabel
+                ?: Category.entries.firstOrNull { it.name == cat }?.let(::chipLabel)
+                ?: cat
+            add(label, category == cat) { today = false; category = cat }
+        }
     }
 
-    /** Collects the matches for the search box and chip, a moment after the last key so typing stays smooth. */
+    /** Collects intentional Kokoho detections from `kokoho_v2.db` for the search box and chip. */
     private fun search(now: Boolean) {
         searchJob?.cancel()
         searchJob = lifecycleScope.launch {
@@ -118,36 +125,14 @@ class DetectionLogActivity : AppCompatActivity() {
                 show(list, filtered, "No false alerts logged yet. Mark one from a device's page or by long-pressing it in the list.")
                 return@launch
             }
-            AppDatabase.getInstance(this@DetectionLogActivity).detectionDao()
-                .search(q, KnownDeviceDao.like(q), KnownDeviceDao.likeHex(q), category, since)
-                .collect { dbList ->
-                    val activeRows = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this@DetectionLogActivity)
-                        .activeThreats
-                        .map { t ->
-                            val customLabel = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getCustomEntityLabel(this@DetectionLogActivity, t.uuid)
-                            org.tucsoncommunity.kokoho.data.DetectionEntity(
-                                id = -t.uuid.hashCode().toLong(),
-                                mac = t.uuid,
-                                timestamp = t.updatedAtMs,
-                                rssi = -65,
-                                label = customLabel ?: t.friendlyLabel,
-                                category = t.agency.friendlyLabel,
-                                vendor = t.agency.id,
-                                deviceName = t.friendlyLabel,
-                                source = "KOKOHO",
-                                evidence = "${t.combinedConfidence}% confidence · ${t.evidenceCount} ${if (t.evidenceCount == 1) "signal" else "signals"}",
-                                latitude = t.lat,
-                                longitude = t.lon
-                            )
-                        }
-                        .filter { r ->
-                            r.timestamp >= since && (q.isEmpty() ||
-                                listOf(r.mac, r.label, r.vendor, r.deviceName, r.evidence).any { it?.contains(q, ignoreCase = true) == true })
-                        }
-                    val seenMacs = activeRows.map { it.mac.uppercase() }.toSet()
-                    val merged = activeRows + dbList.filter { it.mac.uppercase() !in seenMacs }
-                    show(merged, filtered, "No detections logged yet.")
+            val rows = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2
+                .intentionalDetectionRows(this@DetectionLogActivity, since)
+                .filter { r ->
+                    (category == null || r.category.equals(category, ignoreCase = true)) &&
+                        (q.isEmpty() || listOf(r.mac, r.label, r.vendor, r.deviceName, r.evidence, r.category)
+                            .any { it?.contains(q, ignoreCase = true) == true })
                 }
+            show(rows, filtered, "No detections logged yet.")
         }
     }
 
@@ -177,9 +162,10 @@ class DetectionLogActivity : AppCompatActivity() {
                 .setMessage("This deletes every logged match on this device. Export first if you need a copy.")
                 .setPositiveButton("Clear") { _, _ ->
                     lifecycleScope.launch {
-                        AppDatabase.getInstance(this@DetectionLogActivity).detectionDao().clearAll()
+                        org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.clearIntentionalHistory(this@DetectionLogActivity, synchronous = true)
                         org.tucsoncommunity.kokoho.data.AlertLog.clear(this@DetectionLogActivity)
                         buildChips()
+                        search(now = true)
                     }
                 }
                 .setNegativeButton("Cancel", null)
@@ -214,7 +200,6 @@ class DetectionLogActivity : AppCompatActivity() {
             Category.HACKER -> "Hacking tools"
             Category.V2X -> "V2X"
             Category.CUSTOM -> "Watchlist"
-            else -> c.shortTag
         }
     }
 }

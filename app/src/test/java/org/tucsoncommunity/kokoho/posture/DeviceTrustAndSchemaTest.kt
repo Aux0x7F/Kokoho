@@ -598,17 +598,18 @@ class DeviceTrustAndSchemaTest {
         val baseUrl = "http://127.0.0.1:${server.address.port}"
         KokohoHubClient.setHubUrl(ctx, baseUrl)
 
-        // 0. Unenrolled baseline: Search tab must be hidden!
+        // 0. Unenrolled baseline: Search tab is available to public users (public P1 plates + local sightings)!
         val actCtrl = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
         val act = actCtrl.get()
         val binding = ActivityMainBinding.inflate(act.layoutInflater)
         act.setContentView(binding.root)
         val views = KokohoViews(act, binding, onSwitchPanes = {}, onFilterChanged = {})
         try {
-            assertEquals(listOf("Monitor", "Map"), views.visibleTabs.map { it.title })
-            assertNull(views.tabButton(KokohoViews.Tab.SEARCH))
+            assertTrue(PriorityVault.isSearchAvailable(ctx))
+            assertEquals(listOf("Monitor", "Map", "Search"), views.visibleTabs.map { it.title })
+            assertNotNull(views.tabButton(KokohoViews.Tab.SEARCH))
 
-            // 1. Enroll Intelligence seat -> Search tab dynamically appears!
+            // 1. Enroll Intelligence seat -> Search tab remains visible and selectable!
             DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-unit-01", slug = "inv-unit-test", roles = listOf("INTELLIGENCE"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertEquals(listOf("Monitor", "Map", "Search"), views.visibleTabs.map { it.title })
@@ -734,11 +735,10 @@ class DeviceTrustAndSchemaTest {
             assertNull("Synced person must be purged from KokohoDirectory", KokohoDirectory.personById(ctx, "p-supervisor-1"))
             assertTrue("Public baseline locations must remain loaded", KokohoDirectory.allLocations(ctx).isNotEmpty())
 
-            // Search tab must collapse cleanly back to Monitor!
-            assertEquals(listOf("Monitor", "Map"), views.visibleTabs.map { it.title })
-            assertNull(views.tabButton(KokohoViews.Tab.SEARCH))
-            assertNull(views.searchView)
-            assertEquals(KokohoViews.Tab.MONITOR, views.currentTab)
+            // Search tab remains available for public plates/local sightings even after seat revocation (private P2/P3 records wiped above)
+            assertTrue(PriorityVault.isSearchAvailable(ctx))
+            assertEquals(listOf("Monitor", "Map", "Search"), views.visibleTabs.map { it.title })
+            assertNotNull(views.tabButton(KokohoViews.Tab.SEARCH))
 
             // seat_identity.json MUST remain intact for future Restore in Permissions!
             val preservedSeat = DeviceTrustManager.loadOrExtractSeatIdentity(ctx)
@@ -873,20 +873,19 @@ class DeviceTrustAndSchemaTest {
         assertFalse(VpnGeoGate.TUCSON_VPN_ADVISORY_MESSAGE.contains("Proton", ignoreCase = true))
         assertFalse(DeviceTrustManager.formatGrantErrorMessage(0, "").contains("Proton", ignoreCase = true))
 
-        // 1. Geographic classification checks
+        // 1. Dynamic observer-city GeoIP checks + fallback
         assertTrue(VpnGeoGate.isTucsonGeo(VpnGeoGate.GeoSample("US", "AZ", "Tucson", 32.2226, -110.9747)))
-        assertTrue(VpnGeoGate.isTucsonGeo(VpnGeoGate.GeoSample("US", "Arizona", "Oro Valley", Double.NaN, Double.NaN)))
-        assertTrue(VpnGeoGate.isTucsonGeo(VpnGeoGate.GeoSample("US", "AZ", "Marana", 32.4367, -111.2224)))
-        assertFalse(VpnGeoGate.isTucsonGeo(VpnGeoGate.GeoSample("US", "AZ", "Phoenix", 33.4484, -112.0740)))
-        assertFalse(VpnGeoGate.isTucsonGeo(VpnGeoGate.GeoSample("US", "CO", "Denver", 39.7392, -104.9903)))
-        assertFalse(VpnGeoGate.isTucsonGeo(VpnGeoGate.GeoSample("CH", "ZH", "Zurich", 47.3769, 8.5417)))
+        assertTrue(VpnGeoGate.isObserverCurrentMetro(VpnGeoGate.GeoSample("US", "AZ", "Phoenix", 33.4484, -112.0740), 33.4500, -112.0700))
+        assertFalse(VpnGeoGate.isObserverCurrentMetro(VpnGeoGate.GeoSample("US", "AZ", "Tucson", 32.2226, -110.9747), 33.4500, -112.0700))
+        assertFalse(VpnGeoGate.isObserverCurrentMetro(VpnGeoGate.GeoSample("US", "CO", "Denver", 39.7392, -104.9903), 33.4500, -112.0700))
+        assertFalse(VpnGeoGate.isObserverCurrentMetro(VpnGeoGate.GeoSample("CH", "ZH", "Zurich", 47.3769, 8.5417), 32.2226, -110.9747))
 
         // 2. Unseated public install returns UNSEATED without blocking
         DeviceTrustManager.resetTrustForTest(ctx)
         assertEquals(VpnGeoGate.Verdict.UNSEATED, VpnGeoGate.checkHubEgressAllowedBlocking(ctx, forceSeatedCheck = false))
-        assertFalse(VpnGeoGate.isBlockedTucson())
+        assertFalse(VpnGeoGate.isBlockedObserverCity())
 
-        // 3. Mock Hub server verifies zero HTTP requests arrive while seated + BLOCKED_TUCSON
+        // 3. RESPONDER-only seat is never blocked by VPN and never triggers VPN notice
         val hitCount = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         activeServer = server
@@ -900,23 +899,25 @@ class DeviceTrustAndSchemaTest {
         server.start()
         KokohoHubClient.setHubUrl(ctx, "http://127.0.0.1:${server.address.port}")
 
-        DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-vpn-1", slug = "inv-vpn-1")
+        DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-vpn-1", slug = "inv-vpn-1", role = "RESPONDER")
+        assertFalse("RESPONDER-only seat is NOT elevated", DeviceTrustManager.hasElevatedRole(ctx))
         VpnGeoGate.testOverrideVerdict = VpnGeoGate.Verdict.BLOCKED_TUCSON
+        assertEquals(VpnGeoGate.Verdict.ALLOWED, VpnGeoGate.checkHubEgressAllowedBlocking(ctx, forceSeatedCheck = false))
+        assertFalse("RESPONDER-only seat must never show VPN notice", VpnGeoGate.isBlockedObserverCity())
 
-        // Status poll & enveloped requests must be withheld locally while preserving ENROLLED state
-        val statusDto = DeviceTrustManager.checkDeviceStatusBlocking(
-            ctx,
-            DeviceTrustManager.SeatIdentity("seat-vpn-1", "inv-vpn-1", "vouch-1")
-        )
-        assertNotNull(statusDto)
-        assertEquals(VpnGeoGate.STATUS_VPN_REQUIRED_TUCSON, statusDto!!.status)
-        assertTrue(statusDto.message.orEmpty().contains("VPN", ignoreCase = true))
-        assertFalse(statusDto.message.orEmpty().contains("Proton", ignoreCase = true))
-        assertTrue("Already-enrolled seat must NOT be wiped by local VPN gate", DeviceTrustManager.isEnrolled(ctx))
-        assertNull(DeviceTrustManager.executeEnvelopedPost(ctx, "/v1/checkin?since=0", "{}"))
-        assertEquals("Zero Hub HTTP calls may fire while Tucson VPN gate is active", 0, hitCount.get())
+        // 4. Elevated VALIDATOR seat in local metro without VPN:
+        //    - standard status checks proceed gracefully
+        //    - elevated web session grant & /v1/admin/* are blocked locally until VPN connects
+        DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-vpn-1", slug = "inv-vpn-1", role = "VALIDATOR")
+        assertTrue("VALIDATOR seat IS elevated", DeviceTrustManager.hasElevatedRole(ctx))
+        assertEquals(VpnGeoGate.Verdict.BLOCKED_TUCSON, VpnGeoGate.checkHubEgressAllowedBlocking(ctx, forceSeatedCheck = false))
+        assertTrue("Elevated seat in observer city without VPN shows silent notice", VpnGeoGate.isBlockedObserverCity())
 
-        // Web grant also surfaces generic VPN advisory without hitting Hub
+        val adminResp = DeviceTrustManager.executeEnvelopedGet(ctx, "/v1/admin/seats")
+        assertNotNull(adminResp)
+        assertEquals(403, adminResp!!.code)
+        assertEquals("Zero Hub HTTP calls may fire for elevated /v1/admin/* while un-VPN'd in observer city", 0, hitCount.get())
+
         val grantLatch = java.util.concurrent.CountDownLatch(1)
         var grantOk = true
         var grantMsg = ""
@@ -932,10 +933,10 @@ class DeviceTrustAndSchemaTest {
         }
         assertFalse(grantOk)
         assertTrue(grantMsg.contains("VPN", ignoreCase = true))
-        assertFalse(grantMsg.contains("Proton", ignoreCase = true))
+        assertFalse(grantMsg.contains("Tucson", ignoreCase = true))
         assertEquals(0, hitCount.get())
 
-        // 4. Switching VPN ON (Verdict.ALLOWED) immediately unblocks Hub communication
+        // 5. Switching VPN ON (Verdict.ALLOWED) immediately restores elevated access
         VpnGeoGate.testOverrideVerdict = VpnGeoGate.Verdict.ALLOWED
         val allowedDto = DeviceTrustManager.checkDeviceStatusBlocking(
             ctx,
@@ -944,6 +945,6 @@ class DeviceTrustAndSchemaTest {
         assertNotNull(allowedDto)
         assertEquals("ENROLLED", allowedDto!!.status)
         assertEquals(1, hitCount.get())
-        assertFalse(VpnGeoGate.isBlockedTucson())
+        assertFalse(VpnGeoGate.isBlockedObserverCity())
     }
 }

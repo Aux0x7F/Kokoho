@@ -25,6 +25,31 @@ object KokohoDirectory {
     private const val LEGACY_EXTRACTED_DB_NAME = "directory.db"
     private const val USER_PERSONS_PREF = "kokoho_user_persons_json"
 
+    private val BUILTIN_SUPPLEMENTAL_LOCATIONS: List<FacilityLocation> = listOf(
+        FacilityLocation(
+            id = "loc:florence-spc-ice",
+            title = "Florence Service Processing Center (ICE)",
+            agencyCode = "DHS_ICE",
+            lat = 33.0454,
+            lon = -111.3797,
+            address = "3250 N Pinal Pkwy, Florence, AZ 85132",
+            description = "DHS ICE Florence Service Processing Center & detention staging",
+            locationGroup = "FEDERAL",
+            stateCode = "AZ"
+        ),
+        FacilityLocation(
+            id = "loc:florence-cadc-federal",
+            title = "Central Arizona Florence Correctional Complex (ICE / USMS)",
+            agencyCode = "DHS_ICE",
+            lat = 33.0636,
+            lon = -111.3795,
+            address = "1100 Bowling Rd, Florence, AZ 85132",
+            description = "Federal detention & transport staging complex (DHS ICE / U.S. Marshals)",
+            locationGroup = "FEDERAL",
+            stateCode = "AZ"
+        )
+    )
+
     data class FacilityLocation(
         val id: String,
         val title: String,
@@ -38,7 +63,7 @@ object KokohoDirectory {
         val stateCode: String = "AZ"
     ) {
         val agency: KokohoAgency
-            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.DHS_INTEROP
+            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.UNKNOWN
     }
 
     data class PersonRecord(
@@ -59,7 +84,7 @@ object KokohoDirectory {
         val managedByNameOrId: String = ""
     ) {
         val agency: KokohoAgency
-            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.DHS_INTEROP
+            get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.UNKNOWN
 
         val resolvedAgencyDisplay: String
             get() = agencyDisplay.ifBlank { agency.friendlyLabel }
@@ -208,8 +233,11 @@ object KokohoDirectory {
 
     fun ensureLoaded(context: Context) {
         val app = context.applicationContext ?: context
-        // Never block the Android Main/UI thread waiting for PriorityVault directory decryption/hydration (prevents ANR).
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        // Never block the real Android Main/UI thread waiting for PriorityVault directory decryption/hydration (prevents ANR).
+        val isRealMainThread = android.os.Build.FINGERPRINT != null &&
+            !android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (isRealMainThread) {
             if (!initialized || locationsList.isEmpty()) {
                 preloadAsync(app)
             }
@@ -272,6 +300,9 @@ object KokohoDirectory {
                     }
                 }
             }
+        }
+        for (supp in BUILTIN_SUPPLEMENTAL_LOCATIONS) {
+            mergedLocations.putIfAbsent(supp.id, supp)
         }
 
         // 2. Hydrate hardware-sealed PriorityVault directory tiers in RAM on demand (zero disk SQLite files)

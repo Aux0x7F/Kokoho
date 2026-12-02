@@ -3,7 +3,6 @@ package org.tucsoncommunity.kokoho.ui
 import android.content.Context
 import org.tucsoncommunity.kokoho.data.DeviceNames
 import org.tucsoncommunity.kokoho.data.Favorites
-import org.tucsoncommunity.kokoho.data.TripDeviceEntity
 import org.tucsoncommunity.kokoho.data.WhitelistCache
 import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.Category
@@ -51,49 +50,4 @@ object DeviceRows {
     /** A match's colour: weak matches amber, others their category's. */
     fun matchColor(context: Context, category: Category, tier: Tier): Int =
         ThemeManager.ink(context, if (tier == Tier.WEAK) WEAK_COLOR else category.colorArgb)
-
-    private val timeFmt = DateFormat.getTimeInstance(DateFormat.SHORT)
-
-    /** A device saved in a snapshot, as the main list shows a live one (heard from-to instead of "now"). */
-    fun saved(context: Context, d: TripDeviceEntity): DeviceRow {
-        val whitelisted = WhitelistCache.contains(d.mac)
-        val category = Category.parse(d.category)?.takeIf { d.confidence > 0 }
-        val tier = Tier.of(d.confidence)
-        val alert = category != null && d.flagged && !whitelisted
-        val sources = setOfNotNull(Advert.Source.entries.firstOrNull { it.name == d.source })
-        val type = DeviceIntel.savedType(d.deviceType, d.vendor, d.mac) ?: d.deviceType
-        val label = DeviceIntel.savedLabel(d.label, d.deviceType, d.vendor, d.mac)
-        val alias = DeviceNames.of(d.mac)
-        val tag = when {
-            whitelisted -> "WHITELISTED"
-            category != null -> matchTag(category.shortTag, d.confidence)
-            else -> radioTag(sources)
-        }
-        val badges = buildList { if (Favorites.contains(d.mac)) add("★") }
-        val ssid = routerSsid(category != null, sources, d.name, type)
-        return DeviceRow(
-            mac = d.mac,
-            title = alias ?: label,
-            subtitle = subtitle(d.mac, ssid, d.vendor),
-            meta = (listOfNotNull(
-                if (alias != null) label
-                else if (ssid != null) null
-                else if (category != null && d.name != null && d.name != label) "\"${d.name}\"" else type?.takeIf { it != label },
-                if (category != null) sources.joinToString("+") { if (it == Advert.Source.BLE) "BLE" else "WiFi" }.ifEmpty { null } else null,
-                "${ProximityUtil.band(d.bestRssi)} ${d.bestRssi} dBm",
-                timeFmt.format(Date(d.firstSeen)) + "-" + timeFmt.format(Date(d.lastSeen))
-            ) + badges).joinToString(" · "),
-            tag = tag,
-            tagColor = when {
-                whitelisted -> ThemeManager.ink(context, WHITELIST_COLOR)
-                category == null -> ThemeManager.ink(context, radioColor(sources))
-                else -> matchColor(context, category, tier)
-            },
-            highlight = if (alert) matchColor(context, category!!, tier) else null,
-            flashing = false,
-            bold = alert,
-            rssi = d.bestRssi,
-            confidence = d.confidence.takeIf { category != null && !whitelisted }
-        )
-    }
 }

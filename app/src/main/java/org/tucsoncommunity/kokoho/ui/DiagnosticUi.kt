@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 internal fun AppCompatActivity.logScreen(name: String, adapter: RecyclerView.Adapter<*>) =
     ActivityLogBinding.inflate(layoutInflater).also {
         val bg = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this)
-        it.root.setBackgroundColor(bg)
+        it.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         val header = KokohoJourneyUi.wrapActivityWithSubjourneyHeader(
             activity = this,
             contentView = it.root,
@@ -65,7 +65,7 @@ internal fun AppCompatActivity.visualTitle(label: String) = TextView(this).apply
     text = label
     textSize = 12.5f
     setTypeface(typeface, Typeface.BOLD)
-    setTextColor(KokohoJourneyUi.HIGHLIGHT_AMBER)
+    setTextColor(KokohoJourneyUi.accentText(this@visualTitle))
     letterSpacing = 0.08f
 }
 

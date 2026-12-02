@@ -8,7 +8,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.DetectionEntity
 import org.tucsoncommunity.kokoho.oui.OuiWatchlist
 import kotlinx.coroutines.Dispatchers
@@ -131,16 +130,19 @@ object Exporter {
      * log come from the database a batch at a time, so a long history fits in memory.
      */
     private fun exportEverything(activity: AppCompatActivity) = launchExport(activity) {
-        val db = AppDatabase.getInstance(activity)
-        val history = db.knownDeviceDao()
-        val detections = db.detectionDao()
+        val intentional = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.intentionalDetectionRows(activity)
         val session = sessionDevices()
-        shareWritten(activity, "rf_sentinel_full_export_${stamp()}.json", "application/json", "Export") { out ->
-            var before = Long.MAX_VALUE
+        var emittedMatches = false
+        shareWritten(activity, "kokoho_full_export_${stamp()}.json", "application/json", "Export") { out ->
             DeviceExport.writeEverything(
                 out, org.tucsoncommunity.kokoho.BuildConfig.VERSION_NAME, session, flags,
-                historyBatches = historyBatches(history, history.macsByLastSeen()),
-                matchBatches = { detections.pageBefore(before, BATCH).also { rows -> rows.lastOrNull()?.let { before = it.id } } },
+                historyBatches = { emptyList() },
+                matchBatches = {
+                    if (emittedMatches) emptyList() else {
+                        emittedMatches = true
+                        intentional
+                    }
+                },
                 watchlist = OuiWatchlist.allEntries().filter { it.isCustom }
             )
         }
@@ -148,33 +150,11 @@ object Exporter {
 
     private const val BATCH = 500
 
-    /**
-     * The device history a batch at a time, newest first. [macs] fixes the order first, so devices heard
-     * meanwhile don't shift the batches.
-     */
-    private fun historyBatches(
-        history: org.tucsoncommunity.kokoho.data.KnownDeviceDao, macs: List<String>
-    ): suspend () -> List<org.tucsoncommunity.kokoho.data.KnownDeviceEntity> {
-        var at = 0
-        return {
-            val chunk = macs.subList(at.coerceAtMost(macs.size), (at + BATCH).coerceAtMost(macs.size))
-            at += BATCH
-            val order = chunk.withIndex().associate { (i, m) -> m to i }
-            if (chunk.isEmpty()) emptyList() else history.getAll(chunk).sortedBy { order[it.mac] ?: Int.MAX_VALUE }
-        }
-    }
-
     private fun exportDevices(activity: AppCompatActivity, scope: Scope, format: String) {
         launchExport(activity) {
-            val db = AppDatabase.getInstance(activity)
             if (scope == Scope.HISTORY) {
-                // Written a batch at a time: a long history doesn't fit in memory as one string.
-                val history = db.knownDeviceDao()
-                val macs = history.macsByLastSeen()
-                if (macs.isEmpty()) { toast(activity, "No device history yet"); return@launchExport }
-                val csv = format == "csv"
-                shareWritten(activity, "rf_sentinel_device_history_${stamp()}.$format", if (csv) "text/csv" else "application/json", "Export") { out ->
-                    DeviceExport.writeHistory(out, csv, historyBatches(history, macs))
+                exportLog(activity, format, "detections", "No detections logged yet") {
+                    org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.intentionalDetectionRows(activity)
                 }
                 return@launchExport
             }
@@ -192,91 +172,22 @@ object Exporter {
                             else -> Triple("nearby_devices", DeviceExport.pretty(DeviceExport.sessionJson(session, flags)), "application/json")
                         }
                     }
-                    else -> {
-                        val rows = db.knownDeviceDao().all()
-                        if (rows.isEmpty()) return@withContext null
-                        if (format == "csv") Triple("device_history", DeviceExport.historyCsv(rows), "text/csv")
-                        else Triple("device_history", DeviceExport.pretty(DeviceExport.historyJson(rows)), "application/json")
-                    }
+                    else -> null
                 }
             } ?: run {
-                toast(activity, if (scope == Scope.SESSION) "No devices heard yet - start scanning first" else "No device history yet")
+                toast(activity, if (scope == Scope.SESSION) "No devices heard yet - start scanning first" else "No detections logged yet")
                 return@launchExport
             }
             if (mime == "nogps") {
-                toast(activity, "No GPS positions yet - turn on location while scanning (follower alerts or GPS tagging)")
+                toast(activity, "No GPS positions yet - turn on location while scanning")
                 return@launchExport
             }
-            share(activity, "rf_sentinel_${name}_${stamp()}.$format", text, mime, "Export")
+            share(activity, "kokoho_${name}_${stamp()}.$format", text, mime, "Export")
         }
     }
 
-    /** Export one recorded trace: pick a format, then whether to include every device. */
-    /** [snapshot]: a saved device list ([org.tucsoncommunity.kokoho.data.Snapshots]) - no route, just the devices. */
-    fun showTripExport(activity: AppCompatActivity, tripId: Long, snapshot: Boolean = false) {
-        val formats = listOf("gpx", "kml", "geojson", "csv") + if (snapshot) emptyList() else listOf("sightings")
-        val labels = listOfNotNull(
-            if (snapshot) "GPX - device waypoints (GPS / map apps)" else "GPX - track + device waypoints (GPS / map apps)",
-            "KML - Google Earth / My Maps",
-            "GeoJSON - web maps, QGIS",
-            if (snapshot) "CSV - devices in this snapshot (spreadsheet)" else "CSV - devices heard on this trace (spreadsheet)",
-            if (snapshot) null else "CSV - every sighting with its position (spreadsheet)"
-        ).toTypedArray()
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(if (snapshot) "Export snapshot" else "Export trace")
-            .setItems(labels) { _, which ->
-                val format = formats[which]
-                if (format == "csv" || format == "sightings") {
-                    exportTrip(activity, tripId, format, onlyFlagged = false)
-                } else {
-                    MaterialAlertDialogBuilder(activity)
-                        .setTitle("Which devices?")
-                        .setItems(arrayOf(if (snapshot) "All devices in the snapshot" else "All devices heard on the trace", "Flagged devices only")) { _, w ->
-                            exportTrip(activity, tripId, format, onlyFlagged = w == 1)
-                        }
-                        .show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun exportTrip(activity: AppCompatActivity, tripId: Long, format: String, onlyFlagged: Boolean) {
-        launchExport(activity) {
-            // Make sure the latest buffered points are on disk before reading.
-            if (org.tucsoncommunity.kokoho.service.TripRecorder.activeTripId == tripId) {
-                runCatching { org.tucsoncommunity.kokoho.service.TripRecorder.flush(activity) }
-            }
-            val dao = AppDatabase.getInstance(activity).tripDao()
-            val trip = dao.get(tripId) ?: run { toast(activity, "Trace not found"); return@launchExport }
-            val points = dao.points(tripId)
-            val devices = dao.devices(tripId)
-            val pings = dao.pings(tripId)
-            if (format == "sightings" && pings.isEmpty()) {
-                toast(activity, "No sightings logged on this trace. Turn on Log every sighting in traces before recording.")
-                return@launchExport
-            }
-            if (points.isEmpty() && devices.none { it.lat != null } && format != "csv" && format != "sightings") {
-                toast(activity, if (trip.snapshot) "No device in this snapshot has a position" else "This trace has no GPS points yet")
-                return@launchExport
-            }
-            val (text, mime, ext) = withContext(Dispatchers.Default) {
-                when (format) {
-                    "gpx" -> Triple(TripExport.gpx(trip, points, devices, onlyFlagged, pings), "application/gpx+xml", "gpx")
-                    "kml" -> Triple(TripExport.kml(trip, points, devices, onlyFlagged, pings), "application/vnd.google-earth.kml+xml", "kml")
-                    "geojson" -> Triple(TripExport.geoJson(trip, points, devices, onlyFlagged, pings), "application/geo+json", "geojson")
-                    "sightings" -> Triple(TripExport.sightingsCsv(pings, devices), "text/csv", "csv")
-                    else -> Triple(TripExport.devicesCsv(devices), "text/csv", "csv")
-                }
-            }
-            val safeName = trip.name.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').take(40)
-            val kind = if (format == "sightings") "sightings" else "trace"
-            share(activity, "rf_sentinel_${kind}_${safeName}.$ext", text, mime, "Export trace")
-        }
-    }
-
-    fun exportLog(activity: AppCompatActivity, format: String, name: String = "matches", none: String = "No matches logged yet",
-                  load: suspend () -> List<DetectionEntity> = { AppDatabase.getInstance(activity).detectionDao().allForExport() }) {
+    fun exportLog(activity: AppCompatActivity, format: String, name: String = "detections", none: String = "No detections logged yet",
+                  load: suspend () -> List<DetectionEntity> = { org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.intentionalDetectionRows(activity) }) {
         launchExport(activity) {
             val rows = load()
             val usable = if (format == "csv" || format == "json") rows else rows.filter { it.latitude != null && it.longitude != null }
@@ -284,7 +195,7 @@ object Exporter {
                 toast(
                     activity,
                     if (format == "csv" || format == "json") none
-                    else "No GPS-tagged matches yet - turn on GPS tagging in Settings"
+                    else "No GPS-tagged detections yet"
                 )
                 return@launchExport
             }
@@ -300,14 +211,14 @@ object Exporter {
                 "json" -> "application/json"
                 else -> "text/csv"
             }
-            share(activity, "rf_sentinel_${name}_${stamp()}.$format", text, mime, "Export ${name.replace('_', ' ')}")
+            share(activity, "kokoho_${name}_${stamp()}.$format", text, mime, "Export ${name.replace('_', ' ')}")
         }
     }
 
     private fun exportWatchlist(activity: AppCompatActivity) {
         launchExport(activity) {
             val json = OuiWatchlist.exportCustomJson(activity)
-            share(activity, "rf_sentinel_watchlist_${stamp()}.json", json, "application/json", "Export watchlist")
+            share(activity, "kokoho_watchlist_${stamp()}.json", json, "application/json", "Export watchlist")
         }
     }
 

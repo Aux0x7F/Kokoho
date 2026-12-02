@@ -157,7 +157,7 @@ object WebAuthQrDialog {
                 val msgTv = TextView(activity).apply {
                     text = "Claiming this invitation will switch $appLabel from its current seat ($seatDesc) to the new invitation seat."
                     textSize = 14.5f
-                    setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                    setTextColor(KokohoJourneyUi.inkPrimary(activity))
                     setLineSpacing(0f, 1.28f)
                     setPadding(0, dp(2), 0, dp(14))
                 }
@@ -251,7 +251,7 @@ object WebAuthQrDialog {
             val msgTv = TextView(activity).apply {
                 text = bodyCopy
                 textSize = 14.5f
-                setTextColor(KokohoJourneyUi.INK_PRIMARY)
+                setTextColor(KokohoJourneyUi.inkPrimary(activity))
                 setLineSpacing(0f, 1.28f)
                 setPadding(0, dp(2), 0, dp(14))
             }
@@ -262,8 +262,8 @@ object WebAuthQrDialog {
                 gravity = Gravity.END
             }
             val isVpnGateMessage = message.contains("VPN", ignoreCase = true) ||
-                message.contains("Tucson IP", ignoreCase = true) ||
-                message.contains("Tucson network", ignoreCase = true)
+                message.contains("metro", ignoreCase = true) ||
+                message.contains("current city", ignoreCase = true)
             if (!ok && isVpnGateMessage) {
                 val recheckBtn = KokohoJourneyUi.secondaryActionButton(activity, "Re-Check VPN") {
                     org.tucsoncommunity.kokoho.posture.VpnGeoGate.recheckAsync(activity, forceSeatedCheck = true) { verdict ->
@@ -271,13 +271,13 @@ object WebAuthQrDialog {
                             dismiss()
                             android.widget.Toast.makeText(
                                 activity,
-                                "VPN verified outside Tucson. Tap or scan again to continue.",
+                                "VPN verified outside your current city. Tap or scan again to continue.",
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         } else {
                             android.widget.Toast.makeText(
                                 activity,
-                                "Tucson IP still detected. Connect your VPN to an exit outside Southern Arizona first.",
+                                "Local metro IP still detected. Connect your VPN to an exit outside your current city first.",
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         }
@@ -354,7 +354,7 @@ object WebAuthQrDialog {
         val outer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = modalW
-            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.SURFACE_DARK, KokohoJourneyUi.BORDER_STRONG, 18)
+            background = KokohoJourneyUi.cardDrawable(activity, KokohoJourneyUi.surfaceBg(activity), KokohoJourneyUi.borderStrong(activity), 18)
             setPadding(dp(16), dp(14), dp(16), dp(16))
         }
 
@@ -367,13 +367,13 @@ object WebAuthQrDialog {
             text = "Scan Hub QR Code"
             textSize = 17f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(KokohoJourneyUi.INK_PRIMARY)
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = ImageButton(activity).apply {
             contentDescription = "Close scanner"
-            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.SURFACE_ELEVATED, KokohoJourneyUi.BORDER_SUBTLE)
-            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X))
+            background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
+            setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             setOnClickListener { dialog.dismiss() }
         }
@@ -389,13 +389,13 @@ object WebAuthQrDialog {
                 "Point camera at your Hub invitation QR code to enroll this phone."
             }
             textSize = 13f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
             setPadding(0, 0, 0, dp(10))
         }
         outer.addView(statusHint)
 
         val previewFrame = FrameLayout(activity).apply {
-            background = KokohoJourneyUi.cardDrawable(activity, 0xFF000000.toInt(), KokohoJourneyUi.BORDER_SUBTLE, 12)
+            background = KokohoJourneyUi.cardDrawable(activity, 0xFF000000.toInt(), KokohoJourneyUi.borderSubtle(activity), 12)
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280))
         }

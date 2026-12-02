@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import org.tucsoncommunity.kokoho.data.AlertLog
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.TrackerMutes
 import org.tucsoncommunity.kokoho.data.WhitelistEntity
 import org.tucsoncommunity.kokoho.detect.AddressType
@@ -95,7 +94,7 @@ class AlertActionReceiver : BroadcastReceiver() {
                 TrackerMutes.mute(context, mac, label, snap!!.rssi, follow = false)
                 "Ignored until its address changes (at most 24 h)"
             } else {
-                AppDatabase.getInstance(context).whitelistDao().add(WhitelistEntity(mac, label))
+                org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(context, WhitelistEntity(mac, label))
                 "Whitelisted - won't alert again"
             }
         }

@@ -260,14 +260,19 @@ class UsbWifiDriverTest {
     // --- channels ---
 
     @Test
-    fun hopPlanCoversEveryChannelAndAllRadarChannelsInTurn() {
+    fun hopPlanCovers24GhzAndNonDfs5GhzTacticalChannelsOnly() {
         val first = Rtl8822buMonitor.hopCycle(0)
-        assertEquals(24, first.size)
+        assertEquals(22, first.size)
         assertEquals(1, first[0])
         assertTrue(first.all { MonitorFrames.validChannel(it) })
-        val dfsSeen = (0 until 8).flatMap { Rtl8822buMonitor.hopCycle(it).toList() }.toSet()
-        assertTrue(Rtl8822buMonitor.HOP_DFS.all { it in dfsSeen })
+        val allSeen = (0 until 8).flatMap { Rtl8822buMonitor.hopCycle(it).toList() }.toSet()
+        assertTrue(Rtl8822buMonitor.HOP_DFS.none { it in allSeen })
+        assertTrue(allSeen.none { it in 52..144 })
         assertTrue(Rtl8822buMonitor.HOP_5.all { it in first } && Rtl8822buMonitor.HOP_24.all { it in first })
+        assertEquals(125L, Rtl8814auMonitor.dwellMsForChannel(1))
+        assertEquals(125L, Rtl8814auMonitor.dwellMsForChannel(14))
+        assertEquals(180L, Rtl8814auMonitor.dwellMsForChannel(36))
+        assertEquals(180L, Rtl8814auMonitor.dwellMsForChannel(149))
     }
 
     @Test

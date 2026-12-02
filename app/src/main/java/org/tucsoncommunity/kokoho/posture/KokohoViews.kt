@@ -1,7 +1,6 @@
 package org.tucsoncommunity.kokoho.posture
 
 import android.animation.ValueAnimator
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -32,7 +31,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.TooltipCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.R
 import org.tucsoncommunity.kokoho.databinding.ActivityMainBinding
 import org.tucsoncommunity.kokoho.sdr.RadioLog
@@ -68,10 +70,10 @@ class KokohoViews(
     private val onFilterChanged: () -> Unit
 ) {
 
-    enum class Tab(val title: String) {
-        MONITOR("Monitor"),
-        MAP("Map"),
-        SEARCH("Search")
+    enum class Tab(val title: String, val esTitle: String) {
+        MONITOR("Monitor", "Monitor"),
+        MAP("Map", "Mapa"),
+        SEARCH("Search", "Buscar")
     }
 
     var currentTab: Tab = Tab.MONITOR
@@ -159,7 +161,7 @@ class KokohoViews(
     private val topHeaderBar: LinearLayout
     private val headerLogo: ImageView
     private val headerTitle: TextView
-    private val headerSubtitle: TextView
+    val headerSubtitle: TextView
     val shareToggleButton: MaterialButton
     val menuButton: MaterialButton
 
@@ -173,6 +175,8 @@ class KokohoViews(
     var searchView: org.tucsoncommunity.kokoho.ui.KokohoSearchView? = null
         private set
     private var unregisterTrustListener: (() -> Unit)? = null
+    private var unregisterThemeListener: (() -> Unit)? = null
+    private var unregisterUsbListener: (() -> Unit)? = null
     @Volatile
     private var destroyed = false
     internal val initialSyncCompleted = AtomicBoolean(false)
@@ -185,9 +189,22 @@ class KokohoViews(
     val postureDistance: TextView
     private val agencyStackContainer: LinearLayout
     val bottomConfidenceBar: TextView
+    private val panicKyrButton: MaterialButton
+    private val panicHintBubble: TextView
+    private val panicHoldButton: MaterialButton
+    private val panicActionRow: LinearLayout
+    private val panicAllClearButton: MaterialButton
+    private val panicFalseAlarmButton: MaterialButton
+    private var panicPulseAnimator: ValueAnimator? = null
+    private var panicHoldHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var panicHoldRunnable: Runnable? = null
+    private var panicTipDismissRunnable: Runnable? = null
+    private var panicHoldStartMs: Long = 0L
+    private var activePanicState: PanicAlertManager.ActivePanicUiState? = null
 
     private var latestSnapshot: PostureSnapshot? = null
     private var runningState: Boolean = ScanForegroundService.isRunning
+    private var localeCollectJob: Job? = null
 
     init {
         KokohoSignatures.ensureLoaded(activity)
@@ -196,6 +213,8 @@ class KokohoViews(
 
         // Hide legacy top controls and filter chips so Kokoho has a clean, unified layout
         binding.themedHeader.visibility = View.GONE
+        KokohoEntityLedger.preloadAsync(activity)
+        KokohoDirectory.preloadAsync(activity)
         binding.threatBanner.visibility = View.GONE
         binding.bannerClose.visibility = View.GONE
         binding.statusText.visibility = View.GONE
@@ -210,11 +229,11 @@ class KokohoViews(
         // 1. Unified Top Header Bar
         val isDebugBuild = org.tucsoncommunity.kokoho.BuildConfig.DEBUG
         headerLogo = ImageView(activity).apply {
-            setImageResource(if (isDebugBuild) R.drawable.ic_tile_scan else R.drawable.ic_kokoho_logo)
             contentDescription = activity.getString(R.string.app_name)
             layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                 marginEnd = dp(10)
             }
+            org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.applyThemedBrandIcon(activity, this, radiusDp = 7, padDp = 4)
         }
 
         headerTitle = TextView(activity).apply {
@@ -226,7 +245,9 @@ class KokohoViews(
         }
 
         headerSubtitle = TextView(activity).apply {
-            text = "Standby · Tap Scan to monitor"
+            val pres = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.subtitleFor(activity)
+            text = pres.text
+            setTextColor(pres.colorArgb)
             textSize = 11.5f
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
@@ -268,9 +289,7 @@ class KokohoViews(
                 }
             })
             setOnClickListener {
-                if (DeviceTrustManager.loadOrExtractSeatIdentity(activity) != null && VpnGeoGate.isBlockedTucson()) {
-                    showTucsonVpnAdvisoryModal(activity) { syncVpnNoticeVisibility() }
-                } else if (!KokohoSignatures.isContributionAllowedInSettings(activity)) {
+                if (!KokohoSignatures.isContributionAllowedInSettings(activity)) {
                     Toast.makeText(
                         activity,
                         "Contribution is disabled. Enable it in Settings > Privacy to share observations.",
@@ -303,7 +322,8 @@ class KokohoViews(
             setPadding(dp(11), 0, dp(11), 0)
             icon = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.SANDWICH_MENU
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.SANDWICH_MENU,
+                strokeColor = Color.WHITE
             )
             iconTint = null
             iconSize = dp(20)
@@ -331,7 +351,7 @@ class KokohoViews(
             addView(menuButton)
         }
 
-        // 2. Segmented Tab Bar (Monitor | Map, plus Search when enrolled or PriorityVault holds synced data)
+        // 2. Segmented Tab Bar (Monitor | Map | Search - plates are public for all users)
         tabRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -339,7 +359,7 @@ class KokohoViews(
         }
 
         vpnNoticePill = MaterialButton(activity).apply {
-            text = "VPN Required (Tucson IP) · Turn On VPN & Re-Check"
+            text = KokohoLocale.t(activity, VpnGeoGate.VPN_NOTICE_TEXT_EN, VpnGeoGate.VPN_NOTICE_TEXT_ES)
             isAllCaps = false
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -418,6 +438,46 @@ class KokohoViews(
             visibility = View.GONE
         }
 
+        panicKyrButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
+            isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(Color.WHITE)
+            setTextColor(0xFFB71C1C.toInt())
+            strokeColor = ColorStateList.valueOf(0xFFB71C1C.toInt())
+            strokeWidth = dp(2)
+            visibility = View.GONE
+            setOnClickListener {
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
+                    activity = activity,
+                    title = KokohoLocale.kyrTitle(activity)
+                ) { body, dismiss ->
+                    val msgTv = TextView(activity).apply {
+                        text = KokohoLocale.kyrBody(activity)
+                        textSize = 14.5f
+                        setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
+                        setLineSpacing(0f, 1.3f)
+                        setPadding(0, dp(2), 0, dp(14))
+                    }
+                    body.addView(msgTv)
+                    val btnRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    val closeBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(
+                        activity,
+                        KokohoLocale.t(activity, "Close", "Cerrar")
+                    ) {
+                        dismiss()
+                    }
+                    btnRow.addView(closeBtn)
+                    body.addView(btnRow)
+                }
+            }
+        }
+
         val heroInner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -431,6 +491,10 @@ class KokohoViews(
             })
             addView(postureHeadline)
             addView(postureDistance)
+            addView(panicKyrButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(6)
+            })
             addView(agencyStackContainer)
         }
 
@@ -480,24 +544,182 @@ class KokohoViews(
             }
         }
 
-        val bottomFooterWrapper = FrameLayout(activity).apply {
+        panicHintBubble = TextView(activity).apply {
+            text = KokohoLocale.t(
+                activity,
+                "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
+                "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
+            )
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(0xEE111827.toInt())
+                setStroke(dp(2), 0xCCEF4444.toInt())
+            }
+            visibility = View.GONE
+        }
+
+        panicHoldButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "PANIC", "PANICO")
+            isAllCaps = true
+            textSize = 19f
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            minHeight = dp(68)
+            minimumHeight = dp(68)
+            minWidth = dp(200)
+            setPadding(dp(36), dp(14), dp(36), dp(14))
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(0xFFC62828.toInt())
+            setTextColor(Color.WHITE)
+            strokeColor = ColorStateList.valueOf(0xCCFFFFFF.toInt())
+            strokeWidth = dp(2)
+            setOnTouchListener { v, ev ->
+                when (ev.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        panicHoldStartMs = System.currentTimeMillis()
+                        panicTipDismissRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                        panicHintBubble.text = KokohoLocale.t(
+                            activity,
+                            "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
+                            "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
+                        )
+                        panicHintBubble.visibility = View.VISIBLE
+                        panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                        val tick = object : Runnable {
+                            override fun run() {
+                                val elapsed = System.currentTimeMillis() - panicHoldStartMs
+                                val remSec = ((5000L - elapsed + 999L) / 1000L).coerceAtLeast(0L)
+                                if (elapsed >= 5000L) {
+                                    panicHintBubble.visibility = View.GONE
+                                    text = KokohoLocale.t(activity, "PANIC", "PANICO")
+                                    triggerPanicFromMonitor()
+                                } else {
+                                    text = KokohoLocale.t(activity, "HOLD ${remSec}s...", "MANTEN ${remSec}s...")
+                                    panicHoldHandler.postDelayed(this, 200L)
+                                }
+                            }
+                        }
+                        panicHoldRunnable = tick
+                        panicHoldHandler.post(tick)
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                        panicHoldRunnable = null
+                        text = KokohoLocale.t(activity, "PANIC", "PANICO")
+                        val elapsed = System.currentTimeMillis() - panicHoldStartMs
+                        if (elapsed < 5000L) {
+                            panicHintBubble.visibility = View.VISIBLE
+                            panicTipDismissRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+                            val hideTask = Runnable { panicHintBubble.visibility = View.GONE }
+                            panicTipDismissRunnable = hideTask
+                            panicHoldHandler.postDelayed(hideTask, 10_000L)
+                        }
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        panicAllClearButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "All Clear", "Todo Despejado")
+            isAllCaps = false
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(0xFF15803D.toInt())
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                val st = activePanicState ?: return@setOnClickListener
+                PanicAlertManager.sendAllClear(activity, st.panic.panicId) {
+                    activity.runOnUiThread { updatePosture() }
+                }
+                Toast.makeText(
+                    activity,
+                    KokohoLocale.t(activity, "All Clear reported (3 people needed to clear).", "Despejado reportado (se necesitan 3 personas)."),
+                    Toast.LENGTH_SHORT
+                ).show()
+                updatePosture()
+            }
+        }
+
+        panicFalseAlarmButton = MaterialButton(activity).apply {
+            text = KokohoLocale.t(activity, "False Alarm", "Falsa Alarma")
+            isAllCaps = false
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(0xFF334155.toInt())
+            setTextColor(Color.WHITE)
+            visibility = View.GONE
+            setOnClickListener {
+                val st = activePanicState ?: return@setOnClickListener
+                PanicAlertManager.sendFalseAlarm(activity, st.panic.panicId) {
+                    activity.runOnUiThread { updatePosture() }
+                }
+            }
+        }
+
+        panicActionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            addView(panicAllClearButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            })
+            addView(panicFalseAlarmButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        val bottomFooterWrapper = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            setPadding(dp(16), dp(6), dp(16), dp(22))
+            setPadding(dp(16), dp(6), dp(16), dp(18))
             addView(
                 bottomConfidenceBar,
-                FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            )
+            addView(
+                panicHintBubble,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(8)
+                    marginEnd = dp(8)
+                    bottomMargin = dp(44)
+                }
+            )
+            addView(
+                panicHoldButton,
+                LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                panicActionRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
         }
 
         bluetoothNoticePill = MaterialButton(activity).apply {
-            text = "Turn On Bluetooth for Bodycam & Cruiser BLE"
+            text = KokohoLocale.t(activity, "Turn On Bluetooth for Bodycam & Cruiser BLE", "Enciende Bluetooth para camaras y patrullas")
             isAllCaps = false
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -558,6 +780,38 @@ class KokohoViews(
         unregisterRef.set(unreg)
         unregisterTrustListener = unreg
 
+        val themeUnregRef = AtomicReference<(() -> Unit)?>(null)
+        val themeUnreg = org.tucsoncommunity.kokoho.util.Prefs.addThemeListener {
+            val v = selfRef.get()
+            if (v == null || v.destroyed || v.activity.isDestroyed || v.activity.isFinishing) {
+                themeUnregRef.getAndSet(null)?.invoke()
+            } else {
+                v.activity.runOnUiThread {
+                    if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                        v.applySurfaceThemeColors()
+                    }
+                }
+            }
+        }
+        themeUnregRef.set(themeUnreg)
+        unregisterThemeListener = themeUnreg
+
+        val usbUnregRef = AtomicReference<(() -> Unit)?>(null)
+        val usbUnreg = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.addListener { _ ->
+            val v = selfRef.get()
+            if (v == null || v.destroyed || v.activity.isDestroyed || v.activity.isFinishing) {
+                usbUnregRef.getAndSet(null)?.invoke()
+            } else {
+                v.activity.runOnUiThread {
+                    if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                        v.syncHeaderSubtitle()
+                    }
+                }
+            }
+        }
+        usbUnregRef.set(usbUnreg)
+        unregisterUsbListener = usbUnreg
+
         val observer = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
                 selfRef.get()?.destroy()
@@ -580,25 +834,66 @@ class KokohoViews(
 
         syncRunningState(ScanForegroundService.isRunning)
         selectTab(Tab.MONITOR)
+
+        KokohoLocale.getLocaleCode(activity)
+        localeCollectJob = activity.lifecycleScope.launch {
+            KokohoLocale.localeFlow.collect {
+                val v = selfRef.get() ?: return@collect
+                if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
+                    v.refreshLocalization()
+                }
+            }
+        }
+    }
+
+    fun refreshLocalization() {
+        if (destroyed || activity.isDestroyed || activity.isFinishing) return
+        lastShareVisualKey = ""
+        syncSharePillState()
+        for ((tab, tv) in tabButtons) {
+            KokohoLocale.tagCanonicalText(tv, tab.title)
+            tv.text = KokohoLocale.t(activity, tab.title, tab.esTitle)
+        }
+        syncVpnNoticeVisibility()
+        syncHeaderSubtitle()
+        bluetoothNoticePill.text = KokohoLocale.t(
+            activity,
+            "Turn On Bluetooth for Bodycam & Cruiser BLE",
+            "Enciende Bluetooth para camaras y patrullas"
+        )
+        panicKyrButton.text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
+        panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
+        latestSnapshot?.let { updatePosture(System.currentTimeMillis(), it) }
     }
 
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        localeCollectJob?.cancel()
+        localeCollectJob = null
         unregisterTrustListener?.invoke()
         unregisterTrustListener = null
+        unregisterThemeListener?.invoke()
+        unregisterThemeListener = null
+        unregisterUsbListener?.invoke()
+        unregisterUsbListener = null
         lifecycleObserver?.let { obs ->
             runCatching { activity.lifecycle.removeObserver(obs) }
         }
         lifecycleObserver = null
         stopSharePulse()
+        stopPanicPulse()
+        panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
         searchView?.destroy()
         searchView = null
     }
 
     fun refreshSearchTabVisibility() {
         if (destroyed || activity.isDestroyed || activity.isFinishing) return
-        val wantSearch = DeviceTrustManager.isEnrolled(activity) || PriorityVault.hasAnySyncedData(activity)
+        // Plates are public: Monitor | Map | Search is always available to all users (unseated and seated alike).
+        val wantSearch = PriorityVault.isSearchAvailable(activity)
         val nextTabs = if (wantSearch) {
             listOf(Tab.MONITOR, Tab.MAP, Tab.SEARCH)
         } else {
@@ -627,7 +922,7 @@ class KokohoViews(
             tabRow.removeAllViews()
             for (tab in visibleTabs) {
                 val tv = TextView(activity).apply {
-                    text = tab.title
+                    text = KokohoLocale.t(activity, tab.title, tab.esTitle)
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -672,7 +967,8 @@ class KokohoViews(
     fun syncSharePillState() {
         val allowedInSettings = KokohoSignatures.isContributionAllowedInSettings(activity)
         val sharingNow = KokohoSignatures.isSharingActive(activity)
-        val shareKey = "$allowedInSettings|$sharingNow|$runningState"
+        val localeCode = KokohoLocale.getLocaleCode(activity)
+        val shareKey = "$allowedInSettings|$sharingNow|$runningState|$localeCode"
         if (shareKey == lastShareVisualKey) return
         lastShareVisualKey = shareKey
         when {
@@ -681,7 +977,8 @@ class KokohoViews(
                 shareToggleButton.icon = null
                 shareToggleButton.iconPadding = 0
                 shareToggleButton.setPadding(dp(15), 0, dp(15), 0)
-                shareToggleButton.text = "Share"
+                KokohoLocale.tagCanonicalText(shareToggleButton, "Share")
+                shareToggleButton.text = KokohoLocale.t(activity, "Share", "Compartir")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0x33455A64)
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0x55FFFFFF)
                 shareToggleButton.strokeWidth = dp(1)
@@ -701,7 +998,8 @@ class KokohoViews(
                 shareToggleButton.setPadding(dp(11), 0, dp(14), 0)
                 startSharePulse()
                 sharingIndicatorDrawable.invalidateSelf()
-                shareToggleButton.text = "Stop"
+                KokohoLocale.tagCanonicalText(shareToggleButton, "Stop")
+                shareToggleButton.text = KokohoLocale.t(activity, "Stop", "Pausar")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0xD912161F.toInt())
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0xFFFF6B6B.toInt())
                 shareToggleButton.strokeWidth = dp(1)
@@ -718,7 +1016,8 @@ class KokohoViews(
                 shareToggleButton.icon = null
                 shareToggleButton.iconPadding = 0
                 shareToggleButton.setPadding(dp(15), 0, dp(15), 0)
-                shareToggleButton.text = "Share"
+                KokohoLocale.tagCanonicalText(shareToggleButton, "Share")
+                shareToggleButton.text = KokohoLocale.t(activity, "Share", "Compartir")
                 shareToggleButton.backgroundTintList = ColorStateList.valueOf(0x7712161F)
                 shareToggleButton.strokeColor = ColorStateList.valueOf(0x99FFFFFF.toInt())
                 shareToggleButton.strokeWidth = dp(1)
@@ -733,6 +1032,14 @@ class KokohoViews(
         }
     }
 
+    fun syncHeaderSubtitle() {
+        val pres = org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.subtitleFor(activity)
+        if (headerSubtitle.text?.toString() != pres.text) {
+            headerSubtitle.text = pres.text
+        }
+        headerSubtitle.setTextColor(pres.colorArgb)
+    }
+
     fun syncRunningState(running: Boolean) {
         runningState = running
         binding.threatBanner.visibility = View.GONE
@@ -745,23 +1052,10 @@ class KokohoViews(
         val btOn = org.tucsoncommunity.kokoho.util.Permissions.isBluetoothEnabled(activity)
         bluetoothNoticePill.visibility = if (!btOn) View.VISIBLE else View.GONE
         syncVpnNoticeVisibility()
-
-        val auxStatus = if (KokohoSignatures.isSharingActive(activity)) {
-            "Sharing live"
-        } else {
-            "Local private"
-        }
-
-        val nextSubtitle = if (running) {
-            val tempoSuffix = latestSnapshot?.sectorTempoText?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-            "Monitoring · $auxStatus$tempoSuffix"
-        } else {
-            "Starting sensors · $auxStatus"
-        }
-        if (headerSubtitle.text?.toString() != nextSubtitle) {
-            headerSubtitle.text = nextSubtitle
-        }
+        syncHeaderSubtitle()
         applySurfaceThemeColors()
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
     }
 
     fun syncSdrTargets() {
@@ -804,22 +1098,26 @@ class KokohoViews(
             }
         }
         applySurfaceThemeColors()
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
     }
 
     private var lastAppliedThemeKey = ""
 
     private fun applySurfaceThemeColors() {
         val snapColor = (latestSnapshot?.color ?: PostureColor.GREEN).colorArgb
-        val themeKey = "$snapColor|${currentTab.name}"
+        val darkUi = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.isDarkUi(activity)
+        val themeKey = "$snapColor|${currentTab.name}|$darkUi"
         if (themeKey == lastAppliedThemeKey) return
         lastAppliedThemeKey = themeKey
 
         binding.root.setBackgroundColor(snapColor)
         monitorContainer.setBackgroundColor(snapColor)
         binding.listFrame.setBackgroundColor(snapColor)
-        headerLogo.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.applyThemedBrandIcon(activity, headerLogo, radiusDp = 7, padDp = 4)
         headerTitle.setTextColor(Color.WHITE)
-        headerSubtitle.setTextColor(0xEEFFFFFF.toInt())
+        syncHeaderSubtitle()
+        searchView?.applyTheme()
 
         for ((t, btn) in tabButtons) {
             val selected = t == currentTab
@@ -837,61 +1135,176 @@ class KokohoViews(
     }
 
     fun syncVpnNoticeVisibility() {
-        val isSeated = DeviceTrustManager.loadOrExtractSeatIdentity(activity) != null
-        val blocked = isSeated && VpnGeoGate.isBlockedTucson()
-        vpnNoticeWrapper.visibility = if (blocked) View.VISIBLE else View.GONE
+        val nextText = KokohoLocale.t(activity, VpnGeoGate.VPN_NOTICE_TEXT_EN, VpnGeoGate.VPN_NOTICE_TEXT_ES)
+        if (vpnNoticePill.text?.toString() != nextText) {
+            vpnNoticePill.text = nextText
+        }
+        val showNotice = VpnGeoGate.shouldShowVpnNotice(activity)
+        vpnNoticeWrapper.visibility = if (showNotice) View.VISIBLE else View.GONE
     }
 
     fun updatePosture(nowMs: Long = System.currentTimeMillis(), precomputed: PostureSnapshot? = null) {
         syncVpnNoticeVisibility()
+        syncHeaderSubtitle()
         refreshSearchTabVisibility()
         syncSharePillState()
         if (ScanForegroundService.isRunning && KokohoSignatures.isAuxnetEnabled(activity)) {
             KokohoHubClient.start(activity)
         }
-        val snap = precomputed ?: KokohoPostureEngine.evaluate(activity, nowMs)
-        latestSnapshot = snap
-        if (ScanForegroundService.isRunning && !snap.sectorTempoText.isNullOrBlank()) {
-            val baseSub = headerSubtitle.text?.toString()?.substringBefore(" · Sector Tempo").orEmpty()
-            if (baseSub.startsWith("Scanning")) {
-                val nextSub = "$baseSub · ${snap.sectorTempoText}"
-                if (headerSubtitle.text?.toString() != nextSub) {
-                    headerSubtitle.text = nextSub
-                }
-            }
+        val snap = precomputed ?: KokohoPostureEngine.peekImmediateMapSnapshot(activity, nowMs).also {
+            KokohoPostureEngine.requestEvaluationAsync(activity)
         }
+        latestSnapshot = snap
 
         // While the Map or Search tab is active, skip hidden Monitor view inflation/layout churn.
         if (currentTab == Tab.MAP || currentTab == Tab.SEARCH) {
+            stopPanicPulse()
             applySurfaceThemeColors()
             return
         }
 
+        val myLatLon = PanicAlertManager.currentDeviceLatLon(activity)
+        val panicState = PanicAlertManager.evaluateProximity(activity, myLatLon?.first, myLatLon?.second)
+        activePanicState = panicState
+        if (panicState != null && !panicState.isFalseAlarmNotice) {
+            startPanicPulse()
+            val distText = KokohoLocale.formatAway(activity, panicState.distanceMeters)
+            postureBadge.text = KokohoLocale.t(activity, "PANIC ALARM", "ALARMA DE PANICO")
+            postureBadge.visibility = View.VISIBLE
+            postureHeadline.text = panicState.panic.upgradedSummary.ifBlank {
+                KokohoLocale.t(activity, "PANIC ALARM", "ALARMA DE PANICO")
+            }
+            postureHeadline.visibility = View.VISIBLE
+            postureHeadline.setOnClickListener(null)
+            postureDistance.text = "$distText · ${KokohoLocale.t(activity, "Seek safety if applicable.", "Busca resguardo si aplica.")}"
+            postureDistance.visibility = View.VISIBLE
+            postureDistance.setOnClickListener(null)
+            panicKyrButton.text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
+            panicKyrButton.visibility = View.VISIBLE
+            agencyStackContainer.removeAllViews()
+            agencyStackContainer.visibility = View.GONE
+            bottomConfidenceBar.visibility = View.GONE
+            panicHoldButton.visibility = View.GONE
+            panicActionRow.visibility = View.VISIBLE
+            val acCount = panicState.panic.allClearCount
+            val acReq = panicState.panic.allClearRequired.coerceAtLeast(3)
+            panicAllClearButton.text = KokohoLocale.t(
+                activity,
+                if (panicState.hasVotedAllClear) "All Clear Sent ($acCount/$acReq)" else "All Clear ($acCount/$acReq)",
+                if (panicState.hasVotedAllClear) "Despejado ($acCount/$acReq)" else "Todo Despejado ($acCount/$acReq)"
+            )
+            panicAllClearButton.isEnabled = !panicState.hasVotedAllClear
+            panicFalseAlarmButton.visibility = if (panicState.isOriginator) View.VISIBLE else View.GONE
+            return
+        } else {
+            stopPanicPulse()
+            panicKyrButton.visibility = View.GONE
+            panicActionRow.visibility = View.GONE
+            panicHoldButton.visibility = View.VISIBLE
+            panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
+        }
+
         postureHeadline.text = snap.headline
         val groups = snap.monitorGroups
+        val operations = snap.activeOperations
 
-        if (groups.isNotEmpty() && snap.primaryThreat != null) {
-            postureBadge.text = snap.color.badgeLabel
+        fun appendOperationHeroCards() {
+            for (op in operations) {
+                val heroCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(14).toFloat()
+                        setColor(0x44000000)
+                        setStroke(dp(2), 0xCCFDE68A.toInt())
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        setMargins(dp(12), dp(4), dp(12), dp(8))
+                    }
+                    setOnClickListener {
+                        showOperationUnitsDialog(op, snap, nowMs)
+                    }
+                }
+                val line1Tv = TextView(activity).apply {
+                    text = op.headline
+                    textSize = 20f
+                    typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                }
+                val line2Tv = TextView(activity).apply {
+                    text = op.tallyLine
+                    textSize = 14.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(0xFFFDE68A.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(4), 0, 0)
+                }
+                heroCard.addView(line1Tv)
+                if (op.tallyLine.isNotBlank()) {
+                    heroCard.addView(line2Tv)
+                }
+                agencyStackContainer.addView(heroCard)
+            }
+        }
+
+        if ((groups.isNotEmpty() && snap.primaryThreat != null) || operations.isNotEmpty()) {
+            if (panicState?.isFalseAlarmNotice == true) {
+                postureBadge.text = KokohoLocale.t(
+                    activity,
+                    "Area panic alert was a false alarm. · Dismiss",
+                    "La alerta de panico en la zona fue falsa alarma. · Cerrar"
+                )
+                postureBadge.setOnClickListener {
+                    PanicAlertManager.dismissFalseAlarm(activity, panicState.panic.panicId)
+                    updatePosture()
+                }
+            } else {
+                postureBadge.text = if (groups.isNotEmpty()) {
+                    snap.color.badgeLabel
+                } else {
+                    KokohoLocale.t(activity, "ACTIVE OPERATION", "OPERACION ACTIVA")
+                }
+                postureBadge.setOnClickListener(null)
+            }
             postureBadge.visibility = View.VISIBLE
 
-            // Keep postureHeadline / postureDistance populated for the lead agency and render
-            // all active agencies in strict priority rank order (ICE, DHS Air, CBP, HSI, Other Fed, Sheriff/TPD/Drone).
-            val leadGroup = groups.first()
-            postureHeadline.text = leadGroup.agency.friendlyLabel
-            postureHeadline.visibility = View.VISIBLE
-            postureHeadline.setOnClickListener {
-                showDistinctAgentsDialog(leadGroup, nowMs)
-            }
+            if (groups.isNotEmpty()) {
+                // Keep postureHeadline / postureDistance populated for the lead agency and render
+                // all active agencies in strict priority rank order (ICE, DHS Air, CBP, HSI, Other Fed, Sheriff/TPD/Drone).
+                val leadGroup = groups.first()
+                postureHeadline.text = leadGroup.agency.friendlyLabel
+                postureHeadline.visibility = View.VISIBLE
+                postureHeadline.setOnClickListener {
+                    showDistinctAgentsDialog(leadGroup, nowMs)
+                }
 
-            postureDistance.text = leadGroup.formatMonitorSubtext(activity, nowMs)
-            postureDistance.visibility = View.VISIBLE
-            postureDistance.setOnClickListener {
-                showDistinctAgentsDialog(leadGroup, nowMs)
+                postureDistance.text = leadGroup.formatMonitorSubtext(activity, nowMs)
+                postureDistance.visibility = View.VISIBLE
+                postureDistance.setOnClickListener {
+                    showDistinctAgentsDialog(leadGroup, nowMs)
+                }
+            } else {
+                val leadOp = operations.first()
+                postureHeadline.text = leadOp.headline
+                postureHeadline.visibility = View.VISIBLE
+                postureHeadline.setOnClickListener {
+                    showOperationUnitsDialog(leadOp, snap, nowMs)
+                }
+                postureDistance.text = leadOp.tallyLine
+                postureDistance.visibility = if (leadOp.tallyLine.isNotBlank()) View.VISIBLE else View.GONE
+                postureDistance.setOnClickListener {
+                    showOperationUnitsDialog(leadOp, snap, nowMs)
+                }
             }
 
             agencyStackContainer.removeAllViews()
+            appendOperationHeroCards()
             if (groups.size > 1) {
-                agencyStackContainer.visibility = View.VISIBLE
                 for (g in groups.drop(1)) {
                     val block = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
@@ -920,16 +1333,29 @@ class KokohoViews(
                     block.addView(subTv)
                     agencyStackContainer.addView(block)
                 }
-            } else {
-                agencyStackContainer.visibility = View.GONE
             }
+            agencyStackContainer.visibility = if (agencyStackContainer.childCount > 0) View.VISIBLE else View.GONE
 
             bottomConfidenceBar.text = snap.bottomConfidenceText
-            bottomConfidenceBar.visibility = View.VISIBLE
+            bottomConfidenceBar.visibility = if (snap.bottomConfidenceText.isNotBlank()) View.VISIBLE else View.GONE
         } else {
-            postureBadge.text = ""
-            postureBadge.visibility = View.GONE
-            postureHeadline.text = "No threats detected"
+            if (panicState?.isFalseAlarmNotice == true) {
+                postureBadge.text = KokohoLocale.t(
+                    activity,
+                    "Area panic alert was a false alarm. · Dismiss",
+                    "La alerta de panico en la zona fue falsa alarma. · Cerrar"
+                )
+                postureBadge.setOnClickListener {
+                    PanicAlertManager.dismissFalseAlarm(activity, panicState.panic.panicId)
+                    updatePosture()
+                }
+                postureBadge.visibility = View.VISIBLE
+            } else {
+                postureBadge.text = ""
+                postureBadge.setOnClickListener(null)
+                postureBadge.visibility = View.GONE
+            }
+            postureHeadline.text = KokohoLocale.t(activity, "No threats detected", "Sin alertas activas")
             postureHeadline.visibility = View.VISIBLE
             postureHeadline.setOnClickListener(null)
             postureDistance.text = ""
@@ -941,13 +1367,71 @@ class KokohoViews(
         }
 
         applySurfaceThemeColors()
+        KokohoLocale.translateViewTree(activity, topHeaderBar)
+        KokohoLocale.translateViewTree(activity, tabRow)
+    }
+
+    private fun triggerPanicFromMonitor() {
+        val loc = PanicAlertManager.currentDeviceLatLon(activity) ?: (32.2226 to -110.9747)
+        PanicAlertManager.triggerPanic(activity, loc.first, loc.second) { panic ->
+            activity.runOnUiThread {
+                updatePosture()
+                org.tucsoncommunity.kokoho.ui.KokohoReportWizard.open(
+                    activity = activity,
+                    mode = org.tucsoncommunity.kokoho.ui.KokohoReportWizard.Mode.NEW_SIGHTING,
+                    droppedLat = panic.lat,
+                    droppedLon = panic.lon,
+                    panicId = panic.panicId
+                ) {
+                    updatePosture()
+                }
+            }
+        }
+    }
+
+    private fun startPanicPulse() {
+        if (panicPulseAnimator?.isStarted == true) return
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 650L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            addUpdateListener { va ->
+                val f = va.animatedValue as Float
+                val r = (0xD5 + ((0xFF - 0xD5) * f)).toInt()
+                val g = (0x00 + (0xEB * f)).toInt()
+                val b = (0x00 + (0xEE * f)).toInt()
+                val bg = Color.rgb(r, g, b)
+                monitorContainer.setBackgroundColor(bg)
+                val ink = if (f > 0.55f) 0xFF991B1B.toInt() else Color.WHITE
+                postureHeadline.setTextColor(ink)
+                postureDistance.setTextColor(ink)
+            }
+        }
+        panicPulseAnimator = anim
+        anim.start()
+    }
+
+    private fun stopPanicPulse() {
+        panicPulseAnimator?.cancel()
+        panicPulseAnimator = null
+        postureHeadline.setTextColor(Color.WHITE)
+        postureDistance.setTextColor(0xEEFFFFFF.toInt())
+    }
+
+    fun openDetectionOnMap(unit: EvaluatedThreat) {
+        val main = activity as? org.tucsoncommunity.kokoho.MainActivity
+        if (main != null) {
+            main.focusEntityOnMap(unit.uuid, unit.lat, unit.lon)
+        } else {
+            selectTab(Tab.MAP)
+        }
     }
 
     /**
      * Opens the Distinct Agents List modal for a tapped [AgencyMonitorGroup] (#25):
      * Shows each distinct agent/unit with its photo or deterministic Gravatar/Identicon avatar,
      * verified Name/Badge/Vehicle or RID/OUI/UAS ID/ICAO Hex, accuracy radius, and staleness time.
-     * Tapping an agent opens [DeviceDetailActivity].
+     * Tapping an agent opens [DeviceDetailActivity], or tapping "View on Map" jumps directly to the Map.
      */
     fun showDistinctAgentsDialog(group: AgencyMonitorGroup, nowMs: Long = System.currentTimeMillis()) {
         if (group.distinctUnits.size == 1) {
@@ -963,8 +1447,8 @@ class KokohoViews(
             orientation = LinearLayout.VERTICAL
             background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_DARK,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_STRONG,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceBg(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity),
                 18
             )
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -978,20 +1462,21 @@ class KokohoViews(
             text = "${group.agency.friendlyLabel}: ${group.totalDistinctCount} Distinct ${if (group.totalDistinctCount == 1) "Detection" else "Detections"}"
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = android.widget.ImageButton(activity).apply {
             contentDescription = "Close"
             background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
                 activity,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_ELEVATED,
-                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.BORDER_SUBTLE
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceElevated(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity)
             )
             setImageDrawable(
                 org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
                     activity,
-                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X,
+                    strokeColor = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity)
                 )
             )
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
@@ -1015,11 +1500,12 @@ class KokohoViews(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_CARD)
-                    setStroke(dp(1), 0x66FFFFFF)
-                }
+                background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
+                    activity,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceCard(activity),
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity),
+                    10
+                )
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1061,19 +1547,19 @@ class KokohoViews(
                 text = primaryTitle
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
             }
             val idTv = TextView(activity).apply {
                 text = hwLine
                 textSize = 13f
                 typeface = Typeface.MONOSPACE
-                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
                 setPadding(0, dp(2), 0, 0)
             }
             val metaTv = TextView(activity).apply {
                 text = "$accStr$altExtra · $ageStr · ${unit.combinedConfidence}% conf"
                 textSize = 13f
-                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.INK_SECONDARY)
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkSecondary(activity))
                 setPadding(0, dp(2), 0, 0)
             }
 
@@ -1083,9 +1569,215 @@ class KokohoViews(
 
             row.addView(avatarView)
             row.addView(textCol)
+            if (unit.lat != null && unit.lon != null) {
+                val mapBtn = TextView(activity).apply {
+                    text = KokohoLocale.t(activity, "View on Map", "Ver Mapa")
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.onAccentFill(activity))
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
+                        activity,
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentFill(activity),
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity)
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        openDetectionOnMap(unit)
+                    }
+                }
+                row.addView(mapBtn)
+            }
             container.addView(row)
         }
 
+        dialog.setContentView(outer)
+        dialog.show()
+    }
+
+    /**
+     * Opens the constituent units modal for a multi-unit [SurfacedOperationInfo] rollup card.
+     */
+    fun showOperationUnitsDialog(
+        op: SurfacedOperationInfo,
+        snap: PostureSnapshot,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val idSet = op.entityUuids.map { KokohoSignatures.normalizeEntityId(it).lowercase() }.toSet()
+        val allUnits = (snap.activeThreats + snap.mapThreats).distinctBy { it.uuid }
+        val members = allUnits.filter { t ->
+            t.operationId == op.operationId || t.uuid.lowercase() in idSet
+        }
+        val leadAgency = op.agencyCodes.mapNotNull { KokohoAgency.fromCode(it) }.firstOrNull()
+            ?: members.firstOrNull()?.agency
+            ?: KokohoAgency.FEDERAL
+        if (members.size == 1) {
+            activity.startActivity(
+                Intent(activity, DeviceDetailActivity::class.java)
+                    .putExtra(DeviceDetailActivity.EXTRA_MAC, "kokoho:${members.first().uuid}")
+            )
+            return
+        }
+        val dialog = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.createCustomModal(activity)
+        val outer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
+                activity,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceBg(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity),
+                18
+            )
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, 0, dp(8))
+        }
+        val headerCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val headerTv = TextView(activity).apply {
+            text = op.headline
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
+        }
+        val tallyTv = TextView(activity).apply {
+            text = op.tallyLine
+            textSize = 13f
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
+            setPadding(0, dp(2), 0, 0)
+        }
+        headerCol.addView(headerTv)
+        if (op.tallyLine.isNotBlank()) headerCol.addView(tallyTv)
+        val closeBtn = android.widget.ImageButton(activity).apply {
+            contentDescription = "Close"
+            background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
+                activity,
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceElevated(activity),
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity)
+            )
+            setImageDrawable(
+                org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconDrawable(
+                    activity,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.VectorIconKind.CLOSE_X,
+                    strokeColor = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity)
+                )
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            setOnClickListener { dialog.dismiss() }
+        }
+        headerRow.addView(headerCol)
+        headerRow.addView(closeBtn)
+        outer.addView(headerRow)
+
+        val scroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        }
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(container)
+        outer.addView(scroll)
+
+        val unitsToRender = if (members.isNotEmpty()) members else snap.activeThreats.filter { it.agency == leadAgency }
+        for (unit in unitsToRender) {
+            val witness = KokohoSignatures.getWitnessReport(activity, unit.uuid, approvedOnly = false)
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.cardDrawable(
+                    activity,
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.surfaceCard(activity),
+                    org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderSubtle(activity),
+                    12
+                )
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    dialog.dismiss()
+                    activity.startActivity(
+                        Intent(activity, DeviceDetailActivity::class.java)
+                            .putExtra(DeviceDetailActivity.EXTRA_MAC, "kokoho:${unit.uuid}")
+                    )
+                }
+            }
+            val avatarView = ImageView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(renderAgentAvatarBitmap(activity, unit.uuid, witness?.photoDataUrl, dp(44)))
+            }
+            val textCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val dc = unit.derivedCard
+            val primaryTitle = KokohoSignatures.formatHighestOrderTitle(unit, witness)
+            val subLine = if (dc != null && dc.whatResolution.isNotBlank()) {
+                "${dc.whatResolution} · ${dc.whoResolution}"
+            } else {
+                unit.hardwareIdentifier ?: unit.evidenceSources.firstOrNull()?.facetKey ?: unit.uuid.take(8)
+            }
+            val accStr = KokohoPostureEngine.formatAccuracyOrEdge(activity, unit)
+            val ageStr = KokohoPostureEngine.formatStalenessAge(nowMs - unit.updatedAtMs)
+            textCol.addView(TextView(activity).apply {
+                text = primaryTitle
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
+            })
+            textCol.addView(TextView(activity).apply {
+                text = subLine
+                textSize = 13f
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
+                setPadding(0, dp(2), 0, 0)
+            })
+            textCol.addView(TextView(activity).apply {
+                text = "$accStr · $ageStr · ${unit.combinedConfidence}% conf"
+                textSize = 13f
+                setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkSecondary(activity))
+                setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(avatarView)
+            row.addView(textCol)
+            if (unit.lat != null && unit.lon != null) {
+                val mapBtn = TextView(activity).apply {
+                    text = KokohoLocale.t(activity, "View on Map", "Ver Mapa")
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.onAccentFill(activity))
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    background = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.pillDrawable(
+                        activity,
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentFill(activity),
+                        org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.borderStrong(activity)
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        openDetectionOnMap(unit)
+                    }
+                }
+                row.addView(mapBtn)
+            }
+            container.addView(row)
+        }
         dialog.setContentView(outer)
         dialog.show()
     }
@@ -1267,18 +1959,18 @@ class KokohoViews(
             if (activity.isFinishing || activity.isDestroyed) return
             org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
                 activity = activity,
-                title = "Turn On Your VPN Before Connecting",
-                subtitle = "Network Security Advisory · Tucson IP Detected"
+                title = "Elevated Features Require VPN",
+                subtitle = "Standard Mode Active · Local Metro IP Detected"
             ) { body, dismiss ->
                 val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
                 val msgTv = TextView(activity).apply {
-                    text = "Client network resolution detected a direct connection from the Tucson area without an active VPN.\n\n" +
-                        "Local scanning continues normally on your phone, while Hub sync, enrollment, and live sharing pause automatically until your traffic routes outside Southern Arizona.\n\n" +
-                        "1. Connect your VPN to an exit outside Southern Arizona.\n" +
+                    text = "Network resolution detected a direct connection from your current city without an active VPN.\n\n" +
+                        "Standard scanning, map sync, app updates, sightings, and sharing continue working normally in Standard Mode, while elevated validation, editing, and intelligence features require a VPN exit outside your current metro.\n\n" +
+                        "1. Connect your VPN to an exit outside your current city.\n" +
                         "2. Enable Always-On VPN and Kill-Switch protection in your VPN settings.\n" +
-                        "3. Tap Re-Check VPN below once connected."
+                        "3. Tap Re-Check VPN below to restore full elevated access."
                     textSize = 14f
-                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.INK_PRIMARY)
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
                     setLineSpacing(0f, 1.28f)
                     setPadding(0, dp(2), 0, dp(14))
                 }
@@ -1286,7 +1978,7 @@ class KokohoViews(
 
                 val statusTv = TextView(activity).apply {
                     textSize = 13f
-                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.accentText(activity))
                     setPadding(0, 0, 0, dp(10))
                     visibility = View.GONE
                 }
@@ -1307,17 +1999,17 @@ class KokohoViews(
                 lateinit var recheckBtn: MaterialButton
                 recheckBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(activity, "Re-Check VPN") {
                     recheckBtn.isEnabled = false
-                    recheckBtn.text = "Checking…"
+                    recheckBtn.text = "Checking..."
                     statusTv.visibility = View.GONE
                     VpnGeoGate.recheckAsync(activity, forceSeatedCheck = true) { verdict ->
                         onUpdated?.invoke()
                         if (verdict == VpnGeoGate.Verdict.ALLOWED) {
                             dismiss()
-                            Toast.makeText(activity, "VPN verified outside Tucson. Hub sync resumed.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, "VPN verified outside current city. Full elevated access restored.", Toast.LENGTH_SHORT).show()
                         } else {
                             recheckBtn.isEnabled = true
                             recheckBtn.text = "Re-Check VPN"
-                            statusTv.text = "Tucson IP still detected. Verify your VPN is connected to an exit outside Southern Arizona."
+                            statusTv.text = "Local metro IP still detected. Connect your VPN to an exit outside your current city."
                             statusTv.visibility = View.VISIBLE
                         }
                     }
@@ -1338,9 +2030,10 @@ class KokohoViews(
             photoDataUrl: String?,
             sizePx: Int
         ): Bitmap {
-            if (!photoDataUrl.isNullOrBlank()) {
+            val resolvedDataUrl = KokohoSignatures.resolveWitnessPhotoDataUrl(context, photoDataUrl)
+            if (!resolvedDataUrl.isNullOrBlank()) {
                 runCatching {
-                    val base64 = photoDataUrl.substringAfter("base64,", photoDataUrl)
+                    val base64 = resolvedDataUrl.substringAfter("base64,", resolvedDataUrl)
                     val bytes = Base64.decode(base64, Base64.DEFAULT)
                     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (decoded != null) {
@@ -1351,15 +2044,16 @@ class KokohoViews(
             val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val hash = entityUuid.hashCode()
+            val darkUi = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.isDarkUi(context)
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF0F172A.toInt()
+                color = if (darkUi) 0xFF0F172A.toInt() else 0xFFE2E8F0.toInt()
             }
             val r = sizePx / 8f
             canvas.drawRoundRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), r, r, bgPaint)
 
             val hue = ((hash and 0x7FFFFFFF) % 360).toFloat()
             val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.HSVToColor(floatArrayOf(hue, 0.72f, 0.92f))
+                color = Color.HSVToColor(floatArrayOf(hue, 0.72f, if (darkUi) 0.92f else 0.78f))
             }
             val pad = sizePx * 0.14f
             val cell = (sizePx - pad * 2f) / 5f

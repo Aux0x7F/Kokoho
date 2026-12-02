@@ -95,7 +95,7 @@ object TrustRules {
     fun load(context: Context) {
         rules = runCatching {
             gson.fromJson<List<Rule>>(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null), type)
-        }.getOrNull().orEmpty().filter { it.kind != null && it.text.isNotBlank() }
+        }.getOrNull().orEmpty().filter { (it.kind as Kind?) != null && it.text.isNotBlank() }
         recheck()
     }
 

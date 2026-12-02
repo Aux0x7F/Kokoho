@@ -25,9 +25,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import org.tucsoncommunity.kokoho.data.AppDatabase
-import org.tucsoncommunity.kokoho.data.TripDeviceEntity
-import org.tucsoncommunity.kokoho.data.TripEntity
 import org.tucsoncommunity.kokoho.databinding.ActivityMapBinding
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
 import org.tucsoncommunity.kokoho.nav.NavCamera
@@ -38,11 +35,9 @@ import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.Tier
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
-import org.tucsoncommunity.kokoho.service.TripRecorder
 import org.tucsoncommunity.kokoho.util.Exporter
 import org.tucsoncommunity.kokoho.util.Permissions
 import org.tucsoncommunity.kokoho.util.Prefs
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -70,7 +65,6 @@ class MapFragment : Fragment() {
     companion object {
         /** Heading up turns the map only above this speed (~5 km/h): stopped, GPS bearing is noise. */
         const val HEADING_MIN_SPEED_MS = 1.4f
-        const val EXTRA_TRIP_ID = "trip_id"
         /** Open the map centred here (e.g. a cell tower), without following your position. */
         const val EXTRA_CENTER_LAT = "center_lat"
         const val EXTRA_CENTER_LON = "center_lon"
@@ -105,6 +99,284 @@ class MapFragment : Fragment() {
         internal const val ARROW_HEIGHT = 0.72
 
         fun create(args: Bundle) = MapFragment().apply { arguments = args }
+
+        /**
+         * Compact inline Caution Level cycling pill (`Casual -> Attentive -> Paranoid -> Casual`)
+         * without verbose description text. Persists to [Prefs] and updates label immediately.
+         */
+        internal fun bindInlineCautionPill(
+            context: android.content.Context,
+            pillView: android.widget.TextView,
+            onCycled: (Prefs.FlightCautionLevel) -> Unit = {}
+        ): () -> Unit {
+            val refresh: () -> Unit = {
+                val level = Prefs.cautionLevel(context)
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.tagCanonicalText(pillView, level.label)
+                pillView.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(context, level.label, level.esLabel)
+                val desc = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                    context,
+                    "Caution Level: ${level.label} (tap to cycle)",
+                    "Nivel de Precaucion: ${level.esLabel} (toca para cambiar)"
+                )
+                pillView.contentDescription = desc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(pillView, desc)
+            }
+            refresh()
+            pillView.setOnClickListener {
+                val next = Prefs.cycleCautionLevel(context)
+                refresh()
+                onCycled(next)
+            }
+            return refresh
+        }
+
+        internal data class ConsolidatedOptionsBar(
+            val row: android.widget.LinearLayout,
+            val primaryPill: android.widget.LinearLayout,
+            val satToggleBtn: android.widget.ImageView,
+            val heatToggleTv: android.widget.TextView,
+            val aircraftToggleBtn: android.widget.ImageView,
+            val detectionsToggleBtn: android.widget.ImageView,
+            val bldg3dToggleTv: android.widget.TextView,
+            val refreshStyles: () -> Unit
+        )
+
+        /**
+         * Builds the consolidated secondary map options row:
+         * `[ Sat | Heat | Airplane | Wi-Fi | 3D ]` (zero Caution or Confirmed/Unconfirmed second pill).
+         */
+        internal fun buildConsolidatedMapOptionsRow(
+            context: android.content.Context,
+            capsuleBackground: () -> android.graphics.drawable.GradientDrawable,
+            pillHighlightDrawable: (Boolean) -> android.graphics.drawable.GradientDrawable?,
+            pillTextColor: (Boolean) -> Int,
+            onRefreshParent: () -> Unit = {},
+            onToggleSatellite: (Boolean) -> Unit = {},
+            onToggleHeat: (Boolean) -> Unit = {},
+            onToggleAircraft: (Boolean) -> Unit = {},
+            onToggleDetections: (Boolean) -> Unit = {},
+            onToggle3d: (Boolean) -> Unit = {}
+        ): ConsolidatedOptionsBar {
+            val density = context.resources.displayMetrics.density
+            val secondaryRow = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                tag = "map_secondary_options_row"
+            }
+
+            val primaryPill = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                tag = "map_primary_options_pill"
+                val hPad = (4 * density).toInt()
+                val vPad = (3 * density).toInt()
+                setPadding(hPad, vPad, hPad, vPad)
+                background = capsuleBackground()
+                elevation = 6f * density
+            }
+
+            val satToggleBtn = android.widget.ImageView(context).apply {
+                tag = "map_opt_sat"
+                contentDescription = "Toggle vector or satellite map"
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle vector or satellite map")
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                val ph = (8 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val heatToggleTv = android.widget.TextView(context).apply {
+                tag = "map_opt_heat"
+                text = "Heat"
+                textSize = 11.5f
+                isSingleLine = true
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                contentDescription = "Toggle heatmap overlay"
+                val ph = (10 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val aircraftBtn = android.widget.ImageView(context).apply {
+                tag = "map_opt_aircraft"
+                contentDescription = "Toggle aircraft visibility on map"
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle aircraft visibility on map")
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                val ph = (9 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val detBtn = android.widget.ImageView(context).apply {
+                tag = "map_opt_detections"
+                contentDescription = "Wireless RF / Wi-Fi / BLE / ADS-B detections"
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Wireless RF / Wi-Fi / BLE / ADS-B detections")
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                val ph = (9 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            val bldg3dToggleTv = android.widget.TextView(context).apply {
+                tag = "map_opt_3d"
+                text = "3D"
+                textSize = 11.5f
+                isSingleLine = true
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                contentDescription = "Toggle 3D buildings"
+                val ph = (9 * density).toInt()
+                val pv = (4 * density).toInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            fun refreshStyles() {
+                val satOn = Prefs.mapSatellite(context)
+                val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                val airOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(context)
+                val detOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
+                val b3dOn = Prefs.mapBuildings3d(context) && !heatOn
+                val darkUi = KokohoJourneyUi.isDarkUi(context)
+                primaryPill.background = capsuleBackground()
+                onRefreshParent()
+
+                satToggleBtn.isSelected = satOn
+                satToggleBtn.background = pillHighlightDrawable(satOn)
+                val satIconStroke = when {
+                    satOn -> 0xFFFFFFFF.toInt()
+                    darkUi -> 0xFFE2E8F0.toInt()
+                    else -> 0xFF1E293B.toInt()
+                }
+                satToggleBtn.setImageDrawable(
+                    KokohoJourneyUi.VectorIconDrawable(
+                        context,
+                        if (satOn) KokohoJourneyUi.VectorIconKind.MAP_SATELLITE else KokohoJourneyUi.VectorIconKind.MAP_VECTOR,
+                        strokeColor = satIconStroke
+                    )
+                )
+                val satDesc = if (satOn) "Satellite imagery active (tap for vector map)" else "Switch to satellite imagery"
+                satToggleBtn.contentDescription = satDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(satToggleBtn, satDesc)
+
+                heatToggleTv.isSelected = heatOn
+                heatToggleTv.setTextColor(pillTextColor(heatOn))
+                heatToggleTv.background = pillHighlightDrawable(heatOn)
+
+                aircraftBtn.isSelected = airOn
+                aircraftBtn.background = pillHighlightDrawable(airOn)
+                aircraftBtn.setImageDrawable(
+                    KokohoJourneyUi.VectorIconDrawable(
+                        context,
+                        KokohoJourneyUi.VectorIconKind.AIRCRAFT,
+                        strokeColor = when {
+                            airOn -> 0xFFFFFFFF.toInt()
+                            darkUi -> 0xFF94A3B8.toInt()
+                            else -> 0xFF475569.toInt()
+                        }
+                    )
+                )
+                val airDesc = if (airOn) "Aircraft visible on map (tap to hide)" else "Aircraft hidden on map (tap to show)"
+                aircraftBtn.contentDescription = airDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(aircraftBtn, airDesc)
+
+                detBtn.isSelected = detOn
+                detBtn.background = pillHighlightDrawable(detOn)
+                detBtn.setImageDrawable(
+                    KokohoJourneyUi.VectorIconDrawable(
+                        context,
+                        KokohoJourneyUi.VectorIconKind.WIFI_SIGNAL,
+                        strokeColor = when {
+                            detOn -> 0xFFFFFFFF.toInt()
+                            darkUi -> 0xFF94A3B8.toInt()
+                            else -> 0xFF475569.toInt()
+                        }
+                    )
+                )
+
+                bldg3dToggleTv.isSelected = b3dOn
+                bldg3dToggleTv.isEnabled = !heatOn
+                bldg3dToggleTv.alpha = if (heatOn) 0.40f else 1.0f
+                bldg3dToggleTv.setTextColor(pillTextColor(b3dOn))
+                bldg3dToggleTv.background = pillHighlightDrawable(b3dOn)
+                val b3dDesc = when {
+                    heatOn -> "3D buildings disabled while Heat overlay is on"
+                    b3dOn -> "3D buildings enabled (tap to hide)"
+                    else -> "Toggle 3D buildings"
+                }
+                bldg3dToggleTv.contentDescription = b3dDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(bldg3dToggleTv, b3dDesc)
+            }
+
+            satToggleBtn.setOnClickListener {
+                val next = !Prefs.mapSatellite(context)
+                Prefs.setMapSatellite(context, next)
+                refreshStyles()
+                onToggleSatellite(next)
+            }
+            heatToggleTv.setOnClickListener {
+                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapHeatOverlayEnabled(context, next)
+                refreshStyles()
+                onToggleHeat(next)
+            }
+            aircraftBtn.setOnClickListener {
+                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(context)
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapAircraftVisible(context, next)
+                refreshStyles()
+                onToggleAircraft(next)
+            }
+            detBtn.setOnClickListener {
+                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapDetectionsEnabled(context, next)
+                refreshStyles()
+                onToggleDetections(next)
+            }
+            bldg3dToggleTv.setOnClickListener {
+                val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
+                if (heatOn) return@setOnClickListener
+                val next = !Prefs.mapBuildings3d(context)
+                Prefs.setMapBuildings3d(context, next)
+                refreshStyles()
+                onToggle3d(next)
+            }
+
+            primaryPill.addView(satToggleBtn, android.widget.LinearLayout.LayoutParams(
+                (33 * density).toInt(),
+                (26 * density).toInt()
+            ))
+            primaryPill.addView(heatToggleTv, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(aircraftBtn, android.widget.LinearLayout.LayoutParams(
+                (34 * density).toInt(),
+                (26 * density).toInt()
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(detBtn, android.widget.LinearLayout.LayoutParams(
+                (34 * density).toInt(),
+                (26 * density).toInt()
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(bldg3dToggleTv, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (2 * density).toInt() })
+
+            secondaryRow.addView(primaryPill, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+
+            refreshStyles()
+            return ConsolidatedOptionsBar(
+                row = secondaryRow,
+                primaryPill = primaryPill,
+                satToggleBtn = satToggleBtn,
+                heatToggleTv = heatToggleTv,
+                aircraftToggleBtn = aircraftBtn,
+                detectionsToggleBtn = detBtn,
+                bldg3dToggleTv = bldg3dToggleTv,
+                refreshStyles = ::refreshStyles
+            )
+        }
 
         /**
          * 3D camera zoom from speed: close street level in town, wider on fast roads so the next
@@ -155,14 +427,10 @@ class MapFragment : Fragment() {
      * closed or the main screen's Map view turned off, and must then do nothing.
      */
     private val alive get() = _binding != null && isAdded && activity != null
-    private var tripId: Long? = null
-    private var trip: TripEntity? = null
-    /** Which devices the map shows (live: every filter; a saved trace: those that work on saved devices). */
+    /** Which devices the map shows. */
     private var filter = DeviceFilter.ALL
     private val filterChips = HashMap<DeviceFilter, com.google.android.material.chip.Chip>()
     private var centeredOnce = false
-    /** The trace whose recording banner was hidden with its X. */
-    private var recBannerHiddenFor: Long? = null
     /** The camera / CCTV download lines were hidden with the banner's X: they stay hidden until the map opens again. */
     private var downloadsHidden = false
     /** A camera / CCTV download line is on the banner now (its X hides those first). */
@@ -190,7 +458,10 @@ class MapFragment : Fragment() {
     private var smoothKmh = -1f
     private var stopObservingBulk: (() -> Unit)? = null
     private var stopTrustStateListener: (() -> Unit)? = null
+    private var stopThemeListener: (() -> Unit)? = null
     private var syncMilPillState: (() -> Unit)? = null
+    private var syncModeCapsuleUi: (() -> Unit)? = null
+    private var appliedStyleSig: String = ""
     private val dateFmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
 
     // Contextual map selection & bottom footer popup state
@@ -268,8 +539,7 @@ class MapFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        tripId = args.getLong(EXTRA_TRIP_ID, -1).takeIf { it > 0 }
-        if (!embedded) act.title = if (tripId == null) "Scan map" else "Recorded trace"
+        if (!embedded) act.title = "Scan map"
 
         // Full screen, edge-to-edge: keep the bottom-most panel above the navigation bar.
         if (!embedded) {
@@ -286,17 +556,12 @@ class MapFragment : Fragment() {
         if (args.getBoolean(EXTRA_SHOW_TOWERS, false)) Prefs.setShowCellTowers(act, true)
         setupFilterChips()
         styleFollowButton()
-        // Outlined "Traces" in the theme highlight (the stock dark teal was unreadable on dark themes).
-        ChipStyle.accent(act).first.let { accent ->
-            binding.tracesButton.setTextColor(accent)
-            binding.tracesButton.strokeColor = android.content.res.ColorStateList.valueOf(accent)
-        }
         // Long-press names an icon-only button; the ones whose meaning changes update it with their description.
         for (v in listOf(binding.searchButton, binding.fullscreenButton, binding.mapSettingsButton,
             binding.themeButton, binding.orientationButton, binding.centerButton,
             binding.buildings3dButton)) v.tooltipText = v.contentDescription
-        binding.centerButton.setOnClickListener { if (tripId == null) setFollow(true) else centerOnMe() }
-        binding.tracesButton.setOnClickListener { startActivity(Intent(act, TripsActivity::class.java)) }
+        binding.centerButton.setOnClickListener { setFollow(true) }
+        binding.tracesButton.visibility = View.GONE
         setupMapControlStack()
         setupThemeButton()
         setupSettingsButton()
@@ -319,55 +584,58 @@ class MapFragment : Fragment() {
         binding.root.addOnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob -> if (r - l != or - ol || bt - t != ob - ot) { placeScaleBar(); fitSideButtonsSoon() } }
 
         createEngine(savedInstanceState, null)
-        if (tripId == null) {
-            nav = null // Navigation features removed in v1.3.0
-            if (!embedded) {
-                val cards = AlertCardController(act, binding, { lastFix ?: knownFix() }) { lat, lon ->
-                    if (following) setFollow(false, quiet = true)
-                    navHost.navLookAtRoute()
-                    rf?.map?.easeTo(lat, lon, ms = 500)
-                }
-                alertCards = cards
-                stopAlertCards = AlertCards.addListener { cards.show(it) }
-                AlertCards.latest?.takeIf { System.currentTimeMillis() - it.atMs < 6_000L }?.let { cards.show(it) }
+        nav = null // Navigation features removed in v1.3.0
+        if (!embedded) {
+            val cards = AlertCardController(act, binding, { lastFix ?: knownFix() }) { lat, lon ->
+                if (following) setFollow(false, quiet = true)
+                navHost.navLookAtRoute()
+                rf?.map?.easeTo(lat, lon, ms = 500)
             }
-            if (!embedded) {
-                val live = LiveReadCard(binding.liveRead)
-                stopLiveRead = LiveRead.addListener { live.show(it) }
-            }
+            alertCards = cards
+            stopAlertCards = AlertCards.addListener { cards.show(it) }
+            AlertCards.latest?.takeIf { System.currentTimeMillis() - it.atMs < 6_000L }?.let { cards.show(it) }
+            val live = LiveReadCard(binding.liveRead)
+            stopLiveRead = LiveRead.addListener { live.show(it) }
         }
         binding.map.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top != oldBottom - oldTop) applyMode(animate = false)
         }
 
-        if (tripId == null) {
-            org.tucsoncommunity.kokoho.posture.KokohoDirectory.preloadAsync(act)
-            observeBulk()
-            binding.recordButton.setOnClickListener { toggleRecording() }
-            viewLifecycleOwner.lifecycleScope.launch {
-                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
-                        activity?.runOnUiThread { if (alive && viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) renderLive() }
-                    }
-                    try {
-                        while (isActive) {
-                            renderLive()
-                            rf?.safe("static") { rf?.maybeRedrawStatic() }
-                            delay(3_000)
-                        }
-                    } finally {
-                        stopWaze()
-                    }
+        org.tucsoncommunity.kokoho.posture.KokohoDirectory.preloadAsync(act)
+        org.tucsoncommunity.kokoho.posture.KokohoEntityLedger.preloadAsync(act)
+        observeBulk()
+        binding.recordButton.visibility = View.GONE
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(act)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.localeFlow.collect {
+                    if (!alive) return@collect
+                    syncModeCapsuleUi?.invoke()
+                    org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(act, binding.root)
+                    renderSelectionFooter()
                 }
             }
-        } else {
-            binding.recordButton.visibility = View.GONE
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
+                    activity?.runOnUiThread { if (alive && viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) renderLive() }
+                }
+                try {
+                    while (isActive) {
+                        renderLive()
+                        rf?.safe("static") { rf?.maybeRedrawStatic() }
+                        delay(3_000)
+                    }
+                } finally {
+                    stopWaze()
+                }
+            }
         }
         if (embedded) compactControls()
         hideLegacyMapChrome()
         binding.statusDismiss.setOnClickListener {
-            // A download line goes first; the recording banner with the next tap.
-            if (downloadShown) downloadsHidden = true else recBannerHiddenFor = TripRecorder.activeTripId
+            if (downloadShown) downloadsHidden = true
             renderLive()
         }
     }
@@ -377,7 +645,7 @@ class MapFragment : Fragment() {
         if (f == filter || _binding == null) { filter = f; rf?.filter = f; return }
         filter = f
         rf?.filter = f
-        if (tripId != null) loadTrip() else renderLive()
+        renderLive()
         rf?.maybeRedrawStatic(force = true)
     }
 
@@ -446,19 +714,35 @@ class MapFragment : Fragment() {
         binding.root.postDelayed({ if (alive && engine === m) mapWorked() }, MapSafety.SETTLE_MS)
         val r = RfMap(act, m).also { rf = it }
         r.filter = filter
-        r.tripMode = tripId != null
-        r.attachAirborneOverlay(if (tripId == null) airborneOverlayView else null)
+        r.attachAirborneOverlay(airborneOverlayView)
         r.onStaticChanged = { if (alive) { renderLive(); refreshServiceLocation() } }
         m.setMinZoom(2.0)
         // Two fingers in 3D: a pinch is your zoom now (until the follow button).
         m.onUserGesture = { touchedAt = android.os.SystemClock.elapsedRealtime(); if (following) userZoom = true }
         m.onFollowDismissed = { touchedAt = android.os.SystemClock.elapsedRealtime(); if (alive && following) { following = false; styleFollowButton() } }
+        var lastScaleZoom = Double.NaN
+        var lastScaleLat = Double.NaN
+        var lastScaleTiltAbove5: Boolean? = null
         m.onCameraMove = {
-            updateScale()
+            val cam = m.camera
+            val tiltAbove5 = cam.tilt > 5.0
+            if (lastScaleTiltAbove5 != tiltAbove5 ||
+                !lastScaleZoom.isFinite() ||
+                kotlin.math.abs(cam.zoom - lastScaleZoom) >= 0.025 ||
+                kotlin.math.abs(cam.lat - lastScaleLat) >= 0.008
+            ) {
+                lastScaleTiltAbove5 = tiltAbove5
+                lastScaleZoom = cam.zoom
+                lastScaleLat = cam.lat
+                updateScale()
+            }
             updateCompassButton()
             r.syncAirbornePitchState(lastFollowPad ?: 0.0)
         }
         var lastIdleZoom = m.camera.zoom
+        var lastIdleLat = m.camera.lat
+        var lastIdleLon = m.camera.lon
+        var lastPanSyncAtMs = 0L
         m.onIdle = {
             r.safe("static") {
                 r.maybeRedrawStatic()
@@ -466,32 +750,47 @@ class MapFragment : Fragment() {
                 updateCompassButton()
                 r.syncAirbornePitchState(lastFollowPad ?: 0.0)
                 val curZoom = m.camera.zoom
-                if (tripId == null && kotlin.math.abs(curZoom - lastIdleZoom) >= 0.3) {
+                val curLat = m.camera.lat
+                val curLon = m.camera.lon
+                val zoomMoved = kotlin.math.abs(curZoom - lastIdleZoom) >= 0.35
+                val panMoved = kotlin.math.abs(curLat - lastIdleLat) >= 0.025 ||
+                    kotlin.math.abs(curLon - lastIdleLon) >= 0.025
+                if (zoomMoved) {
                     lastIdleZoom = curZoom
                     renderLive()
+                }
+                if (panMoved) {
+                    lastIdleLat = curLat
+                    lastIdleLon = curLon
+                    val nowIdle = System.currentTimeMillis()
+                    if (nowIdle - lastPanSyncAtMs >= 25_000L) {
+                        lastPanSyncAtMs = nowIdle
+                        val activeWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act)
+                        org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = activeWin.windowMs) { tracks ->
+                            if (alive && tracks.isNotEmpty()) renderLive()
+                        }
+                    }
                 }
             }
         }
         m.onClick = { x, y -> r.safe("tap") { r.onTap(x, y, myPosition()) } }
-        if (tripId == null) {
-            r.onSelectTarget = { sel ->
-                if (alive) selectOnMap(sel, openSubmenu = false)
-            }
-            r.onTapEmpty = {
-                if (alive) {
-                    if (selectionSubmenuOpen) {
-                        selectionSubmenuOpen = false
-                        renderSelectionFooter()
-                    } else if (currentSelection != null) {
-                        selectOnMap(null)
-                    }
+        r.onSelectTarget = { sel ->
+            if (alive) selectOnMap(sel, openSubmenu = false)
+        }
+        r.onTapEmpty = {
+            if (alive) {
+                if (selectionSubmenuOpen) {
+                    selectionSubmenuOpen = false
+                    renderSelectionFooter()
+                } else if (currentSelection != null) {
+                    selectOnMap(null)
                 }
             }
-            m.onLongClick = { lat, lon ->
-                r.safe("long press") {
-                    if (alive) {
-                        selectOnMap(RfMap.MapSelection.DroppedPoint(lat, lon), openSubmenu = false)
-                    }
+        }
+        m.onLongClick = { lat, lon ->
+            r.safe("long press") {
+                if (alive) {
+                    selectOnMap(RfMap.MapSelection.DroppedPoint(lat, lon), openSubmenu = false)
                 }
             }
         }
@@ -504,31 +803,39 @@ class MapFragment : Fragment() {
     private fun systemDark() = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
         android.content.res.Configuration.UI_MODE_NIGHT_YES
 
-    /** Kokoho uses the dark vector map exclusively (no theme toggle). */
-    private fun darkTiles(): Boolean = true
+    /** Resolves dark vs light vector style from System (default), Day/Night solar, Light, or Dark mode. */
+    private fun darkTiles(): Boolean = Prefs.resolveEffectiveDark(act)
+
+    private fun currentStyleSig(): String = "${darkTiles()}|${Prefs.mapSatellite(act)}"
 
     private fun loadStyle() {
         val r = rf ?: return
         val dark = darkTiles()
+        val sat = Prefs.mapSatellite(act)
+        appliedStyleSig = "$dark|$sat"
         styleThemeButton()
-        binding.osmCredit.setBackgroundColor(if (dark) 0x40000000 else 0x99FFFFFF.toInt()) // the night one is barely there: the map shows through
-        binding.osmCredit.setTextColor(if (dark) 0xFFDDDDDD.toInt() else 0xFF333333.toInt())
+        syncModeCapsuleUi?.invoke()
+        val darkCredit = dark || sat
+        binding.osmCredit.setBackgroundColor(if (darkCredit) 0x40000000 else 0x99FFFFFF.toInt())
+        binding.osmCredit.setTextColor(if (darkCredit) 0xFFDDDDDD.toInt() else 0xFF333333.toInt())
         r.loadStyle(dark) {
             if (!alive) return@loadStyle
             updateCompassButton()
             styleBuildings3dButton()
             r.safe("location") { startLocation() }
-            if (tripId != null) {
-                loadTrip()
-            } else {
-                renderLive()
-                val activeWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act)
-                org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = activeWin.windowMs) {
-                    if (alive) renderLive()
-                }
-                org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
-                    if (alive) renderLive()
-                }
+            needsImmediateCachedRender = true
+            renderLive()
+            r.drawSelection(currentSelection)
+            pendingFocusTarget?.let { (uuid, hLat, hLon) ->
+                pendingFocusTarget = null
+                focusDetectionOnMap(uuid, hLat, hLon)
+            }
+            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(act)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = trendsWindowMs) {
+                if (alive) renderLive()
+            }
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act, explicitWindowMs = trendsWindowMs) {
+                if (alive) renderLive()
             }
             r.safe("static") { r.maybeRedrawStatic(force = true) }
             r.safe("nav") { nav?.redraw() }
@@ -569,7 +876,6 @@ class MapFragment : Fragment() {
             }
             return
         }
-        if (tripId != null) return // framed on the trace once it's loaded
         // The other map screen was looked at not long ago (opened full screen from the small map, or back to it):
         // carry on from its view rather than snap north.
         val shared = MapScreens.view?.takeIf { System.currentTimeMillis() - it.at < SHARED_VIEW_MS }
@@ -591,8 +897,8 @@ class MapFragment : Fragment() {
         styleFollowButton()
     }
 
-    /** A live map, not a trace or a map opened on one thing (an aircraft, a Waze report, a place): its view is the one both map screens share. */
-    private fun liveMap() = tripId == null &&
+    /** A live map, not a map opened on one thing (an aircraft, a Waze report, a place): its view is the one both map screens share. */
+    private fun liveMap() =
         !args.containsKey(EXTRA_CENTER_LAT) && !args.containsKey(EXTRA_AIRCRAFT) && !args.containsKey(EXTRA_WAZE)
 
     private fun lookAsShared(m: MapEngine, v: MapScreens.View) {
@@ -644,7 +950,6 @@ class MapFragment : Fragment() {
      *  - Row 2 (immediately below): `Heat` overlay toggle + `Confirmed` | `Unconfirmed` | `All` 3-way filter
      */
     private fun setupMapTimeWindowPills() {
-        if (tripId != null) return
         val density = resources.displayMetrics.density
         val padH = (5 * density).toInt()
         val padV = (4 * density).toInt()
@@ -653,8 +958,9 @@ class MapFragment : Fragment() {
             android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = 999f * density
-                setColor(0xEB0F1622.toInt())
-                setStroke((1 * density).toInt(), 0x5594A3B8)
+                val darkUi = KokohoJourneyUi.isDarkUi(act)
+                setColor(if (darkUi) 0xEB0F1622.toInt() else 0xF0FFFFFF.toInt())
+                setStroke((1 * density).toInt(), if (darkUi) 0x5594A3B8 else 0x330F172A)
             }
 
         fun pillHighlightDrawable(active: Boolean): android.graphics.drawable.GradientDrawable =
@@ -662,8 +968,9 @@ class MapFragment : Fragment() {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = 999f * density
                 if (active) {
-                    setColor(0xFF3B280C.toInt())
-                    setStroke((1.5f * density).toInt(), 0xFFF59E0B.toInt())
+                    val darkUi = KokohoJourneyUi.isDarkUi(act)
+                    setColor(if (darkUi) 0xFF3B280C.toInt() else 0xFFF59E0B.toInt())
+                    setStroke((1.5f * density).toInt(), if (darkUi) 0xFFF59E0B.toInt() else 0xFFB45309.toInt())
                 } else {
                     setColor(0x00000000)
                 }
@@ -679,10 +986,16 @@ class MapFragment : Fragment() {
 
         val buttons = mutableMapOf<org.tucsoncommunity.kokoho.posture.KokohoSignatures.MapTimeWindow, android.widget.TextView>()
 
+        fun pillTextColor(active: Boolean): Int =
+            if (active) 0xFFFFFFFF.toInt()
+            else if (KokohoJourneyUi.isDarkUi(act)) 0xFFE2E8F0.toInt()
+            else 0xFF1E293B.toInt()
+
         fun stylePills(selected: org.tucsoncommunity.kokoho.posture.KokohoSignatures.MapTimeWindow) {
+            bar.background = capsuleBackground()
             for ((win, tv) in buttons) {
                 val active = win == selected
-                tv.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
+                tv.setTextColor(pillTextColor(active))
                 tv.background = pillHighlightDrawable(active)
             }
         }
@@ -699,12 +1012,15 @@ class MapFragment : Fragment() {
                 setOnClickListener {
                     org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapTimeWindow(act, win)
                     stylePills(win)
+                    lastEvaluatedMapSnap = null
+                    needsImmediateCachedRender = true
                     rf?.onTimeWindowChanged(win)
                     renderLive()
-                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = win.windowMs) {
+                    val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(act)
+                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = trendsWindowMs) {
                         if (alive) renderLive()
                     }
-                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
+                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act, explicitWindowMs = trendsWindowMs) {
                         if (alive) renderLive()
                     }
                 }
@@ -730,220 +1046,77 @@ class MapFragment : Fragment() {
             addView(bar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        // Secondary compact bar immediately below time window: [Heat] + [Confirmed | Unconfirmed | All]
-        val secondaryRow = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-
-        val heatPillWrap = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
-        }
-
-        val heatToggleTv = android.widget.TextView(act).apply {
-            text = "Heat"
-            textSize = 11.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Toggle heatmap overlay"
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        fun styleHeatPill(enabled: Boolean) {
-            heatToggleTv.isSelected = enabled
-            heatToggleTv.setTextColor(if (enabled) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
-            heatToggleTv.background = pillHighlightDrawable(enabled)
-        }
-
-        heatToggleTv.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapHeatOverlayEnabled(act, next)
-            styleHeatPill(next)
-            map?.setBuildings3d(Prefs.mapBuildings3d(act) && !next)
-            styleBuildings3dButton()
-            renderLive()
-        }
-        styleHeatPill(org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act))
-        heatPillWrap.addView(heatToggleTv)
-
+        // Secondary compact bar immediately below time window: [Sat | Heat | Airplane | Wi-Fi | 3D]
+        val optionsBar = buildConsolidatedMapOptionsRow(
+            context = act,
+            capsuleBackground = ::capsuleBackground,
+            pillHighlightDrawable = ::pillHighlightDrawable,
+            pillTextColor = ::pillTextColor,
+            onRefreshParent = {
+                stylePills(org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act))
+            },
+            onToggleSatellite = {
+                loadStyle()
+            },
+            onToggleHeat = { next ->
+                map?.setBuildings3d(Prefs.mapBuildings3d(act) && !next)
+                styleBuildings3dButton()
+                needsImmediateCachedRender = true
+                renderLive()
+            },
+            onToggleAircraft = { next ->
+                if (!next) {
+                    val cur = currentSelection
+                    val isDroneSel = cur is RfMap.MapSelection.Detection && (
+                        cur.agencyCode.equals("DRONE", ignoreCase = true) ||
+                            cur.title.contains("Drone", ignoreCase = true)
+                        )
+                    if (cur is RfMap.MapSelection.Detection && !isDroneSel && rf?.isSelectedAircraftEntity(cur.entityUuid) == true) {
+                        selectOnMap(null)
+                    } else if (!isDroneSel && rf?.hasSelectedNonDroneFlightTrack() == true) {
+                        rf?.clearNonDroneFlightTrackSelection()
+                    }
+                }
+                needsImmediateCachedRender = true
+                renderLive()
+            },
+            onToggleDetections = {
+                needsImmediateCachedRender = true
+                renderLive()
+            },
+            onToggle3d = { next ->
+                // Strict rule: never force-change camera orbit/tilt angle; only toggle 3D rendering when user orbits.
+                map?.setBuildings3d(next)
+                styleBuildings3dButton()
+            }
+        )
+        syncModeCapsuleUi = optionsBar.refreshStyles
         val milPillWrap = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
+            visibility = View.GONE
+            addView(android.widget.TextView(act).apply { text = "Mil" })
         }
-
-        val milToggleTv = android.widget.TextView(act).apply {
-            text = "Mil"
-            textSize = 11.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Toggle military airspace"
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        fun styleMilPill(enabled: Boolean) {
-            milToggleTv.isSelected = enabled
-            milToggleTv.setTextColor(if (enabled) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
-            milToggleTv.background = pillHighlightDrawable(enabled)
-        }
-
-        val refreshMilVisibility = {
-            // Military visibility is controlled strictly inside Filters -> Federal -> Military (Owner & Intelligence only), never as a map pill.
-            milPillWrap.visibility = View.GONE
-        }
-        syncMilPillState = refreshMilVisibility
-
-        milToggleTv.setOnClickListener {
-            if (!org.tucsoncommunity.kokoho.posture.DeviceTrustManager.hasIntelligenceAccess(act)) {
-                refreshMilVisibility()
-                return@setOnClickListener
-            }
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapMilitaryEnabled(act, next)
-            styleMilPill(next)
-            val curWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(act)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = curWin.windowMs) {
-                if (alive) renderLive()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(act) {
-                if (alive) renderLive()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(act) {
-                if (alive) renderLive()
-            }
-            renderLive()
-        }
-        milPillWrap.addView(milToggleTv)
-        refreshMilVisibility()
+        syncMilPillState = { milPillWrap.visibility = View.GONE }
         stopTrustStateListener?.invoke()
         stopTrustStateListener = org.tucsoncommunity.kokoho.posture.DeviceTrustManager.addTrustStateListener {
             if (alive) syncMilPillState?.invoke()
         }
 
-        val confirmBar = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val hPad = (4 * density).toInt()
-            val vPad = (3 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
-            background = capsuleBackground()
-            elevation = 6f * density
+        stopThemeListener?.invoke()
+        stopThemeListener = Prefs.addThemeListener {
+            activity?.runOnUiThread {
+                if (!alive) return@runOnUiThread
+                syncModeCapsuleUi?.invoke()
+                setupMapControlStack()
+                styleOrientationButton()
+                styleFollowButton()
+                renderSelectionFooter()
+                if (rf != null && appliedStyleSig != currentStyleSig()) {
+                    loadStyle()
+                }
+            }
         }
-
-        val confBtn = android.widget.TextView(act).apply {
-            text = "✓"
-            textSize = 13f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Confirmed sightings & corroborated reports"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Confirmed sightings & reports")
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-        val unconfBtn = android.widget.TextView(act).apply {
-            text = "?"
-            textSize = 13f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "Unconfirmed sightings & reports"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Unconfirmed sightings & reports")
-            val ph = (10 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-        val detBtn = android.widget.ImageView(act).apply {
-            contentDescription = "Wireless RF / Wi-Fi / BLE / ADS-B detections"
-            androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Wireless RF / Wi-Fi / BLE / ADS-B detections")
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            val ph = (9 * density).toInt()
-            val pv = (4 * density).toInt()
-            setPadding(ph, pv, ph, pv)
-        }
-
-        fun styleLayerToggles() {
-            val cOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapConfirmedEnabled(act)
-            val uOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapUnconfirmedEnabled(act)
-            val dOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(act)
-            confBtn.isSelected = cOn
-            confBtn.setTextColor(if (cOn) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
-            confBtn.background = pillHighlightDrawable(cOn)
-            unconfBtn.isSelected = uOn
-            unconfBtn.setTextColor(if (uOn) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
-            unconfBtn.background = pillHighlightDrawable(uOn)
-            detBtn.isSelected = dOn
-            detBtn.background = pillHighlightDrawable(dOn)
-            detBtn.setImageDrawable(
-                KokohoJourneyUi.VectorIconDrawable(
-                    act,
-                    KokohoJourneyUi.VectorIconKind.WIFI_SIGNAL,
-                    strokeColor = if (dOn) 0xFFFFFFFF.toInt() else 0xFF94A3B8.toInt()
-                )
-            )
-        }
-
-        confBtn.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapConfirmedEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapConfirmedEnabled(act, next)
-            styleLayerToggles()
-            renderLive()
-        }
-        unconfBtn.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapUnconfirmedEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapUnconfirmedEnabled(act, next)
-            styleLayerToggles()
-            renderLive()
-        }
-        detBtn.setOnClickListener {
-            val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(act)
-            org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapDetectionsEnabled(act, next)
-            styleLayerToggles()
-            renderLive()
-        }
-        confirmBar.addView(confBtn, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        confirmBar.addView(unconfBtn, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (2 * density).toInt() })
-        confirmBar.addView(detBtn, android.widget.LinearLayout.LayoutParams(
-            (34 * density).toInt(),
-            (26 * density).toInt()
-        ).apply { marginStart = (2 * density).toInt() })
-        styleLayerToggles()
-
-        secondaryRow.addView(heatPillWrap, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        secondaryRow.addView(milPillWrap, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = (6 * density).toInt()
-        })
-        secondaryRow.addView(confirmBar, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = (6 * density).toInt()
-        })
+        val secondaryRow = optionsBar.row
+        secondaryRow.addView(milPillWrap)
 
         val secondaryScroller = android.widget.HorizontalScrollView(act).apply {
             isHorizontalScrollBarEnabled = false
@@ -992,16 +1165,13 @@ class MapFragment : Fragment() {
         b.mapSettingsButton.visibility = View.GONE
         b.fullscreenButton.visibility = View.GONE
         b.speedGauge.visibility = View.GONE
-        if (tripId == null) {
-            b.controls.visibility = View.GONE
-            b.compactControls.visibility = View.GONE
-            b.recordFab.visibility = View.GONE
-            b.tracesFab.visibility = View.GONE
-        }
+        b.controls.visibility = View.GONE
+        b.compactControls.visibility = View.GONE
+        b.recordFab.visibility = View.GONE
+        b.tracesFab.visibility = View.GONE
     }
 
     private fun setupSelectionFooter() {
-        if (tripId != null) return
         val density = resources.displayMetrics.density
         val card = android.widget.LinearLayout(act).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -1016,8 +1186,8 @@ class MapFragment : Fragment() {
                     0f, 0f,
                     0f, 0f
                 )
-                setColor(KokohoJourneyUi.COLOR_SURFACE)
-                setStroke((1.2f * density).toInt(), KokohoJourneyUi.COLOR_BORDER_STRONG)
+                setColor(KokohoJourneyUi.surfaceBg(act))
+                setStroke((1.2f * density).toInt(), KokohoJourneyUi.borderStrong(act))
             }
             elevation = 10f * density
             visibility = View.GONE
@@ -1034,6 +1204,71 @@ class MapFragment : Fragment() {
         )
     }
 
+    private var pendingFocusTarget: Triple<String, Double?, Double?>? = null
+
+    fun focusDetectionOnMap(entityUuid: String, hintLat: Double? = null, hintLon: Double? = null) {
+        val normUuid = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeEntityId(entityUuid)
+        val m = map
+        val r = rf
+        if (!alive || m == null || r == null) {
+            pendingFocusTarget = Triple(normUuid, hintLat, hintLon)
+            return
+        }
+        val snap = lastEvaluatedMapSnap ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(act)
+        val hit = (snap.activeThreats + snap.mapThreats).firstOrNull { it.uuid.equals(normUuid, ignoreCase = true) }
+        val targetLat = hit?.lat ?: hintLat
+        val targetLon = hit?.lon ?: hintLon
+        val radM = hit?.uncertaintyRadiusM ?: 60
+        if (targetLat != null && targetLon != null && targetLat.isFinite() && targetLon.isFinite()) {
+            if (following) {
+                following = false
+                styleFollowButton()
+            }
+            val targetZoom = when {
+                radM <= 45 -> 16.5
+                radM <= 150 -> 15.6
+                radM <= 500 -> 14.5
+                radM <= 2000 -> 13.0
+                else -> 11.8
+            }
+            m.jumpTo(targetLat, targetLon, targetZoom)
+            centeredOnce = true
+            val nowMs = System.currentTimeMillis()
+            val sel = if (hit != null) {
+                val ageStr = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(nowMs, hit.lastSeenMs)
+                val extra = when {
+                    hit.isAircraft -> hit.altitudeFtAgl?.let { "$it ft" } ?: "ADS-B"
+                    hit.isDrone -> hit.altitudeFtAgl?.let { "$it ft AGL" } ?: "Remote ID"
+                    else -> "±${org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatShortDistance(act, hit.uncertaintyRadiusM)}"
+                }
+                RfMap.MapSelection.Detection(
+                    entityUuid = hit.uuid,
+                    title = hit.title.ifBlank { hit.friendlyLabel },
+                    subtitle = "${hit.agency.friendlyLabel} · $extra · $ageStr",
+                    agencyCode = hit.agency.id,
+                    lat = targetLat,
+                    lon = targetLon,
+                    radiusM = hit.uncertaintyRadiusM
+                )
+            } else {
+                val wit = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getWitnessReport(act, normUuid, approvedOnly = false)
+                val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode)
+                    ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.UNKNOWN
+                RfMap.MapSelection.Detection(
+                    entityUuid = normUuid,
+                    title = ag.friendlyLabel,
+                    subtitle = ag.friendlyLabel,
+                    agencyCode = ag.id,
+                    lat = targetLat,
+                    lon = targetLon,
+                    radiusM = radM
+                )
+            }
+            selectOnMap(sel, openSubmenu = false)
+            renderLive()
+        }
+    }
+
     private fun selectOnMap(sel: RfMap.MapSelection?, openSubmenu: Boolean = false) {
         currentSelection = sel
         selectionSubmenuOpen = openSubmenu && sel != null
@@ -1045,6 +1280,7 @@ class MapFragment : Fragment() {
     private var lastEvaluatedMapSnap: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null
     private var liveRenderJob: kotlinx.coroutines.Job? = null
     private var liveRenderPending = false
+    private var needsImmediateCachedRender = true
 
     private fun refreshSelectionMetadata() {
         val cur = currentSelection ?: return
@@ -1052,7 +1288,7 @@ class MapFragment : Fragment() {
             viewLifecycleOwner.lifecycleScope.launch {
                 val appCtx = act.applicationContext
                 val snap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx)
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.latestOrEvaluate(appCtx, maxAgeMs = 1_500L)
                 }
                 if (!alive) return@launch
                 lastEvaluatedMapSnap = snap
@@ -1085,22 +1321,23 @@ class MapFragment : Fragment() {
         onClick: () -> Unit
     ): android.widget.TextView {
         val density = resources.displayMetrics.density
+        val darkUi = KokohoJourneyUi.isDarkUi(act)
         return android.widget.TextView(act).apply {
             text = label
             textSize = 14f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = android.view.Gravity.CENTER
-            setTextColor(if (primary) 0xFF0B0F17.toInt() else KokohoJourneyUi.COLOR_TEXT_PRIMARY)
+            setTextColor(if (primary) KokohoJourneyUi.onAccentFill(act) else KokohoJourneyUi.inkPrimary(act))
             val ph = (12 * density).toInt()
             val pv = (11 * density).toInt()
             setPadding(ph, pv, ph, pv)
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = 10f * density
-                setColor(if (primary) KokohoJourneyUi.COLOR_ACCENT_AMBER else KokohoJourneyUi.COLOR_SURFACE_ELEVATED)
+                setColor(if (primary) KokohoJourneyUi.accentFill(act) else KokohoJourneyUi.surfaceElevated(act))
                 setStroke(
                     (1.2f * density).toInt(),
-                    if (primary) 0xFFFDE68A.toInt() else KokohoJourneyUi.COLOR_BORDER_STRONG
+                    if (primary) (if (darkUi) 0xFFFDE68A.toInt() else 0xFFB45309.toInt()) else KokohoJourneyUi.borderStrong(act)
                 )
             }
             setOnClickListener { onClick() }
@@ -1135,8 +1372,9 @@ class MapFragment : Fragment() {
                     return@open
                 }
                 val normUuid = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeEntityId(submittedKey)
+                val snap = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(act)
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(act, urgent = true)
                 renderLive()
-                val snap = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(act)
                 val threat = snap.activeThreats.firstOrNull { it.uuid.equals(normUuid, ignoreCase = true) }
                     ?: snap.mapThreats.firstOrNull { it.uuid.equals(normUuid, ignoreCase = true) }
                 if (threat != null) {
@@ -1151,7 +1389,7 @@ class MapFragment : Fragment() {
                     )
                 } else if (currentSelection is RfMap.MapSelection.DroppedPoint) {
                     val wit = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getWitnessReport(act, normUuid, approvedOnly = false)
-                    val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode) ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.DHS_ICE
+                    val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode) ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.UNKNOWN
                     val detailTail = wit?.agentName?.takeIf { it.isNotBlank() }
                         ?: wit?.vehicleNumber?.takeIf { it.isNotBlank() }
                         ?: wit?.accessoryKind?.takeIf { it.isNotBlank() }
@@ -1182,11 +1420,39 @@ class MapFragment : Fragment() {
             return
         }
         val density = resources.displayMetrics.density
+        card.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(
+                18f * density, 18f * density,
+                18f * density, 18f * density,
+                0f, 0f,
+                0f, 0f
+            )
+            setColor(KokohoJourneyUi.surfaceBg(act))
+            setStroke((1.2f * density).toInt(), KokohoJourneyUi.borderStrong(act))
+        }
         card.removeAllViews()
         card.visibility = View.VISIBLE
 
         val (rootTitle, rootSub) = when (sel) {
-            is RfMap.MapSelection.Detection -> sel.title to sel.subtitle
+            is RfMap.MapSelection.Detection -> {
+                val hit = lastEvaluatedMapSnap?.activeThreats?.firstOrNull { it.uuid.equals(sel.entityUuid, ignoreCase = true) }
+                    ?: lastEvaluatedMapSnap?.mapThreats?.firstOrNull { it.uuid.equals(sel.entityUuid, ignoreCase = true) }
+                    ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.findThreatByUuid(act, sel.entityUuid)
+                val dc = hit?.derivedCard
+                val derivedPrefix = if (dc != null && dc.whatResolution.isNotBlank() && dc.whoResolution.isNotBlank()) {
+                    "${dc.whatResolution} · ${dc.whoResolution}"
+                } else {
+                    ""
+                }
+                val combinedSub = when {
+                    derivedPrefix.isNotEmpty() && sel.subtitle.isNotBlank() && !sel.subtitle.startsWith(derivedPrefix) ->
+                        "$derivedPrefix · ${sel.subtitle}"
+                    derivedPrefix.isNotEmpty() -> derivedPrefix
+                    else -> sel.subtitle
+                }
+                sel.title to combinedSub
+            }
             is RfMap.MapSelection.Facility -> sel.location.title to "Location · ${sel.location.address}"
             is RfMap.MapSelection.DroppedPoint -> "Dropped Point" to String.format(Locale.US, "%.5f, %.5f", sel.lat, sel.lon)
         }
@@ -1202,7 +1468,7 @@ class MapFragment : Fragment() {
                 text = "←"
                 textSize = 18f
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(KokohoJourneyUi.COLOR_TEXT_PRIMARY)
+                setTextColor(KokohoJourneyUi.inkPrimary(act))
                 val p = (8 * density).toInt()
                 setPadding(p, (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
                 contentDescription = "Back to selection actions"
@@ -1222,15 +1488,15 @@ class MapFragment : Fragment() {
             text = if (selectionSubmenuOpen) "Submit Report" else rootTitle
             textSize = 16f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.COLOR_TEXT_PRIMARY)
+            setTextColor(KokohoJourneyUi.inkPrimary(act))
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         titleCol.addView(android.widget.TextView(act).apply {
             text = if (selectionSubmenuOpen) rootTitle else rootSub
             textSize = 12.5f
-            setTextColor(KokohoJourneyUi.COLOR_TEXT_SECONDARY)
-            maxLines = 1
+            setTextColor(KokohoJourneyUi.inkSecondary(act))
+            maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         headerRow.addView(titleCol)
@@ -1239,7 +1505,7 @@ class MapFragment : Fragment() {
             text = "✕"
             textSize = 16f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(KokohoJourneyUi.COLOR_TEXT_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(act))
             val p = (10 * density).toInt()
             setPadding(p, (6 * density).toInt(), (4 * density).toInt(), (6 * density).toInt())
             contentDescription = "Dismiss selection"
@@ -1296,18 +1562,9 @@ class MapFragment : Fragment() {
         } else {
             when (sel) {
                 is RfMap.MapSelection.Detection -> {
-                    addWeighted(makeFooterButton("Confirm/Refine", primary = true) {
+                    addWeighted(makeFooterButton("Confirm/Adjust", primary = true) {
                         launchWizardFromFooter(
-                            KokohoReportWizard.Mode.CONFIRM_REFINE,
-                            sel.entityUuid,
-                            sel.agencyCode,
-                            sel.lat,
-                            sel.lon
-                        )
-                    })
-                    addWeighted(makeFooterButton("False Positive") {
-                        launchWizardFromFooter(
-                            KokohoReportWizard.Mode.FALSE_POSITIVE,
+                            KokohoReportWizard.Mode.CONFIRM_ADJUST,
                             sel.entityUuid,
                             sel.agencyCode,
                             sel.lat,
@@ -1325,9 +1582,9 @@ class MapFragment : Fragment() {
                     })
                 }
                 is RfMap.MapSelection.DroppedPoint -> {
-                    addWeighted(makeFooterButton("Law Enforcement", primary = true) {
+                    addWeighted(makeFooterButton("New Sighting", primary = true) {
                         launchWizardFromFooter(
-                            KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                            KokohoReportWizard.Mode.NEW_SIGHTING,
                             null,
                             null,
                             sel.lat,
@@ -1345,9 +1602,9 @@ class MapFragment : Fragment() {
                     })
                 }
                 is RfMap.MapSelection.Facility -> {
-                    addWeighted(makeFooterButton("Law Enforcement", primary = true) {
+                    addWeighted(makeFooterButton("New Sighting", primary = true) {
                         launchWizardFromFooter(
-                            KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                            KokohoReportWizard.Mode.NEW_SIGHTING,
                             null,
                             sel.location.agencyCode,
                             sel.location.lat,
@@ -1498,7 +1755,8 @@ class MapFragment : Fragment() {
      */
     private fun fitSideButtons() {
         val b = _binding ?: return
-        val stackButtons = listOf(b.orientationButton, b.centerButton, b.buildings3dButton)
+        b.buildings3dButton.visibility = View.GONE
+        val stackButtons = listOf(b.orientationButton, b.centerButton)
         if (!embedded || b.root.height == 0) {
             for (v in stackButtons) if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
             return
@@ -1512,9 +1770,8 @@ class MapFragment : Fragment() {
             val rowLift = if (rowCrowdsSideButtons()) b.compactControls.height + 8 * d else 0f
             val room = b.root.height - 8 * d - rowLift - top
             hide = when {
-                3 * btnH <= room -> emptyList()
-                2 * btnH <= room -> listOf(b.buildings3dButton)
-                btnH <= room -> listOf(b.orientationButton, b.buildings3dButton)
+                2 * btnH <= room -> emptyList()
+                btnH <= room -> listOf(b.orientationButton)
                 else -> stackButtons
             }
         }
@@ -1525,9 +1782,8 @@ class MapFragment : Fragment() {
             val rowLift = if (rowCrowdsSideButtons()) b.compactControls.height + 8 * d else 0f
             val used = panel.measuredHeight + rowLift
             hide = when {
-                used + 3 * btnH <= room -> emptyList()
-                used + 2 * btnH <= room -> listOf(b.buildings3dButton)
-                used + btnH <= room -> listOf(b.orientationButton, b.buildings3dButton)
+                used + 2 * btnH <= room -> emptyList()
+                used + btnH <= room -> listOf(b.orientationButton)
                 else -> stackButtons
             }
         }
@@ -1655,7 +1911,7 @@ class MapFragment : Fragment() {
         if (b.sideButtons.orientation != want) {
             b.sideButtons.orientation = want
             val gap = (3 * d).toInt()
-            val stackButtons = listOf(b.orientationButton, b.centerButton, b.buildings3dButton)
+            val stackButtons = listOf(b.orientationButton, b.centerButton)
             stackButtons.forEachIndexed { idx, btn ->
                 val mlp = btn.layoutParams as? android.widget.LinearLayout.LayoutParams ?: return@forEachIndexed
                 mlp.topMargin = if (!wide && idx > 0) gap else 0
@@ -1828,9 +2084,9 @@ class MapFragment : Fragment() {
         if (!MapGps.shouldAcceptLiveFix(bestFix, lastFix)) return
         lastFix = bestFix
         gpsFix = bestFix
-        if (shouldRecenter(Prefs.mapAutoRecenter(act), following, tripId == null, Navigator.active, if (bestFix.hasSpeed()) bestFix.speed else 0f,
+        if (shouldRecenter(Prefs.mapAutoRecenter(act), following, true, Navigator.active, if (bestFix.hasSpeed()) bestFix.speed else 0f,
                 nav?.cardShown == true, android.os.SystemClock.elapsedRealtime() - touchedAt, Prefs.mapRecenterSec(act) * 1000L)) setFollow(true, quiet = true)
-        if (tripId == null && !Navigator.active && Prefs.mapSpeedometer(act) && Prefs.mapSpeedLimitLive(act) && bestFix.hasSpeed())
+        if (!Navigator.active && Prefs.mapSpeedometer(act) && Prefs.mapSpeedLimitLive(act) && bestFix.hasSpeed())
             org.tucsoncommunity.kokoho.nav.SpeedLimits.Live.onFix(bestFix.latitude, bestFix.longitude, bestFix.speed)
         updateGauge()
         val m = map?.takeIf { it.puckOn } ?: return
@@ -1845,7 +2101,7 @@ class MapFragment : Fragment() {
         }
         // 3D: re-aim only when the speed changed enough to matter (no constant zoom pumping).
         val base = Prefs.mapDefaultZoom(act)
-        val drives = is3d() || (tripId == null && Prefs.mapHeadingUp(act))
+        val drives = is3d() || Prefs.mapHeadingUp(act)
         // Zoom in as a turn comes up while guided, out again after it (the speed's own zoom otherwise).
         val target = (if (drives) zoomFor(smoothKmh, base) else base) + turnBoost()
         val moved = kotlin.math.abs(target - lastZoomTarget) > 0.1
@@ -1902,7 +2158,7 @@ class MapFragment : Fragment() {
 
     // ---- Cohesive 3-button map control stack (Compass, Location Reticle, 3D Buildings) -------
 
-    private fun is3d() = tripId == null && Prefs.map3d(act) && Prefs.mapHeadingUp(act)
+    private fun is3d() = Prefs.map3d(act) && Prefs.mapHeadingUp(act)
 
     /**
      * Points the camera for the mode: following you while preserving manual pinch rotation & pitch
@@ -1911,7 +2167,7 @@ class MapFragment : Fragment() {
     private fun applyMode(animate: Boolean) {
         val m = map?.takeIf { it.puckOn } ?: return
         val ms = if (animate) 1_000L else 0L
-        if (!following || tripId != null) {
+        if (!following) {
             m.follow(MapEngine.Follow.NONE, null, null, null, 0)
             return
         }
@@ -1957,7 +2213,7 @@ class MapFragment : Fragment() {
     /** After the pane's panels moved (the arrival bar and the buttons above it appeared), the arrow is placed again if it should move. */
     private fun refollowForPanels() {
         val b = _binding ?: return
-        if (!embedded || !following || tripId != null || b.map.height == 0) return
+        if (!embedded || !following || b.map.height == 0) return
         val want = followPadding(b.map.height, if (is3d()) ARROW_HEIGHT else 0.5)
         val had = lastFollowPad
         if (want != null && (had == null || kotlin.math.abs(want - had) > 8.0)) applyMode(animate = false)
@@ -1966,24 +2222,31 @@ class MapFragment : Fragment() {
     private fun setupMapControlStack() {
         val b = _binding ?: return
         val d = resources.displayMetrics.density
+        val darkUi = KokohoJourneyUi.isDarkUi(act)
         val pad = (4 * d).toInt()
         b.sideButtons.setPadding(pad, pad, pad, pad)
         b.sideButtons.background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.RECTANGLE
             cornerRadius = 999f * d
-            setColor(0xEB0F1622.toInt())
-            setStroke((1f * d).toInt().coerceAtLeast(1), 0x5594A3B8)
+            setColor(if (darkUi) 0xEB0F1622.toInt() else 0xF0FFFFFF.toInt())
+            setStroke((1f * d).toInt().coerceAtLeast(1), if (darkUi) 0x5594A3B8 else 0x330F172A)
         }
         b.sideButtons.elevation = 6f * d
     }
 
     private fun circularControlBg(active: Boolean, subtleActive: Boolean = false): android.graphics.drawable.GradientDrawable {
         val d = resources.displayMetrics.density
+        val darkUi = KokohoJourneyUi.isDarkUi(act)
         return android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
             if (active) {
-                setColor(if (subtleActive) 0x883B280C.toInt() else 0xFF3B280C.toInt())
-                setStroke((1.4f * d).toInt().coerceAtLeast(1), 0xFFF59E0B.toInt())
+                if (darkUi) {
+                    setColor(if (subtleActive) 0x883B280C.toInt() else 0xFF3B280C.toInt())
+                    setStroke((1.4f * d).toInt().coerceAtLeast(1), 0xFFF59E0B.toInt())
+                } else {
+                    setColor(if (subtleActive) 0x33F59E0B else 0xFFFEF3C7.toInt())
+                    setStroke((1.4f * d).toInt().coerceAtLeast(1), 0xFFD97706.toInt())
+                }
             } else {
                 setColor(0x00000000)
             }
@@ -2000,7 +2263,7 @@ class MapFragment : Fragment() {
             Prefs.setMap3d(act, false)
             val m = map
             if (m != null) {
-                if (following && m.puckOn && tripId == null) {
+                if (following && m.puckOn) {
                     val pad = followPadding(binding.map.height, 0.5) ?: 0.0
                     lastFollowPad = pad
                     m.follow(MapEngine.Follow.NORTH, pad, tilt = 0.0, zoom = null, ms = 450)
@@ -2015,7 +2278,9 @@ class MapFragment : Fragment() {
         updateCompassButton()
     }
 
-    private fun updateCompassButton(forceBearing: Double? = null, forceTilt: Double? = null) {
+    private var lastCompassActiveState: Boolean? = null
+
+    private fun updateCompassButton(forceBearing: Double? = null, forceTilt: Double? = null, forceRestyle: Boolean = false) {
         val b = _binding ?: return
         val cam = map?.camera
         val bearing = forceBearing ?: cam?.bearing ?: 0.0
@@ -2024,50 +2289,30 @@ class MapFragment : Fragment() {
         val offNorthOrTilted = kotlin.math.abs(normBearing) > 1.5 || tilt > 1.5
         b.orientationButton.rotation = if (kotlin.math.abs(normBearing) <= 0.5) 0f else (-normBearing).toFloat()
         b.orientationButton.rotationX = (tilt * 0.42).toFloat().coerceIn(0f, 26f)
-        b.orientationButton.background = circularControlBg(active = offNorthOrTilted, subtleActive = true)
-        b.orientationButton.contentDescription = if (offNorthOrTilted) {
-            "Compass: rotated or tilted (tap to reset flat north-up)"
-        } else {
-            "Compass: flat north-up"
+        if (forceRestyle || lastCompassActiveState != offNorthOrTilted) {
+            lastCompassActiveState = offNorthOrTilted
+            b.orientationButton.background = circularControlBg(active = offNorthOrTilted, subtleActive = true)
+            b.orientationButton.contentDescription = if (offNorthOrTilted) {
+                "Compass: rotated or tilted (tap to reset flat north-up)"
+            } else {
+                "Compass: flat north-up"
+            }
+            b.orientationButton.tooltipText = b.orientationButton.contentDescription
         }
-        b.orientationButton.tooltipText = b.orientationButton.contentDescription
     }
 
-    private fun styleOrientationButton() = updateCompassButton()
+    private fun styleOrientationButton() = updateCompassButton(forceRestyle = true)
 
     private fun setupBuildings3dButton() {
-        binding.buildings3dButton.setOnClickListener {
-            val next = !Prefs.mapBuildings3d(act)
-            Prefs.setMapBuildings3d(act, next)
-            val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act)
-            map?.setBuildings3d(next && !heatOn)
-            if (next && !heatOn) {
-                val m = map
-                if (m != null && m.camera.tilt < 15.0) {
-                    if (following && m.puckOn && tripId == null) {
-                        val pad = followPadding(binding.map.height, 0.5) ?: 0.0
-                        m.follow(MapEngine.Follow.NORTH, pad, tilt = 45.0, zoom = null, ms = 450)
-                    } else {
-                        m.easeTo(tilt = 45.0, ms = 450)
-                    }
-                }
-            }
-            styleBuildings3dButton()
-            updateCompassButton()
-        }
+        // 3D toggle lives inside the top [Map/Sat | Heat | 3D] capsule; keep legacy bottom-right button hidden.
+        binding.buildings3dButton.visibility = View.GONE
         styleBuildings3dButton()
     }
 
     private fun styleBuildings3dButton() {
         val b = _binding ?: return
-        val on = Prefs.mapBuildings3d(act) && !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act)
-        b.buildings3dButton.setImageResource(org.tucsoncommunity.kokoho.R.drawable.ic_map_buildings_3d)
-        b.buildings3dButton.background = circularControlBg(active = on)
-        b.buildings3dButton.imageTintList = android.content.res.ColorStateList.valueOf(
-            if (on) KokohoJourneyUi.HIGHLIGHT_AMBER else KokohoJourneyUi.COLOR_TEXT_PRIMARY
-        )
-        b.buildings3dButton.contentDescription = if (on) "3D buildings enabled (tap to hide)" else "Toggle 3D buildings"
-        b.buildings3dButton.tooltipText = b.buildings3dButton.contentDescription
+        b.buildings3dButton.visibility = View.GONE
+        syncModeCapsuleUi?.invoke()
     }
 
     /** Turns following on (re-centres now and keeps you centred) or off (after you pan). */
@@ -2093,21 +2338,20 @@ class MapFragment : Fragment() {
     /** Amber circular highlight inside the control stack while actively locked/following, crisp slate otherwise. */
     private fun styleFollowButton() {
         val b = _binding ?: return
-        val on = following && tripId == null
+        val on = following
+        val darkUi = KokohoJourneyUi.isDarkUi(act)
         b.centerButton.setImageResource(org.tucsoncommunity.kokoho.R.drawable.ic_map_reticle)
         b.centerButton.background = circularControlBg(active = on)
         b.centerButton.imageTintList = android.content.res.ColorStateList.valueOf(
-            if (on) KokohoJourneyUi.HIGHLIGHT_AMBER else KokohoJourneyUi.COLOR_TEXT_PRIMARY
+            when {
+                on && darkUi -> KokohoJourneyUi.HIGHLIGHT_AMBER
+                on -> 0xFFB45309.toInt()
+                darkUi -> KokohoJourneyUi.COLOR_TEXT_PRIMARY
+                else -> 0xFF0F172A.toInt()
+            }
         )
         b.centerButton.contentDescription = if (on) "Following your position" else "Center on my location"
         b.centerButton.tooltipText = b.centerButton.contentDescription
-    }
-
-    /** A saved trace: glides to where you are (the map doesn't follow you there). */
-    private fun centerOnMe() {
-        val p = myPosition() ?: TripRecorder.lastPoint()?.let { it.lat to it.lon }
-        if (p != null) map?.easeTo(p.first, p.second, ms = 600)
-        else Toast.makeText(act, "Waiting for a GPS fix...", Toast.LENGTH_SHORT).show()
     }
 
     /** The best position known before this screen's own GPS answers: the freshest precise fix from any source (see [MapGps.best]). */
@@ -2125,7 +2369,7 @@ class MapFragment : Fragment() {
 
     /** Remembers where the live map is looking, so it can open there next time. */
     private fun saveView() {
-        if (tripId != null || args.containsKey(EXTRA_CENTER_LAT) || args.containsKey(EXTRA_AIRCRAFT) || args.containsKey(EXTRA_WAZE)) return
+        if (args.containsKey(EXTRA_CENTER_LAT) || args.containsKey(EXTRA_AIRCRAFT) || args.containsKey(EXTRA_WAZE)) return
         val cam = map?.camera ?: return
         if (kotlin.math.abs(cam.lat) < 1e-4 && kotlin.math.abs(cam.lon) < 1e-4) return // it never looked anywhere
         if (startedOnWorld) return
@@ -2144,12 +2388,8 @@ class MapFragment : Fragment() {
         applyMarker() // back from Settings > Map: a new marker shows at once
         startGps()
         // Precise GPS while the map is on screen, so devices land where they were heard.
-        if (tripId == null) ScanForegroundService.mapShown(act)
+        ScanForegroundService.mapShown(act)
         org.tucsoncommunity.kokoho.alpr.CctvStore.onChanged = { activity?.runOnUiThread { if (alive) rf?.safe("static") { rf?.maybeRedrawStatic(force = true); renderLive() } } }
-        // Back from Settings > Map: show what's switched on now (and nothing that was switched off).
-        // The saved cameras first: right after the app starts they may still be loading, and a map drawn without
-        // them would stay empty until a new download finished.
-        // Each kind is drawn as soon as it is read (the plate readers don't wait for the CCTV).
         viewLifecycleOwner.lifecycleScope.launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { org.tucsoncommunity.kokoho.alpr.AlprStore.load(act) }
             rf?.safe("static") { rf?.maybeRedrawStatic(force = true) }
@@ -2158,20 +2398,28 @@ class MapFragment : Fragment() {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { org.tucsoncommunity.kokoho.alpr.CctvStore.load(act) }
             rf?.safe("static") { rf?.maybeRedrawStatic(force = true) }
         }
-        if (rf != null && rf?.isDark != darkTiles()) loadStyle()
+        if (rf != null && appliedStyleSig != currentStyleSig()) loadStyle()
         syncMilPillState?.invoke()
+        syncModeCapsuleUi?.invoke()
         map?.setBuildings3d(Prefs.mapBuildings3d(act) && !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(act))
         styleOrientationButton()
         styleFollowButton()
         styleBuildings3dButton()
         applyMode(animate = false)
         hideLegacyMapChrome()
-        if (tripId == null) {
-            // Returning from Details resets the contextual footer popup to its root while preserving map selection.
-            selectionSubmenuOpen = false
-            refreshSelectionMetadata()
-            rf?.drawSelection(currentSelection)
-            renderSelectionFooter()
+        // Returning from Details or switching to the Map tab: render cached pins immediately (< 50ms) before background evaluate()!
+        selectionSubmenuOpen = false
+        refreshSelectionMetadata()
+        rf?.drawSelection(currentSelection)
+        renderSelectionFooter()
+        needsImmediateCachedRender = true
+        renderLive()
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden && alive) {
+            needsImmediateCachedRender = true
             renderLive()
         }
     }
@@ -2181,7 +2429,7 @@ class MapFragment : Fragment() {
         saveView()
         shareView()
         stopGps()
-        if (tripId == null) ScanForegroundService.mapHidden(act)
+        ScanForegroundService.mapHidden(act)
         runCatching { engine?.onPause() }
         super.onPause()
     }
@@ -2203,7 +2451,9 @@ class MapFragment : Fragment() {
         nav?.destroy(); nav = null
         stopObservingBulk?.invoke()
         stopTrustStateListener?.invoke(); stopTrustStateListener = null
+        stopThemeListener?.invoke(); stopThemeListener = null
         syncMilPillState = null
+        syncModeCapsuleUi = null
         org.tucsoncommunity.kokoho.alpr.CctvStore.onChanged = null
         stopGps()
         rf = null
@@ -2254,8 +2504,24 @@ class MapFragment : Fragment() {
 
     // ---- Live mode ----------------------------------------------------------------
 
+    internal fun renderImmediateCachedPass(): Boolean {
+        if (!alive || _binding == null) return false
+        val r = rf ?: return false
+        if (!r.map.styleLoaded) return false
+        val fastSnap = lastEvaluatedMapSnap
+            ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(act)
+            ?: return false
+        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), fastSnap)
+        return true
+    }
+
     private fun renderLive() {
-        if (!alive || tripId != null) return
+        if (!alive) return
+        if (needsImmediateCachedRender) {
+            if (renderImmediateCachedPass()) {
+                needsImmediateCachedRender = false
+            }
+        }
         if (liveRenderJob?.isActive == true) {
             liveRenderPending = true
             return
@@ -2263,7 +2529,7 @@ class MapFragment : Fragment() {
         liveRenderJob = viewLifecycleOwner.lifecycleScope.launch {
             do {
                 liveRenderPending = false
-                if (!alive || tripId != null) return@launch
+                if (!alive) return@launch
                 val appCtx = act.applicationContext
                 val (devices, snap) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     org.tucsoncommunity.kokoho.posture.KokohoDirectory.ensureLoaded(appCtx)
@@ -2271,8 +2537,9 @@ class MapFragment : Fragment() {
                     val s = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx)
                     devs to s
                 }
-                if (!alive || tripId != null || _binding == null) return@launch
+                if (!alive || _binding == null) return@launch
                 lastEvaluatedMapSnap = snap
+                needsImmediateCachedRender = false
                 applyLiveSnapshotOnMain(devices, snap)
             } while (liveRenderPending && alive)
         }
@@ -2282,27 +2549,12 @@ class MapFragment : Fragment() {
         devices: List<DeviceRegistry.Snapshot>,
         snap: org.tucsoncommunity.kokoho.posture.PostureSnapshot
     ) {
-        if (!alive || tripId != null || _binding == null) return
-        val recording = TripRecorder.isRecording
-        binding.recordButton.text = if (recording) "Stop recording" else "Record trace"
-        val (accent, onAccent) = ChipStyle.accent(act)
-        binding.recordButton.backgroundTintList = android.content.res.ColorStateList.valueOf(if (recording) 0xFFB3261E.toInt() else accent)
-        val recordFg = if (recording) 0xFFFFFFFF.toInt() else onAccent
-        binding.recordButton.setTextColor(recordFg)
-        binding.recordButton.iconTint = android.content.res.ColorStateList.valueOf(recordFg)
-        // Embedded: the round record button, red with a stop square while recording.
-        binding.recordFab.backgroundTintList = android.content.res.ColorStateList.valueOf(if (recording) 0xFFB3261E.toInt() else accent)
-        binding.recordFab.imageTintList = android.content.res.ColorStateList.valueOf(recordFg)
-        binding.recordFab.setImageResource(if (recording) org.tucsoncommunity.kokoho.R.drawable.ic_car_stop else org.tucsoncommunity.kokoho.R.drawable.ic_record)
-        binding.recordFab.contentDescription = if (recording) "Stop recording" else "Record trace"
-
+        if (!alive || _binding == null) return
         var drawn = emptyList<MapPin>()
         rf?.let { r -> r.safe("live") { drawn = r.drawLive(devices, snap) } }
         updateFilterCounts(devices)
 
         val positioned = devices.count { it.place != null }
-        // Hidden with its X: stays hidden for this trace, comes back with the next one.
-        val showRec = recording && TripRecorder.activeTripId != recBannerHiddenFor
         val download = when {
             downloadsHidden -> null
             bulkStatus() != null -> bulkStatus() // a camera download's progress wins
@@ -2313,161 +2565,35 @@ class MapFragment : Fragment() {
         val cctv = rf?.cctvLine?.takeUnless { downloadsHidden }
         val status = when {
             download != null -> download
-            Navigator.active && !showRec -> null // the guidance banner is the status
-            // In the small pane the place card needs the room: the scan status is on the main screen above it anyway.
-            embedded && nav?.cardShown == true && !showRec -> null
+            Navigator.active -> null // the guidance banner is the status
+            embedded && nav?.cardShown == true -> null
             !ScanForegroundService.isRunning -> null
-            showRec -> {
-                val mins = (System.currentTimeMillis() - TripRecorder.startedAt) / 60000
-                String.format(
-                    Locale.US, "● Recording %d:%02d · %s · %s (%d flagged)",
-                    mins / 60, mins % 60, org.tucsoncommunity.kokoho.util.Units.trip(TripRecorder.distanceM), devicesLabel(TripRecorder.deviceCount()), TripRecorder.flaggedCount()
-                )
-            }
             positioned == 0 -> "Scanning · waiting for GPS to place devices"
-            // On the main screen the device count is already in the status line above the map.
             embedded -> null
             else -> "Scanning · ${drawn.size} on map" + if (filter != DeviceFilter.ALL) " (${filter.label} only)" else ""
         }
-        // The small pane has no height to spare (scale, credit, speed and buttons share it): one short line each.
         val lines = listOfNotNull(status, cctv?.let { if (embedded) shortCctv(it) else it })
         val text = lines.joinToString("\n")
         binding.statusText.text = text
         binding.statusText.maxLines = if (embedded) lines.size.coerceAtLeast(1) else Int.MAX_VALUE
         binding.statusText.ellipsize = if (embedded) android.text.TextUtils.TruncateAt.END else null
-        // A small pane dragged very short: the round buttons stay usable, the status line gives way.
         val noRoom = embedded && rowCrowdsStatus(lines.size)
         binding.statusText.visibility = if (text.isEmpty() || noRoom || (immersive && !Navigator.active)) View.GONE else View.VISIBLE
         downloadShown = download != null || cctv != null
-        val dismissable = (showRec || downloadShown) && binding.statusText.visibility == View.VISIBLE
+        val dismissable = downloadShown && binding.statusText.visibility == View.VISIBLE
         binding.statusDismiss.visibility = if (dismissable) View.VISIBLE else View.GONE
         binding.statusText.setPaddingRelative(binding.statusText.paddingStart, binding.statusText.paddingTop,
             ((if (dismissable) 48 else 12) * resources.displayMetrics.density).toInt(), binding.statusText.paddingBottom)
         updateGauge()
-        binding.statusText.background.mutate().setTint(if (showRec) 0xFFB3261E.toInt() else 0xCC0B5C63.toInt())
+        binding.statusText.background.mutate().setTint(0xCC0B5C63.toInt())
     }
 
-    private fun toggleRecording() {
-        if (TripRecorder.isRecording) {
-            val id = TripRecorder.activeTripId
-            // Written in the app's scope: leaving the map (or rotating) mid-write must not lose the trace.
-            val app = act.application as org.tucsoncommunity.kokoho.KokohoApp
-            val ended = TripRecorder.detach()
-            val saving = app.appScope.async { ended?.let { runCatching { TripRecorder.persist(app, it) } } }
-            viewLifecycleOwner.lifecycleScope.launch {
-                saving.await()
-                refreshServiceLocation()
-                val saved = id?.let { AppDatabase.getInstance(act).tripDao().get(it) }
-                if (saved != null) {
-                    MaterialAlertDialogBuilder(act)
-                        .setTitle("Trace saved")
-                        .setMessage(String.format(Locale.US, "%s\n%s · %s (%d flagged)",
-                            saved.name, org.tucsoncommunity.kokoho.util.Units.trip(saved.distanceM), devicesLabel(saved.deviceCount), saved.flaggedCount))
-                        .setPositiveButton("View") { _, _ -> openTrip(saved.id) }
-                        .setNeutralButton("Export") { _, _ -> Exporter.showTripExport(act, saved.id) }
-                        .setNegativeButton("Close", null)
-                        .show()
-                } else {
-                    Toast.makeText(act, "Nothing recorded (no GPS fix)", Toast.LENGTH_LONG).show()
-                }
-                renderLive()
-            }
-            return
-        }
-        if (Permissions.missingRequired(act).isNotEmpty()) {
-            Toast.makeText(act, "Grant location and nearby-devices first (Start scanning on the main screen)", Toast.LENGTH_LONG).show()
-            return
-        }
-        viewLifecycleOwner.lifecycleScope.launch {
-            if (!ScanForegroundService.isRunning) {
-                runCatching { ScanForegroundService.start(act) }
-                delay(600)
-            }
-            TripRecorder.start(act)
-            refreshServiceLocation()
-            Toast.makeText(act, "Recording your trace - keeps going with the screen off", Toast.LENGTH_SHORT).show()
-            renderLive()
-        }
-    }
-
-    /** Tells the running service to switch location updates to trace mode (or back). */
+    /** Tells the running service to refresh its location updates. */
     private fun refreshServiceLocation() {
-        // Only a running scanner needs refreshing; sending it otherwise would start scanning.
         if (!ScanForegroundService.isRunning) return
         runCatching {
             act.startService(Intent(act, ScanForegroundService::class.java).setAction(ScanForegroundService.ACTION_REFRESH_LOCATION))
         }
-    }
-
-    private fun openTrip(id: Long) {
-        startActivity(Intent(act, MapActivity::class.java).putExtra(EXTRA_TRIP_ID, id))
-    }
-
-    // ---- Trip mode ------------------------------------------------------------------
-
-    private fun loadTrip() {
-        val id = tripId ?: return
-        viewLifecycleOwner.lifecycleScope.launch {
-            val dao = AppDatabase.getInstance(act).tripDao()
-            val t = dao.get(id) ?: run { act.finish(); return@launch }
-            trip = t
-            val points = dao.points(id).map { it.lat to it.lon }
-            val devices = dao.devices(id)
-            val pings = dao.pings(id)
-            if (!alive) return@launch
-            val r = rf
-            r?.safe("trip") {
-                r.drawTrace(points, RfMap.PAST_TRACE_COLOR)
-                r.drawPins(devices.filter { it.lat != null && filter.matches(it) }.map { it.toPin() })
-                r.drawPings(pings)
-            }
-            val placed = devices.filter { it.lat != null }
-            for ((f, chip) in filterChips) {
-                val n = placed.count { f.matches(it) }
-                chip.text = if (f == DeviceFilter.ALL || n > 0) "${f.label} $n" else f.label
-            }
-            val mins = ((t.endTime ?: System.currentTimeMillis()) - t.startTime) / 60000
-            // A snapshot has no route: where its devices were, and how many.
-            binding.statusText.text = if (t.snapshot) String.format(
-                Locale.US, "%s\n%s · %s (%d flagged) · %d on the map",
-                t.name, dateFmt.format(Date(t.startTime)), devicesLabel(t.deviceCount), t.flaggedCount, devices.count { it.lat != null }
-            ) else String.format(
-                Locale.US, "%s\n%s · %d:%02d · %s · %s (%d flagged)",
-                t.name, dateFmt.format(Date(t.startTime)), mins / 60, mins % 60, org.tucsoncommunity.kokoho.util.Units.trip(t.distanceM),
-                devicesLabel(t.deviceCount), t.flaggedCount
-            )
-            binding.statusText.background.mutate().setTint(0xCC1F5FBF.toInt())
-            val all = points + devices.filter { it.lat != null }.map { it.lat!! to it.lon!! }
-            val m = map
-            if (all.isNotEmpty() && m != null && !centeredOnce) {
-                centeredOnce = true
-                binding.map.post {
-                    if (!alive) return@post
-                    r?.safe("frame") {
-                        if (all.size == 1) m.jumpTo(all[0].first, all[0].second, MapStart.DEFAULT_ZOOM - ZOOM_SHIFT)
-                        else m.fit(all, (48 * resources.displayMetrics.density).toInt())
-                    }
-                }
-            }
-        }
-    }
-
-    private fun TripDeviceEntity.toPin(): MapPin {
-        val cat = Category.parse(category)
-        return MapPin(
-            mac, lat!!, lon!!, DeviceIntel.savedLabel(label, deviceType, vendor, mac), flagged,
-            DeviceColors.forMatch(act, if (flagged) cat else null, confidence),
-            buildString {
-                append(mac)
-                vendor?.let { append("\n").append(it) }
-                DeviceIntel.savedType(deviceType, vendor, mac)?.takeIf { it != deviceType }?.let { append("\n").append(it) }
-                if (cat != null) append("\n${cat.title} · ${Tier.of(confidence).label} $confidence%")
-                evidence?.let { append("\n").append(it) }
-                probedList.takeIf { it.isNotEmpty() }?.let { append("\nAsked for networks: ").append(it.joinToString(", ")) }
-                append("\nStrongest signal here: $bestRssi dBm")
-                append("\nHeard ${dateFmt.format(Date(firstSeen))}")
-            }
-        )
     }
 
     // ---- DeFlock downloads ----------------------------------------------------------------
@@ -2523,61 +2649,22 @@ class MapFragment : Fragment() {
     }
 
     private fun addMenuItems(menu: Menu) {
-        if (tripId != null) {
-            menu.add(0, 1, 0, "Export trace...")
-            menu.add(0, 2, 1, "Rename")
-            menu.add(0, 3, 2, "Delete")
-        } else {
-            menu.add(0, 13, 1, "Check Waze now")
-            menu.add(0, 14, 2, "Waze status")
-            // The map's options live in Settings > Map.
-            menu.add(0, 12, 0, "Map settings").apply {
-                setIcon(org.tucsoncommunity.kokoho.R.drawable.ic_settings)
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            }
+        menu.add(0, 13, 1, "Check Waze now")
+        menu.add(0, 14, 2, "Waze status")
+        // The map's options live in Settings > Map.
+        menu.add(0, 12, 0, "Map settings").apply {
+            setIcon(org.tucsoncommunity.kokoho.R.drawable.ic_settings)
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
     }
 
     private fun onMenuItem(itemId: Int): Boolean {
-        val id = tripId
         return when (itemId) {
-            1 -> { id?.let { Exporter.showTripExport(act, it) }; true }
-            2 -> { id?.let { rename(it) }; true }
-            3 -> { id?.let { confirmDelete(it) }; true }
             12 -> { openMapSettings(); true }
             13 -> { WazeUi.checkNow(act); true }
             14 -> { WazeUi.openStatus(act); true }
             else -> false
         }
-    }
-
-    private fun rename(id: Long) {
-        val input = EditText(act).apply { setText(trip?.name ?: ""); setSelection(text.length) }
-        MaterialAlertDialogBuilder(act)
-            .setTitle("Rename trace")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                viewLifecycleOwner.lifecycleScope.launch {
-                    AppDatabase.getInstance(act).tripDao().rename(id, input.text.toString().trim().ifEmpty { "Trace" })
-                    loadTrip()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun confirmDelete(id: Long) {
-        MaterialAlertDialogBuilder(act)
-            .setTitle("Delete this trace?")
-            .setMessage("The route and its device list are deleted from this phone.")
-            .setPositiveButton("Delete") { _, _ ->
-                viewLifecycleOwner.lifecycleScope.launch {
-                    AppDatabase.getInstance(act).tripDao().delete(id)
-                    act.finish()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 }
 

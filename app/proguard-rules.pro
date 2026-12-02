@@ -22,8 +22,28 @@
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep,allowobfuscation class * extends com.google.gson.reflect.TypeToken
 
+# Keep JNI entrypoint class and native method signatures for Rust kokoho-graph.
+-keep class org.tucsoncommunity.kokoho.posture.KokohoGraphNative { *; }
+
 # Gson-serialized models: obfuscate all DTO class names into 'o.*' while keeping constructors & exact JSON field names.
 -keep,allowobfuscation class
+    org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo,
+    org.tucsoncommunity.kokoho.posture.SurfacedOperationInfo,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$Observation,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EpochCheckpoint,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterSlice,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LearnedRepeater,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$AirborneRfCue,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$PlateMountSpan,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$MintedPlateAsset,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$SurfacedEntity,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphEvent,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EvidenceDescriptor,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LocationSightingRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$RelationEdgeRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphDelta,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphSnapshot,
     org.tucsoncommunity.kokoho.alpr.KnownCamera,
     org.tucsoncommunity.kokoho.alpr.CameraArea,
     org.tucsoncommunity.kokoho.alpr.CctvCamera,
@@ -77,12 +97,30 @@
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteMacBlockDto,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$TrendsSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$StateSnapshot,
+    org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemotePanicAlert,
     org.tucsoncommunity.kokoho.sdr.FreqNames$Name,
     org.tucsoncommunity.kokoho.service.CellTowerStore$Tower {
     <init>(...);
 }
 
 -keepclassmembers class
+    org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo,
+    org.tucsoncommunity.kokoho.posture.SurfacedOperationInfo,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$Observation,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EpochCheckpoint,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterSlice,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LearnedRepeater,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$AirborneRfCue,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$PlateMountSpan,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$MintedPlateAsset,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$SurfacedEntity,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphEvent,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EvidenceDescriptor,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$LocationSightingRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$RelationEdgeRecord,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphDelta,
+    org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphSnapshot,
     org.tucsoncommunity.kokoho.alpr.KnownCamera,
     org.tucsoncommunity.kokoho.alpr.CameraArea,
     org.tucsoncommunity.kokoho.alpr.CctvCamera,
@@ -136,6 +174,7 @@
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteMacBlockDto,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$TrendsSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$StateSnapshot,
+    org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemotePanicAlert,
     org.tucsoncommunity.kokoho.sdr.FreqNames$Name,
     org.tucsoncommunity.kokoho.service.CellTowerStore$Tower {
     <fields>;

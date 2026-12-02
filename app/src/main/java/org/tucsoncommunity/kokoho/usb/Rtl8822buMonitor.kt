@@ -974,17 +974,14 @@ class Rtl8822buMonitor {
 
         /** 2.4 GHz channels, every cycle. */
         internal val HOP_24 = UsbWifi.HOP_24
-        /** 5 GHz channels without radar rules, every cycle (where vehicle and mobile routers usually sit). */
+        /** 5 GHz UNII-1 (36-48) and UNII-3 (149-165) tactical vehicle router channels, every cycle (DFS radar 52..144 excluded). */
         internal val HOP_5 = intArrayOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
-        /** 5 GHz radar (DFS) channels, two per cycle. */
+        /** 5 GHz radar (DFS) channels, kept only for explicit manual channel locks ([AntennaCheck.lockChannel]). */
         internal val HOP_DFS = intArrayOf(52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144)
 
-        /** Channels of hop cycle [k]: all of 2.4 GHz, the common 5 GHz ones and two radar channels in turn. */
-        internal fun hopCycle(k: Int): IntArray {
-            val n = HOP_DFS.size
-            val i = Math.floorMod(2 * k, n)
-            return HOP_24 + HOP_5 + intArrayOf(HOP_DFS[i], HOP_DFS[(i + 1) % n])
-        }
+        /** Channels of mobile hop cycle [k]: strictly 2.4 GHz + non-DFS 5 GHz UNII-1 / UNII-3 (zero dead DFS channels). */
+        @Suppress("UNUSED_PARAMETER")
+        internal fun hopCycle(k: Int): IntArray = HOP_24 + HOP_5
 
         private const val DWELL_MS = 200L
         private const val DIG_MS = 200L

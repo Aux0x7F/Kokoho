@@ -13,7 +13,6 @@ import androidx.car.app.model.Template
 import androidx.lifecycle.lifecycleScope
 import org.tucsoncommunity.kokoho.R
 import org.tucsoncommunity.kokoho.data.AlertLog
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.Favorites
 import org.tucsoncommunity.kokoho.data.TrackerMutes
 import org.tucsoncommunity.kokoho.data.WhitelistCache
@@ -168,8 +167,11 @@ class DeviceDetailScreen(carContext: CarContext, private val mac: String) : Live
 
     private fun toggleWhitelist(whitelisted: Boolean, label: String) {
         lifecycleScope.launch {
-            val dao = AppDatabase.getInstance(carContext).whitelistDao()
-            if (whitelisted) dao.remove(WhitelistEntity(mac)) else dao.add(WhitelistEntity(mac, label))
+            if (whitelisted) {
+                org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(carContext, mac)
+            } else {
+                org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(carContext, WhitelistEntity(mac, label))
+            }
             toast(if (whitelisted) "Removed from whitelist" else "Whitelisted - won't alert again")
             invalidate()
         }

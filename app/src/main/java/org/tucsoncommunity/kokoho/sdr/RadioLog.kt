@@ -33,12 +33,11 @@ object RadioLog {
         val peakLat: Double? = null,
         val peakLon: Double? = null,
         val travelSpanM: Double = 0.0,
-        /** Digital mode & cipher label decoded on this channel (e.g. "digital radio (DMR) · clear", "MDC-1200 unit 4102"). */
+        /** Digital mode and cipher label decoded on this channel (e.g. "digital radio (DMR) - clear", "MDC-1200 unit 4102"). */
         val digital: String? = null,
-        /** True when decoded P25 frame sync / header verification succeeded on this channel. */
         val p25: Boolean = false,
-        /** Decoded P25 Network Access Code when verified, else null. */
-        val p25Nac: Int? = null
+        val p25Nac: Int? = null,
+        val repeat: Boolean = false
     ) {
         val mhz: String get() = "%.4f".format(java.util.Locale.US, freqHz / 1e6)
     }
@@ -130,7 +129,8 @@ object RadioLog {
                 peakLon = lon,
                 travelSpanM = 0.0,
                 p25 = e.p25Nac != null,
-                p25Nac = e.p25Nac
+                p25Nac = e.p25Nac,
+                repeat = e.repeat
             )
             prune(now)
             return null
@@ -169,16 +169,20 @@ object RadioLog {
             peakLon = newPeakLon,
             travelSpanM = maxOf(prev.travelSpanM, spanFromOrigin),
             p25 = prev.p25 || e.p25Nac != null,
-            p25Nac = e.p25Nac ?: prev.p25Nac
+            p25Nac = e.p25Nac ?: prev.p25Nac,
+            repeat = prev.repeat || e.repeat
         )
         return trend
     }
 
-    /** Records a decoded digital voice/signaling note (DMR, NXDN, MDC-1200) on [freqHz]. */
+    /** Records a decoded digital voice/signaling note (DMR, NXDN, MDC-1200, P25) on [freqHz]. */
     @Synchronized
     fun digital(freqHz: Long, note: String) {
         val prev = entries[freqHz] ?: return
-        entries[freqHz] = prev.copy(digital = note)
+        entries[freqHz] = prev.copy(
+            digital = note,
+            p25 = prev.p25 || note.contains("P25", ignoreCase = true)
+        )
     }
 
     /** Heard within [KEEP_MS], most recent first. */
@@ -187,6 +191,11 @@ object RadioLog {
         prune(now)
         return entries.values.sortedByDescending { it.lastSeen }
     }
+
+    /** Non-mutating read-only view of all currently buffered RF entries without pruning. */
+    @Synchronized
+    fun peekEntries(): List<Entry> =
+        entries.values.sortedByDescending { it.lastSeen }
 
     @Synchronized
     fun clear() {

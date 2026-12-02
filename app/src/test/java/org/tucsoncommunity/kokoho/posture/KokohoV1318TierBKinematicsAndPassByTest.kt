@@ -26,7 +26,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import org.tucsoncommunity.kokoho.BuildConfig
-import org.tucsoncommunity.kokoho.data.DeviceDetailsEntity
 import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
@@ -326,7 +325,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         assertFalse("Anti-correlated TPMS must never match", uncorrTire.canonicalFacetKey in matchedKeys)
 
         val snapMobile = KokohoPostureEngine.evaluate(ctx, t0 + 9_800L)
-        val mobileThreat = snapMobile.mapThreats.firstOrNull { it.uuid == mobileUuid }
+        val mobileThreat = snapMobile.mapThreats.firstOrNull { it.uuid == mobileUuid || it.hardwareIdentifier == mobileMac }
         assertNotNull(mobileThreat)
         assertTrue(
             "Expected Mobile Vehicle (Co-Moving TPMS) capability, got ${mobileThreat!!.capabilities}",
@@ -346,6 +345,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         KinematicPrivacyGate.reset() // Observer stationary
 
         val poleMac = "00:30:44:B3:E7:08"
+        val poleGroupMac = KokohoSignatures.routerRadioGroupKey(poleMac)
         val poleUuid = KokohoPostureEngine.deterministicUuidV5("hw:mac:$poleMac")
         val poleSamples = listOf(
             0L to -60,
@@ -381,13 +381,15 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         assertTrue(poleDisambig.rssiVarianceDb <= 5.0)
 
         val snapPole = KokohoPostureEngine.evaluate(ctx, t0 + 296_500L)
-        val poleThreat = snapPole.mapThreats.firstOrNull { it.uuid == poleUuid }
+        val poleThreat = snapPole.mapThreats.firstOrNull {
+            it.uuid == poleUuid || it.hardwareIdentifier == poleMac || it.hardwareIdentifier == poleGroupMac
+        }
         assertNotNull(poleThreat)
         assertTrue(
             "Expected Fixed / Pole Infrastructure capability, got ${poleThreat!!.capabilities}",
             "Fixed / Pole Infrastructure" in poleThreat.capabilities
         )
-        val rawPoleObs = KokohoPostureEngine.latestRawObservationsForTest().first { it.facetKey == "hw:mac:$poleMac" }
+        val rawPoleObs = KokohoPostureEngine.latestRawObservationsForTest().first { it.facetKey == "hw:mac:$poleGroupMac" }
         assertTrue("tpms:disambig:FIXED_INFRA" in rawPoleObs.additionalFacets)
     }
 
@@ -445,14 +447,11 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             t0
         )
         val allSnaps = DeviceRegistry.snapshot(t0)
-        val allDetails = allSnaps.map { DeviceDetailsEntity(it.mac, t0, "{}") }
-        val (keptStationary, keptDetailsStationary) = ScanForegroundService.filterHistoryForKinematicGate(
+        val keptStationary = ScanForegroundService.filterHistoryForKinematicGate(
             seen = allSnaps,
-            details = allDetails,
             allowUnflaggedHistory = KinematicPrivacyGate.shouldWriteUnflaggedHistory(isDebug = false)
         )
         assertEquals(listOf("00:25:DF:44:55:66"), keptStationary.map { it.mac })
-        assertEquals(listOf("00:25:DF:44:55:66"), keptDetailsStationary.map { it.mac })
 
         // 2. Displace ~100m (>= 85m) at pedestrian walk speed (1.35 m/s >= 0.95 m/s) -> enters MOVING!
         val movingLat = anchorLat + 0.00090
@@ -558,7 +557,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         try {
             KokohoReportWizard.open(
                 activity = act,
-                mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                mode = KokohoReportWizard.Mode.NEW_SIGHTING,
                 droppedLat = 32.2226,
                 droppedLon = -110.9747
             ) {}
@@ -596,7 +595,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             // Re-open wizard, CHECK the opt-in box, and submit -> AMBIENT included!
             KokohoReportWizard.open(
                 activity = act,
-                mode = KokohoReportWizard.Mode.LAW_ENFORCEMENT,
+                mode = KokohoReportWizard.Mode.NEW_SIGHTING,
                 droppedLat = 32.2226,
                 droppedLon = -110.9747
             ) {}

@@ -187,12 +187,6 @@ object UpdateChecker {
     }
 
     private fun fetchFromHub(context: Context): Latest {
-        if (DeviceTrustManager.loadOrExtractSeatIdentity(context) != null &&
-            org.tucsoncommunity.kokoho.posture.VpnGeoGate.checkHubEgressAllowedBlocking(context, forceSeatedCheck = true) ==
-            org.tucsoncommunity.kokoho.posture.VpnGeoGate.Verdict.BLOCKED_TUCSON
-        ) {
-            throw IllegalStateException(org.tucsoncommunity.kokoho.posture.VpnGeoGate.TUCSON_VPN_ADVISORY_MESSAGE)
-        }
         val base = KokohoHubClient.hubUrl(context)
         val pkg = Uri.encode(context.packageName)
         val manifestPath = BuildConfig.UPDATE_MANIFEST_PATH.trim().ifEmpty { "/v1/update/latest" }

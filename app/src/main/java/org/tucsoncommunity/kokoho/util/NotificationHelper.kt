@@ -161,12 +161,19 @@ object NotificationHelper {
      * Never includes verbose help text or spawns multiple notification entries (#13).
      */
     @JvmOverloads
-    fun currentPostureSummary(context: Context, nowMs: Long? = null): Pair<String, String?> {
-        val snap = runCatching {
-            if (nowMs != null) {
-                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(context, nowMs)
-            } else {
-                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.latestOrEvaluate(context, maxAgeMs = 3_000L)
+    fun currentPostureSummary(
+        context: Context,
+        nowMs: Long? = null,
+        precomputedSnapshot: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null
+    ): Pair<String, String?> {
+        val snap = precomputedSnapshot ?: runCatching {
+            org.tucsoncommunity.kokoho.posture.PostureAlertSubscriber.withSuppressedDispatch {
+                if (nowMs != null) {
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(context, nowMs)
+                } else {
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekLatestSnapshot()
+                        ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(context)
+                }
             }
         }.getOrNull()
         val groups = snap?.monitorGroups.orEmpty()
@@ -193,9 +200,14 @@ object NotificationHelper {
      * "No threats detected" or "[comma separated agencies] [nearest current detection]".
      * Zero help text, zero duplicate notification spam.
      */
-    fun buildServiceNotification(context: Context, @Suppress("UNUSED_PARAMETER") text: String = ""): Notification {
+    @JvmOverloads
+    fun buildServiceNotification(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") text: String = "",
+        precomputedSnapshot: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null
+    ): Notification {
         val discreet = Prefs.discreetMode(context)
-        val (titleLine, subLine) = currentPostureSummary(context)
+        val (titleLine, subLine) = currentPostureSummary(context, precomputedSnapshot = precomputedSnapshot)
         val stop = stopServiceIntent(context)
         val builder = NotificationCompat.Builder(context, CHANNEL_SERVICE)
             .setContentTitle(if (discreet) context.getString(R.string.app_name) else titleLine)
@@ -215,12 +227,17 @@ object NotificationHelper {
         return builder.build()
     }
 
-    fun updateServiceNotification(context: Context, text: String = "") {
+    @JvmOverloads
+    fun updateServiceNotification(
+        context: Context,
+        text: String = "",
+        precomputedSnapshot: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null
+    ) {
         try {
             val now = System.currentTimeMillis()
             if (now - lastNotifyAtMs < 4_500L) return
             val discreet = Prefs.discreetMode(context)
-            val (titleLine, subLine) = currentPostureSummary(context)
+            val (titleLine, subLine) = currentPostureSummary(context, precomputedSnapshot = precomputedSnapshot)
             val sig = "$discreet|$titleLine|${subLine.orEmpty()}"
             if (sig == lastNotifiedSignature && now - lastNotifyAtMs < 30_000L) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -230,7 +247,7 @@ object NotificationHelper {
                     nm.activeNotifications.filter { it.id >= ALERT_NOTIFICATION_ID_BASE }.forEach { nm.cancel(it.id) }
                 }
             }
-            nm.notify(SERVICE_NOTIFICATION_ID, buildServiceNotification(context, text))
+            nm.notify(SERVICE_NOTIFICATION_ID, buildServiceNotification(context, text, precomputedSnapshot))
         } catch (e: SecurityException) {
             // Notifications denied.
         }

@@ -248,6 +248,7 @@ object MeshNode {
         bondStarted = 0L
         setStatus("Meshtastic node: connecting…")
         connectStarted = SystemClock.elapsedRealtime()
+        @Suppress("DEPRECATION")
         gatt = runCatching { device.connectGatt(c, false, callback, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
         if (gatt == null) { setStatus("Meshtastic node: can't connect"); scheduleRetry() }
     }
@@ -348,8 +349,11 @@ object MeshNode {
                 val ok = runCatching {
                     if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
                     else {
-                        @Suppress("DEPRECATION") cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                        @Suppress("DEPRECATION") g.writeDescriptor(cccd)
+                        @Suppress("DEPRECATION")
+                        run {
+                            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            g.writeDescriptor(cccd)
+                        }
                     }
                 }.getOrDefault(false)
                 if (!ok) onIoReady()
@@ -423,8 +427,11 @@ object MeshNode {
                     if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, op.data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
                     else {
                         c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                        @Suppress("DEPRECATION") c.value = op.data
-                        @Suppress("DEPRECATION") g.writeCharacteristic(c)
+                        @Suppress("DEPRECATION")
+                        run {
+                            c.value = op.data
+                            g.writeCharacteristic(c)
+                        }
                     }
                 }
                 Op.Read -> g.readCharacteristic(fromRadio ?: return)

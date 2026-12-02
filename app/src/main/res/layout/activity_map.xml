@@ -371,7 +371,8 @@
         android:contentDescription="Toggle 3D buildings"
         android:padding="8dp"
         android:scaleType="fitCenter"
-        android:src="@drawable/ic_map_buildings_3d" />
+        android:src="@drawable/ic_map_buildings_3d"
+        android:visibility="gone" />
     </LinearLayout>
 
     <!-- A place or the routes to it: pick one and start. -->

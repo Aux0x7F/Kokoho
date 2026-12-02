@@ -1,0 +1,3211 @@
+{
+  "version": "1.0.0",
+  "suspicion_levels": [
+    {
+      "value": -1.0,
+      "id": "CLEARLY_BENIGN",
+      "en": "Clearly Benign",
+      "es": "Claramente Civil"
+    },
+    {
+      "value": -0.5,
+      "id": "LIKELY_BENIGN",
+      "en": "Likely Benign",
+      "es": "Probablemente Civil"
+    },
+    {
+      "value": 0.0,
+      "id": "UNSURE",
+      "en": "Unsure / Neutral",
+      "es": "Incierto / Neutral"
+    },
+    {
+      "value": 0.5,
+      "id": "LIKELY_SUSPICIOUS",
+      "en": "Likely Tactical",
+      "es": "Probablemente Tactico"
+    },
+    {
+      "value": 1.0,
+      "id": "CONFIRMED_SUSPICIOUS",
+      "en": "Confirmed Tactical",
+      "es": "Tactico Confirmado"
+    }
+  ],
+  "affiliation_hierarchy": {
+    "Occupying Force": [
+      "Federal",
+      "DHS",
+      "DOJ",
+      "ICE",
+      "CBP",
+      "HSI",
+      "AMO",
+      "FPS",
+      "FBI",
+      "DEA",
+      "ATF",
+      "USMS"
+    ],
+    "DHS": [
+      "ICE",
+      "CBP",
+      "HSI",
+      "AMO",
+      "FPS"
+    ],
+    "DOJ": [
+      "FBI",
+      "DEA",
+      "ATF",
+      "USMS"
+    ],
+    "Local LE": [
+      "State Police",
+      "AZDPS",
+      "Sheriff",
+      "PCSD",
+      "MCSO",
+      "Police",
+      "TPD"
+    ],
+    "Civilian": [],
+    "Commercial": [],
+    "Firefighter/EMS": [],
+    "Military": []
+  },
+  "affiliation_semantics": {
+    "benign": [
+      "Civilian",
+      "Commercial",
+      "Firefighter/EMS"
+    ],
+    "military": [
+      "Military"
+    ],
+    "default_suspicion": {
+      "Civilian": -1.0,
+      "Commercial": -1.0,
+      "Firefighter/EMS": -1.0,
+      "Military": 1.0,
+      "Occupying Force": 0.5,
+      "Federal": 0.5,
+      "DHS": 1.0,
+      "ICE": 1.0,
+      "CBP": 1.0,
+      "HSI": 1.0,
+      "AMO": 1.0,
+      "FPS": 1.0,
+      "DOJ": 1.0,
+      "FBI": 1.0,
+      "DEA": 1.0,
+      "ATF": 1.0,
+      "USMS": 1.0,
+      "Local LE": 0.5,
+      "State Police": 1.0,
+      "AZDPS": 1.0,
+      "Sheriff": 1.0,
+      "PCSD": 1.0,
+      "MCSO": 1.0,
+      "Police": 1.0,
+      "TPD": 1.0
+    }
+  },
+  "subject_kinds": [
+    {
+      "id": "VEHICLE",
+      "en": "Vehicle",
+      "es": "Vehiculo"
+    },
+    {
+      "id": "AIRCRAFT",
+      "en": "Aircraft",
+      "es": "Aeronave"
+    },
+    {
+      "id": "DRONE",
+      "en": "Drone",
+      "es": "Dron"
+    },
+    {
+      "id": "AGENT",
+      "en": "Agent",
+      "es": "Agente"
+    },
+    {
+      "id": "FACILITY",
+      "en": "Facility",
+      "es": "Instalacion"
+    },
+    {
+      "id": "ACCESSORY",
+      "en": "Accessory",
+      "es": "Equipo"
+    }
+  ],
+  "accessory_types": {
+    "le": [
+      "Fleet Router",
+      "Tactical Drone",
+      "ALPR Camera",
+      "Surveillance Trailer",
+      "Body Cam",
+      "P25 Radio",
+      "Unmarked Antenna",
+      "Cell Site Simulator"
+    ],
+    "civilian": [
+      "Civilian Home Router",
+      "Personal Phone / Hotspot",
+      "Consumer Drone",
+      "Delivery / Commercial Vehicle",
+      "Rideshare / Personal Car",
+      "Public Wi-Fi / Business AP",
+      "Personal Radio / Amateur"
+    ],
+    "fire_ems": [
+      "Fire / EMS Apparatus",
+      "Medical Helicopter",
+      "Emergency Radio",
+      "Fire / EMS Command Vehicle"
+    ],
+    "military": [
+      "Military Tactical Vehicle",
+      "Military Aircraft / UAS",
+      "Military Comms / Radar",
+      "Defense Contractor Vehicle"
+    ]
+  },
+  "vehicle_catalog": [
+    {
+      "make": "Chevrolet",
+      "model": "Tahoe",
+      "version": "SUV",
+      "aliases": [
+        "Chevy",
+        "PPV",
+        "Police Pursuit"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Suburban",
+      "version": "SUV",
+      "aliases": [
+        "Chevy",
+        "Full-size SUV"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Silverado 1500",
+      "version": "Pickup",
+      "aliases": [
+        "Chevy",
+        "Silverado"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Silverado 2500HD",
+      "version": "Pickup",
+      "aliases": [
+        "Chevy",
+        "HD"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Traverse",
+      "version": "SUV",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Equinox",
+      "version": "SUV",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Blazer",
+      "version": "SUV",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Trailblazer",
+      "version": "SUV",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Colorado",
+      "version": "Pickup",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Express",
+      "version": "Van",
+      "aliases": [
+        "Chevy",
+        "Cargo Van",
+        "Transport Van"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Impala",
+      "version": "Sedan",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Malibu",
+      "version": "Sedan",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Chevrolet",
+      "model": "Camaro",
+      "version": "Coupe",
+      "aliases": [
+        "Chevy"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "Explorer",
+      "version": "SUV",
+      "aliases": [
+        "Police Interceptor Utility",
+        "PIU",
+        "FPIU"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "Expedition",
+      "version": "SUV",
+      "aliases": [
+        "Max",
+        "SSV"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "F-150",
+      "version": "Pickup",
+      "aliases": [
+        "Responder",
+        "F150"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "F-250",
+      "version": "Pickup",
+      "aliases": [
+        "Super Duty",
+        "F250"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "F-350",
+      "version": "Pickup",
+      "aliases": [
+        "Super Duty",
+        "F350"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "F-450",
+      "version": "Truck",
+      "aliases": [
+        "Super Duty",
+        "F450"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "F-550",
+      "version": "Truck",
+      "aliases": [
+        "Super Duty",
+        "F550"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "Transit",
+      "version": "Van",
+      "aliases": [
+        "Transport Van",
+        "Cargo Van",
+        "Prisoner Van"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "E-Series",
+      "version": "Van",
+      "aliases": [
+        "Econoline",
+        "E-350",
+        "E350"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "Taurus",
+      "version": "Sedan",
+      "aliases": [
+        "Police Interceptor Sedan",
+        "FPIS"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "Crown Victoria",
+      "version": "Sedan",
+      "aliases": [
+        "Crown Vic",
+        "CVPI"
+      ]
+    },
+    {
+      "make": "Ford",
+      "model": "Escape",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Edge",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Bronco",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Bronco Sport",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Ranger",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Maverick",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Fusion",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Ford",
+      "model": "Mustang",
+      "version": "Coupe",
+      "aliases": []
+    },
+    {
+      "make": "Dodge",
+      "model": "Durango",
+      "version": "SUV",
+      "aliases": [
+        "Pursuit"
+      ]
+    },
+    {
+      "make": "Dodge",
+      "model": "Charger",
+      "version": "Sedan",
+      "aliases": [
+        "Pursuit"
+      ]
+    },
+    {
+      "make": "Dodge",
+      "model": "Challenger",
+      "version": "Coupe",
+      "aliases": []
+    },
+    {
+      "make": "Dodge",
+      "model": "Journey",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Dodge",
+      "model": "Grand Caravan",
+      "version": "Minivan",
+      "aliases": [
+        "Caravan"
+      ]
+    },
+    {
+      "make": "Ram",
+      "model": "1500",
+      "version": "Pickup",
+      "aliases": [
+        "Ram 1500",
+        "Classic"
+      ]
+    },
+    {
+      "make": "Ram",
+      "model": "2500",
+      "version": "Pickup",
+      "aliases": [
+        "Ram 2500",
+        "Heavy Duty"
+      ]
+    },
+    {
+      "make": "Ram",
+      "model": "3500",
+      "version": "Pickup",
+      "aliases": [
+        "Ram 3500",
+        "Dually"
+      ]
+    },
+    {
+      "make": "Ram",
+      "model": "ProMaster",
+      "version": "Van",
+      "aliases": [
+        "Cargo Van",
+        "Transport Van"
+      ]
+    },
+    {
+      "make": "Jeep",
+      "model": "Grand Cherokee",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Jeep",
+      "model": "Wrangler",
+      "version": "SUV",
+      "aliases": [
+        "Rubicon"
+      ]
+    },
+    {
+      "make": "Jeep",
+      "model": "Cherokee",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Jeep",
+      "model": "Compass",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Jeep",
+      "model": "Gladiator",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Chrysler",
+      "model": "Pacifica",
+      "version": "Minivan",
+      "aliases": []
+    },
+    {
+      "make": "Chrysler",
+      "model": "300",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "GMC",
+      "model": "Yukon",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "GMC",
+      "model": "Yukon XL",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "GMC",
+      "model": "Sierra 1500",
+      "version": "Pickup",
+      "aliases": [
+        "Sierra"
+      ]
+    },
+    {
+      "make": "GMC",
+      "model": "Sierra 2500HD",
+      "version": "Pickup",
+      "aliases": [
+        "Sierra HD"
+      ]
+    },
+    {
+      "make": "GMC",
+      "model": "Terrain",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "GMC",
+      "model": "Acadia",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "GMC",
+      "model": "Canyon",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "GMC",
+      "model": "Savana",
+      "version": "Van",
+      "aliases": [
+        "Cargo Van"
+      ]
+    },
+    {
+      "make": "Toyota",
+      "model": "4Runner",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "RAV4",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Tacoma",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Tundra",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Highlander",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Sequoia",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Land Cruiser",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Camry",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Corolla",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Sienna",
+      "version": "Minivan",
+      "aliases": []
+    },
+    {
+      "make": "Toyota",
+      "model": "Prius",
+      "version": "Hatchback",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Pathfinder",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Rogue",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Armada",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Murano",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Altima",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Sentra",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Maxima",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Frontier",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "Titan",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Nissan",
+      "model": "NV200",
+      "version": "Van",
+      "aliases": [
+        "NV"
+      ]
+    },
+    {
+      "make": "Honda",
+      "model": "CR-V",
+      "version": "SUV",
+      "aliases": [
+        "CRV"
+      ]
+    },
+    {
+      "make": "Honda",
+      "model": "Pilot",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Honda",
+      "model": "Passport",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Honda",
+      "model": "HR-V",
+      "version": "SUV",
+      "aliases": [
+        "HRV"
+      ]
+    },
+    {
+      "make": "Honda",
+      "model": "Accord",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Honda",
+      "model": "Civic",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Honda",
+      "model": "Odyssey",
+      "version": "Minivan",
+      "aliases": []
+    },
+    {
+      "make": "Honda",
+      "model": "Ridgeline",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Hyundai",
+      "model": "Tucson",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Hyundai",
+      "model": "Santa Fe",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Hyundai",
+      "model": "Palisade",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Hyundai",
+      "model": "Elantra",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Hyundai",
+      "model": "Sonata",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Kia",
+      "model": "Sorento",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Kia",
+      "model": "Sportage",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Kia",
+      "model": "Telluride",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Kia",
+      "model": "Forte",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Kia",
+      "model": "K5",
+      "version": "Sedan",
+      "aliases": [
+        "Optima"
+      ]
+    },
+    {
+      "make": "Subaru",
+      "model": "Outback",
+      "version": "Wagon",
+      "aliases": []
+    },
+    {
+      "make": "Subaru",
+      "model": "Forester",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Subaru",
+      "model": "Crosstrek",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Mazda",
+      "model": "CX-5",
+      "version": "SUV",
+      "aliases": [
+        "CX5"
+      ]
+    },
+    {
+      "make": "Mazda",
+      "model": "CX-9",
+      "version": "SUV",
+      "aliases": [
+        "CX9"
+      ]
+    },
+    {
+      "make": "Volkswagen",
+      "model": "Tiguan",
+      "version": "SUV",
+      "aliases": [
+        "VW"
+      ]
+    },
+    {
+      "make": "Volkswagen",
+      "model": "Atlas",
+      "version": "SUV",
+      "aliases": [
+        "VW"
+      ]
+    },
+    {
+      "make": "Volkswagen",
+      "model": "Jetta",
+      "version": "Sedan",
+      "aliases": [
+        "VW"
+      ]
+    },
+    {
+      "make": "Tesla",
+      "model": "Model Y",
+      "version": "SUV",
+      "aliases": []
+    },
+    {
+      "make": "Tesla",
+      "model": "Model 3",
+      "version": "Sedan",
+      "aliases": []
+    },
+    {
+      "make": "Tesla",
+      "model": "Cybertruck",
+      "version": "Pickup",
+      "aliases": []
+    },
+    {
+      "make": "Mercedes-Benz",
+      "model": "Sprinter",
+      "version": "Van",
+      "aliases": [
+        "Command Van",
+        "Cargo Van"
+      ]
+    },
+    {
+      "make": "BMW",
+      "model": "R1250RT-P",
+      "version": "Motorcycle",
+      "aliases": [
+        "Police Moto",
+        "Motor Unit"
+      ]
+    },
+    {
+      "make": "Harley-Davidson",
+      "model": "Electra Glide",
+      "version": "Motorcycle",
+      "aliases": [
+        "Police Moto",
+        "Motor Unit"
+      ]
+    },
+    {
+      "make": "Lenco",
+      "model": "BearCat",
+      "version": "Armored",
+      "aliases": [
+        "G2",
+        "G3",
+        "SWAT",
+        "MRAP"
+      ]
+    },
+    {
+      "make": "Navistar",
+      "model": "MaxxPro",
+      "version": "Armored",
+      "aliases": [
+        "MRAP"
+      ]
+    },
+    {
+      "make": "Oshkosh",
+      "model": "M-ATV",
+      "version": "Armored",
+      "aliases": [
+        "JLTV",
+        "Military"
+      ]
+    },
+    {
+      "make": "AM General",
+      "model": "HMMWV",
+      "version": "Tactical",
+      "aliases": [
+        "Humvee"
+      ]
+    },
+    {
+      "make": "Polaris",
+      "model": "RZR",
+      "version": "ATV / UTV",
+      "aliases": [
+        "Side-by-Side",
+        "Ranger"
+      ]
+    },
+    {
+      "make": "Freightliner",
+      "model": "M2 Command",
+      "version": "Command Truck",
+      "aliases": [
+        "Mobile Command",
+        "Bus"
+      ]
+    },
+    {
+      "make": "Blue Bird",
+      "model": "Transport Bus",
+      "version": "Bus",
+      "aliases": [
+        "Prisoner Bus",
+        "Detention Bus"
+      ]
+    },
+    {
+      "make": "MCI",
+      "model": "Motorcoach",
+      "version": "Bus",
+      "aliases": [
+        "Charter Bus",
+        "Detention Bus"
+      ]
+    }
+  ],
+  "drone_catalog": [
+    {
+      "make": "DJI",
+      "model": "Matrice 30",
+      "version": "M30T",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Matrice 30T",
+        "Thermal"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Matrice 30",
+      "version": "M30",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": []
+    },
+    {
+      "make": "DJI",
+      "model": "Matrice 300",
+      "version": "M300 RTK",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Matrice 300 RTK"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Matrice 350",
+      "version": "M350 RTK",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Matrice 350 RTK"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Matrice 4",
+      "version": "M4T",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Matrice 4T",
+        "Thermal"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Matrice 4",
+      "version": "M4E",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Matrice 4E"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Mavic 3",
+      "version": "Mavic 3T",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Thermal",
+        "M3T"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Mavic 3",
+      "version": "Mavic 3E",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Enterprise",
+        "M3E"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Mavic 3",
+      "version": "Mavic 3 Pro",
+      "airframe": "Consumer Quadcopter",
+      "aliases": [
+        "Mavic 3"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Mavic 2",
+      "version": "Mavic 2 Enterprise",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "M2EA",
+        "Dual"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Air 3",
+      "version": "Air 3S",
+      "airframe": "Consumer Quadcopter",
+      "aliases": [
+        "Air 3"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Mini 4",
+      "version": "Mini 4 Pro",
+      "airframe": "Consumer Quadcopter",
+      "aliases": [
+        "Mini 3 Pro"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Inspire 3",
+      "version": "Inspire 3",
+      "airframe": "Cinema Quadcopter",
+      "aliases": [
+        "Inspire 2"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Agras",
+      "version": "T40",
+      "airframe": "Agricultural Hexacopter",
+      "aliases": [
+        "Agras T40"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Agras",
+      "version": "T50",
+      "airframe": "Agricultural Hexacopter",
+      "aliases": [
+        "Agras T50"
+      ]
+    },
+    {
+      "make": "DJI",
+      "model": "Avata",
+      "version": "Avata 2",
+      "airframe": "FPV Quadcopter",
+      "aliases": [
+        "Avata"
+      ]
+    },
+    {
+      "make": "Skydio",
+      "model": "X10",
+      "version": "X10",
+      "airframe": "Tactical Quadcopter",
+      "aliases": [
+        "X10D"
+      ]
+    },
+    {
+      "make": "Skydio",
+      "model": "X2",
+      "version": "X2D",
+      "airframe": "Tactical Quadcopter",
+      "aliases": [
+        "X2E"
+      ]
+    },
+    {
+      "make": "Skydio",
+      "model": "2+",
+      "version": "2+ Enterprise",
+      "airframe": "Quadcopter",
+      "aliases": [
+        "Skydio 2"
+      ]
+    },
+    {
+      "make": "Autel Robotics",
+      "model": "EVO Max",
+      "version": "EVO Max 4T",
+      "airframe": "Tactical Quadcopter",
+      "aliases": [
+        "4T",
+        "4N"
+      ]
+    },
+    {
+      "make": "Autel Robotics",
+      "model": "EVO II",
+      "version": "EVO II Dual 640T",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "EVO 2"
+      ]
+    },
+    {
+      "make": "Parrot",
+      "model": "ANAFI",
+      "version": "ANAFI USA",
+      "airframe": "Tactical Quadcopter",
+      "aliases": [
+        "ANAFI UKR",
+        "ANAFI Ai"
+      ]
+    },
+    {
+      "make": "Teledyne FLIR",
+      "model": "SkyRanger",
+      "version": "R70",
+      "airframe": "Tactical Quadcopter",
+      "aliases": [
+        "R80D",
+        "SkyRaider"
+      ]
+    },
+    {
+      "make": "Teledyne FLIR",
+      "model": "SIRAS",
+      "version": "SIRAS",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": []
+    },
+    {
+      "make": "Brinc",
+      "model": "LEMUR",
+      "version": "LEMUR 2",
+      "airframe": "Tactical Quadcopter",
+      "aliases": [
+        "Indoor Tactical"
+      ]
+    },
+    {
+      "make": "Freefly",
+      "model": "Astro",
+      "version": "Astro",
+      "airframe": "Enterprise Quadcopter",
+      "aliases": [
+        "Alta X"
+      ]
+    },
+    {
+      "make": "Shield AI",
+      "model": "V-BAT",
+      "version": "V-BAT 128",
+      "airframe": "VTOL Fixed-Wing UAS",
+      "aliases": [
+        "VBAT"
+      ]
+    },
+    {
+      "make": "AeroVironment",
+      "model": "Puma",
+      "version": "Puma 3 AE",
+      "airframe": "Fixed-Wing UAS",
+      "aliases": [
+        "Puma LE",
+        "RQ-20"
+      ]
+    },
+    {
+      "make": "AeroVironment",
+      "model": "Raven",
+      "version": "RQ-11B",
+      "airframe": "Fixed-Wing UAS",
+      "aliases": []
+    },
+    {
+      "make": "Anduril",
+      "model": "Ghost",
+      "version": "Ghost-X",
+      "airframe": "Tactical Helicopter UAS",
+      "aliases": [
+        "Ghost"
+      ]
+    },
+    {
+      "make": "Anduril",
+      "model": "Roadrunner",
+      "version": "Roadrunner-M",
+      "airframe": "Tactical VTOL UAS",
+      "aliases": [
+        "Roadrunner"
+      ]
+    },
+    {
+      "make": "General Atomics",
+      "model": "MQ-9",
+      "version": "MQ-9A Reaper",
+      "airframe": "MALE UAS",
+      "aliases": [
+        "Reaper",
+        "Predator B",
+        "CBP"
+      ]
+    },
+    {
+      "make": "General Atomics",
+      "model": "MQ-9",
+      "version": "MQ-9B SeaGuardian",
+      "airframe": "MALE UAS",
+      "aliases": [
+        "SkyGuardian"
+      ]
+    },
+    {
+      "make": "General Atomics",
+      "model": "MQ-1C",
+      "version": "Gray Eagle",
+      "airframe": "MALE UAS",
+      "aliases": [
+        "MQ1C"
+      ]
+    },
+    {
+      "make": "Northrop Grumman",
+      "model": "RQ-4",
+      "version": "Global Hawk",
+      "airframe": "HALE UAS",
+      "aliases": [
+        "MQ-4C Triton"
+      ]
+    }
+  ],
+  "aircraft_catalog": [
+    {
+      "make": "Airbus Helicopters",
+      "model": "H125 / AS350",
+      "version": "AS350 B3e",
+      "icao": "AS50",
+      "airframe": "Helicopter",
+      "aliases": [
+        "H125",
+        "AS350",
+        "AStar",
+        "Ecureuil",
+        "B3"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H125 / AS350",
+      "version": "AS350 B2",
+      "icao": "AS50",
+      "airframe": "Helicopter",
+      "aliases": [
+        "AStar",
+        "Ecureuil"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "AS355 TwinStar",
+      "version": "AS355 NP",
+      "icao": "AS55",
+      "airframe": "Helicopter",
+      "aliases": [
+        "AS355",
+        "Ecureuil 2"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H120",
+      "version": "EC120B Colibri",
+      "icao": "EC20",
+      "airframe": "Helicopter",
+      "aliases": [
+        "EC120",
+        "Colibri"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H130",
+      "version": "EC130 T2",
+      "icao": "EC30",
+      "airframe": "Helicopter",
+      "aliases": [
+        "EC130",
+        "EC130B4"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H135",
+      "version": "EC135 T3 / P3",
+      "icao": "EC35",
+      "airframe": "Helicopter",
+      "aliases": [
+        "EC135",
+        "H135"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H145 / EC145",
+      "version": "UH-72A Lakota",
+      "icao": "EC45",
+      "airframe": "Helicopter",
+      "aliases": [
+        "UH72",
+        "UH-72B",
+        "Lakota",
+        "EC145"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H145 / EC145",
+      "version": "H145 D3",
+      "icao": "EC45",
+      "airframe": "Helicopter",
+      "aliases": [
+        "BK117 D-3",
+        "EC145"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H155",
+      "version": "EC155 B1 Dauphin",
+      "icao": "EC55",
+      "airframe": "Helicopter",
+      "aliases": [
+        "EC155",
+        "Dauphin"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "AS365 Dauphin",
+      "version": "MH-65D Dolphin",
+      "icao": "AS65",
+      "airframe": "Helicopter",
+      "aliases": [
+        "MH65",
+        "AS365",
+        "USCG"
+      ]
+    },
+    {
+      "make": "Airbus Helicopters",
+      "model": "H225 / AS332",
+      "version": "AS332 Super Puma",
+      "icao": "AS32",
+      "airframe": "Helicopter",
+      "aliases": [
+        "EC225",
+        "H225",
+        "Super Puma"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "206 JetRanger",
+      "version": "206B-3 JetRanger III",
+      "icao": "B06",
+      "airframe": "Helicopter",
+      "aliases": [
+        "B206",
+        "JetRanger"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "206 LongRanger",
+      "version": "206L-4 LongRanger IV",
+      "icao": "B06",
+      "airframe": "Helicopter",
+      "aliases": [
+        "LongRanger"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "407",
+      "version": "407GXi",
+      "icao": "B407",
+      "airframe": "Helicopter",
+      "aliases": [
+        "407GX",
+        "407GXP"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "407",
+      "version": "407",
+      "icao": "B407",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Bell",
+      "model": "429",
+      "version": "429 GlobalRanger",
+      "icao": "B429",
+      "airframe": "Helicopter",
+      "aliases": [
+        "GlobalRanger"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "412",
+      "version": "412EP / EPI",
+      "icao": "B412",
+      "airframe": "Helicopter",
+      "aliases": [
+        "412EPX"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "212",
+      "version": "UH-1N Twin Huey",
+      "icao": "B212",
+      "airframe": "Helicopter",
+      "aliases": [
+        "UH1N",
+        "Twin Huey"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "UH-1",
+      "version": "UH-1H Iroquois",
+      "icao": "UH1",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Huey",
+        "205",
+        "UH-1Y Venom"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "505",
+      "version": "505 Jet Ranger X",
+      "icao": "B505",
+      "airframe": "Helicopter",
+      "aliases": [
+        "JRX"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "OH-58",
+      "version": "OH-58A/C Kiowa",
+      "icao": "OH58",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Kiowa"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "47",
+      "version": "47G",
+      "icao": "B47G",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Bell 47"
+      ]
+    },
+    {
+      "make": "Bell",
+      "model": "AH-1",
+      "version": "AH-1Z Viper",
+      "icao": "H1",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Cobra",
+        "SuperCobra"
+      ]
+    },
+    {
+      "make": "Bell Boeing",
+      "model": "V-22 Osprey",
+      "version": "MV-22B / CV-22B",
+      "icao": "V22",
+      "airframe": "Tiltrotor",
+      "aliases": [
+        "Osprey"
+      ]
+    },
+    {
+      "make": "Sikorsky",
+      "model": "UH-60 Black Hawk",
+      "version": "UH-60L / M",
+      "icao": "H60",
+      "airframe": "Helicopter",
+      "aliases": [
+        "UH60",
+        "Black Hawk",
+        "HH-60",
+        "MH-60",
+        "S-70"
+      ]
+    },
+    {
+      "make": "Sikorsky",
+      "model": "S-70",
+      "version": "S-70i Firehawk",
+      "icao": "S70",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Firehawk"
+      ]
+    },
+    {
+      "make": "Sikorsky",
+      "model": "S-76",
+      "version": "S-76C / D",
+      "icao": "S76",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Sikorsky",
+      "model": "S-92",
+      "version": "S-92A",
+      "icao": "S92",
+      "airframe": "Helicopter",
+      "aliases": [
+        "VH-92"
+      ]
+    },
+    {
+      "make": "Sikorsky",
+      "model": "CH-53",
+      "version": "CH-53E Super Stallion",
+      "icao": "H53S",
+      "airframe": "Helicopter",
+      "aliases": [
+        "CH-53K",
+        "MH-53",
+        "H53"
+      ]
+    },
+    {
+      "make": "MD Helicopters",
+      "model": "MD 500",
+      "version": "MD 500E",
+      "icao": "H500",
+      "airframe": "Helicopter",
+      "aliases": [
+        "MD500",
+        "MD50",
+        "Hughes 500",
+        "OH-6"
+      ]
+    },
+    {
+      "make": "MD Helicopters",
+      "model": "MD 520N",
+      "version": "MD 520N NOTAR",
+      "icao": "MD52",
+      "airframe": "Helicopter",
+      "aliases": [
+        "NOTAR"
+      ]
+    },
+    {
+      "make": "MD Helicopters",
+      "model": "MD 530F",
+      "version": "MD 530F",
+      "icao": "MD53",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "MD Helicopters",
+      "model": "MD 600N",
+      "version": "MD 600N",
+      "icao": "MD60",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "MD Helicopters",
+      "model": "MD 902",
+      "version": "MD 902 Explorer",
+      "icao": "EXPL",
+      "airframe": "Helicopter",
+      "aliases": [
+        "MD90",
+        "Explorer"
+      ]
+    },
+    {
+      "make": "Robinson",
+      "model": "R22",
+      "version": "R22 Beta II",
+      "icao": "R22",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Robinson",
+      "model": "R44",
+      "version": "R44 Raven II",
+      "icao": "R44",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Raven",
+        "Cadet"
+      ]
+    },
+    {
+      "make": "Robinson",
+      "model": "R66",
+      "version": "R66 Turbine",
+      "icao": "R66",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Leonardo",
+      "model": "AW109",
+      "version": "AW109SP GrandNew",
+      "icao": "A109",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Agusta",
+        "A109"
+      ]
+    },
+    {
+      "make": "Leonardo",
+      "model": "AW119",
+      "version": "AW119Kx Koala",
+      "icao": "A119",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Koala"
+      ]
+    },
+    {
+      "make": "Leonardo",
+      "model": "AW139",
+      "version": "AW139",
+      "icao": "A139",
+      "airframe": "Helicopter",
+      "aliases": [
+        "AgustaWestland"
+      ]
+    },
+    {
+      "make": "Leonardo",
+      "model": "AW169",
+      "version": "AW169",
+      "icao": "A169",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Leonardo",
+      "model": "AW189",
+      "version": "AW189",
+      "icao": "A189",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Boeing",
+      "model": "CH-47 Chinook",
+      "version": "CH-47F",
+      "icao": "H47",
+      "airframe": "Helicopter",
+      "aliases": [
+        "CH47",
+        "MH-47G",
+        "Chinook"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "AH-64 Apache",
+      "version": "AH-64E Guardian",
+      "icao": "H64",
+      "airframe": "Helicopter",
+      "aliases": [
+        "AH64",
+        "Apache"
+      ]
+    },
+    {
+      "make": "Schweizer",
+      "model": "300C",
+      "version": "300CBi",
+      "icao": "H269",
+      "airframe": "Helicopter",
+      "aliases": [
+        "S300",
+        "Hughes 269"
+      ]
+    },
+    {
+      "make": "Enstrom",
+      "model": "480B",
+      "version": "480B Turbine",
+      "icao": "EN48",
+      "airframe": "Helicopter",
+      "aliases": [
+        "280FX",
+        "EN28"
+      ]
+    },
+    {
+      "make": "Hiller",
+      "model": "UH-12",
+      "version": "UH-12E",
+      "icao": "UH12",
+      "airframe": "Helicopter",
+      "aliases": []
+    },
+    {
+      "make": "Mil",
+      "model": "Mi-17",
+      "version": "Mi-17V-5",
+      "icao": "MI8",
+      "airframe": "Helicopter",
+      "aliases": [
+        "Mi-8",
+        "MI17"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "150",
+      "version": "150M",
+      "icao": "C150",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Commuter"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "152",
+      "version": "152",
+      "icao": "C152",
+      "airframe": "Piston Single",
+      "aliases": []
+    },
+    {
+      "make": "Cessna",
+      "model": "170",
+      "version": "170B",
+      "icao": "C170",
+      "airframe": "Piston Single",
+      "aliases": []
+    },
+    {
+      "make": "Cessna",
+      "model": "172 Skyhawk",
+      "version": "172S Skyhawk SP",
+      "icao": "C172",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Skyhawk",
+        "172N",
+        "172R"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "172RG Cutlass",
+      "version": "172RG",
+      "icao": "C72R",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Cutlass"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "177 Cardinal",
+      "version": "177B / 177RG",
+      "icao": "C177",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Cardinal",
+        "C77R"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "180 Skywagon",
+      "version": "180",
+      "icao": "C180",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Skywagon"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "182 Skylane",
+      "version": "182T Skylane",
+      "icao": "C182",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Skylane",
+        "T182T",
+        "C82T",
+        "C82S",
+        "C82R"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "185 Skywagon",
+      "version": "A185F",
+      "icao": "C185",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Skywagon"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "206 Stationair",
+      "version": "T206H Turbo Stationair",
+      "icao": "T206",
+      "airframe": "Piston Single",
+      "aliases": [
+        "C206",
+        "U206G",
+        "Stationair"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "208 Caravan",
+      "version": "208B Grand Caravan EX",
+      "icao": "C208",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Caravan",
+        "C-208",
+        "Grand Caravan"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "210 Centurion",
+      "version": "T210N / P210N",
+      "icao": "C210",
+      "airframe": "Piston Single",
+      "aliases": [
+        "T210",
+        "P210",
+        "Centurion"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "310",
+      "version": "310R",
+      "icao": "C310",
+      "airframe": "Piston Twin",
+      "aliases": []
+    },
+    {
+      "make": "Cessna",
+      "model": "337 Skymaster",
+      "version": "337G / O-2A",
+      "icao": "C337",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Skymaster",
+        "Push-Pull"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "340",
+      "version": "340A",
+      "icao": "C340",
+      "airframe": "Piston Twin",
+      "aliases": []
+    },
+    {
+      "make": "Cessna",
+      "model": "402",
+      "version": "402C",
+      "icao": "C402",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Utililiner"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "404 Titan",
+      "version": "404",
+      "icao": "C404",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Titan"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "414 Chancellor",
+      "version": "414A",
+      "icao": "C414",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Chancellor"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "421 Golden Eagle",
+      "version": "421C",
+      "icao": "C421",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Golden Eagle"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "441 Conquest II",
+      "version": "441",
+      "icao": "C441",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Conquest"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "Bonanza 33/35",
+      "version": "V35B / F33A",
+      "icao": "BE35",
+      "airframe": "Piston Single",
+      "aliases": [
+        "BE33",
+        "V-Tail",
+        "Bonanza"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "Bonanza 36",
+      "version": "G36 / A36",
+      "icao": "BE36",
+      "airframe": "Piston Single",
+      "aliases": [
+        "B36T",
+        "Bonanza"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "Baron",
+      "version": "G58 / 58",
+      "icao": "BE58",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "BE55",
+        "Baron 55"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "King Air 90",
+      "version": "C90GTx / C90A",
+      "icao": "BE9L",
+      "airframe": "Turboprop",
+      "aliases": [
+        "BE9T",
+        "King Air 90"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "King Air 100",
+      "version": "A100 / B100",
+      "icao": "BE10",
+      "airframe": "Turboprop",
+      "aliases": []
+    },
+    {
+      "make": "Beechcraft",
+      "model": "King Air 200",
+      "version": "B200 / 250 / 260",
+      "icao": "BE20",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Super King Air 200",
+        "C-12"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "King Air 300",
+      "version": "300",
+      "icao": "BE30",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Super King Air 300"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "King Air 350",
+      "version": "350i / 350ER / 360",
+      "icao": "B350",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Super King Air 350",
+        "CBP",
+        "MEA"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "MC-12W Liberty",
+      "version": "MC-12W",
+      "icao": "MC12",
+      "airframe": "Turboprop",
+      "aliases": [
+        "ISR",
+        "King Air"
+      ]
+    },
+    {
+      "make": "Beechcraft",
+      "model": "1900D",
+      "version": "1900D Airliner",
+      "icao": "B190",
+      "airframe": "Turboprop",
+      "aliases": []
+    },
+    {
+      "make": "Beechcraft",
+      "model": "T-6 Texan II",
+      "version": "T-6A / T-6B",
+      "icao": "TEX2",
+      "airframe": "Turboprop",
+      "aliases": [
+        "T6",
+        "Texan II"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-18 Super Cub",
+      "version": "PA-18-150",
+      "icao": "PA18",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Super Cub"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-22 Tri-Pacer",
+      "version": "PA-22",
+      "icao": "PA22",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Tri-Pacer"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-23 Aztec",
+      "version": "PA-23-250",
+      "icao": "PA23",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Aztec",
+        "Apache"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-24 Comanche",
+      "version": "PA-24-260",
+      "icao": "PA24",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Comanche"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-28 Cherokee",
+      "version": "PA-28-181 Archer",
+      "icao": "P28A",
+      "airframe": "Piston Single",
+      "aliases": [
+        "PA28",
+        "Warrior",
+        "Archer",
+        "Dakota",
+        "P28B"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-28R Arrow",
+      "version": "PA-28R-201",
+      "icao": "P28R",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Arrow"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-31 Navajo",
+      "version": "PA-31-350 Chieftain",
+      "icao": "PA31",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Navajo",
+        "Chieftain"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-32 Saratoga",
+      "version": "PA-32R-301",
+      "icao": "PA32",
+      "airframe": "Piston Single",
+      "aliases": [
+        "P32R",
+        "Cherokee Six",
+        "Lance",
+        "Saratoga"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-34 Seneca",
+      "version": "PA-34-220T",
+      "icao": "PA34",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Seneca"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-38 Tomahawk",
+      "version": "PA-38-112",
+      "icao": "PA38",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Tomahawk"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-44 Seminole",
+      "version": "PA-44-180",
+      "icao": "PA44",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Seminole"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "PA-46 Malibu",
+      "version": "M500 / M600 / Meridian",
+      "icao": "PA46",
+      "airframe": "Turboprop",
+      "aliases": [
+        "P46T",
+        "Malibu",
+        "Meridian",
+        "Mirage"
+      ]
+    },
+    {
+      "make": "Piper",
+      "model": "J-3 Cub",
+      "version": "J3C-65",
+      "icao": "J3",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Cub"
+      ]
+    },
+    {
+      "make": "Pilatus",
+      "model": "PC-12",
+      "version": "PC-12/47E NGX",
+      "icao": "PC12",
+      "airframe": "Turboprop",
+      "aliases": [
+        "PC-12 NG",
+        "PC-12/45"
+      ]
+    },
+    {
+      "make": "Pilatus",
+      "model": "U-28A Draco",
+      "version": "U-28A",
+      "icao": "U28",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Draco",
+        "PC-12"
+      ]
+    },
+    {
+      "make": "Pilatus",
+      "model": "PC-6 Porter",
+      "version": "PC-6/B2-H4",
+      "icao": "PC6",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Turbo Porter"
+      ]
+    },
+    {
+      "make": "Pilatus",
+      "model": "PC-7 / PC-9 / PC-21",
+      "version": "PC-21",
+      "icao": "PC21",
+      "airframe": "Turboprop",
+      "aliases": [
+        "PC7",
+        "PC9"
+      ]
+    },
+    {
+      "make": "Pilatus",
+      "model": "PC-24",
+      "version": "PC-24 Super Versatile Jet",
+      "icao": "PC24",
+      "airframe": "Business Jet",
+      "aliases": []
+    },
+    {
+      "make": "De Havilland Canada",
+      "model": "DHC-6 Twin Otter",
+      "version": "DHC-6-400",
+      "icao": "DHC6",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Twin Otter"
+      ]
+    },
+    {
+      "make": "De Havilland Canada",
+      "model": "Dash 8",
+      "version": "DHC-8-200 / Q200",
+      "icao": "DH8B",
+      "airframe": "Turboprop",
+      "aliases": [
+        "DH8A",
+        "Dash 8-100"
+      ]
+    },
+    {
+      "make": "De Havilland Canada",
+      "model": "Dash 8",
+      "version": "DHC-8-300 / MPA",
+      "icao": "DH8C",
+      "airframe": "Turboprop",
+      "aliases": [
+        "CBP",
+        "AMO",
+        "Dash 8-300"
+      ]
+    },
+    {
+      "make": "De Havilland Canada",
+      "model": "Dash 8",
+      "version": "DHC-8-400 / Q400",
+      "icao": "DH8D",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Q400"
+      ]
+    },
+    {
+      "make": "Cirrus",
+      "model": "SR20",
+      "version": "SR20 G6",
+      "icao": "SR20",
+      "airframe": "Piston Single",
+      "aliases": []
+    },
+    {
+      "make": "Cirrus",
+      "model": "SR22",
+      "version": "SR22T G6",
+      "icao": "SR22",
+      "airframe": "Piston Single",
+      "aliases": [
+        "S22T",
+        "SR22T"
+      ]
+    },
+    {
+      "make": "Cirrus",
+      "model": "SF50 Vision Jet",
+      "version": "SF50 G2+",
+      "icao": "SF50",
+      "airframe": "Business Jet",
+      "aliases": [
+        "Vision Jet"
+      ]
+    },
+    {
+      "make": "Diamond",
+      "model": "DA20",
+      "version": "DA20-C1 Eclipse",
+      "icao": "DV20",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Katana"
+      ]
+    },
+    {
+      "make": "Diamond",
+      "model": "DA40",
+      "version": "DA40 NG",
+      "icao": "DA40",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Diamond Star"
+      ]
+    },
+    {
+      "make": "Diamond",
+      "model": "DA42",
+      "version": "DA42-VI Twin Star",
+      "icao": "DA42",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Twin Star"
+      ]
+    },
+    {
+      "make": "Diamond",
+      "model": "DA62",
+      "version": "DA62",
+      "icao": "DA62",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "MPP"
+      ]
+    },
+    {
+      "make": "Mooney",
+      "model": "M20",
+      "version": "M20J / M20R Ovation",
+      "icao": "M20P",
+      "airframe": "Piston Single",
+      "aliases": [
+        "M20T",
+        "Acclaim"
+      ]
+    },
+    {
+      "make": "Daher",
+      "model": "Kodiak 100",
+      "version": "Kodiak 100 Series III",
+      "icao": "KODI",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Quest Kodiak"
+      ]
+    },
+    {
+      "make": "Daher",
+      "model": "TBM",
+      "version": "TBM 940 / 960",
+      "icao": "TBM9",
+      "airframe": "Turboprop",
+      "aliases": [
+        "TBM7",
+        "TBM8",
+        "TBM 850",
+        "TBM 910"
+      ]
+    },
+    {
+      "make": "Tecnam",
+      "model": "P2012 Traveller",
+      "version": "P2012",
+      "icao": "TWEN",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Traveller"
+      ]
+    },
+    {
+      "make": "Vulcanair",
+      "model": "P.68 Observer",
+      "version": "P.68 Observer 2",
+      "icao": "P68",
+      "airframe": "Piston Twin",
+      "aliases": [
+        "Partenavia"
+      ]
+    },
+    {
+      "make": "Air Tractor",
+      "model": "AT-802",
+      "version": "AT-802U / OA-1K Sky Warden",
+      "icao": "AT8T",
+      "airframe": "Turboprop",
+      "aliases": [
+        "AT802",
+        "Fire Boss",
+        "Sky Warden"
+      ]
+    },
+    {
+      "make": "North American Rockwell",
+      "model": "OV-10 Bronco",
+      "version": "OV-10D / G",
+      "icao": "OV10",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Bronco",
+        "CAL FIRE"
+      ]
+    },
+    {
+      "make": "Fairchild",
+      "model": "C-26 Metroliner",
+      "version": "RC-26B / SA227",
+      "icao": "SW4",
+      "airframe": "Turboprop",
+      "aliases": [
+        "C26",
+        "Metroliner",
+        "Swearingen"
+      ]
+    },
+    {
+      "make": "Airbus Defence",
+      "model": "C-295",
+      "version": "C-295W",
+      "icao": "C295",
+      "airframe": "Turboprop",
+      "aliases": [
+        "CASA",
+        "CN-235",
+        "CN35",
+        "C212"
+      ]
+    },
+    {
+      "make": "Leonardo",
+      "model": "C-27J Spartan",
+      "version": "C-27J",
+      "icao": "C27J",
+      "airframe": "Turboprop",
+      "aliases": [
+        "Spartan"
+      ]
+    },
+    {
+      "make": "Van's Aircraft",
+      "model": "RV Series",
+      "version": "RV-6 / RV-7 / RV-8 / RV-12",
+      "icao": "RV7",
+      "airframe": "Piston Single",
+      "aliases": [
+        "RV6",
+        "RV8",
+        "RV12",
+        "RV4",
+        "RV10"
+      ]
+    },
+    {
+      "make": "Grumman / American General",
+      "model": "AA-5 Tiger",
+      "version": "AA-5B Tiger",
+      "icao": "AA5",
+      "airframe": "Piston Single",
+      "aliases": [
+        "Cheetah",
+        "Traveler"
+      ]
+    },
+    {
+      "make": "Aviat",
+      "model": "Husky",
+      "version": "A-1C Husky",
+      "icao": "HUSK",
+      "airframe": "Piston Single",
+      "aliases": []
+    },
+    {
+      "make": "American Champion",
+      "model": "Citabria / Decathlon",
+      "version": "7ECA / 8KCAB",
+      "icao": "CH7A",
+      "airframe": "Piston Single",
+      "aliases": [
+        "CH7B",
+        "BL8"
+      ]
+    },
+    {
+      "make": "Grob",
+      "model": "G 120TP",
+      "version": "G 120TP",
+      "icao": "G120",
+      "airframe": "Turboprop",
+      "aliases": []
+    },
+    {
+      "make": "Lockheed Martin",
+      "model": "C-130 Hercules",
+      "version": "C-130J Super Hercules",
+      "icao": "C30J",
+      "airframe": "Turboprop",
+      "aliases": [
+        "C130",
+        "HC-130J",
+        "KC-130J",
+        "MC-130J",
+        "EC-130H",
+        "L100"
+      ]
+    },
+    {
+      "make": "Lockheed Martin",
+      "model": "C-130 Hercules",
+      "version": "EC-130H Compass Call",
+      "icao": "C130",
+      "airframe": "Turboprop",
+      "aliases": [
+        "DMA",
+        "Compass Call"
+      ]
+    },
+    {
+      "make": "Lockheed",
+      "model": "P-3 Orion",
+      "version": "P-3B / P-3C / LRT",
+      "icao": "P3",
+      "airframe": "Turboprop",
+      "aliases": [
+        "CBP",
+        "AMO",
+        "Orion"
+      ]
+    },
+    {
+      "make": "Lockheed",
+      "model": "C-5 Galaxy",
+      "version": "C-5M Super Galaxy",
+      "icao": "C5M",
+      "airframe": "Transport Jet",
+      "aliases": [
+        "Galaxy"
+      ]
+    },
+    {
+      "make": "Lockheed Martin",
+      "model": "F-16 Fighting Falcon",
+      "version": "F-16C / D",
+      "icao": "F16",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "Viper"
+      ]
+    },
+    {
+      "make": "Lockheed Martin",
+      "model": "F-35 Lightning II",
+      "version": "F-35A / B / C",
+      "icao": "F35",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "JSF"
+      ]
+    },
+    {
+      "make": "Lockheed Martin",
+      "model": "F-22 Raptor",
+      "version": "F-22A",
+      "icao": "F22",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "Raptor"
+      ]
+    },
+    {
+      "make": "Fairchild Republic",
+      "model": "A-10 Thunderbolt II",
+      "version": "A-10C",
+      "icao": "A10",
+      "airframe": "Attack Jet",
+      "aliases": [
+        "Warthog",
+        "DMA"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "F-15 Eagle",
+      "version": "F-15E / EX Strike Eagle",
+      "icao": "F15",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "Eagle"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "F/A-18 Hornet",
+      "version": "F/A-18E / F Super Hornet",
+      "icao": "F18S",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "F18H",
+        "EA-18G Growler"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "P-8 Poseidon",
+      "version": "P-8A",
+      "icao": "P8",
+      "airframe": "Patrol Jet",
+      "aliases": [
+        "Poseidon"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "C-17 Globemaster III",
+      "version": "C-17A",
+      "icao": "C17",
+      "airframe": "Transport Jet",
+      "aliases": [
+        "Globemaster"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "KC-135 Stratotanker",
+      "version": "KC-135R / T",
+      "icao": "K35R",
+      "airframe": "Tanker Jet",
+      "aliases": [
+        "K35E",
+        "Stratotanker"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "KC-46 Pegasus",
+      "version": "KC-46A",
+      "icao": "KC46",
+      "airframe": "Tanker Jet",
+      "aliases": [
+        "Pegasus"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "E-3 Sentry",
+      "version": "E-3G AWACS",
+      "icao": "E3TF",
+      "airframe": "Surveillance Jet",
+      "aliases": [
+        "E3CF",
+        "AWACS"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "RC-135",
+      "version": "RC-135V/W Rivet Joint",
+      "icao": "R135",
+      "airframe": "Surveillance Jet",
+      "aliases": [
+        "Rivet Joint"
+      ]
+    },
+    {
+      "make": "McDonnell Douglas",
+      "model": "KC-10 Extender",
+      "version": "KC-10A / DC-10",
+      "icao": "K10",
+      "airframe": "Tanker Jet",
+      "aliases": [
+        "DC10",
+        "10 Tanker"
+      ]
+    },
+    {
+      "make": "Northrop",
+      "model": "T-38 Talon",
+      "version": "T-38A / C",
+      "icao": "T38",
+      "airframe": "Trainer Jet",
+      "aliases": [
+        "Talon"
+      ]
+    },
+    {
+      "make": "Northrop",
+      "model": "F-5 Tiger II",
+      "version": "F-5N / F-5AT",
+      "icao": "F5",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "Tiger II",
+        "Adversary"
+      ]
+    },
+    {
+      "make": "Dassault",
+      "model": "Mirage F1",
+      "version": "Mirage F1E / B",
+      "icao": "MRF1",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "ATAC",
+        "Draken",
+        "Adversary"
+      ]
+    },
+    {
+      "make": "IAI",
+      "model": "Kfir",
+      "version": "F-21 / Kfir C2",
+      "icao": "KFIR",
+      "airframe": "Fighter Jet",
+      "aliases": [
+        "ATAC",
+        "Adversary"
+      ]
+    },
+    {
+      "make": "Douglas",
+      "model": "A-4 Skyhawk",
+      "version": "A-4N / A-4K",
+      "icao": "A4",
+      "airframe": "Attack Jet",
+      "aliases": [
+        "Draken",
+        "Top Aces",
+        "Adversary"
+      ]
+    },
+    {
+      "make": "Aero Vodochody",
+      "model": "L-39 Albatros",
+      "version": "L-39C / ZA",
+      "icao": "L39",
+      "airframe": "Trainer Jet",
+      "aliases": [
+        "Albatros"
+      ]
+    },
+    {
+      "make": "Aero Vodochody",
+      "model": "L-159 ALCA",
+      "version": "L-159E",
+      "icao": "L159",
+      "airframe": "Attack Jet",
+      "aliases": [
+        "Draken"
+      ]
+    },
+    {
+      "make": "BAE Systems",
+      "model": "Hawk",
+      "version": "Hawk Mk 67 / T-45",
+      "icao": "HAWK",
+      "airframe": "Trainer Jet",
+      "aliases": [
+        "T-45 Goshawk"
+      ]
+    },
+    {
+      "make": "SIAI-Marchetti",
+      "model": "S-211",
+      "version": "S-211",
+      "icao": "S211",
+      "airframe": "Trainer Jet",
+      "aliases": []
+    },
+    {
+      "make": "Cessna",
+      "model": "Citation CJ",
+      "version": "CJ2+ / CJ3+ / CJ4",
+      "icao": "C25B",
+      "airframe": "Business Jet",
+      "aliases": [
+        "C25A",
+        "C25C",
+        "525"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "Citation V / Bravo / Ultra",
+      "version": "Citation Encore / 560",
+      "icao": "C560",
+      "airframe": "Business Jet",
+      "aliases": [
+        "C550",
+        "UC-35"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "Citation Excel / XLS",
+      "version": "Citation XLS+",
+      "icao": "C56X",
+      "airframe": "Business Jet",
+      "aliases": [
+        "560XL"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "Citation Sovereign / Latitude",
+      "version": "680A Latitude",
+      "icao": "C68A",
+      "airframe": "Business Jet",
+      "aliases": [
+        "C680",
+        "Sovereign"
+      ]
+    },
+    {
+      "make": "Cessna",
+      "model": "Citation X",
+      "version": "Citation X+",
+      "icao": "C750",
+      "airframe": "Business Jet",
+      "aliases": []
+    },
+    {
+      "make": "Bombardier",
+      "model": "Challenger 300/350",
+      "version": "Challenger 350",
+      "icao": "CL35",
+      "airframe": "Business Jet",
+      "aliases": [
+        "CL30"
+      ]
+    },
+    {
+      "make": "Bombardier",
+      "model": "Challenger 600",
+      "version": "Challenger 604 / 605 / 650",
+      "icao": "CL60",
+      "airframe": "Business Jet",
+      "aliases": [
+        "ARTEMIS"
+      ]
+    },
+    {
+      "make": "Bombardier",
+      "model": "Global Express",
+      "version": "Global 5000 / 6000 / 6500 / 7500",
+      "icao": "GLEX",
+      "airframe": "Business Jet",
+      "aliases": [
+        "GL5T",
+        "GL7T",
+        "E-11A BACN"
+      ]
+    },
+    {
+      "make": "Bombardier",
+      "model": "CRJ",
+      "version": "CRJ-200 / 700 / 900",
+      "icao": "CRJ7",
+      "airframe": "Regional Jet",
+      "aliases": [
+        "CRJ2",
+        "CRJ9"
+      ]
+    },
+    {
+      "make": "Gulfstream",
+      "model": "G-IV / G450",
+      "version": "G450",
+      "icao": "GLF4",
+      "airframe": "Business Jet",
+      "aliases": [
+        "C-20"
+      ]
+    },
+    {
+      "make": "Gulfstream",
+      "model": "G-V / G550",
+      "version": "G550",
+      "icao": "GLF5",
+      "airframe": "Business Jet",
+      "aliases": [
+        "C-37A",
+        "EA-37B Compass Call"
+      ]
+    },
+    {
+      "make": "Gulfstream",
+      "model": "G650",
+      "version": "G650ER",
+      "icao": "GLF6",
+      "airframe": "Business Jet",
+      "aliases": [
+        "G650"
+      ]
+    },
+    {
+      "make": "Gulfstream",
+      "model": "G280",
+      "version": "G280",
+      "icao": "G280",
+      "airframe": "Business Jet",
+      "aliases": []
+    },
+    {
+      "make": "Learjet",
+      "model": "Learjet 35/45/60",
+      "version": "Learjet 45XR",
+      "icao": "LJ45",
+      "airframe": "Business Jet",
+      "aliases": [
+        "LJ35",
+        "LJ60",
+        "C-21A"
+      ]
+    },
+    {
+      "make": "Embraer",
+      "model": "Phenom 300",
+      "version": "EMB-505 Phenom 300E",
+      "icao": "E55P",
+      "airframe": "Business Jet",
+      "aliases": []
+    },
+    {
+      "make": "Embraer",
+      "model": "Praetor / Legacy",
+      "version": "Praetor 500 / 600",
+      "icao": "E550",
+      "airframe": "Business Jet",
+      "aliases": [
+        "E545",
+        "Legacy 450/500"
+      ]
+    },
+    {
+      "make": "Embraer",
+      "model": "ERJ-145",
+      "version": "ERJ-145LR",
+      "icao": "E145",
+      "airframe": "Regional Jet",
+      "aliases": [
+        "E135",
+        "ERJ-135"
+      ]
+    },
+    {
+      "make": "Embraer",
+      "model": "E-Jet",
+      "version": "E175",
+      "icao": "E75L",
+      "airframe": "Regional Jet",
+      "aliases": [
+        "E170",
+        "E75S",
+        "E190"
+      ]
+    },
+    {
+      "make": "Airbus",
+      "model": "A320 Family",
+      "version": "A320-200 / A320neo",
+      "icao": "A320",
+      "airframe": "Airliner",
+      "aliases": [
+        "A319",
+        "A321",
+        "A20N",
+        "A21N"
+      ]
+    },
+    {
+      "make": "Airbus",
+      "model": "A330",
+      "version": "A330-200 / 300",
+      "icao": "A332",
+      "airframe": "Airliner",
+      "aliases": [
+        "A333"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "737 Classic / NG",
+      "version": "737-800",
+      "icao": "B738",
+      "airframe": "Airliner",
+      "aliases": [
+        "B734",
+        "B737",
+        "B739",
+        "JPATS",
+        "ICE Air"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "737 MAX",
+      "version": "737 MAX 8 / 9",
+      "icao": "B38M",
+      "airframe": "Airliner",
+      "aliases": [
+        "B39M"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "757",
+      "version": "757-200 / C-32A",
+      "icao": "B752",
+      "airframe": "Airliner",
+      "aliases": [
+        "C-32A"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "767",
+      "version": "767-300F / ER",
+      "icao": "B763",
+      "airframe": "Airliner",
+      "aliases": [
+        "B762"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "777",
+      "version": "777-200 / 300ER",
+      "icao": "B77W",
+      "airframe": "Airliner",
+      "aliases": [
+        "B772"
+      ]
+    },
+    {
+      "make": "Boeing",
+      "model": "787 Dreamliner",
+      "version": "787-8 / 787-9",
+      "icao": "B789",
+      "airframe": "Airliner",
+      "aliases": [
+        "B788"
+      ]
+    },
+    {
+      "make": "McDonnell Douglas",
+      "model": "MD-80 / MD-83",
+      "version": "MD-83",
+      "icao": "MD83",
+      "airframe": "Airliner",
+      "aliases": [
+        "MD82",
+        "MD88"
+      ]
+    }
+  ]
+}

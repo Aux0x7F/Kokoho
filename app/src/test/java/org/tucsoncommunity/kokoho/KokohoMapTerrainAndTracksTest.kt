@@ -216,7 +216,7 @@ class KokohoMapTerrainAndTracksTest {
         val terrainDrawableId = act.resources.getIdentifier("ic_map_terrain", "drawable", act.packageName)
         assertEquals("ic_map_terrain drawable must be removed", 0, terrainDrawableId)
 
-        // Visible stack children in sideButtons must be the exact 3-button stack: Compass, Location Reticle, 3D Buildings
+        // Visible stack children in sideButtons must be [Compass, Location Reticle]; 3D moved to [Map/Sat | Heat | 3D] capsule
         val visibleStackIds = (0 until binding.sideButtons.childCount)
             .map { binding.sideButtons.getChildAt(it) }
             .filter { it.visibility == android.view.View.VISIBLE }
@@ -224,11 +224,11 @@ class KokohoMapTerrainAndTracksTest {
         assertEquals(
             listOf(
                 binding.orientationButton.id,
-                binding.centerButton.id,
-                binding.buildings3dButton.id
+                binding.centerButton.id
             ),
             visibleStackIds
         )
+        assertEquals(android.view.View.GONE, binding.buildings3dButton.visibility)
 
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         assertFalse(Prefs.mapBuildings3d(ctx))
@@ -236,6 +236,21 @@ class KokohoMapTerrainAndTracksTest {
         assertTrue(Prefs.mapBuildings3d(ctx))
         Prefs.setMapBuildings3d(ctx, false)
         assertFalse(Prefs.mapBuildings3d(ctx))
+
+        // Default theme mode is strictly "system", and all map style URIs are self-hosted on Hub (zero openfreemap.org)
+        assertEquals(Prefs.THEME_SYSTEM, Prefs.themeMode(ctx))
+        assertFalse(Prefs.mapSatellite(ctx))
+        Prefs.setMapSatellite(ctx, true)
+        assertTrue(Prefs.mapSatellite(ctx))
+        Prefs.setMapSatellite(ctx, false)
+        for (uri in listOf(
+            org.tucsoncommunity.kokoho.ui.MapLibreEngine.lightStyleUri(ctx),
+            org.tucsoncommunity.kokoho.ui.MapLibreEngine.darkStyleUri(ctx),
+            org.tucsoncommunity.kokoho.ui.MapLibreEngine.satelliteStyleUri(ctx)
+        )) {
+            assertFalse("Map style URI must not hit third-party openfreemap.org: $uri", uri.contains("openfreemap.org"))
+            assertTrue("Map style URI must point to Hub /tiles/styles/: $uri", uri.contains("/tiles/styles/"))
+        }
     }
 
     @Test
@@ -959,9 +974,9 @@ class KokohoMapTerrainAndTracksTest {
         assertEquals(null, sig.matchOuiOrSsid("10:56:CA:92:29:48", "sc-RD3147-Maint", "Peplink"))
         assertFalse(sig.isCompanionKitDevice("00:01:21:1F:77:40", "Aloha_POS391944", "WatchGuard"))
 
-        // Hidden-SSID Peplink and field-attested subblocks remain active HSI signatures
+        // Bare 24-bit Peplink OUI resolves honestly to SUSPICIOUS, while field-attested subblocks remain active HSI signatures
         assertEquals(
-            org.tucsoncommunity.kokoho.posture.KokohoAgency.DHS_HSI,
+            org.tucsoncommunity.kokoho.posture.KokohoAgency.SUSPICIOUS,
             sig.matchOuiOrSsid("D4:13:F8:99:11:22", "", "Peplink")?.first
         )
         assertEquals(
@@ -1122,5 +1137,311 @@ class KokohoMapTerrainAndTracksTest {
         assertTrue(transferBlock.contains("<exclude domain=\"database\" path=\".\" />"))
         assertTrue(transferBlock.contains("<exclude domain=\"sharedpref\" path=\".\" />"))
         assertFalse(transferBlock.contains("<include"))
+    }
+
+    @Test
+    fun tildeTisbUnificationPrefersCleanerSourceComplimentsDiversityAndProjectsCurvedTrendAndPuckHalo() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val nowMs = 1_795_760_000_000L
+
+        // 1. Canonical unification keys normalize leading `~` across `adsb:icao:~268A43`, `ICAO ~268A43`, and `~268a43`
+        val keysTilde = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.canonicalUnificationKeys(
+            facets = listOf("adsb:icao:~268a43"),
+            hardwareIdentifier = "ICAO ~268A43",
+            aircraftHex = "~268a43"
+        )
+        val keysClean = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.canonicalUnificationKeys(
+            facets = listOf("adsb:icao:268A43")
+        )
+        assertEquals(setOf("adsb:icao:268A43"), keysTilde)
+        assertEquals(keysClean, keysTilde)
+
+        // 2. Multi-source aircraft reconciliation: local jumpy UUIDv7 (`180 m`) + Hub gate-smoothed UUIDv5 (`25 m`)
+        val localUuidV7 = "019a9f00-1111-7222-8333-444455556666"
+        val hubUuidV5 = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:268A43")
+        val localJumpy = org.tucsoncommunity.kokoho.posture.EvaluatedThreat(
+            uuid = localUuidV7,
+            trackUuid = localUuidV7,
+            agency = org.tucsoncommunity.kokoho.posture.KokohoAgency.SUSPICIOUS,
+            label = "Aircraft · 268A43",
+            posture = org.tucsoncommunity.kokoho.posture.PostureColor.YELLOW,
+            overallConfidence = 66,
+            classificationConfidence = 62,
+            spatialConfidence = 70,
+            estimatedDistanceM = 1_450,
+            uncertaintyRadiusM = 180,
+            bearingDeg = null,
+            closingVelocityMps = 46.0,
+            recurrenceSummary = "Aircraft · 268A43",
+            evidenceSources = listOf(
+                org.tucsoncommunity.kokoho.posture.EvidenceBadge(
+                    kind = "TISB_AIR",
+                    facetKey = "adsb:icao:~268A43",
+                    detail = "Aircraft circling overhead (ICAO 268A43 · TIS-B Radar · 3000 ft)",
+                    weight = 0.72,
+                    lastSeenMs = nowMs - 4_000L
+                )
+            ),
+            updatedAtMs = nowMs - 4_000L,
+            lat = 32.2265,
+            lon = -110.8330,
+            isApproximatedPosition = true,
+            isPinpointed = true,
+            isAircraft = true,
+            isCircling = true,
+            aircraftHex = "~268A43",
+            altitudeFtAgl = 3000,
+            sightingCount = 4,
+            capabilities = listOf("1090 MHz Receiver")
+        )
+        val hubClean = org.tucsoncommunity.kokoho.posture.EvaluatedThreat(
+            uuid = hubUuidV5,
+            trackUuid = hubUuidV5,
+            agency = org.tucsoncommunity.kokoho.posture.KokohoAgency.SUSPICIOUS,
+            label = "Suspicious Aircraft (Obscured Hex)",
+            posture = org.tucsoncommunity.kokoho.posture.PostureColor.ORANGE,
+            overallConfidence = 82,
+            classificationConfidence = 78,
+            spatialConfidence = 88,
+            estimatedDistanceM = 1_120,
+            uncertaintyRadiusM = 25,
+            bearingDeg = 180,
+            closingVelocityMps = 48.0,
+            recurrenceSummary = "Suspicious Aircraft (Obscured Hex) · 8 orbits over Broadway & Pantano Wash",
+            evidenceSources = listOf(
+                org.tucsoncommunity.kokoho.posture.EvidenceBadge(
+                    kind = "ADSB_AIR",
+                    facetKey = "adsb:icao:268A43",
+                    detail = "Hub TIS-B Gate Tracker (8 orbits · 420 ft AGL)",
+                    weight = 0.90,
+                    lastSeenMs = nowMs - 2_000L
+                )
+            ),
+            updatedAtMs = nowMs - 2_000L,
+            lat = 32.2208,
+            lon = -110.8231,
+            isApproximatedPosition = true,
+            isPinpointed = true,
+            isAircraft = true,
+            isCircling = true,
+            aircraftTrackDeg = 180.0,
+            aircraftHex = "268A43",
+            altitudeFtAgl = 3000,
+            sightingCount = 8,
+            capabilities = listOf("Loiter Orbit Gate")
+        )
+        val evaluated = linkedMapOf(localUuidV7 to localJumpy)
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.reconcileRemoteAndLocalForTest(
+            context = ctx,
+            evaluated = evaluated,
+            remoteThreats = mapOf(hubUuidV5 to hubClean),
+            nowMs = nowMs
+        )
+        assertEquals("Local and Hub TIS-B copies must collapse to exactly 1 entity", 1, evaluated.size)
+        val unified = evaluated[hubUuidV5]!!
+        assertEquals(32.2208, unified.lat!!, 1e-5)
+        assertEquals(-110.8231, unified.lon!!, 1e-5)
+        assertEquals(25, unified.uncertaintyRadiusM)
+        assertEquals("Suspicious Aircraft (Obscured Hex)", unified.label)
+        assertEquals("268A43", unified.aircraftHex)
+        assertEquals("Both local receiver and Hub gate badges must be retained", 2, unified.evidenceSources.size)
+        assertTrue(unified.capabilities.contains("1090 MHz Receiver"))
+        assertTrue(unified.capabilities.contains("Loiter Orbit Gate"))
+        assertTrue(unified.capabilities.contains("Multi-Source Air Track"))
+        assertEquals("Multi-source corroboration must boost classification confidence (+6)", 84, unified.classificationConfidence)
+
+        // 3. Curvature-aware kinematic trend path: orbital curve vs linear transit vs wild radar jitter
+        val orbitCenterLat = 32.2208
+        val orbitCenterLon = -110.8273
+        val orbitRadiusM = 420.0
+        val omegaRadPerSec = Math.toRadians(5.0) // ~5 deg/s clockwise orbit (~72s full turn)
+        val orbitFixes = (0..6).map { idx ->
+            val tSec = -30.0 + idx * 5.0 // -30s .. 0s
+            val ang = omegaRadPerSec * tSec
+            val lat = orbitCenterLat + (orbitRadiusM * kotlin.math.cos(ang)) / 111_132.0
+            val lon = orbitCenterLon + (orbitRadiusM * kotlin.math.sin(ang)) / (111_320.0 * kotlin.math.cos(Math.toRadians(orbitCenterLat)))
+            PoliceAircraft.FlightFix(nowMs + (tSec * 1000.0).toLong(), lat, lon, 914.0)
+        }
+        // Inject a single-frame radar spike into secondary fixes; mergeMultiSourceFlightFixes must filter it out
+        val noisySecondary = listOf(
+            PoliceAircraft.FlightFix(nowMs - 17_500L, orbitCenterLat + 0.045, orbitCenterLon - 0.045, 914.0)
+        )
+        val cleanMerged = PoliceAircraft.mergeMultiSourceFlightFixes(orbitFixes, noisySecondary, nowMs)
+        assertEquals("Single-frame teleportation radar spike must be rejected", orbitFixes.size, cleanMerged.size)
+
+        val anchorFix = orbitFixes.last()
+        val curvedTrend = PoliceAircraft.projectKinematicTrendPath(
+            anchorLat = anchorFix.lat,
+            anchorLon = anchorFix.lon,
+            recentFixes = cleanMerged,
+            nowMs = nowMs,
+            horizonSec = 45.0
+        )
+        assertEquals(11, curvedTrend.size)
+        assertEquals(anchorFix.lat, curvedTrend.first().first, 1e-6)
+        assertEquals(anchorFix.lon, curvedTrend.first().second, 1e-6)
+        // At t=0 on top of the clockwise circle (north of center, heading east = 90 deg), a straight tangent would stay at
+        // `lat == anchorFix.lat`, whereas a 45s (~225 deg) clockwise orbit curves south past `orbitCenterLat`!
+        assertTrue(
+            "Orbiting aircraft trend must curve clockwise south of center rather than flying off on a straight tangent",
+            curvedTrend.last().first < orbitCenterLat
+        )
+
+        // Wild alternating-sign radar jitter around one spot must suppress trend projection (`emptyList()`)
+        val jitterFixes = listOf(
+            PoliceAircraft.FlightFix(nowMs - 25_000L, 32.2208, -110.8273),
+            PoliceAircraft.FlightFix(nowMs - 20_000L, 32.2220, -110.8273),
+            PoliceAircraft.FlightFix(nowMs - 15_000L, 32.2206, -110.8271),
+            PoliceAircraft.FlightFix(nowMs - 10_000L, 32.2219, -110.8274),
+            PoliceAircraft.FlightFix(nowMs - 5_000L, 32.2209, -110.8272)
+        )
+        assertTrue(
+            "Alternating radar jitter must not project a bogus trend vector",
+            PoliceAircraft.projectKinematicTrendPath(32.2209, -110.8272, jitterFixes, nowMs).isEmpty()
+        )
+
+        // 4. RfMap: zero doubled aircraft pucks, dashed `rf-flight-trends` emitted, and selection halo centered on latest puck!
+        val act = org.robolectric.Robolectric.buildActivity(androidx.appcompat.app.AppCompatActivity::class.java).setup().get()
+        val sourceData = mutableMapOf<String, String>()
+        val addedSources = mutableSetOf<String>()
+        var simulatedTrackHitUuid: String? = null
+        val fakeEngine = object : org.tucsoncommunity.kokoho.ui.MapEngine {
+            override val provider = org.tucsoncommunity.kokoho.ui.MapEngine.Provider.OPENFREEMAP
+            override val view = android.view.View(act)
+            override val credit = ""
+            override val labelFont = listOf("Noto Sans Regular")
+            override fun onCreate(state: android.os.Bundle?) {}
+            override fun onStart() {}
+            override fun onResume() {}
+            override fun onPause() {}
+            override fun onStop() {}
+            override fun onLowMemory() {}
+            override fun onSaveInstanceState(out: android.os.Bundle) {}
+            override fun onDestroy() {}
+            override fun whenReady(ready: () -> Unit) { ready() }
+            override fun setStyle(dark: Boolean, loaded: (Boolean) -> Unit) { loaded(true) }
+            override val styleLoaded = true
+            override fun hasSource(id: String) = id in addedSources
+            override fun addImage(id: String, bitmap: android.graphics.Bitmap) {}
+            override fun addSource(id: String) { addedSources += id }
+            override fun setData(source: String, geoJson: String) { sourceData[source] = geoJson }
+            override fun addLayer(json: org.json.JSONObject) {}
+            override fun setPaint(layer: String, name: String, value: String) {}
+            override val camera = org.tucsoncommunity.kokoho.ui.MapEngine.Camera(32.2208, -110.8273, 13.5, 0.0, 0.0)
+            override fun jumpTo(lat: Double, lon: Double, zoom: Double?) {}
+            override fun zoomTo(zoom: Double) {}
+            override fun easeTo(lat: Double?, lon: Double?, zoom: Double?, bearing: Double?, tilt: Double?, flat: Boolean, ms: Long) {}
+            override fun fit(points: List<Pair<Double, Double>>, paddingPx: Int, bottomPx: Int) {}
+            override fun visibleBox() = org.tucsoncommunity.kokoho.ui.MapEngine.Box(32.35, -110.75, 32.10, -111.05)
+            override fun toLatLon(x: Float, y: Float) = 32.1900 to -110.8800 // deliberately far from latest puck!
+            override fun setMinZoom(zoom: Double) {}
+            override var onCameraMove: (() -> Unit)? = null
+            override var onIdle: (() -> Unit)? = null
+            override var onClick: ((Float, Float) -> Unit)? = null
+            override var onLongClick: ((Double, Double) -> Unit)? = null
+            override var onUserGesture: (() -> Unit)? = null
+            override fun query(box: android.graphics.RectF, layers: List<Pair<String, String>>, result: (List<List<String>>) -> Unit) {
+                result(layers.map { (layer, _) ->
+                    if (layer == "rf-flight-tracks" && simulatedTrackHitUuid != null) listOf(simulatedTrackHitUuid!!) else emptyList()
+                })
+            }
+            override fun setMarker(bitmap: android.graphics.Bitmap?) {}
+            override val draws3dMarker = false
+            override fun setMarker3d(model: java.io.File?, size: Float) {}
+            override fun startPuck() = true
+            override val puckOn = true
+            override fun pushFix(fix: android.location.Location) {}
+            override fun follow(mode: org.tucsoncommunity.kokoho.ui.MapEngine.Follow, topPaddingPx: Double?, tilt: Double, zoom: Double?, ms: Long) {}
+            override var onFollowDismissed: (() -> Unit)? = null
+            override fun placeBranding(topPx: Int, atEnd: Boolean) {}
+        }
+
+        val liveWallMs = System.currentTimeMillis()
+        for (idx in 0..6) {
+            val tSec = -30.0 + idx * 5.0
+            val ang = omegaRadPerSec * tSec
+            val lat = orbitCenterLat + (orbitRadiusM * kotlin.math.cos(ang)) / 111_132.0
+            val lon = orbitCenterLon + (orbitRadiusM * kotlin.math.sin(ang)) / (111_320.0 * kotlin.math.cos(Math.toRadians(orbitCenterLat)))
+            PoliceAircraft.recordAirborneFix("~268A43", lat, lon, liveWallMs + (tSec * 1000.0).toLong(), 914.0, hubUuidV5)
+        }
+        val latestPuckLat = orbitCenterLat + orbitRadiusM / 111_132.0
+        val latestPuckLon = orbitCenterLon
+        val liveUnifiedThreat = unified.copy(
+            updatedAtMs = liveWallMs - 1_000L,
+            lat = latestPuckLat,
+            lon = latestPuckLon
+        )
+        // Also include a historical aircraft track whose flight-path center-of-mass is miles away from its latest puck!
+        val histTrack = KokohoHubClient.RemoteFlightTrack(
+            trackUuid = "tr-hist-puck",
+            entityUuid = "hist-air-uuid",
+            category = "DHS_AMO",
+            label = "CBP Air AS350",
+            startedAtMs = liveWallMs - 20 * 60_000L,
+            endedAtMs = liveWallMs - 8 * 60_000L,
+            simplifiedPolyline = listOf(
+                listOf(32.1000, -110.9900, (liveWallMs - 20 * 60_000L).toDouble()),
+                listOf(32.1500, -110.9400, (liveWallMs - 14 * 60_000L).toDouble()),
+                listOf(32.2450, -110.8550, (liveWallMs - 8 * 60_000L).toDouble()) // latest puck of historical track!
+            )
+        )
+        val rfMap = org.tucsoncommunity.kokoho.ui.RfMap(act, fakeEngine)
+        var selected: org.tucsoncommunity.kokoho.ui.RfMap.MapSelection? = null
+        rfMap.onSelectTarget = {
+            selected = it
+            rfMap.drawSelection(it)
+        }
+        rfMap.loadStyle(dark = true) {}
+        rfMap.seedCachedAirStateForTest(tracks = mapOf("hist-air-uuid" to histTrack))
+        org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapTimeWindow(act, MapTimeWindow.MIN_30)
+        org.tucsoncommunity.kokoho.util.Prefs.setFlightCautionLevel(
+            act,
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID
+        )
+
+        val snap = org.tucsoncommunity.kokoho.posture.PostureSnapshot(
+            color = org.tucsoncommunity.kokoho.posture.PostureColor.ORANGE,
+            headline = "Elevated",
+            subheadline = "",
+            distanceAndBearingText = "",
+            bottomConfidenceText = "",
+            primaryThreat = liveUnifiedThreat,
+            activeThreats = listOf(liveUnifiedThreat),
+            monitorGroups = emptyList(),
+            mapThreats = listOf(liveUnifiedThreat),
+            enabledScopeText = "",
+            evaluatedAtMs = liveWallMs
+        )
+        rfMap.drawLive(emptyList(), snap)
+
+        // Verify `rf-flight-trends` dashed prediction path is emitted for the live circling aircraft
+        val trendsGeoJson = org.json.JSONObject(sourceData["rf-flight-trends"].orEmpty())
+        val trendFeats = trendsGeoJson.getJSONArray("features")
+        assertEquals("Live circling aircraft must emit 1 dashed forward trend path", 1, trendFeats.length())
+        val trendCoords = trendFeats.getJSONObject(0).getJSONObject("geometry").getJSONArray("coordinates")
+        assertTrue("Forward trend curve must contain multi-step curved vertices", trendCoords.length() >= 8)
+
+        // Tap near the start/middle of the historical flight path (`toLatLon` = 32.1900, -110.8800):
+        // selection halo MUST snap to the aircraft's latest puck `(32.2450, -110.8550)`, NOT the tap point or path centroid!
+        simulatedTrackHitUuid = "hist-air-uuid"
+        rfMap.onTap(120f, 120f, null)
+        val histSel = selected as? org.tucsoncommunity.kokoho.ui.RfMap.MapSelection.Detection
+        assertEquals("hist-air-uuid", histSel?.entityUuid)
+        assertEquals(32.2450, histSel!!.lat, 1e-4)
+        assertEquals(-110.8550, histSel.lon, 1e-4)
+        val selPinJson = org.json.JSONObject(sourceData["rf-selected-pin"].orEmpty())
+        val selPinCoord = selPinJson.getJSONArray("features").getJSONObject(0).getJSONObject("geometry").getJSONArray("coordinates")
+        assertEquals(-110.8550, selPinCoord.getDouble(0), 1e-4)
+        assertEquals(32.2450, selPinCoord.getDouble(1), 1e-4)
+
+        // Even if an external caller passes a stale/centroid coordinate for the aircraft selection,
+        // `drawSelection` and `drawLive` must snap the halo onto the latest rendered aircraft puck!
+        rfMap.drawSelection(
+            histSel.copy(lat = 32.1500, lon = -110.9400) // bogus center-of-mass coordinate
+        )
+        val snappedPinJson = org.json.JSONObject(sourceData["rf-selected-pin"].orEmpty())
+        val snappedCoord = snappedPinJson.getJSONArray("features").getJSONObject(0).getJSONObject("geometry").getJSONArray("coordinates")
+        assertEquals(-110.8550, snappedCoord.getDouble(0), 1e-4)
+        assertEquals(32.2450, snappedCoord.getDouble(1), 1e-4)
     }
 }

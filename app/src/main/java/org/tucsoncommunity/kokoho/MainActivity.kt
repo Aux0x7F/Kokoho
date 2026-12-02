@@ -65,6 +65,9 @@ class MainActivity : AppCompatActivity() {
         private const val REFRESH_MS = 1_000L
         private const val WEAK_COLOR = 0xFFB26A00.toInt()
         private const val WHITELIST_COLOR = 0xFF6B7B80.toInt()
+        const val EXTRA_FOCUS_ENTITY_UUID = "kokoho_focus_entity_uuid"
+        const val EXTRA_FOCUS_LAT = "kokoho_focus_lat"
+        const val EXTRA_FOCUS_LON = "kokoho_focus_lon"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -275,6 +278,18 @@ class MainActivity : AppCompatActivity() {
                 renderAsync()
             }
         )
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.localeFlow.collect {
+                    if (::kokohoViews.isInitialized) {
+                        kokohoViews.refreshLocalization()
+                    }
+                    org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(this@MainActivity, binding.root)
+                    renderAsync()
+                }
+            }
+        }
 
         // Debug builds only: made-up devices for screenshots (see DemoData).
         if (BuildConfig.DEBUG && intent.getBooleanExtra("demo", false)) {
@@ -299,7 +314,6 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 org.tucsoncommunity.kokoho.ui.DemoData.populate(anchor)
                 org.tucsoncommunity.kokoho.ui.DemoData.seedAlerts(this@MainActivity, anchor)
-                anchor?.let { org.tucsoncommunity.kokoho.ui.DemoData.seedHistory(this@MainActivity, it) }
                 org.tucsoncommunity.kokoho.ui.DemoData.stayHeard(anchor)
             }
             // Made-up aircraft drifting around, for the list, the map and its Aircraft filter.
@@ -332,6 +346,7 @@ class MainActivity : AppCompatActivity() {
         if (org.tucsoncommunity.kokoho.ui.WebAuthQrDialog.handleDeepLinkUri(this, intent?.data)) {
             intent?.data = null
         }
+        consumeFocusMapIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -340,6 +355,27 @@ class MainActivity : AppCompatActivity() {
             intent.data = null
         }
         setIntent(intent)
+        consumeFocusMapIntent(intent)
+    }
+
+    fun focusEntityOnMap(entityUuid: String, lat: Double?, lon: Double?) {
+        val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeEntityId(entityUuid)
+        if (::kokohoViews.isInitialized) {
+            kokohoViews.selectTab(org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP)
+        }
+        if (::panes.isInitialized) {
+            panes.focusEntityOnMap(norm, lat, lon)
+        }
+    }
+
+    private fun consumeFocusMapIntent(src: Intent?) {
+        val focusUuid = src?.getStringExtra(EXTRA_FOCUS_ENTITY_UUID)?.takeIf { it.isNotBlank() } ?: return
+        val lat = if (src.hasExtra(EXTRA_FOCUS_LAT)) src.getDoubleExtra(EXTRA_FOCUS_LAT, Double.NaN).takeIf { !it.isNaN() } else null
+        val lon = if (src.hasExtra(EXTRA_FOCUS_LON)) src.getDoubleExtra(EXTRA_FOCUS_LON, Double.NaN).takeIf { !it.isNaN() } else null
+        src.removeExtra(EXTRA_FOCUS_ENTITY_UUID)
+        src.removeExtra(EXTRA_FOCUS_LAT)
+        src.removeExtra(EXTRA_FOCUS_LON)
+        focusEntityOnMap(focusUuid, lat, lon)
     }
 
     override fun onRequestPermissionsResult(
@@ -772,6 +808,13 @@ class MainActivity : AppCompatActivity() {
     private fun observeDevices() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.snapshotFlow.collect { snap ->
+                        if (snap != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            render(precomputedSnap = snap, now = System.currentTimeMillis())
+                        }
+                    }
+                }
                 val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
                     runOnUiThread {
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread
@@ -783,13 +826,14 @@ class MainActivity : AppCompatActivity() {
                     while (true) {
                         val now = System.currentTimeMillis()
                         val appCtx = applicationContext
-                        val snap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx, now)
+                        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx)
+                        val immediate = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekLatestSnapshot()
+                        if (immediate != null) {
+                            render(precomputedSnap = immediate, now = now)
                         }
-                        render(precomputedSnap = snap, now = now)
                         val onMap = ::kokohoViews.isInitialized &&
                             kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
-                        delay(if (onMap) 2_000L else REFRESH_MS)
+                        delay(if (onMap) 4_000L else 2_500L)
                     }
                 } finally {
                     stopWaze()
@@ -805,8 +849,9 @@ class MainActivity : AppCompatActivity() {
         asyncRenderJob = lifecycleScope.launch {
             val now = System.currentTimeMillis()
             val appCtx = applicationContext
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx, urgent = true)
             val snap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx, now)
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.latestOrEvaluate(appCtx, maxAgeMs = 500L)
             }
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 render(precomputedSnap = snap, now = now)
@@ -820,7 +865,8 @@ class MainActivity : AppCompatActivity() {
     ) {
         val onMapTab = ::kokohoViews.isInitialized &&
             kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
-        val kokohoSnap = precomputedSnap ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(this, now)
+        val kokohoSnap = precomputedSnap
+            ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(this, now)
 
         if (onMapTab) {
             updateStatus()
@@ -1116,7 +1162,7 @@ class MainActivity : AppCompatActivity() {
         val me = (if (demoMode) org.tucsoncommunity.kokoho.ui.DemoData.fakeLocation else ScanForegroundService.lastFix)?.let { it.latitude to it.longitude }
         val color = org.tucsoncommunity.kokoho.ui.ThemeManager.ink(this, Category.AIRCRAFT.colorArgb)
         val air = org.tucsoncommunity.kokoho.ui.AircraftActivity
-        val alertM = Prefs.aircraftAlertKm(this) * 1000.0
+        val alertM = Prefs.aircraftAlertDistanceMeters(this)
         return currentAircraft(now)
             .filter { all || it.hit != null }
             .filter { s -> query.isBlank() || listOfNotNull(air.name(s.plane), s.plane.type, s.plane.owner, s.plane.registration, s.hit?.label)
@@ -1260,7 +1306,8 @@ class MainActivity : AppCompatActivity() {
     private fun attachRowSwipes() {
         val dp = resources.displayMetrics.density
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 16 * resources.displayMetrics.scaledDensity; typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
         val (accent, onAccent) = org.tucsoncommunity.kokoho.ui.ChipStyle.accent(this)
         val swipeLeft = androidx.recyclerview.widget.ItemTouchHelper.LEFT; val swipeRight = androidx.recyclerview.widget.ItemTouchHelper.RIGHT
@@ -1625,49 +1672,11 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /** Keeps the device list as shown now (filter and search applied) under a name, to look at later (History > Snapshots). */
-    private fun saveSnapshot() {
-        val devices = shownDevices
-        if (devices.isEmpty()) {
-            android.widget.Toast.makeText(this, "The list is empty: nothing to save", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        val input = android.widget.EditText(this).apply {
-            setText(org.tucsoncommunity.kokoho.data.Snapshots.defaultName()); selectAll()
-            setSingleLine()
-        }
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("Save snapshot")
-            .setMessage("Keeps the ${devices.size} device${if (devices.size == 1) "" else "s"} in the list now, to look at later in History > Snapshots.")
-            .setView(android.widget.FrameLayout(this).apply { setPadding(pad, 0, pad, 0); addView(input) })
-            .setPositiveButton("Save") { _, _ ->
-                val name = input.text.toString().trim().ifEmpty { org.tucsoncommunity.kokoho.data.Snapshots.defaultName() }
-                val app = applicationContext
-                lifecycleScope.launch {
-                    val id = runCatching { org.tucsoncommunity.kokoho.data.Snapshots.save(app, name, devices) }.getOrNull()
-                    if (id == null) {
-                        android.widget.Toast.makeText(this@MainActivity, "Couldn't save the snapshot", android.widget.Toast.LENGTH_SHORT).show()
-                        return@launch
-                    }
-                    com.google.android.material.snackbar.Snackbar.make(binding.root, "Snapshot saved", com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
-                        .setAction("View") {
-                            startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.SnapshotActivity::class.java)
-                                .putExtra(org.tucsoncommunity.kokoho.ui.SnapshotActivity.EXTRA_TRIP_ID, id))
-                        }
-                        .show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (org.tucsoncommunity.kokoho.ui.DeviceOrder.onMenuItem(item, this)) { render(); return true }
         return when (item.itemId) {
             R.id.action_waze_now -> { org.tucsoncommunity.kokoho.ui.WazeUi.checkNow(this); true }
             R.id.action_waze_status -> { org.tucsoncommunity.kokoho.ui.WazeUi.openStatus(this); true }
-            R.id.action_device_history -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.DeviceHistoryActivity::class.java)); true }
             R.id.action_match_log -> { startActivity(Intent(this, DetectionLogActivity::class.java)); true }
             R.id.action_false_alerts -> { startActivity(Intent(this, DetectionLogActivity::class.java).putExtra(DetectionLogActivity.EXTRA_FALSE_ALERTS, true)); true }
             R.id.action_settings -> { startActivity(Intent(this, SettingsActivity::class.java)); true }
@@ -1680,14 +1689,6 @@ class MainActivity : AppCompatActivity() {
             R.id.action_whitelist -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.whitelist.WhitelistActivity::class.java)); true }
             R.id.action_probes -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.probes.ProbeListActivity::class.java)); true }
             R.id.action_export -> { Exporter.showExportMenu(this); true }
-            R.id.action_traces -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.TripsActivity::class.java)); true }
-            R.id.action_snapshots -> {
-                startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.TripsActivity::class.java)
-                    .putExtra(org.tucsoncommunity.kokoho.ui.TripsActivity.EXTRA_SECTION, org.tucsoncommunity.kokoho.data.TripEntity.KIND_SNAPSHOT))
-                true
-            }
-            R.id.action_save_snapshot -> { saveSnapshot(); true }
-            R.id.action_history -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.HistoryActivity::class.java)); true }
             // Like a radar detector's mute: a tap snoozes for the set length; muted or snoozed, a tap brings the sound back.
             R.id.action_mute -> {
                 if (Prefs.alertsSilenced(this)) soundOn() else snoozeFor(Prefs.snoozeMinutes(this))

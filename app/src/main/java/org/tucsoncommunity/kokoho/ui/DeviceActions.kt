@@ -14,7 +14,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.tucsoncommunity.kokoho.BuildConfig
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.Favorites
 import org.tucsoncommunity.kokoho.data.TrustRules
 import org.tucsoncommunity.kokoho.data.TrustedNetworks
@@ -86,7 +85,8 @@ object DeviceActions {
     /** Long-press menu for list/log items: aligned with Kokoho Entity Details menu. */
     fun showQuickActions(activity: AppCompatActivity, mac: String, onChanged: (() -> Unit)? = null) {
         org.tucsoncommunity.kokoho.posture.KokohoSignatures.ensureLoaded(activity)
-        val postureSnap = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(activity)
+        val postureSnap = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(activity)
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(activity)
         val matchedThreat = postureSnap.activeThreats.firstOrNull {
             it.uuid.equals(mac, ignoreCase = true) || mac.endsWith(it.uuid, ignoreCase = true)
         }
@@ -571,19 +571,20 @@ object DeviceActions {
                 }
                 val id = group.checkedRadioButtonId
                 when {
-                    like != null && best != null && id == like.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.LABEL, best.label, label))
-                    maker != null && vendor != null && id == maker.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.VENDOR, vendor, label))
+                    like != null && id == like.id -> best?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.LABEL, it.label, label)) }
+                    maker != null && id == maker.id -> vendor?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.VENDOR, it, label)) }
                     prefix != null && id == prefix.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.PREFIX, MacUtil.prefix(mac, digits), label))
                     starts != null && id == starts.id -> byName(TrustedNetworks.Match.STARTS, TrustRules.Kind.STARTS, typed(startInput))
                     contains != null && id == contains.id -> byName(TrustedNetworks.Match.CONTAINS, TrustRules.Kind.CONTAINS, typed(containsInput))
-                    pattern != null && advKey != null && id == pattern.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.ADVERT, advKey, label))
-                    type != null && fp != null && id == type.id -> trustRule(activity, TrustRules.Rule(TrustRules.Kind.FINGERPRINT, fp, label))
+                    pattern != null && id == pattern.id -> advKey?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.ADVERT, it, label)) }
+                    type != null && id == type.id -> fp?.let { trustRule(activity, TrustRules.Rule(TrustRules.Kind.FINGERPRINT, it, label)) }
                     else -> activity.lifecycleScope.launch {
-                        val dao = AppDatabase.getInstance(activity).whitelistDao()
                         val entry = WhitelistEntity(mac, label)
-                        dao.add(entry)
+                        org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(activity, entry)
                         org.tucsoncommunity.kokoho.util.Undo.show(activity, "Whitelisted $mac") {
-                            activity.lifecycleScope.launch { dao.remove(entry) }
+                            activity.lifecycleScope.launch {
+                                org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(activity, entry.mac)
+                            }
                         }
                     }
                 }
@@ -632,11 +633,12 @@ object DeviceActions {
 
     fun unwhitelist(activity: AppCompatActivity, mac: String) {
         activity.lifecycleScope.launch {
-            val dao = AppDatabase.getInstance(activity).whitelistDao()
-            val was = dao.get(mac) ?: WhitelistEntity(mac)
-            dao.remove(was)
+            val was = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.getWhitelistEntry(activity, mac) ?: WhitelistEntity(mac)
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(activity, mac)
             org.tucsoncommunity.kokoho.util.Undo.show(activity, "Removed $mac from the whitelist") {
-                activity.lifecycleScope.launch { dao.add(was) }
+                activity.lifecycleScope.launch {
+                    org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(activity, was)
+                }
             }
         }
     }

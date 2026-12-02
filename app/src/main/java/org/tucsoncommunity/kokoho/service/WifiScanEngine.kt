@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
  */
 class WifiScanEngine(
     private val context: Context,
+    private val callbackHandler: android.os.Handler? = null,
     private val onResults: (List<ScanResult>) -> Unit
 ) {
     private val wifiManager =
@@ -64,8 +65,8 @@ class WifiScanEngine(
         if (registered) return
         newestUs = 0L; refused = 0
         val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
-        // Protected system broadcasts still reach NOT_EXPORTED receivers.
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        // Protected system broadcasts still reach NOT_EXPORTED receivers; run off UI thread when callbackHandler is supplied.
+        ContextCompat.registerReceiver(context, receiver, filter, null, callbackHandler, ContextCompat.RECEIVER_NOT_EXPORTED)
         registered = true
     }
 

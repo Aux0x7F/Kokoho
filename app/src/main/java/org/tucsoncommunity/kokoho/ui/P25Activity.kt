@@ -43,7 +43,7 @@ class P25Activity : AppCompatActivity() {
     private val header by lazy {
         TextView(this).apply {
             textSize = 13f
-            setTextColor(KokohoJourneyUi.INK_SECONDARY)
+            setTextColor(KokohoJourneyUi.inkSecondary(this@P25Activity))
             val p = (8 * resources.displayMetrics.density).toInt(); setPadding(0, p, 0, p)
         }
     }
@@ -84,10 +84,20 @@ class P25Activity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = logScreen("P25 talkgroups", adapter)
-        binding.root.setBackgroundColor(org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.currentPostureColorArgb(this))
+        binding.root.setBackgroundColor(KokohoJourneyUi.surfaceBg(this))
         binding.searchInput.doAfterTextChanged { refresh() }
         binding.root.addView(header, 2)
         refreshWhileStarted(1_000) { refresh() }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        SdrRadio.p25ScreenOpen = true
+    }
+
+    override fun onStop() {
+        SdrRadio.p25ScreenOpen = false
+        super.onStop()
     }
 
     override fun onSupportNavigateUp(): Boolean { finish(); return true }
@@ -207,7 +217,7 @@ class P25Activity : AppCompatActivity() {
         val empty = when {
             rows.isNotEmpty() -> null
             q.isNotEmpty() -> "Nothing matches."
-            SdrRadio.Mode.P25 !in SdrRadio.modes -> "P25 is off.\nTick P25 control channel in Settings › RTL-SDR radio. It runs while scanning, with an RTL-SDR plugged in."
+            SdrRadio.Mode.P25 !in SdrRadio.modes && !SdrRadio.p25ScreenOpen -> "P25 is off.\nTick P25 control channel in Settings > RTL-SDR radio. It runs while scanning, with an RTL-SDR plugged in."
             else -> "No calls heard yet.\nTalkgroups show up here as the control channel grants them a channel."
         }
         binding.recyclerView.visibility = if (empty == null) View.VISIBLE else View.GONE

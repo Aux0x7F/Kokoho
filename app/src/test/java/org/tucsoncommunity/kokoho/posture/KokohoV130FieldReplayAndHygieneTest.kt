@@ -66,7 +66,15 @@ class KokohoV130FieldReplayAndHygieneTest {
         val broadwayKolbLon = -110.84100 // East of Craycroft (-110.8752)!
         val band850 = RadioWatch.Band("800", 806_000_000L, 860_000_000L, RadioWatch.Kind.SHARED)
         RadioLog.observe(
-            RadioWatch.Event(851_012_500L, 48, band850, 90),
+            RadioWatch.Event(851_012_500L, 48, band850, 90, p25Nac = 0x293),
+            "8CALL90",
+            3,
+            t0 - 1_000L,
+            broadwayKolbLat,
+            broadwayKolbLon
+        )
+        RadioLog.observe(
+            RadioWatch.Event(851_012_500L, 49, band850, 92, p25Nac = 0x293),
             "8CALL90",
             3,
             t0,
@@ -75,10 +83,23 @@ class KokohoV130FieldReplayAndHygieneTest {
         )
         val snapT0 = KokohoPostureEngine.evaluate(ctx, t0)
         val broadwayHit = snapT0.mapThreats.firstOrNull { it.agency == KokohoAgency.POLICE }
-        assertNotNull("Broadway & Kolb TPD detection east of Craycroft must appear on map", broadwayHit)
+        assertNotNull("Broadway & Kolb P25-verified TPD detection east of Craycroft must appear on map", broadwayHit)
+        assertFalse("Solo rf:chan:* threat must NOT persist to durable ledger", broadwayHit!!.shouldPersistLedger)
 
-        // Simulate 10 minutes passing + full process restart where volatile 3m RadioLog & RAM caches cleared:
-        // Durable KokohoEntityLedger MUST re-hydrate from SQLite and keep the detection visible across rolling 30m / 3h / 24h windows!
+        // Also seed a physical TPD patrol router at Broadway & Kolb to verify durable KokohoEntityLedger survives 10m + restart:
+        val broadwayGeo = DeviceRegistry.GeoSample(t0, broadwayKolbLat, broadwayKolbLon)
+        DeviceRegistry.report(
+            Advert("00:30:44:6B:5F:10", Advert.Source.WIFI, -61, "TPD-Unit", timestamp = t0),
+            emptyList(),
+            DeviceIntel.Identity("WiFi access point", emptyList()),
+            "Cradlepoint",
+            null,
+            broadwayGeo,
+            t0,
+            here = broadwayGeo
+        )
+        val snapWithVehicle = KokohoPostureEngine.evaluate(ctx, t0 + 500L)
+        val broadwayVehicle = snapWithVehicle.mapThreats.first { it.hardwareIdentifier?.startsWith("00:30:44:6B:5F") == true }
         RadioLog.clear()
         DeviceRegistry.clear()
         KokohoPostureEngine.clearRamOnlyForTest()
@@ -86,8 +107,8 @@ class KokohoV130FieldReplayAndHygieneTest {
         KokohoSignatures.setMapTimeWindow(ctx, KokohoSignatures.MapTimeWindow.MIN_30)
         val snapAfter10m = KokohoPostureEngine.evaluate(ctx, t0 + 10 * 60_000L)
         assertTrue(
-            "Durable KokohoEntityLedger must retain Broadway & Kolb hit after 10 minutes & process restart (err=${KokohoEntityLedger.lastDebugError}, ledger=${KokohoEntityLedger.getWithinRollingWindow(ctx, t0 + 10 * 60_000L, 30 * 60_000L)})",
-            snapAfter10m.mapThreats.any { it.uuid == broadwayHit!!.uuid }
+            "Durable KokohoEntityLedger must retain Broadway & Kolb vehicle hit after 10 minutes & process restart",
+            snapAfter10m.mapThreats.any { it.uuid == broadwayVehicle.uuid }
         )
 
         // Also verify Hub east-side object (`lon = -110.8410 > -110.8752`) is NEVER dropped by KokohoHubClient!
@@ -184,23 +205,31 @@ class KokohoV130FieldReplayAndHygieneTest {
         DeviceRegistry.report(zebraBle, emptyList(), idBle, null, null, downtownGeo, t0, here = downtownGeo)
 
         val bleSnap = KokohoPostureEngine.evaluate(ctx, t0)
-        assertTrue(
-            "Randomized-MAC BLE Axon (0x034D / 0xFE6C) must emit hw:kit:bwc:* with Bodycam capability",
-            bleSnap.activeThreats.any { t ->
-                t.capabilities.contains("Bodycam") &&
-                    t.evidenceSources.any { it.facetKey.startsWith("hw:kit:bwc:") }
-            }
-        )
-        val printerThreat = bleSnap.activeThreats.firstOrNull { t ->
-            t.evidenceSources.any { it.facetKey.startsWith("hw:kit:printer:") }
+        val bodycamThreat = bleSnap.activeThreats.firstOrNull { t ->
+            t.capabilities.contains("Bodycam") &&
+                t.evidenceSources.any { it.facetKey.startsWith("hw:kit:bwc:") }
         }
-        assertNotNull("Randomized-MAC BLE Zebra (0x01F1 / 0xFE79) must emit typed hw:kit:printer:*", printerThreat)
-        assertTrue(printerThreat!!.capabilities.contains("Citation Printer"))
-        assertFalse("Typed hw:kit:printer:* must NEVER be misclassified as Bodycam", printerThreat.capabilities.contains("Bodycam"))
-
-        // Strict deterministic correlation: standalone BLE Axon + standalone BLE Zebra without a vehicle router
-        // must remain 2 distinct entities rather than speculatively merging!
-        assertEquals(2, bleSnap.activeThreats.size)
+        assertNotNull(
+            "Randomized-MAC BLE Axon (0x034D / 0xFE6C) must emit hw:kit:bwc:* with Bodycam capability",
+            bodycamThreat
+        )
+        // Standalone uncorroborated BLE Zebra (0x01F1 / 0xFE79) without a patrol router is T1 VERY_LOW:
+        // driver emits physical hw:kit:printer:* with exactAgencyCode=null, and it neither surfaces standalone
+        // nor speculatively merges onto the standalone Axon Bodycam entity.
+        assertEquals(
+            "Standalone uncorroborated Zebra must not surface standalone or merge into Bodycam",
+            1,
+            bleSnap.activeThreats.size
+        )
+        assertFalse(
+            "Standalone Bodycam must NEVER absorb uncorroborated Zebra printer",
+            bodycamThreat!!.capabilities.contains("Citation Printer")
+        )
+        val rawPrinterObs = KokohoGraphBridge.lastIngestedBatchForTest.firstOrNull {
+            it.emitterKey.equals("hw:kit:printer:6E:AA:BB:CC:DD:EE", ignoreCase = true)
+        }
+        assertNotNull("Driver must emit typed hw:kit:printer:* observation for BLE Zebra", rawPrinterObs)
+        assertNull("Uncorroborated BLE Zebra must send exactAgencyCode = null", rawPrinterObs!!.exactAgencyCode)
 
         // 5. Speedway / I-10 Field-Drive False-Positive Suppression & Legitimate Hit Preservation (2026-11-16 16:33-17:22):
         DeviceRegistry.clear()
@@ -415,12 +444,13 @@ class KokohoV130FieldReplayAndHygieneTest {
             bearingDeg = null,
             closingVelocityMps = null,
             recurrenceSummary = "East Broadway Historical ($ageDays d)",
-            evidenceSources = listOf(EvidenceBadge("RF_P25", "rf:chan:807450000:ANY", "807.4500 MHz", 0.9, nowMs - ageDays * dayMs)),
+            evidenceSources = listOf(EvidenceBadge("P25_UNIT", "rf:rid:19001", "TPD Unit 19001", 0.9, nowMs - ageDays * dayMs)),
             updatedAtMs = nowMs - ageDays * dayMs,
             lat = lat,
             lon = lon,
             isApproximatedPosition = true,
             isPinpointed = false,
+            hardwareIdentifier = "RID 19001",
             sightingCount = 8
         )
         KokohoEntityLedger.upsertBatch(
@@ -538,7 +568,7 @@ class KokohoV130FieldReplayAndHygieneTest {
         val heatFeaturesArr = heatGeoJson.getJSONArray("features")
         assertEquals("Heat overlay on ∞ window must populate all 3 historical points into rf-kokoho-heat", 3, heatFeaturesArr.length())
         for (i in 0 until heatFeaturesArr.length()) {
-            assertEquals("POLICE", heatFeaturesArr.getJSONObject(i).getJSONObject("properties").getString("agency"))
+            assertEquals("CITY_POLICE", heatFeaturesArr.getJSONObject(i).getJSONObject("properties").getString("agency"))
         }
 
         // Switch to 1wk with Heat overlay off and verify individual pins render and rf-kokoho-heat clears
@@ -992,13 +1022,13 @@ class KokohoV130FieldReplayAndHygieneTest {
             notifDrawable!!.setBounds(0, 0, 96, 96)
             notifDrawable.draw(iconCanvas)
             assertTrue(
-                "Inverted debug notification badge rim at (12, 48) must be solid opaque",
-                android.graphics.Color.alpha(iconBmp.getPixel(12, 48)) > 200
+                "Notification Kokoho stroke at (48, 16) must be solid opaque",
+                android.graphics.Color.alpha(iconBmp.getPixel(48, 16)) > 200
             )
             assertEquals(
-                "Inverted debug notification Kokoho stroke at (48, 16) must be cut out (transparent negative space)",
+                "Notification outer corner at (4, 4) must be transparent",
                 0,
-                android.graphics.Color.alpha(iconBmp.getPixel(48, 16))
+                android.graphics.Color.alpha(iconBmp.getPixel(4, 4))
             )
         }
 
@@ -1029,14 +1059,15 @@ class KokohoV130FieldReplayAndHygieneTest {
         assertNull("Returning to Share must clear icon again", views.shareToggleButton.icon)
         if (!KokohoDirectory.hasExtendedDirectoryCapability(ctx)) {
             assertEquals(
-                "Public build must expose ONLY Monitor and Map tabs (no Search tab on public)",
-                listOf("Monitor", "Map"),
+                "Public build exposes Monitor, Map, and Search tabs (public plates + local sightings)",
+                listOf("Monitor", "Map", "Search"),
                 views.visibleTabs.map { it.title }
             )
-            assertNull("Public build must not instantiate Search tab button", views.tabButton(KokohoViews.Tab.SEARCH))
-            assertNull("Public build must not instantiate Search view", views.searchView)
+            assertNotNull("Public build instantiates Search tab button", views.tabButton(KokohoViews.Tab.SEARCH))
+            assertNotNull("Public build instantiates Search view", views.searchView)
             views.selectTab(KokohoViews.Tab.SEARCH)
-            assertEquals("Selecting Search on public must remain a no-op on Monitor", KokohoViews.Tab.MONITOR, views.currentTab)
+            assertEquals("Selecting Search on public switches to Search", KokohoViews.Tab.SEARCH, views.currentTab)
+            views.selectTab(KokohoViews.Tab.MONITOR)
         } else {
             assertEquals(
                 "Extended directory build must expose Monitor, Map, and Search tabs",

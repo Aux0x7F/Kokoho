@@ -4,4 +4,7 @@
     <item name="visual_chip_color" type="id" />
     <!-- Settings rows the search hid (so clearing it shows only those again) -->
     <item name="search_hidden" type="id" />
+    <!-- Canonical English text/hint tags for deterministic reactive EN <-> ES localization -->
+    <item name="tag_canonical_text" type="id" />
+    <item name="tag_canonical_hint" type="id" />
 </resources>

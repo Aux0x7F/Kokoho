@@ -129,11 +129,11 @@ class NavSearchActivity : AppCompatActivity() {
         if (mode == MODE_GO || mode == MODE_STOP) {
             val home = Prefs.navHome(this); val work = Prefs.navWork(this)
             list.addView(row(R.drawable.ic_nav_home, "Home", home?.let { it.address.ifBlank { it.name } } ?: "Tap to set your home address",
-                home, star = false, onTap = { if (home != null) choose(home) else startActivityForResult(intent(this, MODE_HOME), REQ_HOME) },
-                onMore = { startActivityForResult(intent(this, MODE_HOME), REQ_HOME) }))
+                home, star = false, onTap = { if (home != null) choose(home) else homeWorkLauncher.launch(intent(this, MODE_HOME)) },
+                onMore = { homeWorkLauncher.launch(intent(this, MODE_HOME)) }))
             list.addView(row(R.drawable.ic_nav_work, "Work", work?.let { it.address.ifBlank { it.name } } ?: "Tap to set your work address",
-                work, star = false, onTap = { if (work != null) choose(work) else startActivityForResult(intent(this, MODE_WORK), REQ_WORK) },
-                onMore = { startActivityForResult(intent(this, MODE_WORK), REQ_WORK) }))
+                work, star = false, onTap = { if (work != null) choose(work) else homeWorkLauncher.launch(intent(this, MODE_WORK)) },
+                onMore = { homeWorkLauncher.launch(intent(this, MODE_WORK)) }))
             categories("Nearby") { categorySearch(it, along = false) }
             if (Navigator.active && Navigator.state != null) categories("Along your route") { categorySearch(it, along = true) }
             section("Starred", Prefs.navFavorites(this), R.drawable.ic_nav_star, rename = true)
@@ -373,8 +373,14 @@ class NavSearchActivity : AppCompatActivity() {
 
     // ---- choosing ----------------------------------------------------------------------------------
 
-    private val REQ_HOME = 11
-    private val REQ_WORK = 12
+    private val homeWorkLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        // Home / Work was just set from here: show it, or go there when this search is for a destination.
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val p = placeOf(result.data) ?: return@registerForActivityResult
+        if (mode == MODE_GO || mode == MODE_STOP) choose(p) else showStart()
+    }
 
     private fun choose(p: Place) {
         when (mode) {
@@ -384,16 +390,6 @@ class NavSearchActivity : AppCompatActivity() {
         setResult(RESULT_OK, Intent().putExtra(EXTRA_MODE, mode).putExtra(EXTRA_NAME, p.name).putExtra(EXTRA_ADDRESS, p.address)
             .putExtra(EXTRA_LAT, p.lat).putExtra(EXTRA_LON, p.lon))
         finish()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        @Suppress("DEPRECATION")
-        super.onActivityResult(requestCode, resultCode, data)
-        // Home / Work was just set from here: show it, or go there when this search is for a destination.
-        if (resultCode != RESULT_OK || requestCode !in listOf(REQ_HOME, REQ_WORK)) return
-        val p = placeOf(data) ?: return
-        if (mode == MODE_GO || mode == MODE_STOP) choose(p) else showStart()
     }
 
     /** No position known yet (the phone has not used GPS lately): ask for one now, so a "near me" search has something to go on. */

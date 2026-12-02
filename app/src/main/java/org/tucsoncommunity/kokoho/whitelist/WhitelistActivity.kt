@@ -10,7 +10,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import org.tucsoncommunity.kokoho.data.AppDatabase
 import org.tucsoncommunity.kokoho.data.TrustRules
 import org.tucsoncommunity.kokoho.data.TrustedNetworks
 import org.tucsoncommunity.kokoho.data.WhitelistEntity
@@ -41,10 +40,11 @@ class WhitelistActivity : AppCompatActivity() {
 
         adapter = WhitelistAdapter(entries, { it.mac }, { it.note }) { entry ->
             lifecycleScope.launch {
-                val dao = AppDatabase.getInstance(this@WhitelistActivity).whitelistDao()
-                dao.remove(entry)
+                org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.removeWhitelist(this@WhitelistActivity, entry.mac)
                 org.tucsoncommunity.kokoho.util.Undo.show(this@WhitelistActivity, "Removed ${entry.mac}") {
-                    lifecycleScope.launch { dao.add(entry) }
+                    lifecycleScope.launch {
+                        org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(this@WhitelistActivity, entry)
+                    }
                 }
             }
         }
@@ -60,8 +60,10 @@ class WhitelistActivity : AppCompatActivity() {
                 binding.macInput.error = "Format: AA:BB:CC:DD:EE:FF"
             } else {
                 lifecycleScope.launch {
-                    AppDatabase.getInstance(this@WhitelistActivity).whitelistDao()
-                        .add(WhitelistEntity(mac, note))
+                    org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.addWhitelist(
+                        this@WhitelistActivity,
+                        WhitelistEntity(mac, note)
+                    )
                     binding.macInput.text?.clear()
                     binding.noteInput.text?.clear()
                 }
@@ -69,7 +71,7 @@ class WhitelistActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            AppDatabase.getInstance(this@WhitelistActivity).whitelistDao().all()
+            org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.whitelistFlow(this@WhitelistActivity)
                 .collect { list ->
                     entries.clear()
                     entries.addAll(list)

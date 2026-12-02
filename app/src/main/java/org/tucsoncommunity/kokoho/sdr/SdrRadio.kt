@@ -65,6 +65,86 @@ object SdrRadio {
     private const val INBOUND_S = 1.5          // each that long: the control channel misses ~7% of its messages
     private const val IDENTIFY_S = 0.6         // sweep: listening this long to a transmission tells P25 from other radios
     private const val IDENTIFY_GAP_MS = 3_000L // at most one such check this often, so the sweep keeps its pace
+    internal const val PRIORITY_P25_NAC_CACHE_MS = 45_000L
+    internal const val PRIORITY_P25_ATTEMPT_COOLDOWN_MS = 6_000L
+    internal const val MOBILE_UPLINK_VERIFY_START_HZ = 806_000_000L
+    internal const val MOBILE_UPLINK_VERIFY_END_HZ = 815_000_000L
+    internal const val MOBILE_UPLINK_VERIFY_MIN_SNR_DB = 28
+    internal const val MOBILE_UPLINK_VERIFY_DWELL_S = 1.5
+    internal const val MOBILE_UPLINK_VERIFY_COOLDOWN_MS = 12_000L
+    private val recentPriorityP25NacBySlot = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Long>>()
+    private val lastPriorityP25AttemptBySlot = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val lastUplinkVerifyAttemptBySlot = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    private data class PendingUplinkVerify(
+        val freqHz: Long,
+        val peakHz: Long,
+        val event: RadioWatch.Event,
+        val queuedAtMs: Long
+    )
+
+    internal fun clearPriorityP25CacheForTest() {
+        recentPriorityP25NacBySlot.clear()
+        lastPriorityP25AttemptBySlot.clear()
+        lastUplinkVerifyAttemptBySlot.clear()
+    }
+
+    /**
+     * Pure gate deciding whether a wideband sweep burst in 806.0-815.0 MHz with >= 28 dB SNR
+     * should queue a 1.5 s narrowband P25/TDMA frame-sync verification dwell on that exact frequency.
+     * Raw FFT energy alone NEVER sets rf_p25_verified = true; only decoded P25/TDMA frame sync does.
+     */
+    internal fun shouldQueue806VerifyDwell(
+        freqHz: Long,
+        snrDb: Int,
+        alreadyVerified: Boolean,
+        lastAttemptAtMs: Long?,
+        nowMs: Long
+    ): Boolean {
+        if (alreadyVerified) return false
+        if (freqHz !in MOBILE_UPLINK_VERIFY_START_HZ..MOBILE_UPLINK_VERIFY_END_HZ) return false
+        if (snrDb < MOBILE_UPLINK_VERIFY_MIN_SNR_DB) return false
+        if (lastAttemptAtMs != null && nowMs - lastAttemptAtMs < MOBILE_UPLINK_VERIFY_COOLDOWN_MS) return false
+        return true
+    }
+
+    internal fun recordDecodedPriorityP25(freqHz: Long, nac: Int, nowMs: Long) {
+        recentPriorityP25NacBySlot[freqHz / 12_500L] = nac to nowMs
+    }
+
+    internal fun applyCachedPriorityP25(e: RadioWatch.Event, nowMs: Long): RadioWatch.Event {
+        if (e.p25Nac != null) return e
+        val cached = recentPriorityP25NacBySlot[e.freqHz / 12_500L] ?: return e
+        if (nowMs - cached.second >= PRIORITY_P25_NAC_CACHE_MS) {
+            recentPriorityP25NacBySlot.remove(e.freqHz / 12_500L, cached)
+            return e
+        }
+        return e.copy(
+            p25Nac = cached.first,
+            confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE)
+        )
+    }
+
+    internal fun shouldPriorityIdentifyP25(
+        freqHz: Long,
+        snrDb: Int,
+        minSnrDb: Int,
+        lastDecodedAtMs: Long?,
+        lastAttemptAtMs: Long?,
+        nowMs: Long
+    ): Boolean {
+        if (snrDb < maxOf(minSnrDb, 16)) return false
+        if (kotlin.math.abs(freqHz - 171_250_000L) <= 6_250L) return false
+        if (freqHz in 407_800_000L..410_300_000L) return false
+        if (lastDecodedAtMs != null && nowMs - lastDecodedAtMs < PRIORITY_P25_NAC_CACHE_MS) return false
+        if (lastAttemptAtMs != null && nowMs - lastAttemptAtMs < PRIORITY_P25_ATTEMPT_COOLDOWN_MS) return false
+        val inPriorityBlock = (freqHz in 162_000_000L..174_000_000L) ||
+            (freqHz in 406_000_000L..420_000_000L) ||
+            (freqHz in 769_000_000L..775_000_000L) ||
+            (freqHz in 799_000_000L..816_000_000L) ||
+            (org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchFrequency(freqHz, includeRepeaters = false) != null)
+        return inPriorityBlock
+    }
     private const val P25_BONUS = 15           // decoded as P25: that much surer it's a public-safety radio
     private const val P25_MAX_CONFIDENCE = 85
     private const val KNOWN_PPM = 100e-6       // a heard / announced frequency pair further apart than this is a different channel
@@ -144,8 +224,21 @@ object SdrRadio {
     private val turnLock = Any()
     /** Numbers each sweep's waterfall line, unique across turns (the screen redraws a line while its number repeats). */
     private var sweepLines = 0L
-    /** The scans that get turns: P25 alone while a talkgroup is held ([p25Hold]). */
-    private val active get() = if (p25Hold != null) setOf(Mode.P25) else modes
+    /** True while P25Activity is visible on screen, temporarily enabling Mode.P25 even when sdrP25 is off in Settings. */
+    @Volatile var p25ScreenOpen: Boolean = false
+        set(value) {
+            field = value
+            if (value && Mode.P25 !in modes) {
+                turnEnd = 0L
+            }
+        }
+    /** The scans that get turns: P25 alone while a talkgroup is held ([p25Hold]), plus P25 while [p25ScreenOpen]. */
+    internal val activeModesForTest: Set<Mode> get() = active
+    private val active get() = when {
+        p25Hold != null -> setOf(Mode.P25)
+        p25ScreenOpen -> modes + Mode.P25
+        else -> modes
+    }
     /** The waterfall screen is open: the sweep keeps the SDR so it always draws (a held P25 talkgroup still wins). */
     private val sweepHeld get() = SdrWaterfall.listening && p25Hold == null
     /** [m] keeps the SDR: its turn, still ticked (or the waterfall holds the sweep), and the waterfall not zoomed in. */
@@ -424,6 +517,7 @@ object SdrRadio {
     fun start(context: Context, events: (RadioWatch.Event) -> Unit) {
         val app = context.applicationContext
         appContext = app
+        org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.attachContext(app)
         onEvent = events
         if (receiver == null) {
             val r = object : BroadcastReceiver() {
@@ -450,7 +544,10 @@ object SdrRadio {
                         ACTION_PERMISSION, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ACTION_READY -> connect(app)
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
-                            if (d != null && d.deviceName == runningDevice) { droppedOff(); halt(UNPLUGGED); clearUnpluggedSoon() }
+                            if (d != null && d.deviceName == runningDevice) {
+                                org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbDropped("sdr:${d.deviceName}", "detached", app)
+                                droppedOff(); halt(UNPLUGGED); clearUnpluggedSoon()
+                            }
                         }
                     }
                 }
@@ -472,6 +569,9 @@ object SdrRadio {
     fun stop(context: Context) {
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiver = null
+        runningDevice?.takeIf { !it.startsWith(NET) }?.let { devName ->
+            org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbStopped("sdr:$devName")
+        }
         halt("")
         onEvent = null
         onP25Position = null
@@ -679,7 +779,10 @@ object SdrRadio {
                 // Never leave the last "live" line behind: unplugged, failed, or just stopped answering.
                 if (gone(name) || result.getOrNull() == true) {
                     org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: ${if (net) "can't reach it" else "unplugged or not answering"}")
-                    if (!net) droppedOff()
+                    if (!net) {
+                        org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbDropped("sdr:$name", "lost_or_stalled", appContext)
+                        droppedOff()
+                    }
                     status = if (net) "$deviceLabel: " + ((sdr as? RtlTcp)?.why?.let { "can't connect, $it" } ?: "connection lost") + ", retrying" else UNPLUGGED
                     RadioLog.clear()
                     org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onSdrDisconnected()
@@ -708,6 +811,9 @@ object SdrRadio {
                 else if (sdr.ctlErrors > 0) "$deviceLabel isn't answering. Unplug it and plug it back in"
                 else "RTL-SDR: this tuner isn't supported yet (R820T / R820T2 / R860 / R828D only)"
             return false
+        }
+        if (!name.startsWith(NET)) {
+            org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbConnected("sdr:$name", appContext)
         }
         sweepWatch = null; p25Hunt = null; p25Lock = null; pagerHz = null
         biasOn = false; freqFixes = 0; adsbGain = AdsbGain(); adsbTracker = AdsbTracker(); lastAdsbCprHoldAtMs = 0L
@@ -852,6 +958,9 @@ object SdrRadio {
                 continue
             }
             fails = 0
+            if (!name.startsWith(NET)) {
+                org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbActivity("sdr:$name", appContext)
+            }
             ModeS.magnitudes(buf, n / 2, mag, have)
             val total = have + n / 2
             if (total < 2 * ModeS.OVERLAP) { have = total; continue }
@@ -989,6 +1098,9 @@ object SdrRadio {
                     continue
                 }
                 failedChunks = 0
+                if (!name.startsWith(NET)) {
+                    org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbActivity("sdr:$name", appContext)
+                }
                 val bursts = if (slotted) RadioWatch.burstSpectrum(iq, got / 2, sdr.sampleRate) else null
                 val psd = bursts?.psd ?: RadioWatch.powerSpectrum(iq, got / 2)
                 cfg.bands.firstOrNull { RadioWatch.covers(it, center) }?.let { b ->
@@ -1003,6 +1115,7 @@ object SdrRadio {
                 val playing = (sweepListen || sweepRecord) && !SdrWaterfall.listening
                 watch.walkies = playing
                 val chunkAt = System.currentTimeMillis()
+                val pending806Verifies = ArrayDeque<PendingUplinkVerify>()
                 fun playable(e: RadioWatch.Event) = playing && toPlay == null && (stuck[e.freqHz] ?: 0L) <= chunkAt
                 for (found in watch.analyze(center, psd, sdr.sampleRate, chunkAt, bursts)) {
                     // Swept only for the open waterfall (radio sweep not ticked): nothing reported.
@@ -1027,24 +1140,89 @@ object SdrRadio {
                             continue
                         }
                     }
+                    val slot = e.freqHz / 12_500L
+                    val eventNow = System.currentTimeMillis()
+                    e = applyCachedPriorityP25(e, eventNow)
+                    val lastDecodedAt = recentPriorityP25NacBySlot[slot]?.second
+                    val lastAttemptAt = lastPriorityP25AttemptBySlot[slot]
+                    val queuedFor806Dwell = shouldQueue806VerifyDwell(
+                        freqHz = e.freqHz,
+                        snrDb = e.snrDb,
+                        alreadyVerified = e.p25Nac != null,
+                        lastAttemptAtMs = lastUplinkVerifyAttemptBySlot[slot],
+                        nowMs = eventNow
+                    ) && pending806Verifies.size < 4 && pending806Verifies.none { (it.freqHz / 12_500L) == slot }
+                    if (queuedFor806Dwell) {
+                        lastUplinkVerifyAttemptBySlot[slot] = eventNow
+                        pending806Verifies.addLast(
+                            PendingUplinkVerify(
+                                freqHz = e.freqHz,
+                                peakHz = peakHz(e, center, psd, sdr.sampleRate),
+                                event = e,
+                                queuedAtMs = eventNow
+                            )
+                        )
+                    }
+                    val wantPriorityP25 = !queuedFor806Dwell && identifies(e) && (
+                        (!e.repeat && playable(e)) ||
+                            (toPlay == null && shouldPriorityIdentifyP25(
+                                freqHz = e.freqHz,
+                                snrDb = e.snrDb,
+                                minSnrDb = cfg.minSnrDb,
+                                lastDecodedAtMs = lastDecodedAt,
+                                lastAttemptAtMs = lastAttemptAt,
+                                nowMs = eventNow
+                            ))
+                        )
+                    var newlyDecodedOnRepeat = false
+                    if (wantPriorityP25) {
+                        val attemptTs = System.currentTimeMillis()
+                        lastIdentify = attemptTs
+                        lastPriorityP25AttemptBySlot[slot] = attemptTs
+                        identified++
+                        identifyP25(sdr, e, center, psd)?.let { h ->
+                            p25Found++; activity(Mode.SWEEP)
+                            recordDecodedPriorityP25(e.freqHz, h.nac, System.currentTimeMillis())
+                            e = e.copy(p25Nac = h.nac, confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE))
+                            if (e.repeat) newlyDecodedOnRepeat = true
+                        }
+                    }
                     if (!e.repeat) {
                         events++
-                        // A new transmission: listen for a moment to tell a P25 radio (conventional, which no control channel lists) from the rest.
-                        // Always when it's to be played: analog and P25 voice are played differently.
-                        // Not once one is picked to play: the check would hold it back, and a short transmission be over.
-                        if (identifies(e) && (playable(e) || System.currentTimeMillis() - lastIdentify >= IDENTIFY_GAP_MS && toPlay == null)) {
-                            lastIdentify = System.currentTimeMillis()
-                            identified++
-                            identifyP25(sdr, e, center, psd)?.let { h ->
-                                p25Found++; activity(Mode.SWEEP)
-                                e = e.copy(p25Nac = h.nac, confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE))
-                            }
-                        }
                         org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: transmission ${e.mhz} MHz, ${e.snrDb} dB above the noise (${e.band.label})" +
                             (e.slots?.let { ", $it time slots" } ?: "") + (if (e.p25Nac != null) ", P25" + (if (logAll) " NAC %03X".format(e.p25Nac) else "") else ""))
                         if (playable(e) && identifies(e)) toPlay = e to peakHz(e, center, psd, sdr.sampleRate)
+                    } else if (newlyDecodedOnRepeat && e.p25Nac != null) {
+                        org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                            "$deviceLabel: priority P25 lock on active ${e.mhz} MHz (${e.snrDb} dB)" +
+                                (if (logAll) " NAC %03X".format(e.p25Nac) else "")
+                        )
                     }
                     onEvent?.invoke(e)
+                }
+                while (pending806Verifies.isNotEmpty() && !halted && !sdr.lost && keeps(Mode.SWEEP)) {
+                    val item = pending806Verifies.removeFirst()
+                    identified++
+                    val verified = verifyUplinkP25Tdma(sdr, item.peakHz, MOBILE_UPLINK_VERIFY_DWELL_S)
+                    if (verified != null) {
+                        p25Found++
+                        activity(Mode.SWEEP)
+                        val verifiedAt = System.currentTimeMillis()
+                        recordDecodedPriorityP25(item.freqHz, verified.nac, verifiedAt)
+                        val verifiedEvent = item.event.copy(
+                            p25Nac = verified.nac,
+                            confidence = minOf(item.event.confidence + P25_BONUS, P25_MAX_CONFIDENCE)
+                        )
+                        org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                            "$deviceLabel: 806-815 MHz narrowband P25/TDMA sync verified on ${verifiedEvent.mhz} MHz (${verifiedEvent.snrDb} dB)" +
+                                (if (logAll) " NAC %03X".format(verified.nac) else "")
+                        )
+                        onEvent?.invoke(verifiedEvent)
+                    } else {
+                        org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                            "$deviceLabel: 806-815 MHz ${MOBILE_UPLINK_VERIFY_DWELL_S}s verify dwell on ${item.event.mhz} MHz (${item.event.snrDb} dB): no P25/TDMA sync decoded (stays unverified)"
+                        )
+                    }
                 }
                 toPlay?.let { (e, hz) -> play(e, hz) }
             }
@@ -1165,6 +1343,20 @@ object SdrRadio {
         sdr.setSampleRate(P25Demod.SAMPLE_RATE)
         try { return P25Hunt.identify(sdr, hz, IDENTIFY_S, onPosition = { p -> position(p, hz, null) }) { halted || sdr.lost } }
         finally { sdr.setSampleRate(SAMPLE_RATE); sdr.resetBuffer() }
+    }
+
+    /**
+     * Narrowband 1.5 s P25/TDMA frame-sync verification dwell for >= 28 dB SNR bursts in 806.0-815.0 MHz.
+     * Returns non-null ONLY when actual P25/TDMA frame sync and NIDs decode (never on raw FFT energy).
+     */
+    private fun verifyUplinkP25Tdma(sdr: SdrDevice, hz: Long, dwellSeconds: Double = MOBILE_UPLINK_VERIFY_DWELL_S): P25Hunt.Heard? {
+        sdr.setSampleRate(P25Demod.SAMPLE_RATE)
+        try {
+            return P25Hunt.identify(sdr, hz, dwellSeconds, onPosition = { p -> position(p, hz, null) }) { halted || sdr.lost }
+        } finally {
+            sdr.setSampleRate(SAMPLE_RATE)
+            sdr.resetBuffer()
+        }
     }
 
     /** [e]'s real centre: the peak in [psd] (tuned to [center]) nearest it, as the sweep's channel grid is 12.5 kHz. */

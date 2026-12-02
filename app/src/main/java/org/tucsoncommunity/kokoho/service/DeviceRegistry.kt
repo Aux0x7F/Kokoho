@@ -161,12 +161,30 @@ object DeviceRegistry {
     }
 
     private val tracks = ConcurrentHashMap<String, Track>()
+    /** O(1) index from middle 3 MAC octets (`BB:CC:DD`, chars 3..14) to tracks sharing those octets. */
+    private val apMiddleOctetsTracks = ConcurrentHashMap<String, ConcurrentHashMap<String, Track>>()
+    /** O(1) index from middle 3 MAC octets (`BB:CC:DD`, chars 3..14) to normalized MAC -> advertised name/SSID. */
+    private val namedSiblingIndex = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+
+    private fun apMiddleKey(mac: String): String? {
+        val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(mac)
+        return if (norm.length == 17) norm.substring(3, 14) else null
+    }
+
+    private fun indexNamedTrack(mac: String, cleanName: String) {
+        val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(mac)
+        if (norm.length == 17 && cleanName.isNotBlank()) {
+            namedSiblingIndex.computeIfAbsent(norm.substring(3, 14)) { ConcurrentHashMap() }[norm] = cleanName
+        }
+    }
 
     @Volatile var sessionStart = 0L
         private set
 
     fun startSession(now: Long = System.currentTimeMillis()) {
         tracks.clear()
+        apMiddleOctetsTracks.clear()
+        namedSiblingIndex.clear()
         sessionStart = now
     }
 
@@ -192,13 +210,21 @@ object DeviceRegistry {
     ): Boolean {
         var isFirst = false
         val t = tracks.compute(a.mac) { _, old -> (old ?: Track(a.mac, now).also { isFirst = true }).also { it.touchedAt = now } }!!
-        if (isFirst) linkRotatedAddress(t, a, now)
+        if (isFirst) {
+            apMiddleKey(t.mac)?.let { mid ->
+                apMiddleOctetsTracks.computeIfAbsent(mid) { ConcurrentHashMap() }[t.mac] = t
+            }
+            linkRotatedAddress(t, a, now)
+        }
         var purgeSiblingHandheldDroneHits = false
         synchronized(t) {
             PatrolCluster.roleOf(hits, vendor, a.name)?.let { t.role = it }
             t.sources += a.source
             t.advert = a
-            a.name?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotEmpty() }?.let { t.name = it }
+            a.name?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotEmpty() }?.let {
+                t.name = it
+                indexNamedTrack(t.mac, it)
+            }
             vendor?.let { t.vendor = it }
             val effectiveName = t.name ?: knownNameOf(t.mac)
             val isHandheld = (remoteId ?: t.remoteId) == null &&
@@ -265,7 +291,8 @@ object DeviceRegistry {
             }
         }
         if (purgeSiblingHandheldDroneHits) {
-            for (o in tracks.values) {
+            val siblings = apMiddleKey(t.mac)?.let { apMiddleOctetsTracks[it]?.values } ?: emptyList()
+            for (o in siblings) {
                 if (o === t || !WifiFingerprint.sameAccessPoint(t.mac, o.mac)) continue
                 synchronized(o) {
                     if (o.remoteId == null) {
@@ -300,9 +327,11 @@ object DeviceRegistry {
         tracks[mac]?.name?.takeIf { it.isNotBlank() }?.let { return it }
         val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(mac)
         tracks[norm]?.name?.takeIf { it.isNotBlank() }?.let { return it }
-        return tracks.values.firstNotNullOfOrNull { o ->
-            val n = o.name
-            if (!n.isNullOrBlank() && (o.mac.equals(norm, ignoreCase = true) || WifiFingerprint.sameAccessPoint(norm, o.mac))) n else null
+        if (norm.length != 17) return null
+        val bucket = namedSiblingIndex[norm.substring(3, 14)] ?: return null
+        bucket[norm]?.takeIf { it.isNotBlank() }?.let { return it }
+        return bucket.entries.firstNotNullOfOrNull { (otherMac, n) ->
+            if (n.isNotBlank() && (otherMac.equals(norm, ignoreCase = true) || WifiFingerprint.sameAccessPoint(norm, otherMac))) n else null
         }
     }
 
@@ -388,7 +417,10 @@ object DeviceRegistry {
             t.linkedFrom = prev.mac
             t.linkedBy = by
             t.inherited = carried.first
-            if (t.name == null) t.name = carried.second.first
+            if (t.name == null) {
+                t.name = carried.second.first
+                carried.second.first?.let { indexNamedTrack(t.mac, it) }
+            }
             if (t.role == null) t.role = carried.second.second
             t.since = minOf(t.since, follow.first)
             follow.second.forEach { t.path.addLast(it) }
@@ -482,9 +514,20 @@ object DeviceRegistry {
     /** Light snapshots for the live list; pruned first. */
     fun snapshot(now: Long = System.currentTimeMillis()): List<Snapshot> {
         // Per key and atomic with report's lookup: a device heard right now is never dropped mid-update.
-        for (mac in tracks.keys) tracks.computeIfPresent(mac) { _, t -> t.takeIf { now - maxOf(t.lastSeen, t.touchedAt) <= PRUNE_AFTER_MS || org.tucsoncommunity.kokoho.esp.HeardBy.peerMesh.recent(mac, now) } }
+        for (mac in tracks.keys) {
+            val kept = tracks.computeIfPresent(mac) { _, t ->
+                t.takeIf { now - maxOf(t.lastSeen, t.touchedAt) <= PRUNE_AFTER_MS || org.tucsoncommunity.kokoho.esp.HeardBy.peerMesh.recent(mac, now) }
+            }
+            if (kept == null) {
+                apMiddleKey(mac)?.let { mid -> apMiddleOctetsTracks[mid]?.remove(mac) }
+            }
+        }
         return tracks.values.map { t -> synchronized(t) { snap(t, full = false) } }
     }
+
+    /** Non-mutating read-only snapshot of all currently tracked devices without pruning. */
+    fun peekSnapshots(): List<Snapshot> =
+        tracks.values.map { t -> synchronized(t) { snap(t, full = false) } }
 
     /**
      * Addresses heard in the last [withinMs] whose adverts have the fingerprint [fp]
@@ -569,11 +612,66 @@ object DeviceRegistry {
     }
 
     fun get(mac: String): Snapshot? {
-        val t = tracks[mac] ?: return null
+        val t = tracks[mac] ?: tracks[org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(mac)] ?: return null
         val snapshot = synchronized(t) { snap(t, full = true) }
         // Gather sibling facts without holding another device's lock.
         return if (Advert.Source.WIFI in snapshot.sources)
-            snapshot.copy(facts = snapshot.facts + sameApFacts(mac)) else snapshot
+            snapshot.copy(facts = snapshot.facts + sameApFacts(t.mac)) else snapshot
+    }
+
+    /**
+     * O(1) light lookup by exact MAC or `/44`/`/45` router radio group key using [apMiddleOctetsTracks],
+     * avoiding full-table [peekSnapshots] scans during ontological enrichment and TPMS disambiguation.
+     */
+    fun findLightByMacOrRouterGroup(macOrGroup: String): Snapshot? {
+        val norm = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(macOrGroup)
+        tracks[norm]?.let { t -> return synchronized(t) { snap(t, full = false) } }
+        if (norm.length != 17) return null
+        val groupKey = org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(norm)
+        tracks[groupKey]?.let { t -> return synchronized(t) { snap(t, full = false) } }
+        val siblings = apMiddleOctetsTracks[norm.substring(3, 14)]?.values ?: return null
+        var bestTrack: Track? = null
+        var bestRssi = Int.MIN_VALUE
+        for (cand in siblings) {
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(cand.mac) == groupKey) {
+                val r = cand.rssi
+                if (bestTrack == null || r > bestRssi) {
+                    bestTrack = cand
+                    bestRssi = r
+                }
+            }
+        }
+        return bestTrack?.let { t -> synchronized(t) { snap(t, full = false) } }
+    }
+
+    /** O(1) sibling scan for explicit vehicle/agency SSID or <=12h non-open shift-fresh router uptime in [groupKey]. */
+    fun hasExplicitVehicleOrShiftFreshInGroup(groupKey: String): Boolean {
+        val normGroup = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(groupKey)
+        if (normGroup.length != 17) return false
+        val targetGroup = org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(normGroup)
+        val siblings = apMiddleOctetsTracks[targetGroup.substring(3, 14)]?.values ?: return false
+        for (cand in siblings) {
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.routerRadioGroupKey(cand.mac) != targetGroup) continue
+            val (name, upSince, lastSeen, caps) = synchronized(cand) {
+                val up = cand.upSince ?: cand.advert?.wifi?.upSince
+                listOf(cand.name, up, cand.lastSeen, cand.advert?.wifi?.capabilities)
+            }
+            val ssid = name as? String
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(ssid) ||
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMobileVehicleRouterModelSsid(ssid)
+            ) {
+                return true
+            }
+            val upMs = upSince as? Long
+            val seenMs = lastSeen as Long
+            val capStr = caps as? String
+            if (upMs != null && seenMs >= upMs && (seenMs - upMs) <= 12L * 3_600_000L &&
+                !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isOpenPublicWifiCapabilities(capStr)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /** When [mac] was last heard and that raw advert: unsmoothed, so a direction sweep isn't seconds behind. */
@@ -585,7 +683,11 @@ object DeviceRegistry {
 
     fun count(): Int = tracks.size
 
-    fun clear() = tracks.clear()
+    fun clear() {
+        tracks.clear()
+        apMiddleOctetsTracks.clear()
+        namedSiblingIndex.clear()
+    }
 
     private fun snap(t: Track, full: Boolean) = Snapshot(
         mac = t.mac,
@@ -627,7 +729,8 @@ object DeviceRegistry {
     private fun hiddenRouterType(t: Track): String? {
         if (Advert.Source.WIFI !in t.sources || !t.name.isNullOrEmpty() || t.advert?.wifi?.client == true) return null
         if (DeviceIntel.isRouter(t.identity.type) || t.identity.type.contains(" (WiFi)")) return null
-        return tracks.values.firstNotNullOfOrNull { o ->
+        val siblings = apMiddleKey(t.mac)?.let { apMiddleOctetsTracks[it]?.values } ?: return null
+        return siblings.firstNotNullOfOrNull { o ->
             if (o === t || !WifiFingerprint.sameAccessPoint(t.mac, o.mac)) null
             // Read without locking [o]: this runs under [t]'s lock, and the sibling facts lock the other way round.
             else o.identity.type.takeIf { !o.name.isNullOrEmpty() && o.advert?.isWifi == true && DeviceIntel.isRouter(it) }
@@ -674,7 +777,8 @@ object DeviceRegistry {
      * reveals the visible network - and so the owner/router - it belongs to.
      */
     private fun sameApFacts(mac: String): List<Pair<String, String>> {
-        val siblings = tracks.values.mapNotNull { o ->
+        val candidates = apMiddleKey(mac)?.let { apMiddleOctetsTracks[it]?.values } ?: return emptyList()
+        val siblings = candidates.mapNotNull { o ->
             if (o.mac == mac || !WifiFingerprint.sameAccessPoint(mac, o.mac)) return@mapNotNull null
             synchronized(o) {
                 if (Advert.Source.WIFI in o.sources) Triple(o.mac, o.name, o.identity.type) else null

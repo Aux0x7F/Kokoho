@@ -1,13 +1,13 @@
 package org.tucsoncommunity.kokoho.data
 
 import android.content.Context
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
+import org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2
+import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 
 /**
- * Alerts you marked as false, kept to look at later (History > False alerts) and export, e.g. to fix a signature.
+ * Alerts you marked as false (`kokoho_v2.db`), kept to look at later and export.
  * Marking one also mutes the device ([AlertMutes], until you take it off the list).
  */
 object FalseAlerts {
@@ -15,41 +15,43 @@ object FalseAlerts {
     /** The match as it was when marked, in the match log's shape so its list and exports are reused, plus your note. */
     data class Entry(val match: DetectionEntity, val note: String = "")
 
-    private const val PREFS = "false_alerts"
-    private const val KEY = "entries"
-    private val gson = Gson()
-    private val type = object : TypeToken<List<Entry>>() {}.type
-    @Volatile private var entries: List<Entry>? = null
-
     @Synchronized
-    fun all(context: Context): List<Entry> = entries ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let { p ->
-        val raw = p.getString(KEY, null)
-        // The next save overwrites a list that wouldn't load: a copy keeps what it held.
-        runCatching { gson.fromJson<List<Entry>>(raw, type) }.onFailure { p.edit().putString(KEY + "_bad", raw).apply() }
-            .getOrNull().orEmpty().also { entries = it }
-    }
+    fun all(context: Context): List<Entry> = KokohoDatabaseV2.getFalseAlerts(context)
 
     fun contains(context: Context, mac: String) = all(context).any { it.match.mac == mac }
 
     @Synchronized
     private fun save(context: Context, list: List<Entry>) {
-        entries = list
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, gson.toJson(list)).apply()
+        KokohoDatabaseV2.replaceFalseAlerts(context, list)
     }
 
-    /** Logs [mac]'s alert from what is known now: the live device, else its last logged match. Mutes it. */
+    /** Logs [mac]'s alert from what is known now: the live device, else its last persisted entity. Mutes it. */
     suspend fun mark(context: Context, mac: String, note: String): Entry? {
         val s = DeviceRegistry.get(mac)
-        val last = AppDatabase.getInstance(context).detectionDao().forMac(mac).firstOrNull()
+        val persisted = KokohoEntityLedger.findByUuid(context, mac)
         val hit = s?.best
         val match = when {
-            hit != null && s != null -> DetectionEntity(
+            s != null && hit != null -> DetectionEntity(
                 mac = mac, label = hit.label, source = s.source.name, rssi = s.rssi, timestamp = System.currentTimeMillis(),
-                latitude = (s.bestPosition ?: s.path.lastOrNull())?.lat ?: last?.latitude,
-                longitude = (s.bestPosition ?: s.path.lastOrNull())?.lon ?: last?.longitude,
+                latitude = (s.bestPosition ?: s.path.lastOrNull())?.lat ?: persisted?.lat,
+                longitude = (s.bestPosition ?: s.path.lastOrNull())?.lon ?: persisted?.lon,
                 category = hit.category.name, confidence = hit.confidence, evidence = hit.evidence,
-                vendor = s.vendor, deviceName = s.name, radio = s.advert?.let { DeviceIntel.radioSummary(it) })
-            last != null -> last.copy(id = 0, timestamp = System.currentTimeMillis())
+                vendor = s.vendor, deviceName = s.name, radio = s.advert?.let { DeviceIntel.radioSummary(it) }
+            )
+            persisted != null -> DetectionEntity(
+                mac = persisted.uuid,
+                label = persisted.friendlyLabel,
+                source = "KOKOHO",
+                rssi = -65,
+                timestamp = System.currentTimeMillis(),
+                latitude = persisted.lat,
+                longitude = persisted.lon,
+                category = persisted.agency.id,
+                confidence = persisted.combinedConfidence,
+                evidence = persisted.recurrenceSummary,
+                vendor = persisted.agency.friendlyLabel,
+                deviceName = persisted.whatCode
+            )
             else -> return null
         }
         val entry = Entry(match, note.trim())

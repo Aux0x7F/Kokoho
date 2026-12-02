@@ -16,8 +16,8 @@ internal object UsbCtl {
     /** Failed transfers in a row (each already tried 3 times), per driver thread: adapters run side by side. */
     private val runs = ThreadLocal.withInitial { IntArray(1) }
     var run: Int
-        get() = runs.get()[0]
-        set(v) { runs.get()[0] = v }
+        get() = runs.get()!![0]
+        set(v) { runs.get()!![0] = v }
     val gone get() = run >= GONE_AFTER
     fun reset() { run = 0 }
     private const val GONE_AFTER = 25
@@ -67,7 +67,19 @@ internal object BulkRx {
         UsbWifi.log("$tag: async RX live - $count buffers in flight")
         val scratch = ByteArray(size)
         val guard = EmptyGuard(tag)
-        val deaf = DeafCheck(onDeaf)
+        val watchdog = StallWatchdog(
+            startMs = System.currentTimeMillis(),
+            onSoftReset = { elapsed ->
+                UsbWifi.log("$tag: zero-transfer RX stall (${elapsed} ms) - attempting endpoint clear and soft-reset")
+                runCatching { conn.controlTransfer(0x02, 0x01, 0, ep.address, null, 0, 500) }
+                runCatching { onDeaf?.invoke(elapsed) }
+                UsbWifi.onBulkRxStallSoftReset(tag, elapsed)
+            },
+            onHardDrop = { elapsed ->
+                UsbWifi.log("$tag: USB RX still stalled after ${elapsed} ms - escalating to USB drop and re-open")
+                UsbWifi.onBulkRxStallHardDrop(tag, elapsed)
+            }
+        )
         var total = 0L
         /** Buffers whose request could not be replaced yet: each one lost would cut the receive rate for good. */
         val dead = HashSet<Int>()
@@ -97,11 +109,20 @@ internal object BulkRx {
                             runCatching { req.close() }
                             if (!replace(idx)) dead += idx
                         }
-                        if (n in 1..size) { total += n; guard.data(); deaf.data(); runCatching { onData(scratch, n) } } else guard.empty()
+                        if (n in 1..size) {
+                            total += n
+                            guard.data()
+                            watchdog.onData(System.currentTimeMillis())
+                            UsbWifi.noteBulkRxActivity()
+                            runCatching { onData(scratch, n) }
+                        } else {
+                            guard.empty()
+                        }
                     }
                 }
                 val now = System.currentTimeMillis()
-                onTick(now); deaf.tick(now)
+                onTick(now)
+                watchdog.tick(now)
             }
         } finally {
             reap(tag, conn, reqs)
@@ -144,32 +165,81 @@ internal object BulkRx {
                         onData: (ByteArray, Int) -> Unit, onTick: (Long) -> Unit, timeoutMs: Int, onDeaf: ((Long) -> Unit)?): Long {
         val buf = ByteArray(size)
         val guard = EmptyGuard(tag)
-        val deaf = DeafCheck(onDeaf)
+        val watchdog = StallWatchdog(
+            startMs = System.currentTimeMillis(),
+            onSoftReset = { elapsed ->
+                UsbWifi.log("$tag: zero-transfer sync RX stall (${elapsed} ms) - attempting endpoint clear and soft-reset")
+                runCatching { conn.controlTransfer(0x02, 0x01, 0, ep.address, null, 0, 500) }
+                runCatching { onDeaf?.invoke(elapsed) }
+                UsbWifi.onBulkRxStallSoftReset(tag, elapsed)
+            },
+            onHardDrop = { elapsed ->
+                UsbWifi.log("$tag: sync USB RX still stalled after ${elapsed} ms - escalating to USB drop and re-open")
+                UsbWifi.onBulkRxStallHardDrop(tag, elapsed)
+            }
+        )
         var total = 0L
         while (!stopped()) {
             val began = System.currentTimeMillis()
             val n = conn.bulkTransfer(ep, buf, size, timeoutMs)
-            if (n > 0) { total += n; guard.data(); deaf.data(); runCatching { onData(buf, n) } }
-            else if (System.currentTimeMillis() - began < timeoutMs / 2) guard.empty() // a quiet channel takes the whole timeout
+            if (n > 0) {
+                total += n
+                guard.data()
+                watchdog.onData(System.currentTimeMillis())
+                UsbWifi.noteBulkRxActivity()
+                runCatching { onData(buf, n) }
+            } else if (System.currentTimeMillis() - began < timeoutMs / 2) {
+                guard.empty() // a quiet channel takes the whole timeout
+            }
             val now = System.currentTimeMillis()
-            onTick(now); deaf.tick(now)
+            onTick(now)
+            watchdog.tick(now)
         }
         return total
     }
 
-    /** No data at all for [DEAF_MS]: tells [onDeaf] how long, then counts again. Used from the RX thread only. */
-    private class DeafCheck(private val onDeaf: ((Long) -> Unit)?) {
-        private var lastData = System.currentTimeMillis()
-        fun data() { lastData = System.currentTimeMillis() }
-        fun tick(now: Long) {
-            if (onDeaf == null || now - lastData <= DEAF_MS) return
-            runCatching { onDeaf?.invoke(now - lastData) }
-            lastData = System.currentTimeMillis() // after the driver's recovery, which can take a second
+    /**
+     * Two-stage zero-transfer stall watchdog:
+     *  - Stage 1 ([STALL_RESET_MS] = 6,000 ms): triggers immediate endpoint halt clear + driver soft-reset.
+     *  - Stage 2 ([STALL_DROP_MS]  = 8,000 ms): escalates to [UsbSensorSupervisor.onUsbDropped] + adapter re-open if still dead.
+     */
+    internal class StallWatchdog(
+        startMs: Long = System.currentTimeMillis(),
+        private val resetMs: Long = STALL_RESET_MS,
+        private val dropMs: Long = STALL_DROP_MS,
+        private val onSoftReset: (Long) -> Unit,
+        private val onHardDrop: (Long) -> Unit
+    ) {
+        private var lastDataMs: Long = startMs
+        private var softResetFired: Boolean = false
+        private var hardDropFired: Boolean = false
+
+        fun onData(nowMs: Long = System.currentTimeMillis()) {
+            lastDataMs = nowMs
+            softResetFired = false
+            hardDropFired = false
+        }
+
+        fun tick(nowMs: Long = System.currentTimeMillis()) {
+            val elapsed = nowMs - lastDataMs
+            if (elapsed < resetMs) return
+            if (!softResetFired) {
+                softResetFired = true
+                runCatching { onSoftReset(elapsed) }
+            }
+            if (!hardDropFired && elapsed >= dropMs) {
+                hardDropFired = true
+                runCatching { onHardDrop(elapsed) }
+            }
         }
     }
 
-    /** Silence after which a driver's radio counts as deaf: even a quiet channel hop round hears something in 15 s. */
-    const val DEAF_MS = 15_000L
+    /** Zero-transfer silence threshold triggering immediate soft-reset/re-open. */
+    const val STALL_RESET_MS = 6_000L
+    /** Zero-transfer silence threshold escalating to UsbSensorSupervisor drop if soft-reset did not recover RX. */
+    const val STALL_DROP_MS = 8_000L
+    /** Legacy alias kept for driver comments/tests. */
+    const val DEAF_MS = STALL_RESET_MS
 
     /**
      * Guards an async receive loop against a burst of empty completions (after Wardrive Go): with

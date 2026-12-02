@@ -23,10 +23,10 @@ class Rtl8814auMonitor {
     @Volatile private var stop = false
 
     private val frames = MonitorFrames()
-    /** Hop round [k]: 2.4 GHz, the common 5 GHz channels and two radar (DFS) ones in turn, as the RTL8822BU driver. */
+    /** Hop round [k]: 2.4 GHz and non-DFS 5 GHz UNII-1 / UNII-3 channels, as the RTL8822BU driver. */
     private fun round(k: Int) = UsbWifi.hops(Rtl8822buMonitor.hopCycle(k))
     private var HOP = Rtl8822buMonitor.hopCycle(0)
-    private val FRESH_MS get() = (HOP.size * DWELL_MS * 9 / 5).coerceAtLeast(3000L)
+    private val FRESH_MS get() = (HOP.sumOf { dwellMsForChannel(it) } * 9 / 5).coerceAtLeast(3000L)
     private val RF_BASE = intArrayOf(0x2800, 0x2c00, 0x3800, 0x3c00)
 
     private lateinit var conn: UsbDeviceConnection
@@ -206,7 +206,8 @@ class Rtl8814auMonitor {
             if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
             val lock = AntennaCheck.lockIndex(HOP) // antenna check: hold the reference's channel
             if (lock >= 0 && lock == st.hopIdx) AntennaCheck.holding = HOP[lock]
-            if (if (lock >= 0) lock != st.hopIdx else now - st.hopAt > DWELL_MS) {
+            val dwellMs = dwellMsForChannel(HOP[st.hopIdx])
+            if (if (lock >= 0) lock != st.hopIdx else now - st.hopAt > dwellMs) {
                 if (lock < 0 && st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
                 st.hopIdx = if (lock >= 0) lock else (st.hopIdx + 1) % HOP.size
                 runCatching { tune(HOP[st.hopIdx]) }
@@ -263,7 +264,9 @@ class Rtl8814auMonitor {
                 }
             } else ((u8(di + 4) shr 1) and 0x7f) - 110
         }
-        private const val DWELL_MS = 125L
+        internal const val DWELL_24G_MS = 125L
+        internal const val DWELL_5G_MS = 180L
+        internal fun dwellMsForChannel(ch: Int): Long = if (ch > 14) DWELL_5G_MS else DWELL_24G_MS
         private const val RXDESC_SIZE = 24
         private const val FCS_LEN = 4
 

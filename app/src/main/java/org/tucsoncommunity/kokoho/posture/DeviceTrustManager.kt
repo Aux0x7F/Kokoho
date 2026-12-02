@@ -336,8 +336,46 @@ object DeviceTrustManager {
         return target in enrolledRoles(context)
     }
 
+    private val ELEVATED_ROLES = setOf(
+        "OWNER",
+        "ADMIN",
+        "MANAGER",
+        "VALIDATOR",
+        "DEV",
+        "INTELLIGENCE"
+    )
+
+    const val HEADER_SCOPE_CAP = "X-Kokoho-Scope-Cap"
+    const val SCOPE_STANDARD = "STANDARD"
+
+    /**
+     * True ONLY when enrolled with an elevated validation, management, or intelligence role.
+     * Unseated installs and `RESPONDER`-only seats return `false`.
+     */
+    fun hasElevatedRole(context: Context): Boolean {
+        if (!isEnrolled(context)) return false
+        return enrolledRoles(context).any { it in ELEVATED_ROLES }
+    }
+
+    /**
+     * True when an elevated seat is operating from an egress IP inside the observer's current city
+     * without an active VPN, requiring Hub requests to gracefully cap to `STANDARD` scope.
+     */
+    fun shouldCapScopeToStandard(context: Context): Boolean =
+        hasElevatedRole(context) &&
+            VpnGeoGate.checkHubEgressAllowedBlocking(context, forceSeatedCheck = false) == VpnGeoGate.Verdict.BLOCKED_TUCSON
+
+    fun isElevatedOnlyPath(cleanPath: String): Boolean {
+        val p = cleanPath.lowercase(Locale.US)
+        return p.startsWith("/v1/admin") ||
+            p.startsWith("/v1/issues") ||
+            p.startsWith("/v1/bugs/review") ||
+            p.startsWith("/v1/vault/p3")
+    }
+
     fun hasIntelligenceAccess(context: Context): Boolean {
         if (!isEnrolled(context)) return false
+        if (VpnGeoGate.isBlockedObserverCity()) return false
         return enrolledRoles(context).any { it == "INTELLIGENCE" || it == "OWNER" }
     }
 
@@ -722,10 +760,6 @@ object DeviceTrustManager {
             currentSessionKey?.aeadKey?.fill(0)
             currentSessionKey = null
 
-            if (VpnGeoGate.checkHubEgressAllowedBlocking(app, forceSeatedCheck = true) == VpnGeoGate.Verdict.BLOCKED_TUCSON) {
-                return@synchronized null
-            }
-
             val reqEpoch = authMutationEpoch.get()
             val curSeatNow = loadOrExtractSeatIdentity(app)
             val curSeatIdNow = curSeatNow?.seatId?.trim().orEmpty()
@@ -838,8 +872,13 @@ object DeviceTrustManager {
         extraHeaders: Map<String, String>
     ): EnvelopedHttpResponse? {
         val app = context.applicationContext ?: context
-        if (VpnGeoGate.checkHubEgressAllowedBlocking(app, forceSeatedCheck = true) == VpnGeoGate.Verdict.BLOCKED_TUCSON) {
-            return null
+        val cleanPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
+        val capStandard = shouldCapScopeToStandard(app)
+        if (capStandard && isElevatedOnlyPath(cleanPath)) {
+            return EnvelopedHttpResponse(
+                code = 403,
+                body = """{"error":"elevated_vpn_required","message":"${VpnGeoGate.VPN_ADVISORY_MESSAGE}"}"""
+            )
         }
         val (launchEpoch, launchSeat, wasEnrolledAtLaunch) = synchronized(trustMutationLock) {
             Triple(authMutationEpoch.get(), loadOrExtractSeatIdentity(app), isEnrolled(app))
@@ -847,7 +886,6 @@ object DeviceTrustManager {
         val launchSeatId = launchSeat?.seatId?.trim().orEmpty()
         if (launchSeat == null || launchSeatId.isEmpty()) return null
 
-        val cleanPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
         val base = KokohoHubClient.hubUrl(app)
 
         for (attempt in 0..1) {
@@ -873,6 +911,12 @@ object DeviceTrustManager {
                 null
             }
 
+            if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+                val host = runCatching { URL(base).host.lowercase(java.util.Locale.US) }.getOrNull()
+                if (host != "127.0.0.1" && host != "localhost") {
+                    return null
+                }
+            }
             val result = runCatching {
                 val conn = (URL("$base$cleanPath").openConnection() as HttpURLConnection).apply {
                     requestMethod = method
@@ -880,6 +924,9 @@ object DeviceTrustManager {
                     readTimeout = 12_000
                     setRequestProperty("Accept", "$ENV_CONTENT_TYPE, application/json")
                     setRequestProperty("x-kokoho-env-kid", sk.kid)
+                    if (capStandard) {
+                        setRequestProperty(HEADER_SCOPE_CAP, SCOPE_STANDARD)
+                    }
                     for ((hk, hv) in extraHeaders) {
                         setRequestProperty(hk, hv)
                     }
@@ -1381,8 +1428,10 @@ object DeviceTrustManager {
         val job = scope.launch {
             val outcome: Pair<Boolean, String> = try {
                 run {
-                    if (VpnGeoGate.checkHubEgressAllowedBlocking(app, forceSeatedCheck = true) == VpnGeoGate.Verdict.BLOCKED_TUCSON) {
-                        return@run false to VpnGeoGate.TUCSON_VPN_ADVISORY_MESSAGE
+                    if (hasElevatedRole(app) &&
+                        VpnGeoGate.checkHubEgressAllowedBlocking(app, forceSeatedCheck = true) == VpnGeoGate.Verdict.BLOCKED_TUCSON
+                    ) {
+                        return@run false to VpnGeoGate.VPN_ADVISORY_MESSAGE
                     }
                     var seat = loadOrExtractSeatIdentity(app)
                     var enr: AuthResponseDto? = null
@@ -1519,17 +1568,8 @@ object DeviceTrustManager {
         if (expectedEpoch != null && authMutationEpoch.get() != expectedEpoch) {
             return AuthOutcomeResult(dto = null, committed = false, nextExpectedEpoch = null, superseded = true)
         }
-        if (VpnGeoGate.checkHubEgressAllowedBlocking(context, forceSeatedCheck = true) == VpnGeoGate.Verdict.BLOCKED_TUCSON) {
-            return AuthOutcomeResult(
-                dto = AuthResponseDto(
-                    ok = false,
-                    status = VpnGeoGate.STATUS_VPN_REQUIRED_TUCSON,
-                    message = VpnGeoGate.TUCSON_VPN_ADVISORY_MESSAGE
-                ),
-                committed = false,
-                nextExpectedEpoch = null,
-                superseded = false
-            )
+        if (hasElevatedRole(context) || VpnGeoGate.isBlockedObserverCity()) {
+            VpnGeoGate.checkHubEgressAllowedBlocking(context, forceSeatedCheck = false)
         }
         val (privKey, pubSpkiB64) = getOrCreateSigningKeys()
             ?: return AuthOutcomeResult(dto = null, committed = false, nextExpectedEpoch = null, superseded = false)
@@ -1583,17 +1623,8 @@ object DeviceTrustManager {
         if (expectedEpoch != null && authMutationEpoch.get() != expectedEpoch) {
             return AuthOutcomeResult(dto = null, committed = false, nextExpectedEpoch = null, superseded = true)
         }
-        if (VpnGeoGate.checkHubEgressAllowedBlocking(context, forceSeatedCheck = true) == VpnGeoGate.Verdict.BLOCKED_TUCSON) {
-            return AuthOutcomeResult(
-                dto = AuthResponseDto(
-                    ok = false,
-                    status = VpnGeoGate.STATUS_VPN_REQUIRED_TUCSON,
-                    message = VpnGeoGate.TUCSON_VPN_ADVISORY_MESSAGE
-                ),
-                committed = false,
-                nextExpectedEpoch = null,
-                superseded = false
-            )
+        if (hasElevatedRole(context) || VpnGeoGate.isBlockedObserverCity()) {
+            VpnGeoGate.checkHubEgressAllowedBlocking(context, forceSeatedCheck = false)
         }
         val (privKey, pubSpkiB64) = getOrCreateSigningKeys()
             ?: return AuthOutcomeResult(dto = null, committed = false, nextExpectedEpoch = null, superseded = false)
