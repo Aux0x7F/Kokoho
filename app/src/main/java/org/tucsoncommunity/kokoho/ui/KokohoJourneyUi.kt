@@ -1112,9 +1112,6 @@ object KokohoJourneyUi {
         addUtilEntry("Aircraft Monitor", "Active ADS-B & orbiting aircraft feed") {
             activity.startActivity(Intent(activity, AircraftActivity::class.java))
         }
-        addUtilEntry("Cell Towers", "Observed LTE/NR serving & neighbor cells") {
-            activity.startActivity(Intent(activity, CellTowersActivity::class.java))
-        }
         addUtilEntry("Wi-Fi Spectrum", "2.4 / 5 / 6 GHz channel occupancy") {
             activity.startActivity(Intent(activity, WifiAnalyzerActivity::class.java))
         }
@@ -1142,17 +1139,15 @@ object KokohoJourneyUi {
         }
         body.addView(webAuthHeader)
 
-        // ---- Entry 3b: BACK-SYNC (available to any seated user even when live sharing is OFF) ----
-        if (org.tucsoncommunity.kokoho.posture.DeviceTrustManager.isEnrolled(activity)) {
-            val backSyncHeader = buildMenuSectionButton(VectorIconKind.BACK_SYNC, "Back-sync", null).apply {
-                tag = "nav_menu_back_sync"
-                setOnClickListener {
-                    dialog.dismiss()
-                    showBackSyncModal(activity)
-                }
+        // ---- Entry 3b: BACK-SYNC (available to both seated and unseated users even when live sharing is OFF) ----
+        val backSyncHeader = buildMenuSectionButton(VectorIconKind.BACK_SYNC, "Back-sync", null).apply {
+            tag = "nav_menu_back_sync"
+            setOnClickListener {
+                dialog.dismiss()
+                showBackSyncModal(activity)
             }
-            body.addView(backSyncHeader)
         }
+        body.addView(backSyncHeader)
 
         // ---- Entry 4: SETTINGS ----
         val settingsHeader = buildMenuSectionButton(VectorIconKind.GEAR_SETTINGS, "Settings", null).apply {

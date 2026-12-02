@@ -146,8 +146,7 @@ class MainActivity : AppCompatActivity() {
 
         adapter = DeviceAdapter(
             onClick = {
-                if (it.mac.startsWith(CELL_ROW)) startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.CellTowersActivity::class.java))
-                else if (it.mac.startsWith(RADIO_ROW)) startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java))
+                if (it.mac.startsWith(RADIO_ROW)) startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java))
                 else if (it.mac.startsWith(TG_ROW)) startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.P25Activity::class.java))
                 else if (it.mac.startsWith(AIRCRAFT_ROW)) {
                     val hex = it.mac.removePrefix(AIRCRAFT_ROW)
@@ -232,7 +231,6 @@ class MainActivity : AppCompatActivity() {
         }
         binding.toolsButton.setOnClickListener { v ->
             androidx.appcompat.widget.PopupMenu(this, v).apply {
-                menu.add(0, 1, 0, "Cell towers")
                 menu.add(0, 2, 1, "WiFi channels")
                 menu.add(0, 3, 2, "WiFi spectrum")
                 menu.add(0, 4, 3, "Satellites")
@@ -250,7 +248,6 @@ class MainActivity : AppCompatActivity() {
                             .putExtra("demo", demoMode))
                         5 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.AntennaCheckActivity::class.java)
                             .putExtra("demo", demoMode).putExtra("single", intent.getBooleanExtra("single", false)))
-                        1 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.CellTowersActivity::class.java))
                         2 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.WifiAnalyzerActivity::class.java))
                         4 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.GnssActivity::class.java).putExtra("demo", demoMode))
                         else -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.WifiAnalyzerActivity::class.java)
@@ -604,7 +601,6 @@ class MainActivity : AppCompatActivity() {
                 locationOff -> LOCATION_OFF
                 running && !bluetoothOn() && !demoMode -> "Scanning WiFi only. Turn on Bluetooth to add BLE"
                 else -> listOfNotNull(
-                    org.tucsoncommunity.kokoho.service.CellMonitor.lastAnomaly?.takeIf { now - it.first < 15 * 60_000L }?.second?.title,
                     ScanForegroundService.lastWatchdogRestart?.takeIf { now - it.first < 10 * 60_000L }?.let {
                         "${it.second} scan restarted " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it.first))
                     }
@@ -657,9 +653,6 @@ class MainActivity : AppCompatActivity() {
             !bluetoothOn() && !demoMode -> "Scanning WiFi only. Turn on Bluetooth to add BLE"
             else -> "Scanning · $deviceCount ${plural(deviceCount, "device", "devices")} nearby" +
                 (if (flaggedCount > 0) " · $flaggedCount flagged" else "") +
-                (org.tucsoncommunity.kokoho.service.CellMonitor.lastAnomaly
-                    ?.takeIf { System.currentTimeMillis() - it.first < 15 * 60_000L }
-                    ?.let { " · ⚠ ${it.second.title}" } ?: "") +
                 (ScanForegroundService.lastWatchdogRestart
                     ?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }
                     ?.let { " · ${it.second} scan restarted " +
@@ -952,10 +945,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun radioColor(s: DeviceRegistry.Snapshot): Int = org.tucsoncommunity.kokoho.ui.DeviceRows.radioColor(s.sources)
 
-    private fun liveCellCount(now: Long): Int =
-        if (ScanForegroundService.isRunning && now - org.tucsoncommunity.kokoho.service.CellTowerStore.currentAt <= 60_000L)
-            org.tucsoncommunity.kokoho.service.CellTowerStore.current.size else 0
-
     private var shownCells = 0
     /** When the list was last pulled down to check Waze. */
     private var refreshAskedAt = 0L
@@ -1192,37 +1181,6 @@ class MainActivity : AppCompatActivity() {
                     confidence = hit?.confidence,
                     canMute = hit != null,
                     muted = muted
-                )
-            }
-    }
-
-    private fun cellRows(now: Long): List<DeviceRow> {
-        if ((filter != org.tucsoncommunity.kokoho.ui.DeviceFilter.ALL && filter != org.tucsoncommunity.kokoho.ui.DeviceFilter.CELLS) ||
-            !ScanForegroundService.isRunning) return emptyList()
-        val at = org.tucsoncommunity.kokoho.service.CellTowerStore.currentAt
-        if (now - at > 60_000L) return emptyList()
-        val ageSec = (now - at) / 1000
-        return org.tucsoncommunity.kokoho.service.CellTowerStore.current
-            .sortedWith(compareByDescending<org.tucsoncommunity.kokoho.detect.CellAnalyzer.Cell> { it.registered }.thenByDescending { it.dbm ?: -999 })
-            .filter { c ->
-                query.isBlank() || listOfNotNull(c.operator, c.rat.label, c.cellId?.toString(), "${c.mcc}-${c.mnc}")
-                    .any { it.contains(query.trim(), ignoreCase = true) }
-            }
-            .mapIndexed { i, c ->
-                val area = if (c.rat == org.tucsoncommunity.kokoho.detect.CellAnalyzer.Rat.LTE || c.rat == org.tucsoncommunity.kokoho.detect.CellAnalyzer.Rat.NR) "TAC" else "LAC"
-                DeviceRow(
-                    mac = CELL_ROW + i + ":" + c.key,
-                    title = "Cell tower · ${c.rat.label}" + (c.operator?.let { " · $it" } ?: ""),
-                    subtitle = listOfNotNull(
-                        if (c.mcc != null || c.mnc != null) "${c.mcc ?: "?"}-${c.mnc ?: "?"}" else null,
-                        c.area?.let { "$area $it" }, c.cellId?.let { "Cell $it" }, c.pci?.let { "PCI $it" }
-                    ).joinToString(" · ").ifEmpty { "No IDs reported" },
-                    meta = (if (c.registered) "Serving your phone" else "Neighbour cell") +
-                        (c.dbm?.let { " · $it dBm" } ?: "") + " · " + org.tucsoncommunity.kokoho.ui.DeviceRows.ago(ageSec),
-                    tag = if (c.registered) "CELL · serving" else "CELL",
-                    tagColor = 0xFF5E35B1.toInt(),
-                    highlight = null, flashing = false, bold = c.registered,
-                    rssi = c.dbm, barBoost = 10
                 )
             }
     }

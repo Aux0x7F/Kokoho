@@ -377,11 +377,8 @@ class ScanForegroundService : Service() {
     private var wifiPollJob: Job? = null
     private var bleRestartJob: Job? = null
     private var housekeepingJob: Job? = null
-    private var cellJob: Job? = null
     private var bubbleJob: Job? = null
     private var radarJob: Job? = null
-    private var cellMonitor: CellMonitor? = null
-    private val lastCellAlert = HashMap<String, Long>()
     private var btStateReceiverRegistered = false
     private var lastHistoryFlush = 0L
 
@@ -466,7 +463,6 @@ class ScanForegroundService : Service() {
             PassByWifiScanScheduler.onSpeedSample(it.speed.toDouble(), sysNow) { wifiEngine.requestScan() }
         }
         checkKnownAlpr(it)
-        cellMonitor?.onLocation(it)
     }
 
     private fun triggerPassByWifiCue(cueSource: String, nowMs: Long = System.currentTimeMillis()) {
@@ -558,9 +554,8 @@ class ScanForegroundService : Service() {
         }
         if (intent?.action == ACTION_RESCAN) {
             if (!isRunning) { stopSelf(); return START_NOT_STICKY }
-            // Bluetooth and the external boards report all the time; WiFi and the cells are polled.
+            // Bluetooth and the external boards report all the time; WiFi is polled.
             if (wifiPollJob?.isActive == true) wifiEngine.requestScan()
-            if (cellJob?.isActive == true) startCellChecks()
             return START_STICKY
         }
         if (intent?.action == ACTION_REFRESH_LINK) {
@@ -681,7 +676,6 @@ class ScanForegroundService : Service() {
         updateLink()
         updateLocationUpdates()
         startHousekeeping()
-        startCellChecks()
         startGnssChecks()
         onlineWatch.sync()
         startBubble()
@@ -1855,37 +1849,6 @@ class ScanForegroundService : Service() {
     }
 
     /**
-     * Fake-cell-tower check every 15 s: reads the cells the phone already sees
-     * (passive, no extra permission beyond location). Probable signs alert like a
-     * device match; weak ones are only written to the match history.
-     */
-    private fun startCellChecks() {
-        cellJob?.cancel()
-        if (!ownOn() || !Prefs.categoryEnabled(this, Category.CELL_ANOMALY) || !hasFineLocation()) return
-        val monitor = cellMonitor ?: CellMonitor(this).also { cellMonitor = it }
-        cellJob = serviceScope.launch {
-            while (isActive) {
-                runCatching { monitor.check() }.getOrNull().orEmpty().forEach { onCellAnomaly(it) }
-                checkServingCellChange()
-                delay(CELL_CHECK_MS)
-            }
-        }
-    }
-
-    /** Serving cell of the previous check, for the optional "cell tower changed" alert. */
-    private var lastServing: org.tucsoncommunity.kokoho.detect.CellAnalyzer.Cell? = null
-
-    /**
-     * Optional (Settings): says so each time the phone moves to another serving cell.
-     * A switch while you stand still is the classic sign of a fake tower pulling phones in.
-     */
-    private fun checkServingCellChange() {
-        val serving = CellTowerStore.current.firstOrNull { it.registered && it.cellId != null } ?: return
-        lastServing = serving
-        // Cell tower change alerts are disabled; KokohoAlertDriver is the sole alert dispatcher.
-    }
-
-    /**
      * A strong two-way radio transmission on a normally quiet public-safety channel, from
      * an RTL-SDR ([org.tucsoncommunity.kokoho.sdr.RadioWatch]): logged, and an alert when it clears
      * the alert threshold. Only signal strength is known - nothing that was said.
@@ -2312,14 +2275,6 @@ class ScanForegroundService : Service() {
         // Legacy attack sidecar alerts disabled; KokohoAlertDriver is the sole alert dispatcher.
     }
 
-    private fun onCellAnomaly(a: org.tucsoncommunity.kokoho.detect.CellAnalyzer.Anomaly) {
-        val now = System.currentTimeMillis()
-        if (now - (lastCellAlert[a.key] ?: 0L) < CELL_REPEAT_MS) return
-        lastCellAlert[a.key] = now
-        CellMonitor.lastAnomaly = now to a
-        // Cell tower heuristic notifications/audio are disabled; KokohoAlertDriver is the sole alert dispatcher.
-    }
-
     /**
      * Single-brain Monitor audio parity: raw DeviceRegistry radar-beep ticks are disabled so
      * zero phantom ticks fire without a surfaced Monitor entity or escalation.
@@ -2351,10 +2306,9 @@ class ScanForegroundService : Service() {
                     val flagged = devices.filter { org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(it) }
                     val top = flagged.maxOfOrNull { it.best!!.confidence } ?: 0
                     val probable = flagged.any { it.best!!.confidence >= Prefs.alertThreshold(ctx, it.best!!.category) }
-                    val cellWarning = CellMonitor.lastAnomaly?.takeIf { System.currentTimeMillis() - it.first < 15 * 60_000L }
                     val level = when {
                         flagged.any { it.following } || top >= 80 -> org.tucsoncommunity.kokoho.ui.ThreatBubble.Level.DANGER
-                        probable || cellWarning != null -> org.tucsoncommunity.kokoho.ui.ThreatBubble.Level.PROBABLE
+                        probable -> org.tucsoncommunity.kokoho.ui.ThreatBubble.Level.PROBABLE
                         flagged.isNotEmpty() -> org.tucsoncommunity.kokoho.ui.ThreatBubble.Level.WEAK
                         else -> org.tucsoncommunity.kokoho.ui.ThreatBubble.Level.CLEAR
                     }
@@ -2437,7 +2391,6 @@ class ScanForegroundService : Service() {
         AlertPlayer.stopIntro()
         serviceScope.cancel()
         pipelineThread.quitSafely()
-        cellMonitor?.close()
         org.tucsoncommunity.kokoho.ui.ThreatBubble.hide(this)
         org.tucsoncommunity.kokoho.ui.FloatingMap.hide(this)
         wakeLock?.let { if (it.isHeld) it.release() }

@@ -11,7 +11,6 @@ import org.tucsoncommunity.kokoho.data.ProbeLog
 import org.tucsoncommunity.kokoho.online.PoliceAircraft
 import org.tucsoncommunity.kokoho.online.WazePolice
 import org.tucsoncommunity.kokoho.online.WiglePins
-import org.tucsoncommunity.kokoho.service.CellTowerStore
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import org.tucsoncommunity.kokoho.util.Prefs
@@ -49,7 +48,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val FLIGHT_TRACKS = "rf-flight-tracks"
         private const val FLIGHT_TRENDS = "rf-flight-trends"
         private const val TRACE = "rf-trace"; private const val DRONE_LINES = "rf-drone-lines"
-        private const val TOWERS = "rf-towers"; private const val CCTV = "rf-cctv"; private const val CAMERAS = "rf-cameras"
+        private const val CCTV = "rf-cctv"; private const val CAMERAS = "rf-cameras"
         private const val DEVICES = "rf-devices"; private const val DOTS = "rf-device-dots"; private const val LABELS = "rf-device-labels"
         private const val LOCATIONS = "rf-kokoho-locations"; private const val LOCATION_LABELS = "rf-kokoho-location-labels"
 
@@ -171,8 +170,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     var isDark = false; private set
     /** What the CCTV layer is doing, for the status line (null while the layer is off). */
     var cctvLine: String? = null; private set
-    /** Cell towers with a position (the Cells chip's count). */
-    var towerCount = 0; private set
     sealed class MapSelection {
         data class Detection(
             val entityUuid: String,
@@ -228,7 +225,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     private var selectionRingBmp: android.graphics.Bitmap? = null
     private var cameras: Map<String, KnownCamera> = emptyMap()
     private var cctvs: Map<String, org.tucsoncommunity.kokoho.alpr.CctvCamera> = emptyMap()
-    private var towers: Map<String, CellTowerStore.Tower> = emptyMap()
     private var wigle: Map<String, WiglePins.Pin> = emptyMap()
     /** What the WiGLE layer was drawn for (pins' version, filter, trace mode): redrawn only when it changes. */
     private var wigleDrawn: String? = null
@@ -460,7 +456,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 addAll(
                     listOf(
                         NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES,
-                        FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, TOWERS,
+                        FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES,
                         CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED,
                         WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN
                     )
@@ -612,7 +608,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         map.addImage("rf-plane-police", MapIcons.planeIcon(dp, true))
         map.addImage("rf-plane", MapIcons.planeIcon(dp, false))
         map.addImage("rf-plane-clear", MapIcons.planeIcon(dp, false, clear = true))
-        map.addImage("rf-tower", MapIcons.towerIcon(dp))
         map.addImage("rf-drone", droneArrow(dp))
         map.addImage("rf-pilot-badge", MapIcons.classificationBadgeIcon(dp, MapIcons.BadgeIconKind.PILOT, 0xFFD97706.toInt()))
         map.addImage("rf-dropped-pin", MapIcons.droppedPinIcon(dp))
@@ -655,7 +650,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
     /** Every layer, as map style JSON (the same on both engines). */
     private fun addLayers(dark: Boolean) {
-        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, TOWERS, CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
+        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
             .forEach { map.addSource(it) }
         fun get(k: String) = a("get", k)
         val color = a("to-color", get("color"))
@@ -747,7 +742,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 paint = o("line-color" to color, "line-width" to 5.0)),
             layer(DRONE_LINES, "line", layout = o("line-cap" to "round"),
                 paint = o("line-color" to "#38BDF8", "line-width" to 2.5, "line-dasharray" to a(3.5, 2.2), "line-opacity" to 0.90)),
-            layer(TOWERS, "symbol", layout = o("icon-image" to "rf-tower", *overlap)),
             layer(CCTV, "symbol", minzoom = CCTV_MIN_ZOOM, layout = o("icon-image" to get("icon"), *overlap)),
             // Plate, speed and red-light cameras; the ones whose alerts you turned off, faded.
             layer(CAMERAS, "symbol", minzoom = CAMERAS_MIN_ZOOM, layout = o("icon-image" to get("icon"), *overlap),
@@ -2501,8 +2495,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     private fun clearStatic() {
-        listOf(CAMERAS, CAM_CONES, CCTV, CONES, TOWERS).forEach { set(it, emptyList()) }
-        cameras = emptyMap(); cctvs = emptyMap(); towers = emptyMap(); staticBox = null
+        listOf(CAMERAS, CAM_CONES, CCTV, CONES).forEach { set(it, emptyList()) }
+        cameras = emptyMap(); cctvs = emptyMap(); staticBox = null
     }
 
     /** The CCTV layer's state for the status line, as before; [view] null = the layer is off. */
@@ -2595,7 +2589,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             TRACE to "hex",
             CAMERAS to "id",
             CCTV to "id",
-            TOWERS to "id",
             WIGLE to "id",
             ASKED to "id",
             "$DRONE_DOME_2D-fill" to "mac",
@@ -2861,10 +2854,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val trackHits = (found[8] + found[9]).filter { it.isNotBlank() }.distinct()
         val cams = found[10]
         val cctv = found[11]
-        val tower = found[12]
-        val wigleHits = found[13]
-        val askedHits = found[14]
-        val precisionHits = (found[15] + found[16]).distinct()
+        val wigleHits = found[12]
+        val askedHits = found[13]
+        val precisionHits = (found[14] + found[15]).distinct()
 
         val selectCb = onSelectTarget
         val tapLat = tapCoord?.first
@@ -2969,7 +2961,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
         cams.firstNotNullOfOrNull { cameras[it] }?.let { c -> MapDialogs.showKnownCamera(activity, c) { maybeRedrawStatic(force = true) }; return }
         cctv.firstNotNullOfOrNull { cctvs[it] }?.let { MapDialogs.showCctv(activity, it); return }
-        tower.firstNotNullOfOrNull { towers[it] }?.let { MapDialogs.showTower(activity, it); return }
         onTapEmpty?.invoke()
     }
 

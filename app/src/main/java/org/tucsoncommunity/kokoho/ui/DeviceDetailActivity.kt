@@ -468,7 +468,16 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         val localeCode = org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
         val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(uuid, nowMs, localeCode)
-        val agency = witness?.takeIf { it.isSighting }?.agencyCode?.let { KokohoAgency.fromCode(it) }
+        val isDroneHint = threat?.isDrone == true ||
+            threat?.agency == KokohoAgency.DRONE ||
+            graphEntity?.whatCode.equals("DRONE", ignoreCase = true) ||
+            witness?.subjectKind.equals("DRONE", ignoreCase = true)
+        val witnessAgency = witness
+            ?.takeIf { it.isSighting }
+            ?.agencyCode
+            ?.let { KokohoAgency.fromCode(it) }
+            ?.takeUnless { isDroneHint && (it == KokohoAgency.UNKNOWN || it == KokohoAgency.SUSPICIOUS) }
+        val agency = witnessAgency
             ?: threat?.agency
             ?: graphEntity?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: cachedTrack?.category?.let { KokohoAgency.fromCode(it) }
@@ -501,8 +510,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         val trackAnchor = cachedTrack?.points?.lastOrNull()
         val lat = threat?.lat ?: witness?.lat ?: trackAnchor?.first
         val lon = threat?.lon ?: witness?.lon ?: trackAnchor?.second
-        val isAirOrTrack = threat?.isAircraft == true || (threat == null && cachedTrack != null && agency != KokohoAgency.DRONE)
-        val isDroneEntity = threat?.isDrone == true || agency == KokohoAgency.DRONE
+        val isAirOrTrack = threat?.isAircraft == true || (threat == null && cachedTrack != null && agency != KokohoAgency.DRONE && !isDroneHint)
+        val isDroneEntity = isDroneHint || agency == KokohoAgency.DRONE
         mapTargetIconKind = when {
             threat?.whatCode.equals("FACILITY", ignoreCase = true) -> MapIcons.BadgeIconKind.CAR
             isDroneEntity -> MapIcons.BadgeIconKind.DRONE
@@ -595,7 +604,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                     whatResolution = whatFallback,
                     whoResolution = whoFallback,
                     subjectKindHint = when {
-                        isAirOrTrack || isDroneEntity -> "AIRCRAFT"
+                        isDroneEntity -> "DRONE"
+                        isAirOrTrack -> "AIRCRAFT"
                         whatFallback == "Agent" -> "AGENT"
                         whatFallback == "Facility" -> "FACILITY"
                         else -> "VEHICLE"
@@ -755,7 +765,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             if (witness.badgeNumber.isNotBlank()) addKeyValueRow(repCard, "Badge #", witness.badgeNumber)
             if (witness.vehicleNumber.isNotBlank()) addKeyValueRow(repCard, "Vehicle / Fleet #", witness.vehicleNumber)
             if (witness.plateNumber.isNotBlank()) addKeyValueRow(repCard, "Plate / Tail #", witness.plateNumber)
-            if (witness.accessoryKind.isNotBlank()) addKeyValueRow(repCard, "Accessory", witness.accessoryKind)
+            if (witness.accessoryKind.isNotBlank() && !(isDroneEntity && witness.accessoryKind.equals("Other Tactical Kit", ignoreCase = true))) {
+                addKeyValueRow(repCard, "Accessory", witness.accessoryKind)
+            }
             if (witness.notes.isNotBlank()) addKeyValueRow(repCard, "Notes", witness.notes)
 
             val linkedPid = witness.personId

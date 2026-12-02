@@ -20,7 +20,6 @@ object VisualMode {
         STATUS("status", "Status bar"),
         DEVICE_DETAIL("detail", "Device details"),
         SATELLITES("gnss", "Satellites"),
-        CELLS("cells", "Cell towers"),
         WAZE("waze", "Waze status"),
         AIRCRAFT("aircraft", "Aircraft"),
         TRIPS("trips", "Recorded traces")

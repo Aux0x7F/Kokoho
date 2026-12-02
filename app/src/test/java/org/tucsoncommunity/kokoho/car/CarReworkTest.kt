@@ -17,12 +17,10 @@ import org.tucsoncommunity.kokoho.data.AlertLog
 import org.tucsoncommunity.kokoho.detect.AddressType
 import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.Category
-import org.tucsoncommunity.kokoho.detect.CellAnalyzer
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
 import org.tucsoncommunity.kokoho.detect.Hit
 import org.tucsoncommunity.kokoho.detect.RemoteId
 import org.tucsoncommunity.kokoho.receiver.AlertActionReceiver
-import org.tucsoncommunity.kokoho.service.CellTowerStore
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import org.tucsoncommunity.kokoho.ui.DeviceFilter
@@ -205,19 +203,7 @@ class CarReworkTest {
     }
 
     @Test
-    fun cellsHardwareAndMoreScreensBuild() {
-        assertEquals(1, rows(CellsScreen(car).onGetTemplate()).size) // status row only
-        val serving = CellAnalyzer.Cell(CellAnalyzer.Rat.LTE, true, "001", "01", 100, 12345L, -95, operator = "Test Net")
-        val neighbour = CellAnalyzer.Cell(CellAnalyzer.Rat.LTE, false, null, null, null, null, -110, pci = 7)
-        CellTowerStore.record(car, listOf(serving, neighbour), null)
-        val c = rows(CellsScreen(car).onGetTemplate())
-        assertEquals(3, c.size)
-        assertTrue(c[1].title.toString().endsWith("serving"))
-        assertTrue(CellsScreen.summary()!!.contains("1 neighbour"))
-        // With cells known and no camera ahead, home lists them too.
-        assertTrue(rows(HomeScreen(car).onGetTemplate()).any { it.title.toString() == "Cell towers" })
-        CellTowerStore.forget(car)
-
+    fun hardwareAndMoreScreensBuild() {
         val hw = rows(HardwareScreen(car).onGetTemplate()).map { it.title.toString() }
         assertEquals(listOf("Phone radios", "ESP32 on USB", "OUI-SPY over Bluetooth", "USB WiFi adapter"), hw)
 
@@ -327,7 +313,7 @@ class CarReworkTest {
         ScanForegroundService.isRunning = false
         DeviceRegistry.clear()
         val all = listOf(
-            HomeScreen(car), NearbyDevicesScreen(car), RecentAlertsScreen(car), CellsScreen(car), HardwareScreen(car),
+            HomeScreen(car), NearbyDevicesScreen(car), RecentAlertsScreen(car), HardwareScreen(car),
             MoreScreen(car), DevicesMapScreen(car), NearbyMapScreen(car), LiveMapScreen(car),
             DeviceDetailScreen(car, axonMac), TrackerIgnoreScreen(car, axonMac)
         ) + DeviceFilter.entries.map { DeviceListScreen(car, it) }

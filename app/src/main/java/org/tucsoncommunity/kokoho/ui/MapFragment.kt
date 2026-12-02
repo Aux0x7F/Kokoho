@@ -65,11 +65,9 @@ class MapFragment : Fragment() {
     companion object {
         /** Heading up turns the map only above this speed (~5 km/h): stopped, GPS bearing is noise. */
         const val HEADING_MIN_SPEED_MS = 1.4f
-        /** Open the map centred here (e.g. a cell tower), without following your position. */
+        /** Open the map centred here, without following your position. */
         const val EXTRA_CENTER_LAT = "center_lat"
         const val EXTRA_CENTER_LON = "center_lon"
-        /** Turn the cell tower layer on. */
-        const val EXTRA_SHOW_TOWERS = "show_towers"
         /**
          * An aircraft's ICAO address (hex): the map opens on where it is now when the ADS-B feed still
          * has it, else on [EXTRA_CENTER_LAT] / [EXTRA_CENTER_LON] (its last known position), with its details.
@@ -553,7 +551,6 @@ class MapFragment : Fragment() {
             }
         }
 
-        if (args.getBoolean(EXTRA_SHOW_TOWERS, false)) Prefs.setShowCellTowers(act, true)
         setupFilterChips()
         styleFollowButton()
         // Long-press names an icon-only button; the ones whose meaning changes update it with their description.
@@ -2492,7 +2489,7 @@ class MapFragment : Fragment() {
         val placed = devices.filter { it.place != null }
         for ((f, chip) in filterChips) {
             val n = when (f) {
-                DeviceFilter.CELLS -> rf?.towerCount ?: 0
+                DeviceFilter.CELLS -> 0
                 DeviceFilter.WAZE -> org.tucsoncommunity.kokoho.online.WazePolice.latest.size
                 DeviceFilter.AIRCRAFT -> org.tucsoncommunity.kokoho.online.PoliceAircraft.all().size
                 DeviceFilter.RADIO, DeviceFilter.TALKGROUPS -> 0

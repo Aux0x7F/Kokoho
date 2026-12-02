@@ -209,7 +209,6 @@ class KokohoMediaService : MediaBrowserServiceCompat() {
             if (org.tucsoncommunity.kokoho.nav.Navigator.active) playable(ACTION_NAV_MUTE, if (Prefs.navVoice(this)) "Mute spoken directions" else "Turn spoken directions back on",
                 if (Prefs.navVoice(this)) "Detection alerts keep sounding" else "Directions are muted; detection alerts still sound",
                 dot(if (Prefs.navVoice(this)) CarUi.CLEAR_COLOR else CarUi.WEAK_COLOR)) else null,
-            CellsScreen.summary()?.let { playable(INFO_CELLS, "Cell towers", it, dot(0xFF7B1FA2.toInt())) },
             playable(INFO_HARDWARE, "Hardware", hardwareSummary(), dot(0xFF0B5C63.toInt()))
         )
     }
@@ -362,8 +361,6 @@ class KokohoMediaService : MediaBrowserServiceCompat() {
         id.startsWith(AIRCRAFT) -> policeAircraft().firstOrNull { it.first.plane.hex == id.removePrefix(AIRCRAFT) }?.let { (seen, line) ->
             Card(id, seen.hit!!.label, line, seen.hit.evidence.take(160), AIRCRAFT_COLOR, "AIRCRAFT", "${seen.hit.confidence}%")
         }
-        id == INFO_CELLS -> Card(id, "Cell towers", CellsScreen.summary() ?: "No cell information", null,
-            0xFF7B1FA2.toInt(), "CELL", null)
         id == INFO_HARDWARE -> Card(id, "Hardware", hardwareSummary(), null, 0xFF0B5C63.toInt(), "HARDWARE", null)
         else -> null
     }
@@ -497,7 +494,6 @@ class KokohoMediaService : MediaBrowserServiceCompat() {
         private const val INFO_CLEAR = "info:clear"
         private const val INFO_NO_CAMERAS = "info:nocams"
         private const val INFO_NO_ALERTS = "info:noalerts"
-        private const val INFO_CELLS = "info:cells"
         private const val INFO_HARDWARE = "info:hw"
         private const val HEADLINE = "headline"
         private const val MESSAGE = "message"

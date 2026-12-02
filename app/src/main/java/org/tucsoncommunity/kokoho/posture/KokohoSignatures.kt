@@ -4731,18 +4731,47 @@ object KokohoSignatures {
         witness: WitnessReportRecord? = null
     ): String {
         if (hasConfirmingReport(witness) && witness != null) {
-            val ag = (KokohoAgency.fromCode(witness.agencyCode) ?: threat.agency).friendlyLabel
-            val subjectText = when {
-                witness.agentName.isNotBlank() && witness.badgeNumber.isNotBlank() -> "${witness.agentName} (#${witness.badgeNumber.removePrefix("#")})"
-                witness.agentName.isNotBlank() -> witness.agentName
-                witness.vehicleNumber.isNotBlank() -> "Veh #${witness.vehicleNumber.removePrefix("#")}"
-                witness.plateNumber.isNotBlank() -> "Plate ${witness.plateNumber}"
-                witness.accessoryKind.isNotBlank() -> witness.accessoryKind
-                witness.badgeNumber.isNotBlank() -> "Badge #${witness.badgeNumber.removePrefix("#")}"
-                else -> ""
-            }
-            if (subjectText.isNotBlank()) {
-                return "Confirmed $ag: $subjectText"
+            val witnessAg = KokohoAgency.fromCode(witness.agencyCode)
+            val isLegacyMisfiledDroneWitness = threat.isDrone && (
+                witnessAg == null ||
+                    witnessAg == KokohoAgency.UNKNOWN ||
+                    witnessAg == KokohoAgency.SUSPICIOUS ||
+                    witnessAg == KokohoAgency.DRONE ||
+                    witness.subjectKind.equals("ACCESSORY", ignoreCase = true) ||
+                    witness.subjectKind.equals("VEHICLE", ignoreCase = true)
+                )
+            if (threat.isDrone) {
+                val droneModelText = listOfNotNull(
+                    witness.vehicleMake.trim().takeIf { it.isNotEmpty() },
+                    witness.vehicleModel.trim().takeIf { it.isNotEmpty() }
+                ).joinToString(" ").ifBlank {
+                    listOfNotNull(
+                        threat.derivedCard?.derivedMake?.trim()?.takeIf { it.isNotEmpty() },
+                        threat.derivedCard?.derivedModel?.trim()?.takeIf { it.isNotEmpty() }
+                    ).joinToString(" ")
+                }
+                if (!isLegacyMisfiledDroneWitness && witnessAg != null) {
+                    val modelSuffix = droneModelText.ifBlank { threat.label.trim() }
+                    if (modelSuffix.isNotBlank()) {
+                        return "Confirmed ${witnessAg.friendlyLabel}: $modelSuffix"
+                    }
+                } else if (threat.label.isNotBlank()) {
+                    return threat.label.trim()
+                }
+            } else {
+                val ag = (witnessAg ?: threat.agency).friendlyLabel
+                val subjectText = when {
+                    witness.agentName.isNotBlank() && witness.badgeNumber.isNotBlank() -> "${witness.agentName} (#${witness.badgeNumber.removePrefix("#")})"
+                    witness.agentName.isNotBlank() -> witness.agentName
+                    witness.vehicleNumber.isNotBlank() -> "Veh #${witness.vehicleNumber.removePrefix("#")}"
+                    witness.plateNumber.isNotBlank() -> "Plate ${witness.plateNumber}"
+                    witness.accessoryKind.isNotBlank() -> witness.accessoryKind
+                    witness.badgeNumber.isNotBlank() -> "Badge #${witness.badgeNumber.removePrefix("#")}"
+                    else -> ""
+                }
+                if (subjectText.isNotBlank()) {
+                    return "Confirmed $ag: $subjectText"
+                }
             }
         }
         val evidenceBlob = buildString {

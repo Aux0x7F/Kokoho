@@ -362,20 +362,6 @@ internal object MapDialogs {
             .setNegativeButton("Cancel", null)
             .show()
     }
-
-    fun showTower(a: AppCompatActivity, t: org.tucsoncommunity.kokoho.service.CellTowerStore.Tower) {
-        val net = listOfNotNull(t.operator, "${t.mcc ?: "?"}-${t.mnc ?: "?"}").joinToString(" · ")
-        val dateFmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
-        MaterialAlertDialogBuilder(a)
-            .setTitle(t.ratLabel)
-            .setMessage("$net\nArea ${t.area ?: "?"} · Cell ${t.cellId}" +
-                (t.bestDbm?.let { "\nStrongest signal $it dBm" } ?: "") +
-                "\nSeen ${t.timesSeen}×, last ${dateFmt.format(java.util.Date(t.lastSeen))}" +
-                "\n\nPlaced where your phone heard it strongest: an estimate, not the tower's exact position.")
-            .setPositiveButton("All towers") { _, _ -> a.startActivity(Intent(a, CellTowersActivity::class.java)) }
-            .setNegativeButton("Close", null)
-            .show()
-    }
 }
 
 /** Shapes on the map, as (lat, lon) rings (closed: the last point repeats the first). */

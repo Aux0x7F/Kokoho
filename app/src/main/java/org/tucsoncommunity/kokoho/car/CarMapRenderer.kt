@@ -52,16 +52,13 @@ class CarMapRenderer(private val carContext: CarContext, private val scope: Coro
     private var devices = FolderOverlay()
     private var cameras = FolderOverlay()
     private var me = FolderOverlay()
-    private var towers = FolderOverlay()
     /** Icons are built once per map, not on every redraw (keyed by colour and size). */
     private val dotIcons = HashMap<Long, android.graphics.drawable.Drawable>()
     private var cameraIcons: Map<KnownCamera.Kind, BitmapDrawable> = emptyMap()
     private var fadedCameraIcons: Map<KnownCamera.Kind, BitmapDrawable> = emptyMap()
-    private var towerIcon: BitmapDrawable? = null
     /** What the marker layers were last built from: unchanged data isn't rebuilt. */
     private var devicesKey: Any? = null
     private var camerasKey: Any? = null
-    private var towersKey: Any? = null
     /** The navigation route; created with each map (osmdroid needs the MapView for it). */
     private var route: Polyline? = null
     private var visibleArea: Rect? = null
@@ -89,8 +86,8 @@ class CarMapRenderer(private val carContext: CarContext, private val scope: Coro
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
             )
             val p = Presentation(carContext, vd.display)
-            devices = FolderOverlay(); cameras = FolderOverlay(); me = FolderOverlay(); towers = FolderOverlay()
-            dotIcons.clear(); devicesKey = null; camerasKey = null; towersKey = null
+            devices = FolderOverlay(); cameras = FolderOverlay(); me = FolderOverlay()
+            dotIcons.clear(); devicesKey = null; camerasKey = null
             val m = MapView(p.context).apply {
                 setTileSource(TileSourceFactory.MAPNIK)
                 setMultiTouchControls(false) // touch comes from the car via onScroll/onScale
@@ -98,7 +95,6 @@ class CarMapRenderer(private val carContext: CarContext, private val scope: Coro
                 minZoomLevel = 4.0
                 maxZoomLevel = 19.0
                 controller.setZoom(16.0)
-                overlays.add(towers)
                 overlays.add(cameras)
                 overlays.add(devices)
                 overlays.add(me)
@@ -112,7 +108,6 @@ class CarMapRenderer(private val carContext: CarContext, private val scope: Coro
             fadedCameraIcons = KnownCamera.Kind.entries.associateWith {
                 BitmapDrawable(m.context.resources, MapIcons.cameraIcon(dp * 1.6f, it)).apply { alpha = 90 }
             }
-            towerIcon = BitmapDrawable(m.context.resources, MapIcons.towerIcon(dp * 1.3f))
             display = vd; presentation = p; map = m
             applyDayNight()
             main.post(tick)
@@ -215,19 +210,6 @@ class CarMapRenderer(private val carContext: CarContext, private val scope: Coro
             for (d in placed) {
                 val icon = dotIcons.getOrPut((d.color.toLong() shl 8) or d.sizeDp.toLong()) { MapIcons.dot(dp, d.color, d.sizeDp) }
                 devices.add(marker(m, d.lat, d.lon, icon))
-            }
-        }
-
-        // Cell towers (phone map menu: Show cell towers), at their estimated spots.
-        val showTowers = Prefs.showCellTowers(carContext)
-        val tKey = if (showTowers) org.tucsoncommunity.kokoho.service.CellTowerStore.currentAt / 30_000L else null
-        if (tKey != towersKey) {
-            towersKey = tKey
-            towers.items.clear()
-            if (showTowers) org.tucsoncommunity.kokoho.service.CellTowerStore.all(carContext).forEach { t ->
-                val lat = t.bestLat ?: return@forEach
-                val lon = t.bestLon ?: return@forEach
-                towers.add(marker(m, lat, lon, towerIcon))
             }
         }
 

@@ -46,7 +46,6 @@ class RecentAlertsScreen(carContext: CarContext) : LiveScreen(carContext, period
             val cam = AlprStore.cameras.firstOrNull { "alpr:" + it.osmId == e.key }
             if (cam != null) return { screenManager.push(PlaceFocusScreen.forCamera(carContext, cam)) }
         }
-        if (e.key.startsWith("cell")) return { screenManager.push(CellsScreen(carContext)) }
         val lat = e.lat ?: return null
         val lon = e.lon ?: return null
         return { screenManager.push(PlaceFocusScreen(carContext, e.label, e.evidence.take(80), lat, lon, color, "!")) }

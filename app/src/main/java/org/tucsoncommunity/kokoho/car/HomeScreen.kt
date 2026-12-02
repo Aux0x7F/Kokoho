@@ -34,7 +34,6 @@ class HomeScreen(carContext: CarContext) : LiveScreen(carContext) {
         val newestAlert: AlertLog.Entry?,
         val silenced: String,
         val liveMap: Boolean,
-        val cellSummary: String?,
         /** Scanning with the phone screen off: Android limits Bluetooth scanning then. */
         val screenOff: Boolean
     )
@@ -54,7 +53,6 @@ class HomeScreen(carContext: CarContext) : LiveScreen(carContext) {
             newestAlert = alerts.firstOrNull(),
             silenced = CarUi.silencedText(carContext),
             liveMap = liveMapAvailable(carContext),
-            cellSummary = if (running) CellsScreen.summary() else null,
             screenOff = running && !phoneScreenOn(carContext)
         )
     }
@@ -65,7 +63,7 @@ class HomeScreen(carContext: CarContext) : LiveScreen(carContext) {
         return listOf(
             m.running, m.devices, m.flagged, m.headline, m.camera?.first?.osmId, m.camera?.second?.let { (it / 50).toInt() },
             m.alerts, m.newestAlert?.time, m.newestAlert?.let { CarUi.ageText(now - it.time) }, m.silenced, m.liveMap,
-            m.cellSummary, Prefs.alertsMuted(carContext), m.screenOff
+            Prefs.alertsMuted(carContext), m.screenOff
         )
     }
 
@@ -98,12 +96,7 @@ class HomeScreen(carContext: CarContext) : LiveScreen(carContext) {
         }
         rows += row("Nearby devices (${m.devices})", "Flagged, trackers, drones and more",
             icon = R.drawable.ic_car_drone, browsable = true) { screenManager.push(NearbyDevicesScreen(carContext)) }
-        if (m.camera == null && m.cellSummary != null) {
-            rows += row("Cell towers", m.cellSummary, icon = R.drawable.ic_car_tower, browsable = true) {
-                screenManager.push(CellsScreen(carContext))
-            }
-        }
-        rows += row("More", "Snooze alerts, voice, cell towers, hardware", icon = R.drawable.ic_car_more, browsable = true) {
+        rows += row("More", "Snooze alerts, voice, hardware", icon = R.drawable.ic_car_more, browsable = true) {
             screenManager.push(MoreScreen(carContext))
         }
         // More must stay reachable even when the host limits the row count.

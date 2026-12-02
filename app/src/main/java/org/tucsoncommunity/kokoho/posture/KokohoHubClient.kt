@@ -614,9 +614,93 @@ object KokohoHubClient {
         internal set
 
     fun hasFreshHubFlightSync(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (!KokohoSignatures.isAuxnetEnabled(context) || !DeviceTrustManager.isEnrolled(context)) return false
+        if (!KokohoSignatures.isAuxnetEnabled(context)) return false
         val syncedAt = lastHubFlightSyncAtMs
         return syncedAt > 0L && (nowMs - syncedAt) in 0L..HUB_FLIGHT_SYNC_FRESH_MS
+    }
+
+    internal fun executePublicOrEnvelopedGet(
+        context: Context,
+        pathAndQuery: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): DeviceTrustManager.EnvelopedHttpResponse? {
+        val app = context.applicationContext ?: context
+        val cleanPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
+        if (DeviceTrustManager.isEnrolled(app)) {
+            return DeviceTrustManager.executeEnvelopedGet(app, cleanPath, extraHeaders = extraHeaders)
+        }
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            val host = runCatching { URL(hubUrl(app)).host.lowercase(java.util.Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") {
+                return null
+            }
+        }
+        return runCatching {
+            val base = hubUrl(app)
+            val conn = (URL("$base$cleanPath").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                setRequestProperty("Accept", "application/json")
+                for ((k, v) in extraHeaders) setRequestProperty(k, v)
+            }
+            try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                DeviceTrustManager.EnvelopedHttpResponse(
+                    code = code,
+                    body = body,
+                    etag = conn.getHeaderField("ETag")
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    internal fun executePublicOrEnvelopedPost(
+        context: Context,
+        pathAndQuery: String,
+        plainJson: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): DeviceTrustManager.EnvelopedHttpResponse? {
+        val app = context.applicationContext ?: context
+        val cleanPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
+        if (DeviceTrustManager.isEnrolled(app)) {
+            return DeviceTrustManager.executeEnvelopedPost(app, cleanPath, plainJson, extraHeaders = extraHeaders)
+        }
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            val host = runCatching { URL(hubUrl(app)).host.lowercase(java.util.Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") {
+                return null
+            }
+        }
+        return runCatching {
+            val base = hubUrl(app)
+            val conn = (URL("$base$cleanPath").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                for ((k, v) in extraHeaders) setRequestProperty(k, v)
+            }
+            try {
+                conn.outputStream.use { it.write(plainJson.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                DeviceTrustManager.EnvelopedHttpResponse(
+                    code = code,
+                    body = body,
+                    etag = conn.getHeaderField("ETag")
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     @Volatile
@@ -878,7 +962,7 @@ object KokohoHubClient {
             val appliedCount = runCatching {
                 val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val sinceMs = prefs.getLong(KEY_LAST_AIRCRAFT_DELTA_MS, 0L).coerceAtLeast(0L)
-                val resp = DeviceTrustManager.executeEnvelopedGet(app, "/v1/aircraft/delta?since_ms=$sinceMs")
+                val resp = executePublicOrEnvelopedGet(app, "/v1/aircraft/delta?since_ms=$sinceMs")
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     val (count, maxTs) = parseAndApplyAircraftDeltaJson(resp.body)
                     val nextSince = if (maxTs > sinceMs) maxTs else System.currentTimeMillis()
@@ -926,7 +1010,7 @@ object KokohoHubClient {
                     KokohoGraphBridge.hexRes5DiskCsv(loc.latitude, loc.longitude, 25_000.0)
                 }.orEmpty()
                 val encSectors = java.net.URLEncoder.encode(sectors, "UTF-8")
-                val resp = DeviceTrustManager.executeEnvelopedGet(
+                val resp = executePublicOrEnvelopedGet(
                     app,
                     "/v1/clutter?sectors=$encSectors&since_epoch=$sinceEpoch"
                 )
@@ -961,17 +1045,15 @@ object KokohoHubClient {
             var lastTrendsRefreshAt = System.currentTimeMillis()
             while (isActive) {
                 try {
-                    if (!DeviceTrustManager.isEnrolled(app)) {
-                        statusLabel = "unenrolled"
-                        delay(15_000L)
-                        continue
-                    }
-                    val capStandard = DeviceTrustManager.shouldCapScopeToStandard(app)
+                    val enrolled = DeviceTrustManager.isEnrolled(app)
+                    val capStandard = enrolled && DeviceTrustManager.shouldCapScopeToStandard(app)
                     val nowLoop = System.currentTimeMillis()
                     if (nowLoop - lastTrendsRefreshAt >= 60_000L) {
                         lastTrendsRefreshAt = nowLoop
                         syncHistoricalEntities(app)
-                        syncWitnessReports(app)
+                        if (enrolled) {
+                            syncWitnessReports(app)
+                        }
                     }
                     val base = hubUrl(app)
                     val url = URL("$base${buildStreamRequestPath(app)}")
@@ -985,12 +1067,14 @@ object KokohoHubClient {
                             setRequestProperty(DeviceTrustManager.HEADER_SCOPE_CAP, DeviceTrustManager.SCOPE_STANDARD)
                         }
                         if (lastSeq > 0) setRequestProperty("Last-Event-ID", lastSeq.toString())
-                        streamTag = DeviceTrustManager.attachSignedHeadersWithTag(app, this)
+                        if (enrolled) {
+                            streamTag = DeviceTrustManager.attachSignedHeadersWithTag(app, this)
+                        }
                     }
                     try {
                         val code = conn.responseCode
                         if (code in 200..299) {
-                            statusLabel = "connected"
+                            statusLabel = if (enrolled) "connected" else "connected (public)"
                             lastCheckinMs = System.currentTimeMillis()
                             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                                 var currentId = lastSeq
@@ -1059,8 +1143,13 @@ object KokohoHubClient {
             return
         }
         scope.launch {
+            val enrolled = DeviceTrustManager.isEnrolled(app)
             runCatching {
-                val resp = DeviceTrustManager.executeEnvelopedPost(app, buildCheckinRequestPath(app), "{}")
+                val resp = if (enrolled) {
+                    DeviceTrustManager.executeEnvelopedPost(app, buildCheckinRequestPath(app), "{}")
+                } else {
+                    executePublicOrEnvelopedGet(app, buildStateRequestPath(app))
+                }
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     val snap = gson.fromJson(resp.body, StateSnapshot::class.java)
                     if (snap != null) {
@@ -1068,11 +1157,11 @@ object KokohoHubClient {
                         val syncedNow = System.currentTimeMillis()
                         lastCheckinMs = syncedNow
                         lastHubFlightSyncAtMs = syncedNow
-                        statusLabel = "live (seq ${snap.seq})"
+                        statusLabel = if (enrolled) "live (seq ${snap.seq})" else "live (public seq ${snap.seq})"
                     }
                 }
             }
-            if (DeviceTrustManager.isEnrolled(app)) {
+            if (enrolled) {
                 PriorityVault.syncAllAsync(app)
                 KokohoGraphBridge.ensureClutterSeedLoaded(app)
                 syncAircraftDelta(app)
@@ -1080,18 +1169,23 @@ object KokohoHubClient {
                 syncHistoricalEntities(app)
                 syncWitnessReports(app)
             } else {
-                // Public plates are available without seat enrollment
+                // Unseated users still receive public detections, history, aircraft, clutter, panics, and P1 plates.
                 PriorityVault.syncP1PlatesAsync(app)
+                KokohoGraphBridge.ensureClutterSeedLoaded(app)
+                syncAircraftDelta(app)
+                syncClutter(app)
+                syncHistoricalEntities(app)
+                refreshActivePanicsAsync(app)
             }
         }
     }
 
-    /** Fetches current state snapshot (`GET /v1/state`) over ECDH AEAD envelope. */
+    /** Fetches current state snapshot (`GET /v1/state`), using ECDH AEAD envelope when enrolled or public HTTPS otherwise. */
     fun fetchStateSnapshot(context: Context, onComplete: ((StateSnapshot?) -> Unit)? = null) {
         val app = context.applicationContext ?: context
         scope.launch {
             val parsed = runCatching {
-                val resp = DeviceTrustManager.executeEnvelopedGet(app, buildStateRequestPath(app))
+                val resp = executePublicOrEnvelopedGet(app, buildStateRequestPath(app))
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     gson.fromJson(resp.body, StateSnapshot::class.java)?.also { snap ->
                         applyStateSnapshot(app, snap)
@@ -1251,7 +1345,7 @@ object KokohoHubClient {
                 val includeMilitary = KokohoSignatures.isMapMilitaryEnabled(app)
                 val minThreat = minThreatForCurrentCaution(app)
                 val trendsPath = buildTrendsRequestPath(app, explicitWindowMs = explicitWindowMs, nowMs = nowStartMs)
-                val envResp = DeviceTrustManager.executeEnvelopedGet(app, trendsPath)
+                val envResp = executePublicOrEnvelopedGet(app, trendsPath)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
                     val syncedAtMs = System.currentTimeMillis()
                     lastHubFlightSyncAtMs = syncedAtMs
@@ -1700,7 +1794,7 @@ object KokohoHubClient {
             val tracks = runCatching {
                 val milAllowed = KokohoSignatures.isMapMilitaryEnabled(app)
                 val flightsPath = buildFlightsRequestPath(app, target, windowMs, nowMs)
-                val envResp = DeviceTrustManager.executeEnvelopedGet(app, flightsPath)
+                val envResp = executePublicOrEnvelopedGet(app, flightsPath)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
                     lastHubFlightSyncAtMs = nowMs
                     val type = object : com.google.gson.reflect.TypeToken<List<RemoteFlightTrack>>() {}.type
@@ -2030,7 +2124,7 @@ object KokohoHubClient {
         scope.launch {
             val result = runCatching {
                 val encoded = java.net.URLEncoder.encode(targetKey.trim(), "UTF-8")
-                val envResp = DeviceTrustManager.executeEnvelopedGet(app, "/v1/details?target_key=$encoded")
+                val envResp = executePublicOrEnvelopedGet(app, "/v1/details?target_key=$encoded")
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
                     val dto = gson.fromJson(envResp.body, RemoteEntityDetailsDto::class.java)
                     if (dto != null) {
@@ -2342,7 +2436,7 @@ object KokohoHubClient {
         scope.launch {
             runCatching {
                 val headers = if (rKey.isNotEmpty()) mapOf("x-kokoho-room-key" to rKey) else emptyMap()
-                val envResp = DeviceTrustManager.executeEnvelopedPost(app, "/v1/room/ingest", json, extraHeaders = headers)
+                val envResp = executePublicOrEnvelopedPost(app, "/v1/room/ingest", json, extraHeaders = headers)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
                     handleRoomIngestResponse(
                         context = app,
@@ -2400,19 +2494,19 @@ object KokohoHubClient {
 
     /**
      * Synchronous back-sync executor (usable directly in unit tests with a custom [postFn]).
-     * Works for any seated user even when live sharing (`isSensorContributor`) is currently OFF.
+     * Works for both seated and unseated users even when live sharing (`isSensorContributor`) is currently OFF.
      */
     internal fun runBackSyncBlocking(
         context: Context,
         windowMs: Long,
         nowMs: Long = System.currentTimeMillis(),
         postFn: (path: String, jsonBody: String, headers: Map<String, String>) -> Pair<Int, String?>? = { path, body, headers ->
-            val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, path, body, extraHeaders = headers)
+            val resp = executePublicOrEnvelopedPost(context.applicationContext ?: context, path, body, extraHeaders = headers)
             resp?.let { it.code to it.body }
         }
     ): BackSyncResult {
         val app = context.applicationContext ?: context
-        if (!DeviceTrustManager.isEnrolled(app)) {
+        if (!KokohoSignatures.isAuxnetEnabled(app)) {
             return BackSyncResult(uploaded = 0, alreadyShared = 0, failed = 0, totalCandidates = 0)
         }
         val candidates = KokohoDatabaseV2.queryBackSyncObservations(app, windowMs = windowMs, nowMs = nowMs)
@@ -2529,7 +2623,7 @@ object KokohoHubClient {
                 "originator_token" to originatorToken
             )
         )
-        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/trigger", body)
+        val resp = executePublicOrEnvelopedPost(context.applicationContext ?: context, "/v1/panic/trigger", body)
         if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 val next = latestActivePanics.filterNot { it.panicId == p.panicId } + p
@@ -2556,7 +2650,7 @@ object KokohoHubClient {
                 "originator_token" to originatorToken
             )
         )
-        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/upgrade", body)
+        val resp = executePublicOrEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/upgrade", body)
         if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 latestActivePanics = latestActivePanics.filterNot { it.panicId == p.panicId } + p
@@ -2570,7 +2664,7 @@ object KokohoHubClient {
         voterId: String
     ): RemotePanicAlert? = runCatching {
         val body = gson.toJson(mapOf("voter_id" to voterId))
-        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/all-clear", body)
+        val resp = executePublicOrEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/all-clear", body)
         if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 latestActivePanics = if (p.status == "ACTIVE") {
@@ -2588,7 +2682,7 @@ object KokohoHubClient {
         originatorToken: String
     ): RemotePanicAlert? = runCatching {
         val body = gson.toJson(mapOf("originator_token" to originatorToken))
-        val resp = DeviceTrustManager.executeEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/false-alarm", body)
+        val resp = executePublicOrEnvelopedPost(context.applicationContext ?: context, "/v1/panic/$panicId/false-alarm", body)
         if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 latestActivePanics = latestActivePanics.filterNot { it.panicId == p.panicId } + p
@@ -2600,7 +2694,7 @@ object KokohoHubClient {
         val app = context.applicationContext ?: context
         scope.launch {
             val res = runCatching {
-                val resp = DeviceTrustManager.executeEnvelopedGet(app, "/v1/panic/active")
+                val resp = executePublicOrEnvelopedGet(app, "/v1/panic/active")
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
                     gson.fromJson(resp.body, PanicListResponse::class.java)?.panics
                 } else null

@@ -16,7 +16,7 @@ class MoreScreen(carContext: CarContext) : LiveScreen(carContext, periodMs = 5_0
 
     override fun contentKey(): Any = listOf(
         CarUi.silencedText(carContext), Prefs.carVoice(carContext), Prefs.shortVoice(carContext),
-        Prefs.excludeAirTags(carContext), CellsScreen.summary()
+        Prefs.excludeAirTags(carContext)
     )
 
     override fun render(): Template {
@@ -55,8 +55,6 @@ class MoreScreen(carContext: CarContext) : LiveScreen(carContext, periodMs = 5_0
                 org.tucsoncommunity.kokoho.util.AlertPlayer.testVoice(carContext, !short)
                 invalidate()
             },
-            row("Cell towers", CellsScreen.summary() ?: "Serving cell, neighbours and fake-cell checks",
-                icon = R.drawable.ic_car_tower, browsable = true) { screenManager.push(CellsScreen(carContext)) },
             row("Hardware", "ESP32, Marauder, OUI-SPY, USB WiFi adapter",
                 icon = R.drawable.ic_car_usb, browsable = true) { screenManager.push(HardwareScreen(carContext)) },
             row("AirTags count as trackers: ${if (noAirTags) "No" else "Yes"}",

@@ -3,7 +3,7 @@
 -allowaccessmodification
 -overloadaggressively
 -renamesourcefileattribute SourceFile
--keepattributes Signature,*Annotation*
+-keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
 
 # Strip debug and verbose log calls from release bytecode.
 -assumenosideeffects class android.util.Log {
@@ -81,6 +81,9 @@
     org.tucsoncommunity.kokoho.posture.KokohoSignatures$CatalogJson,
     org.tucsoncommunity.kokoho.posture.KokohoSignatures$LearnedMacIntel,
     org.tucsoncommunity.kokoho.posture.KokohoSignatures$LearnedMacBlock,
+    org.tucsoncommunity.kokoho.posture.KokohoSignatures$OwnTpmsEntry,
+    org.tucsoncommunity.kokoho.posture.KokohoSignatures$LearnedTpmsIntel,
+    org.tucsoncommunity.kokoho.posture.KokohoSignatures$SuspicionFeedbackRecord,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteFlightTrack,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteWitnessDto,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$SyncedPlateRecord,
@@ -98,8 +101,7 @@
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$TrendsSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$StateSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemotePanicAlert,
-    org.tucsoncommunity.kokoho.sdr.FreqNames$Name,
-    org.tucsoncommunity.kokoho.service.CellTowerStore$Tower {
+    org.tucsoncommunity.kokoho.sdr.FreqNames$Name {
     <init>(...);
 }
 
@@ -158,6 +160,9 @@
     org.tucsoncommunity.kokoho.posture.KokohoSignatures$CatalogJson,
     org.tucsoncommunity.kokoho.posture.KokohoSignatures$LearnedMacIntel,
     org.tucsoncommunity.kokoho.posture.KokohoSignatures$LearnedMacBlock,
+    org.tucsoncommunity.kokoho.posture.KokohoSignatures$OwnTpmsEntry,
+    org.tucsoncommunity.kokoho.posture.KokohoSignatures$LearnedTpmsIntel,
+    org.tucsoncommunity.kokoho.posture.KokohoSignatures$SuspicionFeedbackRecord,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteFlightTrack,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemoteWitnessDto,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$SyncedPlateRecord,
@@ -175,8 +180,7 @@
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$TrendsSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$StateSnapshot,
     org.tucsoncommunity.kokoho.posture.KokohoHubClient$RemotePanicAlert,
-    org.tucsoncommunity.kokoho.sdr.FreqNames$Name,
-    org.tucsoncommunity.kokoho.service.CellTowerStore$Tower {
+    org.tucsoncommunity.kokoho.sdr.FreqNames$Name {
     <fields>;
 }
 

@@ -3653,27 +3653,6 @@ object KokohoPostureEngine {
                 snap = snap
             )
         }
-        val cellAnom = org.tucsoncommunity.kokoho.service.CellMonitor.lastAnomaly
-        if (cellAnom != null && nowMs - cellAnom.first <= KIT_FUSION_WINDOW_MS) {
-            kitEntries += KitEntry(
-                capLabel = "Cell Anomaly",
-                isBodycam = false,
-                isPrinter = false,
-                facetPrefix = "cell:anom",
-                badge = EvidenceBadge(
-                    kind = "CELL_ANOMALY",
-                    facetKey = "cell:anom:${cellAnom.second.key}",
-                    detail = "IMSI/Cell Anomaly: ${cellAnom.second.title} (${cellAnom.second.confidence}%)",
-                    weight = 0.75,
-                    lastSeenMs = cellAnom.first
-                ),
-                lastSeen = cellAnom.first,
-                normMac = null,
-                obsLat = userLoc?.latitude,
-                obsLon = userLoc?.longitude,
-                snap = null
-            )
-        }
         if (kitEntries.isNotEmpty()) {
             val attachedKitMacs = mutableSetOf<String>()
             val kitsByVehicleUuid = linkedMapOf<String, MutableList<KitEntry>>()
@@ -8641,7 +8620,8 @@ object KokohoPostureEngine {
             else -> "${effectiveAgency.shortName} (${threat.classificationConfidence}%)"
         }
         val subjectKindHint = when {
-            threat.isAircraft || threat.isDrone -> "AIRCRAFT"
+            threat.isDrone -> "DRONE"
+            threat.isAircraft -> "AIRCRAFT"
             whatResolution == "Agent" || whatResolution == "Drone Operator" -> "AGENT"
             whatResolution == "Facility" -> "FACILITY"
             else -> "VEHICLE"
@@ -8666,7 +8646,18 @@ object KokohoPostureEngine {
                 val airModel = refAir?.model?.takeIf { it.isNotBlank() } ?: mm?.second
                 airMake to airModel
             } else if (threat.isDrone && !isGenericDroneLabel(threat.label)) {
-                val cleaned = threat.label.removePrefix("Confirmed ").removePrefix("Likely ").trim()
+                val baseCleaned = threat.label
+                    .removePrefix("Confirmed ")
+                    .removePrefix("Likely ")
+                    .trim()
+                val cleaned = listOf(" · ", " - ", ": ").firstNotNullOfOrNull { sep ->
+                    val sIdx = baseCleaned.indexOf(sep)
+                    if (sIdx > 0) {
+                        val lhs = baseCleaned.substring(0, sIdx).trim().lowercase(Locale.US)
+                        val rhs = baseCleaned.substring(sIdx + sep.length).trim()
+                        if (rhs.isNotEmpty() && (lhs.contains("drone") || lhs.contains("dron") || lhs == "uas" || lhs == "uav")) rhs else null
+                    } else null
+                } ?: baseCleaned
                 val idx = cleaned.indexOf(' ')
                 if (idx > 0) cleaned.substring(0, idx).trim() to cleaned.substring(idx + 1).trim() else (null to cleaned)
             } else if (subjectKindHint == "VEHICLE") {
@@ -9026,7 +9017,12 @@ object KokohoPostureEngine {
             .filter { !KokohoSignatures.isEntityWhitelisted(context, it.uuid) }
             .map { t ->
                 val witness = KokohoSignatures.getWitnessReport(context, t.uuid, approvedOnly = false)
-                val effectiveAgency = witness?.takeIf { it.isSighting }?.agencyCode?.let { KokohoAgency.fromCode(it) } ?: t.agency
+                val effectiveAgency = witness
+                    ?.takeIf { it.isSighting }
+                    ?.agencyCode
+                    ?.let { KokohoAgency.fromCode(it) }
+                    ?.takeUnless { (t.isDrone || t.agency == KokohoAgency.DRONE) && (it == KokohoAgency.UNKNOWN || it == KokohoAgency.SUSPICIOUS) }
+                    ?: t.agency
                 val isFac = isFacilityEvaluatedThreat(t)
                 val inferredCaps = (t.capabilities + KokohoSignatures.inferCapabilitiesFromEvidence(
                     t.evidenceSources.map { it.facetKey },

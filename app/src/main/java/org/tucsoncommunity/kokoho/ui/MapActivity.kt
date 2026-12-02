@@ -13,11 +13,9 @@ class MapActivity : AppCompatActivity() {
 
     companion object {
         const val HEADING_MIN_SPEED_MS = MapFragment.HEADING_MIN_SPEED_MS
-        /** Open the map centred here (e.g. a cell tower), without following your position. */
+        /** Open the map centred here, without following your position. */
         const val EXTRA_CENTER_LAT = MapFragment.EXTRA_CENTER_LAT
         const val EXTRA_CENTER_LON = MapFragment.EXTRA_CENTER_LON
-        /** Turn the cell tower layer on. */
-        const val EXTRA_SHOW_TOWERS = MapFragment.EXTRA_SHOW_TOWERS
         /** Open the map on an aircraft (its ICAO address): where it is now, else its last known position. */
         const val EXTRA_AIRCRAFT = MapFragment.EXTRA_AIRCRAFT
         /** Open the map on a Waze report (its id), with its details while it's current. */
