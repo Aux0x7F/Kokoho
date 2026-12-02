@@ -45,14 +45,14 @@ sudo /srv/tucsoncommunity/kokoho/hub/releases/<SHA>/target/release/kokoho-hub re
   --srk-file /etc/tucsoncommunity/credentials/tc-kokoho-hub-srk-v1
 sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3* && chmod 0600 /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3*"
 ```
-5. Stage debug APK + `next.json` (`0600 tc-kokoho-hub:root`) under `/var/lib/tucsoncommunity/kokoho/hub/next/`.
+5. Stage debug APK (`kokoho-next.apk` and `kokoho-next-debug.apk`) + `next.json` (`0600 tc-kokoho-hub:root`) under `/var/lib/tucsoncommunity/kokoho/hub/next/`. `next.json` MUST set `"version"` (not only `"version_name"`) and MUST either omit `"apk_url"` (letting Hub default cleanly) or set the exact canonical route `"apk_url": "https://kokoho-next.tucsoncommunity.online/v1/update/next/kokoho-next-debug.apk"` (NEVER `/v1/update/next.apk`).
 6. Atomically flip `/srv/tucsoncommunity/kokoho/hub/next` -> `/srv/tucsoncommunity/kokoho/hub/releases/<SHA>` (`ln -sfn`, `chown -h root:tc-kokoho`), start `tucsoncommunity-kokoho-hub-next.service`, and verify `active`, `NoNewPrivs: 1`, and `VmLck: 4 kB`.
 7. Record proof in `C:\projects\tucsoncommunity.online\CONTRACT.md`.
 
 ## 3. Verification (Positive, Negative, Data & Host Hygiene)
 - Always include `&include_military=1` when checking `/v1/trends`.
 - Verify `200` on `kokoho-next` `/`, `/healthz`, `/guide`, `/v1/sync/p1-plates`, `/v1/trends?hours=168&include_military=1` (plus `min_threat=4` filter and `spatial_resolution`/`threat_level` coverage).
-- Verify `401` unauthenticated on `/v1/update/next`, `/v1/issues`, `/v1/bugs`, `/v1/sync/tier/p2_sector_dir`, and `200` with `seat-006` wallet on `/v1/update/next`.
+- Verify `401` unauthenticated on `/v1/update/next`, `/v1/update/next/kokoho-next-debug.apk`, `/v1/issues`, `/v1/bugs`, `/v1/sync/tier/p2_sector_dir`, AND verify `200` with `seat-006` wallet on BOTH `GET /v1/update/next` (confirming `"version"` and `"version_code"`) AND `HEAD` on the exact `apk_url` returned in that JSON payload.
 - Verify `200` on untouched production `kokoho.tucsoncommunity.online` and sibling tenants (`tucsoncommunity.online`, `foodarmy.tucsoncommunity.online/privacy`, `kindragon.tucsoncommunity.online`).
 - Run `sudo /usr/local/libexec/tucsoncommunity/auxnet-maintenance --mode inspect --instance tucsoncommunity` and confirm `selinux: "Enforcing"`, `localPermissiveTypes: []`, `adHocBackupCount: 0`, `worldAccessibleCount: 0`, `failedUnits: []`.
 
