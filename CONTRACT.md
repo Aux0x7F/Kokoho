@@ -73,4 +73,10 @@ Agents MUST append newly discovered failure modes and durable fixes here:
 
 ## 6. Open Issues (Tracked Backlog)
 
-- None currently blocking staging verification (tracked minor polish: `/app` floating `.kp-banner` top offset overlaps the `Monitor / Map / Search` tab strip while active; pre-existing inline-style CSP warnings on `/guide` when `style-src 'self'` is active).
+- **Production `v0.4.1 / v1.4.1` Backlog (tracked in `kokoho.tucsoncommunity.online/issues`)**:
+  - `iss-1796175244180-bb0321` (`HIGH`, linked to `bug-1796169500754-5c0f02`): Flush USB-only detections on external antenna disconnect and immediately re-evaluate Monitor posture.
+  - `iss-1796175245350-6514fa` (`HIGH`): RTL8814AU US-only patrol channel schedule (`1/6/11` weighted + active 5 GHz, dropping illegal `ch 12/13`) and bad-checksum RX audit.
+  - `iss-1796175246546-a0ba58` (`HIGH`): Fix 60s TPMS retune RTL-SDR bulk endpoint stall (3-5 s drop) and speed up `799-815 MHz` uplink revisit cadence.
+  - `iss-1796175247694-82f4df` (`MEDIUM`): Pass current/dropped GPS coordinates into `KokohoHubClient.submitBugReport` from `KokohoReportWizard`.
+  - `iss-1796175248808-a37a94` (`LOW`): Surface Settings/Guide hint when Android Wi-Fi scan throttling refuses onboard scan requests.
+  - Minor web polish: `/app` floating `.kp-banner` / panic hint top offset over tab strip while visible, and pre-existing inline-style CSP warnings on `/guide`.
