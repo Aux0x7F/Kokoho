@@ -27,8 +27,15 @@
 
 # Gson-serialized models: obfuscate all DTO class names into 'o.*' while keeping constructors & exact JSON field names.
 -keep,allowobfuscation class
+    org.tucsoncommunity.kokoho.posture.EvidenceRefRecord,
+    org.tucsoncommunity.kokoho.posture.FlightPhaseInput,
+    org.tucsoncommunity.kokoho.posture.FlightPhaseAssessment,
     org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo,
     org.tucsoncommunity.kokoho.posture.SurfacedOperationInfo,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$PrimarySlotSpecDto,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$TechnicalSlotSpecDto,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$EvidenceNodeSpecDto,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$OntologySpecDto,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$Observation,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EpochCheckpoint,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterSlice,
@@ -93,8 +100,15 @@
 }
 
 -keepclassmembers class
+    org.tucsoncommunity.kokoho.posture.EvidenceRefRecord,
+    org.tucsoncommunity.kokoho.posture.FlightPhaseInput,
+    org.tucsoncommunity.kokoho.posture.FlightPhaseAssessment,
     org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo,
     org.tucsoncommunity.kokoho.posture.SurfacedOperationInfo,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$PrimarySlotSpecDto,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$TechnicalSlotSpecDto,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$EvidenceNodeSpecDto,
+    org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer$OntologySpecDto,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$Observation,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EpochCheckpoint,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$EncounterSlice,

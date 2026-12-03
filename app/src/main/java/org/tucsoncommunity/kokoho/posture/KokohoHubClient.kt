@@ -57,7 +57,10 @@ object KokohoHubClient {
         @SerializedName("orbit_center_lon") val orbitCenterLon: Double? = null,
         @SerializedName("heading_deg") val headingDeg: Double? = null,
         @SerializedName("speed_mps") val speedMps: Double? = null,
-        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null
+        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null,
+        @SerializedName("flight_phase") val flightPhase: String? = null,
+        @SerializedName("alt_agl_ft") val altAglFt: Double? = null,
+        @SerializedName("behavior_summary") val behaviorSummary: String? = null
     ) {
         val points: List<Pair<Double, Double>>
             get() = simplifiedPolyline.mapNotNull { if (it.size >= 2) it[0] to it[1] else null }
@@ -302,7 +305,8 @@ object KokohoHubClient {
         val sightingCount: Int,
         val corroborationCount: Int,
         val capabilities: List<String>,
-        val recentTracks: List<RemoteFlightTrack>
+        val recentTracks: List<RemoteFlightTrack>,
+        val derivedCard: DerivedEntityCardInfo? = null
     )
 
     data class RemoteConfidence(
@@ -367,7 +371,10 @@ object KokohoHubClient {
         @SerializedName("orbit_center_lon") val orbitCenterLon: Double? = null,
         @SerializedName("heading_deg") val headingDeg: Double? = null,
         @SerializedName("speed_mps") val speedMps: Double? = null,
-        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null
+        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null,
+        @SerializedName("flight_phase") val flightPhase: String? = null,
+        @SerializedName("alt_agl_ft") val altAglFt: Double? = null,
+        @SerializedName("behavior_summary") val behaviorSummary: String? = null
     )
 
     private data class RemoteTrendEntity(
@@ -394,7 +401,10 @@ object KokohoHubClient {
         @SerializedName("orbit_center_lon") val orbitCenterLon: Double? = null,
         @SerializedName("heading_deg") val headingDeg: Double? = null,
         @SerializedName("speed_mps") val speedMps: Double? = null,
-        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null
+        @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null,
+        @SerializedName("flight_phase") val flightPhase: String? = null,
+        @SerializedName("alt_agl_ft") val altAglFt: Double? = null,
+        @SerializedName("behavior_summary") val behaviorSummary: String? = null
     )
 
     data class RemoteHeatmapCell(
@@ -1660,6 +1670,32 @@ object KokohoHubClient {
                 val trendOrbitActive = e.orbitActive ?: if (
                     allNormFacets.any { it.equals("ALERT:TIGHT_ORBIT", ignoreCase = true) }
                 ) true else null
+                val facetAltAglFt = normFacetsList.firstNotNullOfOrNull { f ->
+                    if (f.startsWith("air:alt_ft_agl:", ignoreCase = true)) {
+                        f.substringAfterLast(':').trim().toDoubleOrNull()
+                    } else null
+                }
+                val facetFlightPhase = normFacetsList.firstNotNullOfOrNull { f ->
+                    if (f.startsWith("air:flight_phase:", ignoreCase = true)) {
+                        f.substringAfterLast(':').trim().uppercase().takeIf { it.isNotEmpty() }
+                    } else null
+                }
+                val trendFlightPhase = e.flightPhase?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                    ?: latestTrack?.flightPhase?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                    ?: facetFlightPhase
+                val trendAltAglFt = e.altAglFt ?: latestTrack?.altAglFt ?: facetAltAglFt
+                val trendBehavior = e.behaviorSummary?.takeIf { it.isNotBlank() }
+                    ?: latestTrack?.behaviorSummary?.takeIf { it.isNotBlank() }
+                    ?: trendFlightPhase?.let { phase ->
+                        when (phase) {
+                            "HOVERING" -> "Hovering overhead"
+                            "ORBITING" -> "Orbiting overhead"
+                            "COMB_GRID" -> "Comb/grid survey"
+                            "LOW_PASS" -> "Low-altitude pass"
+                            "GROUNDED" -> "On ground"
+                            else -> "In transit"
+                        }
+                    }
                 val trendHeadingDeg = e.headingDeg ?: facetHdg
                 val trendSpeedMps = e.speedMps ?: latestTrack?.avgVelocityMps?.takeIf { it > 0.5 }
                 objects[e.entityUuid] = RemoteThreatObject(
@@ -1679,6 +1715,7 @@ object KokohoHubClient {
                         bearingDeg = trendHeadingDeg,
                         velocityMps = trendSpeedMps,
                         altitudeFt = facetAltFt,
+                        altitudeFtAgl = trendAltAglFt?.toInt(),
                         propagationClass = "AIRBORNE"
                     ),
                     classification = RemoteClassification(
@@ -1692,7 +1729,7 @@ object KokohoHubClient {
                     corroborationCount = e.corroborationCount.coerceAtLeast(1),
                     externalObserverCount = e.externalObserverCount,
                     observerCount = e.observerCount,
-                    derivedCard = e.derivedCard,
+                    derivedCard = e.derivedCard?.normalized(),
                     shouldPersistLedger = false,
                     whatCode = e.whatCode,
                     spatialResolution = trendSpatialRes,
@@ -1702,7 +1739,10 @@ object KokohoHubClient {
                     orbitCenterLon = e.orbitCenterLon,
                     headingDeg = trendHeadingDeg,
                     speedMps = trendSpeedMps,
-                    isCombGrid = trendCombGrid
+                    isCombGrid = trendCombGrid,
+                    flightPhase = trendFlightPhase,
+                    altAglFt = trendAltAglFt,
+                    behaviorSummary = trendBehavior
                 )
                 continue
             }
@@ -2263,7 +2303,8 @@ object KokohoHubClient {
                             sightingCount = dto.entity?.sightingCount ?: 1,
                             corroborationCount = dto.entity?.corroborationCount ?: 1,
                             capabilities = dto.capabilities,
-                            recentTracks = dto.recentTracks
+                            recentTracks = dto.recentTracks,
+                            derivedCard = dto.entity?.derivedCard?.normalized()
                         )
                     } else null
                 } else null

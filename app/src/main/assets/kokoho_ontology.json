@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0.0",
+  "schema_version": "3.0.0",
   "thresholds": {
     "surface_what_min_confidence": 0.55,
     "surface_threat_min_score": 0.42,
@@ -911,6 +911,328 @@
       "model_pattern": "P-3 ORION",
       "priors": [
         { "who": "DHS_AMO", "weight": 2.2 }
+      ]
+    }
+  ],
+  "evidence_nodes": [
+    {
+      "ref_id": "evid:wifi_fleet_router",
+      "label_en": "In-Vehicle Wi-Fi Router",
+      "label_es": "Router Wi-Fi Vehicular",
+      "field_meaning_en": "Mobile cellular fleet router commonly installed in law enforcement and government vehicles. Common benign lookalikes include transit buses, utility trucks, ambulances, and retail backup routers.",
+      "field_meaning_es": "Router celular movil comun en vehiculos policiales y gubernamentales. Similares benignos comunes incluyen autobuses, camiones de servicios, ambulancias y routers comerciales de respaldo.",
+      "primary_slots": [
+        {
+          "key": "ssid",
+          "label_en": "Wi-Fi Name (SSID)",
+          "label_es": "Nombre Wi-Fi (SSID)",
+          "missing_en": "Hidden / not broadcast",
+          "missing_es": "Oculta / sin transmision"
+        },
+        {
+          "key": "vendor",
+          "label_en": "Router Vendor",
+          "label_es": "Fabricante",
+          "missing_en": "Unknown vendor",
+          "missing_es": "Fabricante desconocido"
+        }
+      ],
+      "technical_slots": [
+        { "key": "mac", "label_en": "MAC / Group", "label_es": "MAC / Grupo" },
+        { "key": "band", "label_en": "Radio Band", "label_es": "Banda" },
+        { "key": "rssi_dbm", "label_en": "Peak Signal (dBm)", "label_es": "Senal Pico (dBm)" }
+      ]
+    },
+    {
+      "ref_id": "evid:ble_bodycam",
+      "label_en": "Body-Worn Camera",
+      "label_es": "Camara Corporal",
+      "field_meaning_en": "Short-range Bluetooth beacon emitted by a body-worn camera or officer holster sensor. Benign lookalikes are uncommon, though private security occasionally carries commercial body cameras.",
+      "field_meaning_es": "Baliza Bluetooth de corto alcance emitida por una camara corporal o sensor de funda. Los similares benignos son poco frecuentes, aunque la seguridad privada a veces porta camaras comerciales.",
+      "primary_slots": [
+        {
+          "key": "manufacturer",
+          "label_en": "Manufacturer",
+          "label_es": "Fabricante",
+          "missing_en": "Unknown manufacturer",
+          "missing_es": "Fabricante desconocido"
+        },
+        {
+          "key": "device_name",
+          "label_en": "Device Name",
+          "label_es": "Nombre de Dispositivo",
+          "missing_en": "Unnamed beacon",
+          "missing_es": "Baliza sin nombre"
+        },
+        {
+          "key": "proximity",
+          "label_en": "Proximity",
+          "label_es": "Proximidad",
+          "missing_en": "Nearby",
+          "missing_es": "Cercano"
+        }
+      ],
+      "technical_slots": [
+        { "key": "mac", "label_en": "BLE Address", "label_es": "Direccion BLE" },
+        { "key": "company_id", "label_en": "BLE Company ID", "label_es": "ID de Empresa BLE" },
+        { "key": "rssi_dbm", "label_en": "Peak Signal (dBm)", "label_es": "Senal Pico (dBm)" }
+      ]
+    },
+    {
+      "ref_id": "evid:uas_remote_id",
+      "label_en": "Drone Broadcast",
+      "label_es": "Transmision de Dron",
+      "field_meaning_en": "FAA Remote ID telemetry broadcast by an unmanned aircraft with live position and optional pilot coordinates. Common benign lookalikes include hobbyist, real-estate, and commercial inspection drones.",
+      "field_meaning_es": "Telemetria FAA Remote ID transmitida por un dron con posicion en vivo y ubicacion opcional del operador. Similares benignos comunes incluyen drones recreativos, inmobiliarios y de inspeccion comercial.",
+      "primary_slots": [
+        {
+          "key": "make_model",
+          "label_en": "Make / Model",
+          "label_es": "Marca / Modelo",
+          "missing_en": "Unidentified drone",
+          "missing_es": "Dron sin identificar"
+        },
+        {
+          "key": "drone_class",
+          "label_en": "Drone Class",
+          "label_es": "Clase de Dron",
+          "missing_en": "Unclassified",
+          "missing_es": "Sin clasificar"
+        },
+        {
+          "key": "altitude_agl",
+          "label_en": "Altitude (AGL)",
+          "label_es": "Altitud (AGL)",
+          "missing_en": "Not reported",
+          "missing_es": "No reportada"
+        },
+        {
+          "key": "operator_location",
+          "label_en": "Operator Location",
+          "label_es": "Ubicacion del Operador",
+          "missing_en": "Not broadcast",
+          "missing_es": "Sin transmision"
+        }
+      ],
+      "technical_slots": [
+        { "key": "serial_id", "label_en": "Remote ID Serial", "label_es": "Serie Remote ID" },
+        { "key": "mac", "label_en": "Radio Address", "label_es": "Direccion de Radio" },
+        { "key": "rssi_dbm", "label_en": "Peak Signal (dBm)", "label_es": "Senal Pico (dBm)" }
+      ]
+    },
+    {
+      "ref_id": "evid:adsb_transponder",
+      "label_en": "Aircraft Transponder",
+      "label_es": "Transpondedor de Aeronave",
+      "field_meaning_en": "Live 1090 MHz ADS-B or TIS-B aircraft transponder matched against registry, shell, or flight-behavior indicators. Benign lookalikes include medical helicopters, news aircraft, and flight schools.",
+      "field_meaning_es": "Transpondedor aereo ADS-B o TIS-B en 1090 MHz vinculado a registro o patron de vuelo. Similares benignos incluyen helicopteros medicos, aeronaves de prensa y escuelas de vuelo.",
+      "primary_slots": [
+        {
+          "key": "tail_registration",
+          "label_en": "Tail / Registration",
+          "label_es": "Matricula",
+          "missing_en": "Obscured / PIA",
+          "missing_es": "Oculta / PIA"
+        },
+        {
+          "key": "make_model",
+          "label_en": "Aircraft Type",
+          "label_es": "Tipo de Aeronave",
+          "missing_en": "Unknown airframe",
+          "missing_es": "Aeronave desconocida"
+        },
+        {
+          "key": "registered_owner",
+          "label_en": "Registered Owner",
+          "label_es": "Propietario Registrado",
+          "missing_en": "Unlisted owner",
+          "missing_es": "Propietario no listado"
+        },
+        {
+          "key": "flight_behavior",
+          "label_en": "Flight Behavior",
+          "label_es": "Comportamiento de Vuelo",
+          "missing_en": "In transit",
+          "missing_es": "En transito"
+        },
+        {
+          "key": "altitude_msl",
+          "label_en": "Altitude (MSL)",
+          "label_es": "Altitud (MSL)",
+          "missing_en": "Not reported",
+          "missing_es": "No reportada"
+        }
+      ],
+      "technical_slots": [
+        { "key": "icao_hex", "label_en": "ICAO Hex", "label_es": "ICAO Hex" },
+        { "key": "squawk", "label_en": "Squawk", "label_es": "Squawk" },
+        { "key": "speed_kt", "label_en": "Ground Speed", "label_es": "Velocidad" },
+        { "key": "altitude_agl", "label_en": "Est. Altitude (AGL)", "label_es": "Altitud Est. (AGL)" }
+      ]
+    },
+    {
+      "ref_id": "evid:rf_p25_channel",
+      "label_en": "Tactical Radio",
+      "label_es": "Radio Tactico",
+      "field_meaning_en": "VHF, UHF, or 800 MHz radio transmission on a monitored public-safety or federal channel. Unverified carrier bursts can be caused by distant repeaters or adjacent-channel interference.",
+      "field_meaning_es": "Transmision de radio VHF, UHF o 800 MHz en un canal federal o policial monitoreado. Las portadoras sin verificar pueden provenir de repetidores lejanos o interferencia.",
+      "primary_slots": [
+        {
+          "key": "channel_label",
+          "label_en": "Channel",
+          "label_es": "Canal",
+          "missing_en": "Monitored RF channel",
+          "missing_es": "Canal RF monitoreado"
+        },
+        {
+          "key": "p25_verification",
+          "label_en": "P25 Verification",
+          "label_es": "Verificacion P25",
+          "missing_en": "Unverified carrier",
+          "missing_es": "Portadora sin verificar"
+        }
+      ],
+      "technical_slots": [
+        { "key": "freq_mhz", "label_en": "Frequency (MHz)", "label_es": "Frecuencia (MHz)" },
+        { "key": "nac_hex", "label_en": "P25 NAC", "label_es": "NAC P25" },
+        { "key": "snr_db", "label_en": "Peak SNR (dB)", "label_es": "SNR Pico (dB)" }
+      ]
+    },
+    {
+      "ref_id": "evid:tpms_chassis",
+      "label_en": "Tire Sensor (Make Hint)",
+      "label_es": "Sensor de Llanta (Marca)",
+      "field_meaning_en": "Automotive tire-pressure radio sensor co-moving with a corroborated vehicle signal. Supports vehicle make identification only and never alerts on its own.",
+      "field_meaning_es": "Sensor automotriz de presion de llanta que se desplaza junto a una senal vehicular corroborada. Solo apoya la marca del vehiculo y nunca alerta por si solo.",
+      "primary_slots": [
+        {
+          "key": "vehicle_make",
+          "label_en": "Vehicle Make",
+          "label_es": "Marca de Vehiculo",
+          "missing_en": "Unknown make",
+          "missing_es": "Marca desconocida"
+        },
+        {
+          "key": "corroboration_note",
+          "label_en": "Role",
+          "label_es": "Rol",
+          "missing_en": "Supports vehicle make; never alerts alone",
+          "missing_es": "Apoya la marca del vehiculo; nunca alerta solo"
+        }
+      ],
+      "technical_slots": [
+        { "key": "sensor_id", "label_en": "TPMS Sensor ID", "label_es": "ID Sensor TPMS" },
+        { "key": "freq_mhz", "label_en": "Band", "label_es": "Banda" }
+      ]
+    },
+    {
+      "ref_id": "evid:witness_report",
+      "label_en": "Field Report",
+      "label_es": "Reporte de Campo",
+      "field_meaning_en": "Human visual observation submitted from the field confirming agency, vehicle description, license plate, or activity.",
+      "field_meaning_es": "Observacion visual enviada desde campo confirmando agencia, descripcion del vehiculo, placa o actividad.",
+      "primary_slots": [
+        {
+          "key": "confirmed_agency",
+          "label_en": "Agency",
+          "label_es": "Agencia",
+          "missing_en": "Unattributed",
+          "missing_es": "Sin atribuir"
+        },
+        {
+          "key": "subject_summary",
+          "label_en": "Subject",
+          "label_es": "Sujeto",
+          "missing_en": "Visual sighting",
+          "missing_es": "Avistamiento visual"
+        },
+        {
+          "key": "plate_or_id",
+          "label_en": "Plate / ID",
+          "label_es": "Placa / ID",
+          "missing_en": "Not recorded",
+          "missing_es": "No registrada"
+        },
+        {
+          "key": "notes",
+          "label_en": "Field Notes",
+          "label_es": "Notas de Campo",
+          "missing_en": "None",
+          "missing_es": "Ninguna"
+        }
+      ],
+      "technical_slots": [
+        { "key": "report_id", "label_en": "Report ID", "label_es": "ID de Reporte" },
+        { "key": "updated_at", "label_en": "Updated", "label_es": "Actualizado" }
+      ]
+    },
+    {
+      "ref_id": "evid:portable_radio",
+      "label_en": "Portable Radio Accessory",
+      "label_es": "Radio Portatil / Accesorio",
+      "field_meaning_en": "Short-range Bluetooth beacon associated with a tactical handheld radio, speaker-mic, or patrol siren controller. Benign lookalikes include commercial two-way radios and fleet maintenance crews.",
+      "field_meaning_es": "Baliza Bluetooth de corto alcance asociada a un radio portatil tactico o controlador de sirena. Similares benignos incluyen radios comerciales y cuadrillas de mantenimiento.",
+      "primary_slots": [
+        {
+          "key": "manufacturer",
+          "label_en": "Manufacturer",
+          "label_es": "Fabricante",
+          "missing_en": "Unknown manufacturer",
+          "missing_es": "Fabricante desconocido"
+        },
+        {
+          "key": "device_name",
+          "label_en": "Device Name",
+          "label_es": "Nombre de Dispositivo",
+          "missing_en": "Unnamed radio",
+          "missing_es": "Radio sin nombre"
+        },
+        {
+          "key": "proximity",
+          "label_en": "Proximity",
+          "label_es": "Proximidad",
+          "missing_en": "Nearby",
+          "missing_es": "Cercano"
+        }
+      ],
+      "technical_slots": [
+        { "key": "mac", "label_en": "BLE Address", "label_es": "Direccion BLE" },
+        { "key": "company_id", "label_en": "BLE Company ID", "label_es": "ID de Empresa BLE" },
+        { "key": "rssi_dbm", "label_en": "Peak Signal (dBm)", "label_es": "Senal Pico (dBm)" }
+      ]
+    },
+    {
+      "ref_id": "evid:mdt_printer",
+      "label_en": "Vehicle MDT / Citation Printer",
+      "label_es": "Terminal MDT / Impresora",
+      "field_meaning_en": "In-vehicle mobile data terminal or rugged Bluetooth citation printer paired with patrol vehicles. Common benign lookalikes include delivery couriers, warehouse scanners, and retail label printers.",
+      "field_meaning_es": "Terminal movil vehicular o impresora Bluetooth de infracciones usada en patrullas. Similares benignos comunes incluyen mensajeria, almacenes e impresoras de etiquetas comerciales.",
+      "primary_slots": [
+        {
+          "key": "equipment_role",
+          "label_en": "Equipment Role",
+          "label_es": "Tipo de Equipo",
+          "missing_en": "Vehicle accessory",
+          "missing_es": "Accesorio vehicular"
+        },
+        {
+          "key": "manufacturer",
+          "label_en": "Manufacturer",
+          "label_es": "Fabricante",
+          "missing_en": "Unknown manufacturer",
+          "missing_es": "Fabricante desconocido"
+        },
+        {
+          "key": "device_name",
+          "label_en": "Device Name",
+          "label_es": "Nombre de Dispositivo",
+          "missing_en": "Unnamed device",
+          "missing_es": "Dispositivo sin nombre"
+        }
+      ],
+      "technical_slots": [
+        { "key": "mac", "label_en": "BLE / Wi-Fi MAC", "label_es": "MAC BLE / Wi-Fi" },
+        { "key": "rssi_dbm", "label_en": "Peak Signal (dBm)", "label_es": "Senal Pico (dBm)" }
       ]
     }
   ]

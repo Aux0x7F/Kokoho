@@ -864,7 +864,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(submitReportBtn)
 
-        // Contributing Evidence Section - rich ontological descriptors sectioned by Evidence Weight / Tier
+        // Contributing Evidence Section - definition-driven Ontology v3 renderer sectioned by Tier
         val devicesCard = buildCard()
         derivedCardView.setOnClickListener {
             devicesCard.parent?.requestChildFocus(devicesCard, devicesCard)
@@ -877,52 +877,54 @@ class DeviceDetailActivity : AppCompatActivity() {
                 "EVIDENCIA CONTRIBUYENTE"
             )
         )
+        val isSpanishUi = org.tucsoncommunity.kokoho.posture.KokohoLocale.isSpanish(this)
         val badges = threat?.evidenceSources.orEmpty()
         val cardDescriptors = resolvedDerivedCard.evidenceDescriptors
+        val resolvedEvidenceRefs = OntologyEvidenceRenderer.resolveOrSynthesizeEvidenceRefs(
+            existingRefs = resolvedDerivedCard.evidenceRefs,
+            descriptors = cardDescriptors,
+            badges = badges,
+            threat = threat,
+            isSpanish = isSpanishUi
+        )
         data class RenderedEvidenceRow(
+            val ref: org.tucsoncommunity.kokoho.posture.EvidenceRefRecord,
             val facetKey: String,
             val headline: String,
-            val subtext: String,
             val tier: Int,
             val lastSeenMs: Long,
             val badge: EvidenceBadge?
         )
-        val renderedEvidence: List<RenderedEvidenceRow> = if (cardDescriptors.isNotEmpty()) {
-            cardDescriptors.map { d ->
-                val matchedBadge = badges.firstOrNull {
-                    it.facetKey.equals(d.facetKey, ignoreCase = true) ||
-                        org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(it.facetKey) ==
-                        org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(d.facetKey)
-                }
-                val fallbackOnto = if (d.headline.isBlank() || d.subtext.isBlank()) {
-                    KokohoSignatures.describeEvidenceOntologically(this, d.facetKey, matchedBadge, null)
-                } else null
-                RenderedEvidenceRow(
-                    facetKey = d.facetKey,
-                    headline = d.headline.ifBlank { fallbackOnto?.headline ?: d.facetKey },
-                    subtext = d.subtext.ifBlank { fallbackOnto?.subtext ?: d.facetKey },
-                    tier = if (d.tier >= 2 || d.facetKey.contains("tpms", ignoreCase = true)) 2 else 1,
-                    lastSeenMs = if (d.lastSeenMs > 0L) d.lastSeenMs else (matchedBadge?.lastSeenMs ?: updatedMs),
-                    badge = matchedBadge
-                )
+        val renderedEvidence: List<RenderedEvidenceRow> = resolvedEvidenceRefs.map { evRef ->
+            val fk = evRef.facetKey
+            val matchedBadge = badges.firstOrNull {
+                it.facetKey.equals(fk, ignoreCase = true) ||
+                    org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(it.facetKey) ==
+                    org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(fk)
             }
-        } else {
-            badges.map { b ->
-                val onto = KokohoSignatures.describeEvidenceOntologically(this, b.facetKey, b, null)
-                val isSec = onto.tier >= 2 ||
-                    b.facetKey.contains("tpms", ignoreCase = true) ||
-                    b.kind.contains("tpms", ignoreCase = true) ||
-                    b.facetKey.contains("tisb_handoff", ignoreCase = true) ||
-                    b.facetKey.contains("tier_b", ignoreCase = true)
-                RenderedEvidenceRow(
-                    facetKey = b.facetKey,
-                    headline = onto.headline,
-                    subtext = onto.subtext,
-                    tier = if (isSec) 2 else 1,
-                    lastSeenMs = if (b.lastSeenMs > 0L) b.lastSeenMs else updatedMs,
-                    badge = b
-                )
+            val matchedDesc = cardDescriptors.firstOrNull {
+                it.facetKey.equals(fk, ignoreCase = true) ||
+                    org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(it.facetKey) ==
+                    org.tucsoncommunity.kokoho.posture.KokohoSightingsStore.canonicalFacetOrNodeKey(fk)
             }
+            val vm = OntologyEvidenceRenderer.resolveViewModel(evRef, isSpanish = isSpanishUi, context = this)
+            val tierNum = if (evRef.tierInt >= 2 ||
+                evRef.refId.equals("evid:tpms_chassis", ignoreCase = true) ||
+                fk.contains("tpms", ignoreCase = true) ||
+                fk.contains("tisb_handoff", ignoreCase = true) ||
+                fk.contains("tier_b", ignoreCase = true)
+            ) 2 else 1
+            val seenAt = matchedDesc?.lastSeenMs?.takeIf { it > 0L }
+                ?: matchedBadge?.lastSeenMs?.takeIf { it > 0L }
+                ?: updatedMs
+            RenderedEvidenceRow(
+                ref = evRef,
+                facetKey = fk,
+                headline = vm.label,
+                tier = tierNum,
+                lastSeenMs = seenAt,
+                badge = matchedBadge
+            )
         }
 
         if (renderedEvidence.isEmpty()) {
@@ -953,54 +955,18 @@ class DeviceDetailActivity : AppCompatActivity() {
                     }
                 )
                 for (item in items) {
-                    val devRow = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = KokohoJourneyUi.cardDrawable(
-                            this@DeviceDetailActivity,
-                            KokohoJourneyUi.surfaceElevated(this@DeviceDetailActivity),
-                            KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
-                            10
-                        )
-                        setPadding(dp(12), dp(10), dp(12), dp(10))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = dp(6) }
-                        setOnClickListener {
-                            pushNode(DetailNode.ConstituentDevice(item.facetKey, item.badge))
-                        }
-                    }
-                    val col = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                    val dTitle = TextView(this).apply {
-                        text = item.headline
-                        textSize = 14f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
-                    }
-                    val dSub = TextView(this).apply {
-                        val age = KokohoPostureEngine.formatStalenessAge((nowMs - item.lastSeenMs).coerceAtLeast(0L))
-                        text = listOf(item.subtext, age).filter { it.isNotBlank() }.joinToString(" · ")
-                        textSize = 12.5f
-                        typeface = Typeface.MONOSPACE
-                        setTextColor(accentColor)
-                        setPadding(0, dp(2), 0, 0)
-                    }
-                    val chev = TextView(this).apply {
-                        text = "▸"
-                        textSize = 18f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(accentColor)
-                        setPadding(dp(8), 0, 0, 0)
-                    }
-                    col.addView(dTitle)
-                    col.addView(dSub)
-                    devRow.addView(col)
-                    devRow.addView(chev)
-                    devicesCard.addView(devRow)
+                    val cardView = OntologyEvidenceRenderer.renderEvidenceCardView(
+                        context = this,
+                        evRef = item.ref,
+                        isSpanish = isSpanishUi,
+                        lastSeenMs = item.lastSeenMs,
+                        nowMs = nowMs,
+                        accentColor = accentColor,
+                        onInspectClick = if (item.facetKey.isNotBlank()) {
+                            { pushNode(DetailNode.ConstituentDevice(item.facetKey, item.badge)) }
+                        } else null
+                    )
+                    devicesCard.addView(cardView)
                 }
             }
 

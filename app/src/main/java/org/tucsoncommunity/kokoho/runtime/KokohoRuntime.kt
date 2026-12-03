@@ -304,6 +304,8 @@ object KokohoRuntime {
         val localTracks = seen.mapNotNull { entry ->
             val p = entry.plane
             if (!p.lat.isFinite() || !p.lon.isFinite()) return@mapNotNull null
+            val phaseAssessment = PoliceAircraft.evaluateFlightPhase(p)
+            if (phaseAssessment.shouldDiscardGrounded) return@mapNotNull null
             val hexUpper = p.hex.trim().removePrefix("~").uppercase(Locale.US)
             if (hexUpper.isBlank()) return@mapNotNull null
             val entityUuid = KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
@@ -327,7 +329,10 @@ object KokohoRuntime {
                 avgVelocityMps = (p.speedKt ?: 0.0) * 0.514444,
                 simplifiedPolyline = listOf(point),
                 headingDeg = p.trackDeg,
-                speedMps = p.speedKt?.let { it * 0.514444 }
+                speedMps = p.speedKt?.let { it * 0.514444 },
+                flightPhase = phaseAssessment.phase,
+                altAglFt = phaseAssessment.altAglFt,
+                behaviorSummary = phaseAssessment.behaviorSummaryEn
             )
         }
         val merged = synchronized(lock) {

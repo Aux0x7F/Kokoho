@@ -144,6 +144,20 @@ object KokohoGraphNative {
     @JvmStatic
     external fun nativeLoadClutterBin(handle: Long, bytes: ByteArray): Int
 
+    @JvmStatic
+    external fun nativeEvaluateFlightPhaseJson(inputJson: String): String
+
+    /**
+     * Graceful wrapper around [nativeEvaluateFlightPhaseJson] that returns null only when the
+     * native library is unavailable.
+     */
+    fun evaluateFlightPhaseJsonSafe(inputJson: String): String? {
+        if (!ensureLoaded()) return null
+        return runCatching {
+            nativeEvaluateFlightPhaseJson(inputJson)
+        }.getOrNull()
+    }
+
     /**
      * Graceful wrapper around [nativeReconcileCheckpointsJson] that catches [UnsatisfiedLinkError]
      * against pre-staged host/device JNI binaries and automatically activates once rebuilt.

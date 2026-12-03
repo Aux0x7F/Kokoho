@@ -98,7 +98,10 @@ data class EvaluatedThreat(
     val orbitCenterLat: Double? = null,
     val orbitCenterLon: Double? = null,
     val aircraftSpeedMps: Double? = null,
-    val isCombGrid: Boolean = false
+    val isCombGrid: Boolean = false,
+    val flightPhase: String? = null,
+    val altAglFt: Double? = null,
+    val behaviorSummary: String? = null
 ) {
     val friendlyLabel: String get() = label.ifBlank { agency.friendlyLabel }
     val lastSeenMs: Long get() = updatedAtMs
@@ -5305,8 +5308,18 @@ object KokohoPostureEngine {
             )
             val altSuffix = p.altitudeFt?.let { " · $it ft" }.orEmpty()
             val feedModeSuffix = if (p.nonIcaoTisb) " · TIS-B Radar" else ""
+            val phaseAssessment = if (hasExactGps) {
+                PoliceAircraft.evaluateFlightPhase(
+                    p = p,
+                    wasRecentlyAirborne = false,
+                    isOrbiting = isCircling,
+                    isCombGrid = orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY
+                )
+            } else null
+            val isHovering = phaseAssessment?.phase == "HOVERING"
             val airSummary = when {
                 !hasExactGps -> "Mode-S Transponder in Radio Range ($identStr)"
+                isHovering -> "Hovering Overhead ($identStr)"
                 isUnattributedCircling -> "Unattributed Circling Aircraft: Verify ($identStr)"
                 isCircling -> "Spy Plane / Orbiting Overhead ($identStr)"
                 else -> "ADS-B Aircraft ($identStr)"
@@ -5345,14 +5358,17 @@ object KokohoPostureEngine {
                 aircraftTrackDeg = p.trackDeg,
                 aircraftHex = hexUpper,
                 isCircling = isCircling,
-                altitudeFtAgl = p.altitudeFt,
+                altitudeFtAgl = phaseAssessment?.altAglFt?.roundToInt() ?: p.altitudeFt,
                 hardwareIdentifier = identStr,
                 shouldPersistLedger = false,
                 orbitActive = if (isCircling) orbitEval.isSustainedCircling else null,
                 orbitCenterLat = orbitEval.orbitCenterLat,
                 orbitCenterLon = orbitEval.orbitCenterLon,
                 aircraftSpeedMps = velMps,
-                isCombGrid = orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY
+                isCombGrid = orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY,
+                flightPhase = phaseAssessment?.phase,
+                altAglFt = phaseAssessment?.altAglFt,
+                behaviorSummary = phaseAssessment?.behaviorSummary(KokohoLocale.isSpanish(context))
             )
             upsertAndFuseThreat(evaluated, threat)
             if (hasExactGps) {
@@ -5369,6 +5385,8 @@ object KokohoPostureEngine {
                     modality = "ADSB",
                     additionalFacets = listOfNotNull(
                         p.altitudeFt?.let { "air:alt_ft_msl:$it" },
+                        phaseAssessment?.altAglFt?.roundToInt()?.let { "air:alt_ft_agl:$it" },
+                        phaseAssessment?.phase?.let { "air:flight_phase:$it" },
                         p.trackDeg?.roundToInt()?.let { "air:hdg:$it" }
                     ),
                     agency = agency,
@@ -8745,6 +8763,14 @@ object KokohoPostureEngine {
                 addAll(d.ontologyTags)
             }
         }.filter { it.isNotBlank() }
+        val fallbackEvidenceRefs = org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer
+            .resolveOrSynthesizeEvidenceRefs(
+                existingRefs = emptyList(),
+                descriptors = fallbackDescriptors,
+                badges = threat.evidenceSources,
+                threat = threat,
+                isSpanish = context?.let { KokohoLocale.isSpanish(it) } == true
+            )
         return DerivedEntityCardInfo(
             whatResolution = whatResolution,
             whoResolution = whoResolution,
@@ -8758,6 +8784,7 @@ object KokohoPostureEngine {
             affirmingSummary = affirmingSummary,
             constituentEmitterKeys = constituentKeys,
             evidenceDescriptors = fallbackDescriptors,
+            evidenceRefs = fallbackEvidenceRefs,
             ontologyTags = fallbackOntologyTags
         )
     }
@@ -9061,10 +9088,13 @@ object KokohoPostureEngine {
                         !existingCard.derivedMake.isNullOrBlank() &&
                         fallbackCard.derivedMake.startsWith("${existingCard.derivedMake} ", ignoreCase = true)
                     existingCard.copy(
+                        whatRef = existingCard.whatRef.ifBlank { fallbackCard.whatRef },
+                        whoRef = existingCard.whoRef.ifBlank { fallbackCard.whoRef },
                         derivedMake = if (splitMangledAirMake) fallbackCard.derivedMake else (existingCard.derivedMake?.takeIf { it.isNotBlank() } ?: fallbackCard.derivedMake),
                         derivedModel = if (splitMangledAirMake && !fallbackCard.derivedModel.isNullOrBlank()) fallbackCard.derivedModel else (existingCard.derivedModel?.takeIf { it.isNotBlank() } ?: fallbackCard.derivedModel),
                         derivedIdentifier = existingCard.derivedIdentifier?.takeIf { it.isNotBlank() } ?: fallbackCard.derivedIdentifier,
                         evidenceDescriptors = existingCard.evidenceDescriptors.ifEmpty { fallbackCard.evidenceDescriptors },
+                        evidenceRefs = existingCard.evidenceRefs.ifEmpty { fallbackCard.evidenceRefs },
                         ontologyTags = (existingCard.ontologyTags + fallbackCard.ontologyTags).distinct()
                     )
                 }
@@ -9644,7 +9674,10 @@ object KokohoPostureEngine {
                     priorPlates = remote.priorPlates.orEmpty(),
                     shouldPersistLedger = if (isAirObj) false else remote.shouldPersistLedger,
                     whatCode = remote.whatCode,
-                    operationId = remote.operationId
+                    operationId = remote.operationId,
+                    flightPhase = remote.flightPhase,
+                    altAglFt = remote.altAglFt ?: remote.location.altitudeFtAgl?.toDouble(),
+                    behaviorSummary = remote.behaviorSummary
                 )
                 val witness = KokohoSignatures.getWitnessReport(context, rawThreat.uuid, approvedOnly = false)
                 val effectiveAgency = witness?.takeIf { it.isSighting }?.agencyCode?.let { KokohoAgency.fromCode(it) } ?: rawThreat.agency
@@ -9654,10 +9687,13 @@ object KokohoPostureEngine {
                 val existingCard = withAgency.derivedCard
                 val enrichedCard = when {
                     existingCard == null -> buildFallbackDerivedCard(context, withAgency)
-                    existingCard.evidenceDescriptors.isEmpty() -> {
+                    existingCard.evidenceDescriptors.isEmpty() || existingCard.evidenceRefs.isEmpty() -> {
                         val fb = buildFallbackDerivedCard(context, withAgency)
                         existingCard.copy(
-                            evidenceDescriptors = fb.evidenceDescriptors,
+                            whatRef = existingCard.whatRef.ifBlank { fb.whatRef },
+                            whoRef = existingCard.whoRef.ifBlank { fb.whoRef },
+                            evidenceDescriptors = existingCard.evidenceDescriptors.ifEmpty { fb.evidenceDescriptors },
+                            evidenceRefs = existingCard.evidenceRefs.ifEmpty { fb.evidenceRefs },
                             ontologyTags = (existingCard.ontologyTags + fb.ontologyTags).distinct()
                         )
                     }
@@ -10306,7 +10342,10 @@ object KokohoPostureEngine {
                     val fbCard = buildFallbackDerivedCard(app, base)
                     val enriched = base.copy(
                         derivedCard = base.derivedCard?.copy(
+                            whatRef = base.derivedCard.whatRef.ifBlank { fbCard.whatRef },
+                            whoRef = base.derivedCard.whoRef.ifBlank { fbCard.whoRef },
                             evidenceDescriptors = base.derivedCard.evidenceDescriptors.ifEmpty { fbCard.evidenceDescriptors },
+                            evidenceRefs = base.derivedCard.evidenceRefs.ifEmpty { fbCard.evidenceRefs },
                             ontologyTags = (base.derivedCard.ontologyTags + fbCard.ontologyTags).distinct()
                         ) ?: fbCard
                     )
@@ -10377,7 +10416,10 @@ object KokohoPostureEngine {
                     val fbCard = buildFallbackDerivedCard(app, base)
                     val enriched = base.copy(
                         derivedCard = base.derivedCard?.copy(
+                            whatRef = base.derivedCard.whatRef.ifBlank { fbCard.whatRef },
+                            whoRef = base.derivedCard.whoRef.ifBlank { fbCard.whoRef },
                             evidenceDescriptors = base.derivedCard.evidenceDescriptors.ifEmpty { fbCard.evidenceDescriptors },
+                            evidenceRefs = base.derivedCard.evidenceRefs.ifEmpty { fbCard.evidenceRefs },
                             ontologyTags = (base.derivedCard.ontologyTags + fbCard.ontologyTags).distinct()
                         ) ?: fbCard
                     )

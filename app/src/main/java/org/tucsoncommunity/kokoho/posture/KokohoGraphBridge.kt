@@ -6,12 +6,84 @@ import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * By-reference declarative ontology v3 evidence record compiled by `kokoho-graph` or Hub.
+ * Carries a typed `ref_id` (e.g. `"evid:wifi_fleet_router"`) and observed structured `slots`
+ * rendered generically by `kokoho_ontology.json` v3.
+ */
+data class EvidenceRefRecord(
+    @SerializedName("ref_id") val refId: String = "",
+    @SerializedName("facet_key") val facetKey: String = "",
+    @SerializedName("tier") val tier: String = "1",
+    @SerializedName("slots") val slots: Map<String, String> = emptyMap()
+) {
+    val tierInt: Int
+        get() {
+            val clean = ((tier as String?) ?: "").trim()
+            clean.toIntOrNull()?.let { return it.coerceAtLeast(1) }
+            return if (clean.equals("SECONDARY", ignoreCase = true) ||
+                clean.equals("TIER_2", ignoreCase = true)
+            ) 2 else 1
+        }
+
+    fun normalized(): EvidenceRefRecord = copy(
+        refId = (refId as String?) ?: "",
+        facetKey = (facetKey as String?) ?: "",
+        tier = ((tier as String?) ?: "").ifBlank { "1" },
+        slots = slots ?: emptyMap()
+    )
+}
+
+/**
+ * Input payload for single-source elevation-aware `FlightPhase` evaluation in `kokoho-graph`.
+ */
+data class FlightPhaseInput(
+    @SerializedName("lat") val lat: Double = 0.0,
+    @SerializedName("lon") val lon: Double = 0.0,
+    @SerializedName("alt_msl_ft") val altMslFt: Double? = null,
+    @SerializedName("alt_baro_is_ground") val altBaroIsGround: Boolean = false,
+    @SerializedName("gs_kt") val gsKt: Double? = null,
+    @SerializedName("icao_type") val icaoType: String? = null,
+    @SerializedName("airframe_desc") val airframeDesc: String? = null,
+    @SerializedName("emitter_category") val emitterCategory: String? = null,
+    @SerializedName("was_recently_airborne") val wasRecentlyAirborne: Boolean = false,
+    @SerializedName("is_orbiting") val isOrbiting: Boolean = false,
+    @SerializedName("is_comb_grid") val isCombGrid: Boolean = false
+)
+
+/**
+ * Output of single-source elevation-aware `FlightPhase` evaluation from `kokoho-graph`.
+ */
+data class FlightPhaseAssessment(
+    @SerializedName("phase") val phase: String = "TRANSIT",
+    @SerializedName("airframe_envelope") val airframeEnvelope: String = "UNKNOWN",
+    @SerializedName("alt_agl_ft") val altAglFt: Double? = null,
+    @SerializedName("ground_elev_ft") val groundElevFt: Double = 0.0,
+    @SerializedName("inside_apron") val insideApron: Boolean = false,
+    @SerializedName("nearest_apron_ident") val nearestApronIdent: String? = null,
+    @SerializedName("should_discard_grounded") val shouldDiscardGrounded: Boolean = false,
+    @SerializedName("behavior_summary_en") val behaviorSummaryEn: String = "In transit",
+    @SerializedName("behavior_summary_es") val behaviorSummaryEs: String = "En transito"
+) {
+    fun normalized(): FlightPhaseAssessment = copy(
+        phase = ((phase as String?) ?: "").ifBlank { "TRANSIT" },
+        airframeEnvelope = ((airframeEnvelope as String?) ?: "").ifBlank { "UNKNOWN" },
+        behaviorSummaryEn = ((behaviorSummaryEn as String?) ?: "").ifBlank { "In transit" },
+        behaviorSummaryEs = ((behaviorSummaryEs as String?) ?: "").ifBlank { "En transito" }
+    )
+
+    fun behaviorSummary(isSpanish: Boolean): String =
+        if (isSpanish) behaviorSummaryEs else behaviorSummaryEn
+}
+
+/**
  * Structured Derived Entity Resolution card rendered directly above `Submit Report`
  * across Android Entity Details, Map selection footer, and Hub `/app`.
  */
 data class DerivedEntityCardInfo(
     @SerializedName("what_resolution") val whatResolution: String = "",
     @SerializedName("who_resolution") val whoResolution: String = "",
+    @SerializedName("what_ref") val whatRef: String = "",
+    @SerializedName("who_ref") val whoRef: String = "",
     @SerializedName("subject_kind_hint") val subjectKindHint: String = "VEHICLE",
     @SerializedName("agency_pills_hint") val agencyPillsHint: List<String> = emptyList(),
     @SerializedName("derived_make") val derivedMake: String? = null,
@@ -22,11 +94,14 @@ data class DerivedEntityCardInfo(
     @SerializedName("affirming_summary") val affirmingSummary: String = "",
     @SerializedName("constituent_emitter_keys") val constituentEmitterKeys: List<String> = emptyList(),
     @SerializedName("evidence_descriptors") val evidenceDescriptors: List<KokohoGraphBridge.EvidenceDescriptor> = emptyList(),
+    @SerializedName("evidence_refs") val evidenceRefs: List<EvidenceRefRecord> = emptyList(),
     @SerializedName("ontology_tags") val ontologyTags: List<String> = emptyList()
 ) {
     fun normalized(): DerivedEntityCardInfo = copy(
         whatResolution = (whatResolution as String?) ?: "",
         whoResolution = (whoResolution as String?) ?: "",
+        whatRef = (whatRef as String?) ?: "",
+        whoRef = (whoRef as String?) ?: "",
         subjectKindHint = ((subjectKindHint as String?) ?: "").ifBlank { "VEHICLE" },
         agencyPillsHint = agencyPillsHint ?: emptyList(),
         kinematicState = ((kinematicState as String?) ?: "").ifBlank { "Active" },
@@ -34,6 +109,7 @@ data class DerivedEntityCardInfo(
         affirmingSummary = (affirmingSummary as String?) ?: "",
         constituentEmitterKeys = constituentEmitterKeys ?: emptyList(),
         evidenceDescriptors = (evidenceDescriptors ?: emptyList()).map { it.normalized() },
+        evidenceRefs = (evidenceRefs ?: emptyList()).map { it.normalized() },
         ontologyTags = ontologyTags ?: emptyList()
     )
 }
@@ -759,6 +835,59 @@ object KokohoGraphBridge {
     fun ontologyJson(): String {
         if (!KokohoGraphNative.ensureLoaded()) return ""
         return KokohoGraphNative.nativeOntologyJson()
+    }
+
+    /**
+     * Evaluates declarative, elevation-aware `FlightPhase` via the single-source Rust reducer in
+     * `kokoho-graph`, falling back gracefully only if the native library cannot be loaded.
+     */
+    fun evaluateFlightPhase(input: FlightPhaseInput): FlightPhaseAssessment {
+        val raw = KokohoGraphNative.evaluateFlightPhaseJsonSafe(gson.toJson(input))
+        if (!raw.isNullOrBlank()) {
+            runCatching { gson.fromJson(raw, FlightPhaseAssessment::class.java)?.normalized() }
+                .getOrNull()
+                ?.let { return it }
+        }
+        return evaluateFlightPhaseFallback(input)
+    }
+
+    private fun evaluateFlightPhaseFallback(input: FlightPhaseInput): FlightPhaseAssessment {
+        val alt = input.altMslFt?.takeIf { it.isFinite() }
+        val isGrounded = input.altBaroIsGround || alt == null || alt <= 100.0
+        return when {
+            isGrounded -> FlightPhaseAssessment(
+                phase = "GROUNDED",
+                airframeEnvelope = "UNKNOWN",
+                altAglFt = alt?.coerceAtLeast(0.0),
+                shouldDiscardGrounded = true,
+                behaviorSummaryEn = "On ground",
+                behaviorSummaryEs = "En tierra"
+            )
+            input.isCombGrid -> FlightPhaseAssessment(
+                phase = "COMB_GRID",
+                airframeEnvelope = "UNKNOWN",
+                altAglFt = alt,
+                shouldDiscardGrounded = false,
+                behaviorSummaryEn = "Comb/grid survey",
+                behaviorSummaryEs = "Barrido en cuadricula"
+            )
+            input.isOrbiting -> FlightPhaseAssessment(
+                phase = "ORBITING",
+                airframeEnvelope = "UNKNOWN",
+                altAglFt = alt,
+                shouldDiscardGrounded = false,
+                behaviorSummaryEn = "Orbiting overhead",
+                behaviorSummaryEs = "Orbitando en zona"
+            )
+            else -> FlightPhaseAssessment(
+                phase = "TRANSIT",
+                airframeEnvelope = "UNKNOWN",
+                altAglFt = alt,
+                shouldDiscardGrounded = false,
+                behaviorSummaryEn = "In transit",
+                behaviorSummaryEs = "En transito"
+            )
+        }
     }
 
     /**

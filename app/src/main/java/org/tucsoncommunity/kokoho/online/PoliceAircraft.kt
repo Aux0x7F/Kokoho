@@ -95,14 +95,46 @@ object PoliceAircraft {
         RegexOption.IGNORE_CASE
     )
 
-    fun isGroundedOrParked(p: Plane): Boolean {
+    fun evaluateFlightPhase(
+        p: Plane,
+        wasRecentlyAirborne: Boolean = false,
+        isOrbiting: Boolean = false,
+        isCombGrid: Boolean = false
+    ): org.tucsoncommunity.kokoho.posture.FlightPhaseAssessment {
+        val ref = org.tucsoncommunity.kokoho.posture.KokohoReferenceTables.lookupAircraft(p.hex)
+        val icaoType = ref?.icaoType?.takeIf { it.isNotBlank() }
+            ?: p.type?.trim()?.takeIf { it.length in 2..5 && it.none { c -> c.isWhitespace() } }
+        val airframeDesc = listOfNotNull(
+            p.type?.takeIf { it.isNotBlank() },
+            ref?.model?.takeIf { it.isNotBlank() }
+        ).joinToString(" ").ifBlank { null }
+        val altIsGround = p.onGround || (p.altitudeFt != null && p.altitudeFt <= 0)
+        val altMslFt = if (altIsGround) 0.0 else p.altitudeFt?.toDouble()
+        return org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.evaluateFlightPhase(
+            org.tucsoncommunity.kokoho.posture.FlightPhaseInput(
+                lat = p.lat,
+                lon = p.lon,
+                altMslFt = altMslFt,
+                altBaroIsGround = altIsGround,
+                gsKt = p.speedKt,
+                icaoType = icaoType,
+                airframeDesc = airframeDesc,
+                emitterCategory = p.category,
+                wasRecentlyAirborne = wasRecentlyAirborne,
+                isOrbiting = isOrbiting,
+                isCombGrid = isCombGrid
+            )
+        )
+    }
+
+    fun isGroundedOrParked(p: Plane, wasRecentlyAirborne: Boolean = false): Boolean {
         if (p.onGround) return true
-        val alt = p.altitudeFt
-        if (alt != null && alt <= 100) return true
-        val spd = p.speedKt
-        // Landed/idling helicopters or taxiing aircraft in the Tucson basin (alt < 3,500 ft MSL, speed < 15 kt).
-        if (spd != null && spd < 15.0 && (alt == null || alt < 3_500)) return true
-        return false
+        // Unlocated Mode-S frames lack coordinates for apron/elevation checks.
+        if (!p.lat.isFinite() || !p.lon.isFinite()) {
+            val alt = p.altitudeFt
+            return alt != null && alt <= 100
+        }
+        return evaluateFlightPhase(p, wasRecentlyAirborne = wasRecentlyAirborne).shouldDiscardGrounded
     }
 
     fun isGliderOrExcludedTrainer(p: Plane): Boolean {

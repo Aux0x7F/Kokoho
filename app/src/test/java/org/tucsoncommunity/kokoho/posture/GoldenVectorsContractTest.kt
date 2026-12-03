@@ -109,11 +109,15 @@ class GoldenVectorsContractTest {
 
         val requiredRules = listOf(
             "org.tucsoncommunity.kokoho.posture.KokohoGraphNative",
+            "org.tucsoncommunity.kokoho.posture.EvidenceRefRecord",
+            "org.tucsoncommunity.kokoho.posture.FlightPhaseInput",
+            "org.tucsoncommunity.kokoho.posture.FlightPhaseAssessment",
             "org.tucsoncommunity.kokoho.posture.KokohoGraphBridge\$Observation",
             "org.tucsoncommunity.kokoho.posture.KokohoGraphBridge\$SurfacedEntity",
             "org.tucsoncommunity.kokoho.posture.KokohoHubClient\$RemoteTrendEntity",
             "org.tucsoncommunity.kokoho.posture.KokohoHubClient\$RemotePanicAlert",
-            "org.tucsoncommunity.kokoho.posture.DeviceTrustManager\$AeadEnvelopeDto"
+            "org.tucsoncommunity.kokoho.posture.DeviceTrustManager\$AeadEnvelopeDto",
+            "org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer\$EvidenceNodeSpecDto"
         )
         for (rule in requiredRules) {
             assertTrue("proguard-rules.pro must retain $rule", rules.contains(rule))
@@ -135,5 +139,172 @@ class GoldenVectorsContractTest {
         assertEquals(obs.emitterKey, roundTripped.emitterKey)
         assertEquals(obs.ssid, roundTripped.ssid)
         assertEquals(obs.emitterKind, roundTripped.emitterKind)
+    }
+
+    @Test
+    fun flightPhaseMatchesSharedCrossLanguageGoldenVectorsViaJni() {
+        assertTrue(
+            "Host kokoho_graph JNI library must be loaded (${KokohoGraphNative.lastLoadError})",
+            KokohoGraphBridge.isNativeAvailable
+        )
+        val section = loadGoldenJson().getAsJsonObject("flight_phase")
+        val vectors = section.getAsJsonArray("vectors")
+        assertTrue("Expected >= 4 flight_phase vectors", vectors.size() >= 4)
+
+        for (i in 0 until vectors.size()) {
+            val v = vectors.get(i).asJsonObject
+            val id = v.get("id").asString
+            val lat = v.get("lat").asDouble
+            val lon = v.get("lon").asDouble
+            val altMsl = v.get("alt_msl_ft")?.takeIf { !it.isJsonNull }?.asDouble
+            val onGround = v.get("alt_baro_is_ground").asBoolean
+            val gsKt = v.get("gs_kt")?.takeIf { !it.isJsonNull }?.asDouble
+            val icaoType = v.get("icao_type")?.takeIf { !it.isJsonNull }?.asString
+            val wasAirborne = v.get("was_recently_airborne").asBoolean
+
+            val res = KokohoGraphBridge.evaluateFlightPhase(
+                FlightPhaseInput(
+                    lat = lat,
+                    lon = lon,
+                    altMslFt = altMsl,
+                    altBaroIsGround = onGround,
+                    gsKt = gsKt,
+                    icaoType = icaoType,
+                    wasRecentlyAirborne = wasAirborne
+                )
+            )
+            assertEquals("flight_phase[$id] envelope", v.get("expected_envelope").asString, res.airframeEnvelope)
+            assertEquals("flight_phase[$id] phase", v.get("expected_phase").asString, res.phase)
+            assertEquals(
+                "flight_phase[$id] shouldDiscardGrounded",
+                v.get("expected_discard_grounded").asBoolean,
+                res.shouldDiscardGrounded
+            )
+
+            // Verify PoliceAircraft.isGroundedOrParked delegates to the exact same elevation-aware model.
+            val plane = org.tucsoncommunity.kokoho.online.PoliceAircraft.Plane(
+                hex = "a05f12",
+                callsign = null,
+                registration = "N123PD",
+                type = icaoType,
+                owner = "Tucson Police Department",
+                lat = lat,
+                lon = lon,
+                altitudeFt = altMsl?.toInt(),
+                speedKt = gsKt,
+                trackDeg = 90.0,
+                military = false,
+                onGround = onGround
+            )
+            assertEquals(
+                "PoliceAircraft.isGroundedOrParked[$id]",
+                v.get("expected_discard_grounded").asBoolean,
+                org.tucsoncommunity.kokoho.online.PoliceAircraft.isGroundedOrParked(plane, wasAirborne)
+            )
+        }
+    }
+
+    @Test
+    fun ontologyV3EvidenceMatchesSharedCrossLanguageGoldenVectorsAndPreservesWifiSsid() {
+        assertTrue(
+            "Host kokoho_graph JNI library must be loaded (${KokohoGraphNative.lastLoadError})",
+            KokohoGraphBridge.isNativeAvailable
+        )
+        val ontoJson = KokohoGraphBridge.ontologyJson()
+        assertTrue("JNI ontologyJson must contain evidence_nodes", ontoJson.contains("\"evidence_nodes\""))
+        org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer.loadFromJson(ontoJson)
+
+        val section = loadGoldenJson().getAsJsonObject("ontology_v3_evidence")
+        val vectors = section.getAsJsonArray("vectors")
+        assertTrue("Expected >= 4 ontology_v3_evidence vectors", vectors.size() >= 4)
+
+        for (i in 0 until vectors.size()) {
+            val v = vectors.get(i).asJsonObject
+            val id = v.get("id").asString
+            val slotsObj = v.getAsJsonObject("slots")
+            val slotsMap = LinkedHashMap<String, String>()
+            for ((k, el) in slotsObj.entrySet()) {
+                if (!el.isJsonNull) slotsMap[k] = el.asString
+            }
+            val evRef = EvidenceRefRecord(
+                refId = v.get("ref_id").asString,
+                facetKey = v.get("facet_key").asString,
+                tier = "1",
+                slots = slotsMap
+            )
+
+            val vmEn = org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer.resolveViewModel(evRef, isSpanish = false)
+            val vmEs = org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer.resolveViewModel(evRef, isSpanish = true)
+
+            assertEquals("ontology_v3[$id] label_en", v.get("expected_label_en").asString, vmEn.label)
+            assertEquals("ontology_v3[$id] label_es", v.get("expected_label_es").asString, vmEs.label)
+            assertTrue("ontology_v3[$id] primarySlots non-empty", vmEn.primarySlots.isNotEmpty())
+            assertEquals("ontology_v3[$id] first primary key", v.get("expected_first_primary_key").asString, vmEn.primarySlots[0].key)
+            assertEquals("ontology_v3[$id] first primary en", v.get("expected_first_primary_en").asString, vmEn.primarySlots[0].value)
+            assertEquals("ontology_v3[$id] first primary es", v.get("expected_first_primary_es").asString, vmEs.primarySlots[0].value)
+            assertEquals("ontology_v3[$id] first primary missing", v.get("expected_first_primary_missing").asBoolean, vmEn.primarySlots[0].isMissing)
+
+            v.getAsJsonObject("expected_slot_checks_en")?.entrySet()?.forEach { (slotKey, expectedEl) ->
+                val actualSlot = vmEn.primarySlots.firstOrNull { it.key == slotKey }
+                assertNotNull("ontology_v3[$id] missing expected en slot $slotKey", actualSlot)
+                assertEquals("ontology_v3[$id] en slot $slotKey", expectedEl.asString, actualSlot!!.value)
+            }
+            v.getAsJsonObject("expected_slot_checks_es")?.entrySet()?.forEach { (slotKey, expectedEl) ->
+                val actualSlot = vmEs.primarySlots.firstOrNull { it.key == slotKey }
+                assertNotNull("ontology_v3[$id] missing expected es slot $slotKey", actualSlot)
+                assertEquals("ontology_v3[$id] es slot $slotKey", expectedEl.asString, actualSlot!!.value)
+            }
+        }
+
+        // Real JNI graph session end-to-end Wi-Fi SSID preservation vs hidden-SSID honesty
+        KokohoGraphBridge.newSession().use { session ->
+            assertTrue("JNI graph session must be valid", session.isValid)
+            val t0 = 1_796_300_000_000L
+            session.ingestBatch(
+                listOf(
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0,
+                        emitterKey = "hw:mac:00:30:44:74:AD:30",
+                        emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                        lat = 32.2226,
+                        lon = -110.9747,
+                        rssiDbm = -62,
+                        ssid = "IBR900-FLEET-04",
+                        labelHint = "Cradlepoint"
+                    ),
+                    KokohoGraphBridge.Observation(
+                        timestampMs = t0,
+                        emitterKey = "hw:mac:00:30:44:88:99:10",
+                        emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                        lat = 32.2350,
+                        lon = -110.9500,
+                        rssiDbm = -66,
+                        ssid = null,
+                        labelHint = "Cradlepoint"
+                    )
+                ),
+                t0
+            )
+            val snap = session.snapshot(t0 + 1_000L, "en")
+            val withSsid = snap.entities.firstOrNull { ent ->
+                ent.derivedCard.evidenceRefs.any {
+                    it.refId == "evid:wifi_fleet_router" && it.slots["ssid"] == "IBR900-FLEET-04"
+                }
+            }
+            assertNotNull("JNI snapshot must preserve Wi-Fi SSID IBR900-FLEET-04 in evidence_refs", withSsid)
+            assertEquals("what:equipped_vehicle", withSsid!!.derivedCard.whatRef)
+
+            val hiddenSsid = snap.entities.firstOrNull { ent ->
+                ent.derivedCard.evidenceRefs.any {
+                    it.refId == "evid:wifi_fleet_router" && it.facetKey.contains("00:30:44:88:99", ignoreCase = true)
+                }
+            }
+            assertNotNull("JNI snapshot must compile evid:wifi_fleet_router when SSID is absent", hiddenSsid)
+            val hiddenEv = hiddenSsid!!.derivedCard.evidenceRefs.first { it.refId == "evid:wifi_fleet_router" }
+            assertTrue("Absent SSID must be omitted from slots", !hiddenEv.slots.containsKey("ssid"))
+            val hiddenVm = org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer.resolveViewModel(hiddenEv, isSpanish = false)
+            assertEquals("Hidden / not broadcast", hiddenVm.primarySlots.first { it.key == "ssid" }.value)
+            assertTrue(hiddenVm.primarySlots.first { it.key == "ssid" }.isMissing)
+        }
     }
 }
