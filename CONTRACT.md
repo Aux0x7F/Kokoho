@@ -80,10 +80,12 @@ Agents MUST append newly discovered failure modes and durable fixes here:
 
 ## 6. Open Issues (Tracked Backlog)
 
-- **Production `v0.4.1 / v1.4.1` Backlog (tracked in `kokoho.tucsoncommunity.online/issues`)**:
-  - `iss-1796175244180-bb0321` (`HIGH`, linked to `bug-1796169500754-5c0f02`): Flush USB-only detections on external antenna disconnect and immediately re-evaluate Monitor posture.
-  - `iss-1796175245350-6514fa` (`HIGH`): RTL8814AU US-only patrol channel schedule (`1/6/11` weighted + active 5 GHz, dropping illegal `ch 12/13`) and bad-checksum RX audit.
-  - `iss-1796175246546-a0ba58` (`HIGH`): Fix 60s TPMS retune RTL-SDR bulk endpoint stall (3-5 s drop) and speed up `799-815 MHz` uplink revisit cadence.
-  - `iss-1796175247694-82f4df` (`MEDIUM`): Pass current/dropped GPS coordinates into `KokohoHubClient.submitBugReport` from `KokohoReportWizard`.
-  - `iss-1796175248808-a37a94` (`LOW`): Surface Settings/Guide hint when Android Wi-Fi scan throttling refuses onboard scan requests.
-  - Minor web polish: `/app` floating `.kp-banner` / panic hint top offset over tab strip while visible, and pre-existing inline-style CSP warnings on `/guide`.
+- **Staged in `v0.5.0 / v1.5.0-next.1` on `kokoho-next.tucsoncommunity.online` (marked `FIXED`, pending field soak before `VERIFIED_NEXT` -> `CLOSED` on prod release)**:
+  - `iss-1796175245350-6514fa` (`HIGH`, `FIXED` in `bf8dcfd`): Shared US-only 4:1 patrol channel schedule (`1/6/11` + active 5 GHz, zero ch 12/13) and bad-CRC RX audit in `Rtl8814auMonitor`.
+  - `iss-1796175246546-a0ba58` (`HIGH`, `FIXED` in `bf8dcfd`): Serialized `SdrSliceExecutor` retune/flush (eliminating 60s TPMS bulk-RX stall) + declarative `ScanScheduler` `799-815 MHz` revisit SLA and pulsed 40s TPMS harvest.
+  - `iss-1796175247694-82f4df` (`MEDIUM`, `FIXED` in `9728795`): Pass current/dropped GPS coordinates into `KokohoHubClient.submitBugReport` from `KokohoReportWizard`.
+  - `iss-1796175248808-a37a94` (`LOW`, `FIXED` in `bf8dcfd`): `SensorHealthSupervisor` detects Android Wi-Fi scan throttling and surfaces a Developer Options hint in `Settings -> System -> Sensor Health Summary`.
+- **Previously Closed**:
+  - `iss-1796175244180-bb0321` (`CLOSED`, linked `bug-1796169500754-5c0f02` `CLOSED`): Flush USB-only detections on external antenna disconnect and immediately re-evaluate Monitor posture (further hardened by `SensorHealthSupervisor` in `bf8dcfd`).
+- **Remaining Minor Web Polish**:
+  - `/app` floating `.kp-banner` / panic hint top offset over tab strip while visible, and pre-existing inline-style CSP warnings on `/guide`.
