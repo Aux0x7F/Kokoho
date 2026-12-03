@@ -61,11 +61,14 @@ sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoh
 # 1. Rebuild Android JNI libraries + host JVM DLL whenever crates/kokoho-graph changes
 & 'C:\projects\Kokoho\scripts\build_kokoho_graph_jni.ps1'
 
-# 2. Bump baseVersionCode + nextIteration in app/build.gradle.kts, test, and assemble fossDebug
+# 2. Bump baseVersionCode + nextIteration in app/build.gradle.kts, run 100% unfiltered unit suite, and assemble fossDebug
 cd C:\projects\Kokoho
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-23'
 $env:ANDROID_HOME = 'C:\Users\Kylec\AppData\Local\Android\Sdk'
-.\gradlew.bat :app:testFossDebugUnitTest --tests "org.tucsoncommunity.kokoho.posture.CautionPolicyGoldenTest" --tests "org.tucsoncommunity.kokoho.posture.Slice23AndroidDataRecoveryTest" --tests "org.tucsoncommunity.kokoho.posture.Slice45UiAndSensorsTest" :app:assembleFossDebug --no-daemon
+.\gradlew.bat :app:testFossDebugUnitTest :app:assembleFossDebug --no-daemon
+
+# 2b. Full local hermetic verification gate (canonical asset check + Rust + Gradle + golden vectors + Playwright + R8 QA)
+& 'C:\projects\Kokoho\scripts\verify_release_gate.ps1'
 
 # 3. Install to USB-connected device
 $adb = 'C:\Users\Kylec\AppData\Local\Android\Sdk\platform-tools\adb.exe'

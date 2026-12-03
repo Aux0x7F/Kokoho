@@ -30,6 +30,13 @@ Host authority, identities, permissions, routes, immutable releases, backups, an
 5. **Single-Custody Android `kokoho_v2.db`**:
    - Zero legacy Room (`AppDatabase`, `androidx.room`, `TripRecorder`, `TripsActivity`, `SnapshotActivity`, `HistoryActivity`, `DeviceHistoryActivity`) in `app/src/main`.
    - `stationary_clutter` hydrates `FixedRouter` on startup; `location_sightings` writes are throttled (`60 s` / `50 m`) with a `2,500`-row RAM cap; `MapSurfaceLease` tears down MapLibre surfaces deterministically before finalizers can ANR.
+6. **Architectural Discipline & Proof Invariants (`v0.5 / v1.5` Target Architecture)**:
+   - **One Unfiltered Green Gate Per Repo**: `cargo test --workspace` and `./gradlew :app:testFossDebugUnitTest` MUST pass 100% unfiltered (`0` failures, `0` skipped legacy tests). Never pass `--tests <subset>` to hide broken legacy tests.
+   - **By-Reference Declarative Ontology (`kokoho_ontology.json` v3)**: Stored/transmitted facts carry typed `OntologyRef`s + structured observed slots (with explicit `primary_slots`, `missing_slot_policy`, and `technical_slots`), rendered generically by definition across Android, `/app`, and `/dashboard` (zero competing imperative UI string builders).
+   - **Transport Encryption != Seat Authority**: Transport mode (`PublicOptional` HTTPS vs `Seated` ECDH AEAD) is orthogonal to route authorization (`Public`, `Responder`, `Validator`, `Intelligence`, `Owner`).
+   - **Declarative Scan Strategy Table & Automated Sensor Health**: Radio scheduling (`RTL-SDR`, `USB Wi-Fi`, onboard Wi-Fi/BLE) is driven by a single declarative `ScanStrategyTable` + pure testable `ScanScheduler` (no manual Utilities diagnostic screens; automated `SensorHealthSupervisor` owns sensor trust and stall recovery).
+   - **Single Canonical Assets**: Shared JSON catalogs (`kokoho_ontology.json`, `kokoho_report_catalog.json`, `kokoho_signatures.json`) live in ONE canonical directory (`crates/kokoho-graph/data/`), synced automatically and verified byte-identical before any build or deploy.
+   - **R8 Release Parity & 1,500 LOC Ceiling**: Every slice passes a minified `fossQa` R8 DTO/JNI parity check locally before release, and no new feature code is added to any file `> 1,500 LOC` without extracting its target module first.
 
 ## 3. UI, Sensor & Copy Invariants
 
