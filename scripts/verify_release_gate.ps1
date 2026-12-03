@@ -54,7 +54,7 @@ Run-Step "3/6 Cross-Language Node Golden Vector Tests" {
 Run-Step "4/6 Android Unfiltered Unit Tests (fossDebug)" {
     Push-Location $AndroidRepo
     try {
-        .\gradlew.bat :app:testFossDebugUnitTest --no-daemon
+        .\gradlew.bat :app:testFossDebugUnitTest "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon
     } finally {
         Pop-Location
     }
@@ -77,7 +77,7 @@ if (-not $SkipR8Qa) {
     Run-Step "6/6 Android R8-Minified Release-Parity Build (fossQa)" {
         Push-Location $AndroidRepo
         try {
-            .\gradlew.bat :app:assembleFossQa --no-daemon
+            .\gradlew.bat :app:assembleFossQa "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon
         } finally {
             Pop-Location
         }
