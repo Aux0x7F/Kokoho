@@ -69,6 +69,15 @@ object CautionPolicy {
         caution = Prefs.FlightCautionLevel.fromId(cautionName)
     )
 
+    fun minThreatForCaution(caution: Prefs.FlightCautionLevel): Int = when (caution) {
+        Prefs.FlightCautionLevel.CASUAL -> THREAT_MEDIUM
+        Prefs.FlightCautionLevel.ATTENTIVE -> THREAT_MEDIUM
+        Prefs.FlightCautionLevel.PARANOID -> THREAT_LOW
+    }
+
+    fun minThreatForCaution(cautionName: String): Int =
+        minThreatForCaution(Prefs.FlightCautionLevel.fromId(cautionName))
+
     /** Great-circle haversine distance in meters between two WGS84 points. */
     fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
         val r = 6_371_000.0

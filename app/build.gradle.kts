@@ -70,6 +70,18 @@ android {
             buildConfigField("String", "UPDATE_MANIFEST_PATH", "\"/v1/update/next\"")
             buildConfigField("String", "DEFAULT_HUB_URL", "\"https://kokoho-next.tucsoncommunity.online\"")
         }
+        create("qa") {
+            // R8-minified release-parity QA build using the isolated .debug package and kokoho-next staging Hub.
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug", "release")
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
         release {
             isDebuggable = false
             vcsInfo.include = false

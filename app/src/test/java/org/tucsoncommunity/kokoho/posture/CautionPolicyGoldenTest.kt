@@ -34,21 +34,22 @@ class CautionPolicyGoldenTest {
     }
 
     @Test
-    fun cautionPolicyMatchesAll18GoldenVectors() {
+    fun cautionPolicyMatchesAllGoldenVectors() {
         val goldenPath = File(
-            "C:/Users/Kylec/.gemini/antigravity/brain/8e41e183-a902-4216-9b55-1a522665c0a1/scratch/contract/caution_golden.json"
+            "C:/projects/TCO-guests/kokoho-hub/tests/golden/kokoho_golden_vectors.json"
         )
         assertTrue("Expected golden file at ${goldenPath.absolutePath}", goldenPath.exists())
-        val root = JSONObject(goldenPath.readText(Charsets.UTF_8))
+        val root = JSONObject(goldenPath.readText(Charsets.UTF_8)).getJSONObject("caution_policy")
         assertEquals(CautionPolicy.DEFAULT_RADIUS_M, root.getDouble("radius_default_m"), 0.001)
 
         val vectors = root.getJSONArray("vectors")
-        assertEquals("Golden vector file must contain all 18 contract vectors", 18, vectors.length())
+        assertTrue("Golden vector file must contain >= 24 contract vectors", vectors.length() >= 24)
 
         for (i in 0 until vectors.length()) {
             val v = vectors.getJSONObject(i)
             val caution = v.getString("caution")
             val threatLevel = v.getInt("threat_level")
+            val isConfirmed = v.optBoolean("is_confirmed", false)
             val distanceM = v.getDouble("distance_m")
             val radiusM = v.getDouble("radius_m")
             val expectedAlert = v.getBoolean("alert")
@@ -56,13 +57,13 @@ class CautionPolicyGoldenTest {
 
             val actual = CautionPolicy.evaluate(
                 threatLevel = threatLevel,
-                isConfirmed = false,
+                isConfirmed = isConfirmed,
                 distanceM = distanceM,
                 radiusM = radiusM,
                 cautionName = caution
             )
-            assertEquals("Vector #$i ($caution T$threatLevel d=$distanceM r=$radiusM) alert mismatch", expectedAlert, actual.alert)
-            assertEquals("Vector #$i ($caution T$threatLevel d=$distanceM r=$radiusM) showOnMap mismatch", expectedShow, actual.showOnMap)
+            assertEquals("Vector #$i ($caution T$threatLevel conf=$isConfirmed d=$distanceM r=$radiusM) alert mismatch", expectedAlert, actual.alert)
+            assertEquals("Vector #$i ($caution T$threatLevel conf=$isConfirmed d=$distanceM r=$radiusM) showOnMap mismatch", expectedShow, actual.showOnMap)
         }
     }
 

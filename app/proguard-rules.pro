@@ -1,11 +1,11 @@
-# Aggressive R8 minification, obfuscation, and package flattening for release builds.
+# Aggressive R8 minification, obfuscation, and package flattening for release and QA builds.
 -repackageclasses 'o'
 -allowaccessmodification
 -overloadaggressively
 -renamesourcefileattribute SourceFile
 -keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
 
-# Strip debug and verbose log calls from release bytecode.
+# Strip debug and verbose log calls from release/QA bytecode.
 -assumenosideeffects class android.util.Log {
     public static int v(...);
     public static int d(...);
@@ -44,25 +44,12 @@
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$RelationEdgeRecord,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphDelta,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphSnapshot,
-    org.tucsoncommunity.kokoho.alpr.KnownCamera,
-    org.tucsoncommunity.kokoho.alpr.CameraArea,
-    org.tucsoncommunity.kokoho.alpr.CctvCamera,
     org.tucsoncommunity.kokoho.data.AlertLog$Entry,
     org.tucsoncommunity.kokoho.data.FalseAlerts$Entry,
-    org.tucsoncommunity.kokoho.data.ProbeBook$Network,
-    org.tucsoncommunity.kokoho.data.ProbeBook$Spot,
-    org.tucsoncommunity.kokoho.data.ProbeBook$Device,
     org.tucsoncommunity.kokoho.data.TrackerMutes$Mute,
     org.tucsoncommunity.kokoho.data.TrustRules$Rule,
     org.tucsoncommunity.kokoho.data.TrustedNetworks$Rule,
-    org.tucsoncommunity.kokoho.data.DetectionEntity,
-    org.tucsoncommunity.kokoho.data.WhitelistEntity,
     org.tucsoncommunity.kokoho.detect.RemoteId$Info,
-    org.tucsoncommunity.kokoho.nav.Place,
-    org.tucsoncommunity.kokoho.online.Wigle$Cached,
-    org.tucsoncommunity.kokoho.online.Wigle$Net,
-    org.tucsoncommunity.kokoho.online.WiglePins$Pin,
-    org.tucsoncommunity.kokoho.oui.OuiEntry,
     org.tucsoncommunity.kokoho.posture.WitnessReportRecord,
     org.tucsoncommunity.kokoho.posture.DeviceTrustManager$SeatIdentity,
     org.tucsoncommunity.kokoho.posture.DeviceTrustManager$AuthResponseDto,
@@ -123,25 +110,12 @@
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$RelationEdgeRecord,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphDelta,
     org.tucsoncommunity.kokoho.posture.KokohoGraphBridge$GraphSnapshot,
-    org.tucsoncommunity.kokoho.alpr.KnownCamera,
-    org.tucsoncommunity.kokoho.alpr.CameraArea,
-    org.tucsoncommunity.kokoho.alpr.CctvCamera,
     org.tucsoncommunity.kokoho.data.AlertLog$Entry,
     org.tucsoncommunity.kokoho.data.FalseAlerts$Entry,
-    org.tucsoncommunity.kokoho.data.ProbeBook$Network,
-    org.tucsoncommunity.kokoho.data.ProbeBook$Spot,
-    org.tucsoncommunity.kokoho.data.ProbeBook$Device,
     org.tucsoncommunity.kokoho.data.TrackerMutes$Mute,
     org.tucsoncommunity.kokoho.data.TrustRules$Rule,
     org.tucsoncommunity.kokoho.data.TrustedNetworks$Rule,
-    org.tucsoncommunity.kokoho.data.DetectionEntity,
-    org.tucsoncommunity.kokoho.data.WhitelistEntity,
     org.tucsoncommunity.kokoho.detect.RemoteId$Info,
-    org.tucsoncommunity.kokoho.nav.Place,
-    org.tucsoncommunity.kokoho.online.Wigle$Cached,
-    org.tucsoncommunity.kokoho.online.Wigle$Net,
-    org.tucsoncommunity.kokoho.online.WiglePins$Pin,
-    org.tucsoncommunity.kokoho.oui.OuiEntry,
     org.tucsoncommunity.kokoho.posture.WitnessReportRecord,
     org.tucsoncommunity.kokoho.posture.DeviceTrustManager$SeatIdentity,
     org.tucsoncommunity.kokoho.posture.DeviceTrustManager$AuthResponseDto,
@@ -183,13 +157,3 @@
     org.tucsoncommunity.kokoho.sdr.FreqNames$Name {
     <fields>;
 }
-
-# Room database generated implementation lookup.
--keep class * extends androidx.room.RoomDatabase { <init>(); }
--keep,allowobfuscation @androidx.room.Entity class * {
-    <fields>;
-    <init>(...);
-}
-
-# Lite protobuf (Waze direct backend) reads its message fields by reflection; allow class-name obfuscation.
--keep,allowobfuscation class * extends com.google.protobuf.GeneratedMessageLite { *; }

@@ -89,20 +89,20 @@ enum class KokohoAgency(
                 "FBI" -> FBI
                 "DEA" -> DEA
                 "USMS", "U.S. MARSHALS", "US MARSHALS" -> USMS
-                "DOJ", "ATF" -> DOJ
+                "DOJ", "ATF", "FED_DOJ" -> DOJ
                 "FEDERAL", "OCCUPYING FORCE" -> FEDERAL
-                "DHS", "DHS_INTEROP", "FEDERAL INTEROP", "OTHER_GOV" -> DHS_INTEROP
+                "DHS", "DHS_INTEROP", "FED_DHS", "FEDERAL INTEROP", "OTHER_GOV" -> DHS_INTEROP
                 "STATE_POLICE", "STATE POLICE", "HIGHWAY PATROL", "TROOPER", "STATE TROOPER",
                 "AZDPS", "ARIZONA DPS", "ARIZONA DEPT OF PUBLIC SAFETY", "ARIZONA DEPARTMENT OF PUBLIC SAFETY" -> STATE_POLICE
                 "COUNTY_SHERIFF", "COUNTY SHERIFF", "SHERIFF", "PCSO", "PCSD", "MCSO", "SHERRIF",
                 "PIMA COUNTY SHERIFF", "PINAL COUNTY SHERIFF", "MARICOPA COUNTY SHERIFF" -> COUNTY_SHERIFF
-                "CITY_POLICE", "CITY POLICE", "POLICE", "TPD", "MUNICIPAL_POLICE", "MUNICIPAL POLICE",
+                "CITY_POLICE", "CITY POLICE", "POLICE", "TPD", "TPD-CSO", "MUNICIPAL_POLICE", "MUNICIPAL POLICE",
                 "TUCSON POLICE", "PHOENIX POLICE", "FLORENCE POLICE", "CASA GRANDE POLICE",
                 "OVPD", "MARANA PD", "UAPD", "CSO" -> CITY_POLICE
                 "DRONE", "UAS", "TACTICAL_DRONE", "TACTICAL DRONE" -> DRONE
                 "FIRE", "TFD" -> FIRE
                 "SAR", "CIVIL_AIR_PATROL" -> SAR
-                "MILITARY", "DOD_USAF", "DOD_ARMY_NG", "DOD_USN_USMC", "DOD_OTHER", "DOD_PMC",
+                "MILITARY", "FED_MIL", "DOD_USAF", "DOD_ARMY_NG", "DOD_USN_USMC", "DOD_OTHER", "DOD_PMC",
                 "PRIVATE_MILITARY_CONTRACTOR", "PMC", "ATAC",
                 "USAF", "USN", "USMC", "US NAVY", "US MARINES", "US ARMY" -> MILITARY
                 "SUSPICIOUS", "OTHER_LE" -> SUSPICIOUS
