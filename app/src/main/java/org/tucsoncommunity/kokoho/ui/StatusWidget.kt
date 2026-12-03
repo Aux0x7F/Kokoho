@@ -14,6 +14,8 @@ import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.PostureColor
 import org.tucsoncommunity.kokoho.posture.PostureSnapshot
+import org.tucsoncommunity.kokoho.runtime.KokohoRuntime
+import org.tucsoncommunity.kokoho.runtime.WidgetRenderState
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor
 
@@ -46,13 +48,19 @@ class StatusWidget : AppWidgetProvider() {
 
     companion object {
         @Volatile private var lastRenderedSig: String? = null
-        @Volatile private var lastRenderAtMs: Long = 0L
+        @Volatile private var lastRenderedWidgetState: WidgetRenderState? = null
         @Volatile private var cachedOpenAppPi: PendingIntent? = null
+        @Volatile internal var renderCountForTest: Int = 0
+            private set
+        @Volatile internal var lastPresentationForTest: Presentation? = null
+            private set
 
         internal fun resetThrottleForTest() {
             lastRenderedSig = null
-            lastRenderAtMs = 0L
+            lastRenderedWidgetState = null
             cachedOpenAppPi = null
+            renderCountForTest = 0
+            lastPresentationForTest = null
         }
 
         /**
@@ -137,6 +145,54 @@ class StatusWidget : AppWidgetProvider() {
             return views
         }
 
+        /**
+         * Push-driven widget update invoked from [KokohoRuntime.widgetStateFlow] (`distinctUntilChanged`).
+         * Deduplicates on both [WidgetRenderState] and rendered presentation signature so duplicate
+         * posture or sensor emissions cause zero spurious widget redraws.
+         */
+        fun onRuntimeWidgetState(
+            context: Context,
+            state: WidgetRenderState,
+            snapshot: PostureSnapshot
+        ) {
+            if (state == lastRenderedWidgetState) return
+            val app = context.applicationContext ?: context
+            val sensorSubtitle = when (state.usbState) {
+                UsbSensorSupervisor.State.USB_DROPPED ->
+                    KokohoLocale.t(app, "USB Dropped!", "¡USB desconectado!")
+                UsbSensorSupervisor.State.USB_ACTIVE ->
+                    KokohoLocale.t(app, "USB scanning", "Escaneo USB")
+                UsbSensorSupervisor.State.ONBOARD_ONLY ->
+                    KokohoLocale.t(app, "Onboard scanning", "Escaneo integrado")
+            }
+            val pres = buildPresentation(
+                context = app,
+                isRunning = state.isRunning,
+                snapshot = snapshot,
+                sensorSubtitle = sensorSubtitle
+            )
+            lastRenderedWidgetState = state
+            applyPresentationIfChanged(app, pres, force = false)
+        }
+
+        private fun applyPresentationIfChanged(
+            app: Context,
+            pres: Presentation,
+            force: Boolean
+        ) {
+            val sig = "${pres.tone.name}|${pres.headline}|${pres.subtitle}"
+            if (!force && sig == lastRenderedSig) return
+            lastRenderedSig = sig
+            lastPresentationForTest = pres
+            renderCountForTest += 1
+            val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
+            val ids = manager.getAppWidgetIds(ComponentName(app, StatusWidget::class.java))
+            if (ids.isNotEmpty()) {
+                val views = buildRemoteViews(app, pres)
+                manager.updateAppWidget(ids, views)
+            }
+        }
+
         fun updateAll(
             context: Context,
             @Suppress("UNUSED_PARAMETER") deviceCount: Int = 0,
@@ -146,27 +202,21 @@ class StatusWidget : AppWidgetProvider() {
         ) {
             val app = context.applicationContext ?: context
             val running = ScanForegroundService.isRunning
-            val snap = snapshotOverride ?: KokohoPostureEngine.peekLatestSnapshot()
+            val snap = snapshotOverride
+                ?: KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
+                ?: KokohoPostureEngine.peekLatestSnapshot()
             val pres = buildPresentation(app, running, snap)
-            val sig = "${pres.tone.name}|${pres.headline}|${pres.subtitle}"
-            val now = System.currentTimeMillis()
-            if (!force && sig == lastRenderedSig && now - lastRenderAtMs < 30_000L) return
-            val manager = AppWidgetManager.getInstance(app) ?: return
-            val ids = manager.getAppWidgetIds(ComponentName(app, StatusWidget::class.java))
-            lastRenderedSig = sig
-            lastRenderAtMs = now
-            if (ids.isNotEmpty()) {
-                val views = buildRemoteViews(app, pres)
-                manager.updateAppWidget(ids, views)
-            }
+            applyPresentationIfChanged(app, pres, force = force)
         }
 
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val app = context.applicationContext ?: context
+            val snap = KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
+                ?: KokohoPostureEngine.peekLatestSnapshot()
             val pres = buildPresentation(
                 context = app,
                 isRunning = ScanForegroundService.isRunning,
-                snapshot = KokohoPostureEngine.peekLatestSnapshot()
+                snapshot = snap
             )
             val views = buildRemoteViews(app, pres)
             manager.updateAppWidget(ids, views)

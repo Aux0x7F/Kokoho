@@ -463,6 +463,7 @@ object KokohoHubClient {
     }
     fun clearFlightTracksForFilterChange() {
         latestTrendsTracks = emptyList()
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishHubFlights(emptyList())
     }
     fun primaryFacetForEntity(entityUuid: String): String? {
         if (entityUuid.isBlank()) return null
@@ -587,6 +588,12 @@ object KokohoHubClient {
         latestActiveOperations = snap.activeOperations.orEmpty()
             .filter { milAllowed || it.agencyCodes.none { c -> KokohoAgency.fromCode(c) == KokohoAgency.MILITARY } }
             .map { it.normalized() }
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanics(latestActivePanics, context)
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSyncCompleted(
+            source = "state_snapshot",
+            seq = lastSeq,
+            context = context
+        )
     }
 
     fun ingestStateSnapshotJson(context: Context?, json: String): StateSnapshot? {
@@ -876,6 +883,7 @@ object KokohoHubClient {
         latestHeatmapCells = emptyList()
         latestCheckpoints = emptyList()
         latestActiveOperations = emptyList()
+        latestActivePanics = emptyList()
         lastPublishedSensorPayloadJsonForTest = null
         lastSilentTierBFlushForTest = emptyList()
         lastSeq = 0L
@@ -1086,28 +1094,26 @@ object KokohoHubClient {
                         if (code in 200..299) {
                             statusLabel = if (enrolled) "connected" else "connected (public)"
                             lastCheckinMs = System.currentTimeMillis()
+                            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(app, sseStatusOverride = statusLabel)
                             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                                 var currentId = lastSeq
+                                var currentEvent = ""
                                 var line: String?
                                 while (reader.readLine().also { line = it } != null) {
                                     val l = line ?: break
                                     when {
+                                        l.isEmpty() -> {
+                                            currentEvent = ""
+                                        }
                                         l.startsWith("id:") -> {
                                             l.removePrefix("id:").trim().toLongOrNull()?.let { currentId = it }
                                         }
+                                        l.startsWith("event:") -> {
+                                            currentEvent = l.removePrefix("event:").trim()
+                                        }
                                         l.startsWith("data:") -> {
                                             val data = l.removePrefix("data:").trim()
-                                            runCatching {
-                                                val parsedObj = gson.fromJson(data, RemoteThreatObject::class.java)
-                                                if (parsedObj != null && parsedObj.uuid.isNotBlank()) {
-                                                    val obj = normalizeRemoteThreatObject(parsedObj)
-                                                    objects[obj.uuid] = obj
-                                                    if (obj.threatLevel in 1..5) {
-                                                        entityThreatLevelByUuid[obj.uuid] = obj.threatLevel
-                                                    }
-                                                    if (currentId > lastSeq) lastSeq = currentId
-                                                }
-                                            }
+                                            handleSseFrame(app, currentEvent, data, currentId)
                                         }
                                     }
                                 }
@@ -1124,6 +1130,7 @@ object KokohoHubClient {
                                 expectedSeatId = streamTag?.seatId
                             )
                             statusLabel = "HTTP $code"
+                            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(app, sseStatusOverride = statusLabel)
                             delay(5_000L)
                         }
                     } finally {
@@ -1131,10 +1138,78 @@ object KokohoHubClient {
                     }
                 } catch (_: Exception) {
                     statusLabel = "reconnecting"
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(app, sseStatusOverride = statusLabel)
                     delay(5_000L)
                 }
             }
         }
+    }
+
+    /**
+     * Parses a single `/v1/stream` SSE data frame (`panic_alert`, `entity_disconfirmed`,
+     * or live [RemoteThreatObject]) and pushes immediately into [org.tucsoncommunity.kokoho.runtime.KokohoRuntime].
+     */
+    internal fun handleSseFrame(
+        context: Context?,
+        eventName: String,
+        data: String,
+        eventId: Long = 0L
+    ): Boolean {
+        if (data.isBlank()) return false
+        return runCatching {
+            when (eventName.trim().lowercase(java.util.Locale.US)) {
+                "panic_alert" -> {
+                    val panic = gson.fromJson(data, RemotePanicAlert::class.java)
+                    if (panic != null && panic.panicId.isNotBlank()) {
+                        latestActivePanics = if (
+                            panic.status.equals("ALL_CLEAR", ignoreCase = true) ||
+                            panic.status.equals("CLEARED", ignoreCase = true) ||
+                            panic.status.equals("EXPIRED", ignoreCase = true)
+                        ) {
+                            latestActivePanics.filterNot { it.panicId == panic.panicId }
+                        } else {
+                            latestActivePanics.filterNot { it.panicId == panic.panicId } + panic
+                        }
+                        if (eventId > lastSeq) lastSeq = eventId
+                        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(panic, context)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "entity_disconfirmed" -> {
+                    val obj = com.google.gson.JsonParser.parseString(data).asJsonObject
+                    val uid = obj.get("entity_uuid")?.asString
+                        ?: obj.get("uuid")?.asString
+                        ?: ""
+                    if (uid.isNotBlank()) {
+                        objects.remove(KokohoSignatures.normalizeEntityId(uid))
+                        objects.remove(uid)
+                        KokohoPostureEngine.evictDisconfirmedUuids(context, listOf(uid))
+                        if (eventId > lastSeq) lastSeq = eventId
+                        context?.let { KokohoPostureEngine.requestEvaluationAsync(it, urgent = true) }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> {
+                    val parsedObj = gson.fromJson(data, RemoteThreatObject::class.java)
+                    if (parsedObj != null && parsedObj.uuid.isNotBlank()) {
+                        val obj = normalizeRemoteThreatObject(parsedObj)
+                        objects[obj.uuid] = obj
+                        if (obj.threatLevel in 1..5) {
+                            entityThreatLevelByUuid[obj.uuid] = obj.threatLevel
+                        }
+                        if (eventId > lastSeq) lastSeq = eventId
+                        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSseThreatObject(obj, context)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }.getOrDefault(false)
     }
 
     @Synchronized
@@ -1143,6 +1218,10 @@ object KokohoHubClient {
         streamJob = null
         statusLabel = "stopped"
         cancelPeriodicCheckin(context.applicationContext)
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(
+            context.applicationContext ?: context,
+            sseStatusOverride = statusLabel
+        )
     }
 
     /** Executes an immediate Auxnet check-in (`POST /v1/checkin?since=<lastSeq>`) over ECDH AEAD envelope. */
@@ -1407,6 +1486,13 @@ object KokohoHubClient {
                 }
                 latestTrendsTracks = merged.values.toList()
             }
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishHubFlights(latestTrendsTracks, app)
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSyncCompleted(
+                source = "trends",
+                seq = lastSeq,
+                completedAtMs = nowMs,
+                context = app
+            )
             val incomingHeatmap = if (milAllowed) {
                 snap.heatmapCells
             } else {
@@ -2637,6 +2723,7 @@ object KokohoHubClient {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 val next = latestActivePanics.filterNot { it.panicId == p.panicId } + p
                 latestActivePanics = next
+                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(p, context)
             }
         } else null
     }.getOrNull()
@@ -2663,6 +2750,7 @@ object KokohoHubClient {
         if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 latestActivePanics = latestActivePanics.filterNot { it.panicId == p.panicId } + p
+                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(p, context)
             }
         } else null
     }.getOrNull()
@@ -2681,6 +2769,7 @@ object KokohoHubClient {
                 } else {
                     latestActivePanics.filterNot { it.panicId == p.panicId }
                 }
+                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(p, context)
             }
         } else null
     }.getOrNull()
@@ -2695,6 +2784,7 @@ object KokohoHubClient {
         if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
             gson.fromJson(resp.body, PanicSingleResponse::class.java)?.panic?.also { p ->
                 latestActivePanics = latestActivePanics.filterNot { it.panicId == p.panicId } + p
+                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(p, context)
             }
         } else null
     }.getOrNull()
@@ -2710,6 +2800,7 @@ object KokohoHubClient {
             }.getOrNull()
             if (res != null) {
                 latestActivePanics = res
+                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanics(res, app)
                 if (onUpdated != null) {
                     kotlinx.coroutines.withContext(Dispatchers.Main) { onUpdated() }
                 }

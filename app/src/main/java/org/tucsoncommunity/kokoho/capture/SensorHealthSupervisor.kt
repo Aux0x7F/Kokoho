@@ -201,6 +201,7 @@ object SensorHealthSupervisor {
     }
 
     private fun notifyListeners(snap: HealthSnapshot) {
+        runCatching { org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSensorHealth(snap) }
         for (listener in listeners) {
             runCatching { listener(snap) }
         }
@@ -523,13 +524,18 @@ object SensorHealthSupervisor {
             DeviceRegistry.removeUsbExclusiveTracks(usbExclusiveMacs)
         }
         KokohoPostureEngine.onUsbWifiDisconnected(usbExclusiveMacs, nowMs)
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishUsbDisconnected(
+            deviceName = deviceName,
+            reason = reason,
+            unexpectedDrop = unexpectedDrop,
+            context = context
+        )
         if (context != null) {
             if (evaluateSynchronously) {
                 val updated = runCatching { KokohoPostureEngine.evaluate(context, nowMs) }.getOrNull()
                 runCatching { StatusWidget.updateAll(context, snapshotOverride = updated, force = true) }
             } else {
                 KokohoPostureEngine.requestEvaluationAsync(context, urgent = true)
-                runCatching { StatusWidget.updateAll(context, force = true) }
             }
         }
         return usbExclusiveMacs
@@ -625,13 +631,18 @@ object SensorHealthSupervisor {
 
         if (remainingEmpty) {
             KokohoPostureEngine.onSdrDisconnected(nowMs)
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishUsbDisconnected(
+                deviceName = deviceName,
+                reason = reason,
+                unexpectedDrop = unexpectedDrop,
+                context = context
+            )
             if (context != null) {
                 if (evaluateSynchronously) {
                     val updated = runCatching { KokohoPostureEngine.evaluate(context, nowMs) }.getOrNull()
                     runCatching { StatusWidget.updateAll(context, snapshotOverride = updated, force = true) }
                 } else {
                     KokohoPostureEngine.requestEvaluationAsync(context, urgent = true)
-                    runCatching { StatusWidget.updateAll(context, force = true) }
                 }
             }
         }

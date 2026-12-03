@@ -497,6 +497,7 @@ class ScanForegroundService : Service() {
         super.onCreate()
         NotificationHelper.createChannels(this)
         org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.attachContext(this)
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.attachToService(this)
         serviceScope.launch(Dispatchers.IO) {
             OuiWatchlist.load(this@ScanForegroundService)
             org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.getDatabase(this@ScanForegroundService)
@@ -652,7 +653,6 @@ class ScanForegroundService : Service() {
             }
         }
         else org.tucsoncommunity.kokoho.sdr.SdrRadio.stop(this)
-        org.tucsoncommunity.kokoho.posture.KokohoHubClient.start(this)
         updateLocationUpdates()
         startHousekeeping()
         startGnssChecks()
@@ -660,7 +660,7 @@ class ScanForegroundService : Service() {
         startRadarBeep()
 
         isRunning = true
-        StatusWidget.updateAll(this)
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.onScanningStarted(this)
         return START_STICKY
     }
 
@@ -1401,7 +1401,6 @@ class ScanForegroundService : Service() {
                     (if (flagged > 0) " · $flagged flagged" else "") +
                     (org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Hold?.let { " · holding P25 talkgroup $it" } ?: "")
                 NotificationHelper.updateServiceNotification(this@ScanForegroundService, text)
-                StatusWidget.updateAll(this@ScanForegroundService, devices.size, flagged)
                 // Settings > Data > Live export: files another mapping app can read (every 30 s).
                 runCatching {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1988,7 +1987,6 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.sdr.SdrRadio.location = null
         if (gnssWatching) { GnssWatch.stop(this, gnssListener); gnssWatching = false }
         if (onlineWatchLazy.isInitialized()) onlineWatch.stop() // not built just to be stopped
-        org.tucsoncommunity.kokoho.posture.KokohoHubClient.stop(this)
         // External hardware is gone with the scan: its "heard by" marks go too.
         org.tucsoncommunity.kokoho.usb.HeardBy.usb.clear()
         org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.clear()
@@ -2012,7 +2010,7 @@ class ScanForegroundService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         lastFix = null // only true while scanning: kept, it would pass for your position hours later
         isRunning = false
-        StatusWidget.updateAll(this)
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.detachFromService(this)
         super.onDestroy()
     }
 

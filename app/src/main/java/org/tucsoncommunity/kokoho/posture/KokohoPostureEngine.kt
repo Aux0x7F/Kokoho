@@ -875,6 +875,7 @@ object KokohoPostureEngine {
         CoMovingTpmsTracker.clear()
         RecentSignalRingBuffer.clear()
         KinematicPrivacyGate.reset()
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.resetForTest()
         KokohoGraphBridge.reset()
         graphToPostureUuidMap.clear()
         disconfirmedLocalUuids.clear()
@@ -889,6 +890,7 @@ object KokohoPostureEngine {
         lastEvaluateCompletedWallMs = 0L
         latestSnapshot = null
         _snapshotFlow.value = null
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.clearPostureState()
         latestSnapshotWindow = null
         latestRawObservationsSnapshot = emptyList()
         PoliceAircraft.clearAirborneTrailsForTest()
@@ -939,6 +941,7 @@ object KokohoPostureEngine {
         CoMovingTpmsTracker.clear()
         RecentSignalRingBuffer.clear()
         KinematicPrivacyGate.reset()
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.resetForTest()
         KokohoGraphBridge.reset()
         graphToPostureUuidMap.clear()
         disconfirmedLocalUuids.clear()
@@ -947,6 +950,7 @@ object KokohoPostureEngine {
         lastEvaluateCompletedWallMs = 0L
         latestSnapshot = null
         _snapshotFlow.value = null
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.clearPostureState()
         latestSnapshotWindow = null
         latestRawObservationsSnapshot = emptyList()
         PoliceAircraft.clearAirborneTrailsForTest()
@@ -9311,10 +9315,11 @@ object KokohoPostureEngine {
         latestSnapshotWindow = activeMapWindow
         latestSnapshot = snapshot
         _snapshotFlow.value = snapshot
-        if (ScanForegroundService.isRunning) {
-            KokohoAlertDriver.onPostureEvaluated(context, snapshot, nowMs)
-            runCatching { org.tucsoncommunity.kokoho.ui.StatusWidget.updateAll(context, snapshotOverride = snapshot) }
-        }
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPosture(
+            snapshot = snapshot,
+            context = context,
+            dispatchAlerts = ScanForegroundService.isRunning
+        )
 
         val appCtx = context.applicationContext ?: context
         if (isSynchronousTestEnv()) {

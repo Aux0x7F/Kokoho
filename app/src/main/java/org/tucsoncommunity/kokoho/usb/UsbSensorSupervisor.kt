@@ -237,6 +237,7 @@ object UsbSensorSupervisor {
     }
 
     private fun notifyListeners(state: State) {
+        runCatching { org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishUsbState(state) }
         if (listeners.isEmpty()) return
         val dispatch = Runnable {
             for (l in listeners) {

@@ -61,7 +61,8 @@ class MainActivity : AppCompatActivity() {
         private const val RADIO_RADAR_MS = 60_000L
         /** Location off: Android gives the app no Bluetooth or WiFi results. Tapping the warning opens the setting. */
         private const val LOCATION_OFF = "Location is off, so no devices can be seen. Tap to turn it on"
-        private const val REFRESH_MS = 1_000L
+        /** Lightweight relative-age label refresh ("2m ago") using already-pushed posture only. */
+        private const val RELATIVE_AGE_TICK_MS = 20_000L
         private const val WEAK_COLOR = 0xFFB26A00.toInt()
         private const val WHITELIST_COLOR = 0xFF6B7B80.toInt()
         const val EXTRA_FOCUS_ENTITY_UUID = "kokoho_focus_entity_uuid"
@@ -736,28 +737,83 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Rebuilds the live list / posture off the UI thread so MapLibre never drops frames. */
+    /** Collects push-driven reactive slices from [org.tucsoncommunity.kokoho.runtime.KokohoRuntime] with zero 1s polling. */
     private fun observeDevices() {
+        val appCtx = applicationContext
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.ensureInitialized(appCtx)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val initialSnap = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value
+                if (initialSnap.evaluatedAtMs == 0L) {
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx)
+                }
                 launch {
-                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.snapshotFlow.collect { snap ->
-                        if (snap != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.collect { snap ->
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                             render(precomputedSnap = snap, now = System.currentTimeMillis())
                         }
                     }
                 }
-                while (true) {
-                    val now = System.currentTimeMillis()
-                    val appCtx = applicationContext
-                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx)
-                    val immediate = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekLatestSnapshot()
-                    if (immediate != null) {
-                        render(precomputedSnap = immediate, now = now)
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.entitiesFlow.collect {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            val current = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value
+                            if (current.evaluatedAtMs > 0L) {
+                                render(precomputedSnap = current, now = System.currentTimeMillis())
+                            }
+                        }
                     }
-                    val onMap = ::kokohoViews.isInitialized &&
-                        kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
-                    delay(if (onMap) 4_000L else 2_500L)
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.flightsFlow.collect {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            val current = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value
+                            if (current.evaluatedAtMs > 0L && ::kokohoViews.isInitialized) {
+                                kokohoViews.updatePosture(System.currentTimeMillis(), current)
+                            }
+                        }
+                    }
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.panicsFlow.collect {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && ::kokohoViews.isInitialized) {
+                            kokohoViews.updatePosture(
+                                System.currentTimeMillis(),
+                                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value
+                            )
+                        }
+                    }
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.sensorHealthFlow.collect {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            updateStatus()
+                            if (::kokohoViews.isInitialized) kokohoViews.syncHeaderSubtitle()
+                        }
+                    }
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.shareStateFlow.collect {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            updateStatus()
+                            if (::kokohoViews.isInitialized) {
+                                kokohoViews.syncSharePillState()
+                                kokohoViews.syncHeaderSubtitle()
+                            }
+                        }
+                    }
+                }
+                // Lightweight 20s relative-age label tick ("2m ago") using cached posture only (never polls engine/DB).
+                launch {
+                    while (true) {
+                        delay(RELATIVE_AGE_TICK_MS)
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && ::kokohoViews.isInitialized) {
+                            val cached = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value
+                            if (cached.evaluatedAtMs > 0L && cached.activeThreats.isNotEmpty()) {
+                                kokohoViews.updatePosture(System.currentTimeMillis(), cached)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1347,13 +1403,13 @@ class MainActivity : AppCompatActivity() {
             binding.statusText.text = "Couldn't start scanning. Check that Bluetooth and Location are on, then tap Start again."
             return
         }
-        binding.root.postDelayed({ updateStatus() }, 500)
+        updateStatus()
     }
 
     private fun stopScanning() {
         ScanForegroundService.stop(this)
         unhideAll()
-        binding.root.postDelayed({ updateStatus() }, 300)
+        updateStatus()
     }
 
     /** First launch: mark onboarding complete directly (welcome modal is handled in Kokoho home shell). */

@@ -170,6 +170,7 @@ class OnlineWatch(
         }
         PoliceAircraft.latest = seen
         PoliceAircraft.latestAt = now
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishLocalAircraft(PoliceAircraft.all(now), now)
         AmbientThreats.aircraft = best?.let { now to AmbientThreats.Threat(it.confidence, it.label, Category.AIRCRAFT) }
         aircraftStatus = "Updated ${clock(now)}: ${planes.size} aircraft within $radiusKm km" +
             ((best ?: seen.mapNotNull { it.hit }.maxByOrNull { it.confidence })?.let { " · ${it.label}" } ?: ", none police")
@@ -288,6 +289,7 @@ class OnlineWatch(
         PoliceAircraft.local = seen
         PoliceAircraft.localUnlocated = unlocatedSeen
         PoliceAircraft.localAt = now
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishLocalAircraft(PoliceAircraft.all(now), now)
         best?.let { best ->
             val cur = AmbientThreats.aircraft
             if (cur == null || now - cur.first > AIRCRAFT_MS || best.confidence >= cur.second.score)

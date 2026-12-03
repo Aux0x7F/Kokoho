@@ -844,6 +844,7 @@ object KokohoSignatures {
         if (!allowed) {
             KokohoHubClient.purgeContributedObservations(context)
         }
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(context)
     }
 
     /**
@@ -862,6 +863,7 @@ object KokohoSignatures {
         if (!active) {
             KokohoHubClient.purgeContributedObservations(context)
         }
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(context)
     }
 
     fun isContributeObservationsEnabled(context: Context): Boolean =
@@ -879,9 +881,9 @@ object KokohoSignatures {
             putBoolean(KEY_PUSH_NOTIFICATIONS, enabled)
         }
         if (enabled) {
-            KokohoHubClient.start(context)
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.ensureStreamRunning(context)
         } else {
-            KokohoHubClient.stop(context)
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.stopStream(context)
         }
     }
 
@@ -897,10 +899,10 @@ object KokohoSignatures {
             putBoolean(KEY_PUSH_NOTIFICATIONS, enabled)
         }
         if (enabled) {
-            KokohoHubClient.start(context)
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.ensureStreamRunning(context)
         } else {
             KokohoHubClient.purgeContributedObservations(context)
-            KokohoHubClient.stop(context)
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.stopStream(context)
             KokohoHubClient.clearCachedObjects()
         }
     }

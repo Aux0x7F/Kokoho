@@ -171,6 +171,7 @@ object PanicAlertManager {
             expiresAtMs = System.currentTimeMillis() + 3_600_000L
         )
         localPendingPanic = optimistic
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(optimistic, context)
         onReady?.invoke(optimistic)
         scope.launch {
             val saved = KokohoHubClient.triggerPanicAlert(
@@ -241,9 +242,11 @@ object PanicAlertManager {
     fun evaluateProximity(context: Context, myLat: Double?, myLon: Double?): ActivePanicUiState? {
         val now = System.currentTimeMillis()
         val remote = KokohoHubClient.cachedActivePanics()
+        val runtimePanics = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.panicsFlow.value
         val combined = LinkedHashMap<String, KokohoHubClient.RemotePanicAlert>()
         localPendingPanic?.let { if (it.expiresAtMs > now) combined[it.panicId] = it }
         remote.forEach { if (it.expiresAtMs > now) combined[it.panicId] = it }
+        runtimePanics.forEach { if (it.expiresAtMs > now) combined[it.panicId] = it }
 
         if (combined.isEmpty() || myLat == null || myLon == null || (myLat == 0.0 && myLon == 0.0)) {
             clearNotification(context)

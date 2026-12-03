@@ -32,6 +32,7 @@ object KokohoAlertDriver {
     private var memoryByUuid: Map<String, EntityAlertMemory> = emptyMap()
     private val inSummaryUpdate = ThreadLocal<Boolean>()
     val recordedActionsForTest = CopyOnWriteArrayList<MonitorAlertAction>()
+    val recordedPanicsForTest = CopyOnWriteArrayList<KokohoHubClient.RemotePanicAlert>()
 
     fun <T> withSuppressedDispatch(block: () -> T): T {
         val prev = inSummaryUpdate.get() == true
@@ -317,11 +318,26 @@ object KokohoAlertDriver {
         return action
     }
 
+    /**
+     * Push-driven panic alert handler invoked immediately from `KokohoRuntime` whenever a live
+     * SSE `panic_alert` frame or Hub panic update arrives, so lockscreen KYR alerts trigger
+     * without waiting for any UI polling tick.
+     */
+    fun onPanicAlertReceived(
+        context: Context,
+        panic: KokohoHubClient.RemotePanicAlert
+    ): PanicAlertManager.ActivePanicUiState? {
+        recordedPanicsForTest += panic
+        val myLatLon = PanicAlertManager.currentDeviceLatLon(context)
+        return PanicAlertManager.evaluateProximity(context, myLatLon?.first, myLatLon?.second)
+    }
+
     fun reset() {
         synchronized(lock) {
             memoryByUuid = emptyMap()
         }
         recordedActionsForTest.clear()
+        recordedPanicsForTest.clear()
     }
 
     fun resetForTest() = reset()

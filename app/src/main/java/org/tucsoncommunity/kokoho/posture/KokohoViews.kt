@@ -805,11 +805,6 @@ class KokohoViews(
                             usbState == org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.State.ONBOARD_ONLY
                         ) {
                             KokohoPostureEngine.requestEvaluationAsync(v.activity, urgent = true)
-                            v.activity.window?.decorView?.postDelayed({
-                                if (!v.destroyed && !v.activity.isDestroyed && !v.activity.isFinishing) {
-                                    v.updatePosture()
-                                }
-                            }, 200L)
                         }
                     }
                 }
@@ -1154,9 +1149,6 @@ class KokohoViews(
         syncHeaderSubtitle()
         refreshSearchTabVisibility()
         syncSharePillState()
-        if (ScanForegroundService.isRunning && KokohoSignatures.isAuxnetEnabled(activity)) {
-            KokohoHubClient.start(activity)
-        }
         val snap = precomputed ?: KokohoPostureEngine.peekImmediateMapSnapshot(activity, nowMs).also {
             KokohoPostureEngine.requestEvaluationAsync(activity)
         }

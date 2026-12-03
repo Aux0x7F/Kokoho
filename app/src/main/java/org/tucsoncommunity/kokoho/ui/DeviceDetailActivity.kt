@@ -29,6 +29,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
 import org.tucsoncommunity.kokoho.posture.EvaluatedThreat
 import org.tucsoncommunity.kokoho.posture.EvidenceBadge
@@ -142,6 +146,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private var unregisterTrustListener: (() -> Unit)? = null
     private var lastIntelAccess: Boolean = false
     private var createdDarkUi: Boolean = true
+    private var lastRenderedEntitySig: String? = null
 
     private var pendingPhotoCallback: ((String) -> Unit)? = null
     private val pickPhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -182,7 +187,12 @@ class DeviceDetailActivity : AppCompatActivity() {
             }
         })
 
-        val statusBgColor = KokohoPostureEngine.currentPostureColorArgb(this)
+        val runtimePosture = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value
+        val statusBgColor = if (runtimePosture.evaluatedAtMs > 0L) {
+            runtimePosture.color.colorArgb
+        } else {
+            KokohoPostureEngine.peekLatestSnapshot()?.color?.colorArgb ?: PostureColor.GREEN.colorArgb
+        }
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(statusBgColor)
@@ -320,6 +330,43 @@ class DeviceDetailActivity : AppCompatActivity() {
             }
         }
         renderCurrentNode()
+        observeActiveEntityUpdates()
+    }
+
+    private fun observeActiveEntityUpdates() {
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.ensureInitialized(applicationContext)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.collect { snap ->
+                        if (!isDestroyed && !isFinishing && snap.evaluatedAtMs > 0L) {
+                            rootLayout.setBackgroundColor(snap.color.colorArgb)
+                        }
+                    }
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.entitiesFlow.collect { entities ->
+                        if (isDestroyed || isFinishing) return@collect
+                        val top = breadcrumbStack.peek() as? DetailNode.Entity ?: return@collect
+                        val normTarget = KokohoSignatures.normalizeEntityId(top.uuid)
+                        val updated = entities.firstOrNull {
+                            KokohoSignatures.normalizeEntityId(it.uuid).equals(normTarget, ignoreCase = true)
+                        } ?: return@collect
+                        val sig = entityRenderSignature(updated)
+                        if (sig != lastRenderedEntitySig) {
+                            lastRenderedEntitySig = sig
+                            renderCurrentNode()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun entityRenderSignature(threat: EvaluatedThreat): String {
+        val witnessTs = KokohoSignatures.getWitnessReport(this, threat.uuid, approvedOnly = false)?.updatedAtMs ?: 0L
+        val evidSig = threat.evidenceSources.joinToString(",") { "${it.facetKey}:${it.detail}:${it.lastSeenMs}" }
+        return "${threat.uuid}|${threat.label}|${threat.agency.id}|${threat.posture.name}|${threat.updatedAtMs}|${threat.lat}|${threat.lon}|${threat.uncertaintyRadiusM}|$witnessTs|$evidSig"
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -459,7 +506,9 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun renderEntityNode(uuid: String) {
         headerHandle.titleView.text = if (breadcrumbStack.size > 1) "Entity Details (${breadcrumbStack.size})" else "Entity Details"
         val nowMs = System.currentTimeMillis()
-        val threat = KokohoPostureEngine.findThreatByUuid(this, uuid, nowMs)
+        val threat = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.findEntity(uuid)
+            ?: KokohoPostureEngine.findThreatByUuid(this, uuid, nowMs)
+        lastRenderedEntitySig = threat?.let { entityRenderSignature(it) }
         val cachedTrack = org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedFlightTracks()
             .filter { it.entityUuid.equals(uuid, ignoreCase = true) }
             .maxByOrNull { it.endedAtMs }

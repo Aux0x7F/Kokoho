@@ -551,12 +551,38 @@ class MapFragment : Fragment() {
                 }
             }
         }
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.ensureInitialized(act.applicationContext)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (isActive) {
-                    renderLive()
-                    rf?.safe("static") { rf?.maybeRedrawStatic() }
-                    delay(3_000)
+                renderLive()
+                rf?.safe("static") { rf?.maybeRedrawStatic() }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.collect { snap ->
+                        if (!alive || _binding == null) return@collect
+                        if (snap.evaluatedAtMs > 0L) {
+                            lastEvaluatedMapSnap = snap
+                            needsImmediateCachedRender = false
+                            applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), snap)
+                        }
+                    }
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.flightsFlow.collect {
+                        if (!alive || _binding == null) return@collect
+                        val snap = lastEvaluatedMapSnap
+                            ?: org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
+                            ?: return@collect
+                        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), snap)
+                    }
+                }
+                launch {
+                    org.tucsoncommunity.kokoho.runtime.KokohoRuntime.panicsFlow.collect {
+                        if (!alive || _binding == null) return@collect
+                        val snap = lastEvaluatedMapSnap
+                            ?: org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
+                            ?: return@collect
+                        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), snap)
+                    }
                 }
             }
         }

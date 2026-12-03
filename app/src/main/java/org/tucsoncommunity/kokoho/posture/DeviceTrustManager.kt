@@ -226,6 +226,9 @@ object DeviceTrustManager {
     }
 
     fun notifyTrustStateListeners(context: Context? = null) {
+        if (context != null) {
+            runCatching { org.tucsoncommunity.kokoho.runtime.KokohoRuntime.refreshShareState(context) }
+        }
         if (trustListeners.isEmpty()) return
         val dispatch = Runnable {
             for (l in trustListeners) {
