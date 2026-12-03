@@ -1,6 +1,5 @@
 package org.tucsoncommunity.kokoho.online
 
-import org.tucsoncommunity.kokoho.alpr.KnownCameras
 import org.tucsoncommunity.kokoho.detect.Category
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -129,72 +128,5 @@ class OnlineSourcesTest {
                 lat = 10.10 + 0.009 * kotlin.math.cos(a), lon = -20.10 + 0.009 * kotlin.math.sin(a)), i * 30_000L)
         }
         assertFalse(flagged)
-    }
-
-    @Test
-    fun wazeParsingAndScore() {
-        val json = """{"data":{"alerts":[
-            {"alert_id":"a1","type":"POLICE","latitude":10.0,"longitude":-20.0,"publish_datetime_utc":"2026-10-05T12:00:00.000Z","street":"Main St","num_thumbs_up":2},
-            {"alert_id":"a2","type":"ACCIDENT","latitude":10.0,"longitude":-20.0}]}}"""
-        val r = WazePolice.parse(json).single()
-        assertEquals("a1", r.id)
-        assertEquals(94, WazePolice.score(50.0, 0, 2))      // close, fresh, confirmed
-        assertEquals(70, WazePolice.score(2_000.0, 0, 0))   // edge of the search box
-        assertEquals(82, WazePolice.score(100.0, WazePolice.MAX_AGE_MS, 0)) // 45 min old
-        val hit = WazePolice.hit(r, 10.0, -20.0, r.publishedMs!! + 5 * 60_000L)!!.first
-        assertEquals(Category.POLICE_REPORT, hit.category)
-        assertTrue(hit.evidence.contains("5 min ago on Main St"))
-    }
-
-    @Test
-    fun wazeDirectAlertIsScoredWithThumbsUp() {
-        val a = org.tucsoncommunity.kokoho.online.wazert.WazeRtFetcher.PoliceAlert("u1", "", 10.0, -20.0, 1_000_000L, 3, "POLICE")
-        val r = WazePolice.fromDirect(a)
-        val hit = WazePolice.hit(r, 10.0, -20.0, 1_000_000L + 60_000L, WazePolice.VIA_DIRECT)!!.first
-        assertEquals(95, hit.confidence)  // 90 close, -0.2 decay (1 min), +6 for 3 thumbs up
-        assertTrue(hit.evidence.contains("Waze direct"))
-        assertTrue(hit.evidence.contains("3 drivers confirmed"))
-    }
-
-    @Test
-    fun anOddWazeEntryLeavesOutOnlyItself() {
-        val json = """{"data":{"alerts":["stray", null, {"alert_id":"p","type":"POLICE","latitude":10.0,"longitude":-20.0}]}}"""
-        assertEquals(listOf("p"), WazePolice.parse(json).map { it.id })
-        assertTrue(WazePolice.parse("""{"data":null}""").isEmpty())
-    }
-
-    @Test
-    fun wazeTypesAndRadius() {
-        val json = """{"data":{"alerts":[
-            {"alert_id":"p","type":"POLICE","latitude":10.0,"longitude":-20.0},
-            {"alert_id":"h","type":"HAZARD","latitude":10.0,"longitude":-20.0},
-            {"alert_id":"c","type":"ROAD_CLOSED","latitude":10.0,"longitude":-20.0}]}}"""
-        assertEquals(listOf("p"), WazePolice.parse(json).map { it.id })  // police only by default
-        val picked = setOf(WazePolice.Type.POLICE, WazePolice.Type.HAZARD)
-        assertEquals(listOf("p", "h"), WazePolice.parse(json, picked).map { it.id })
-        assertTrue(WazePolice.url(10.0, -20.0, 2_000.0, picked).contains("alert_types=POLICE,HAZARD"))
-        // A hazard starts lower than police, and a bigger radius keeps a far report alive.
-        assertEquals(70, WazePolice.score(50.0, 0, 0, base = WazePolice.Type.HAZARD.baseScore))
-        val r = WazePolice.parse(json, picked)[0]
-        assertEquals(null, WazePolice.hit(r, 10.04, -20.0, 0L, radiusM = 2_000.0))   // 4.4 km away
-        assertTrue(WazePolice.hit(r, 10.04, -20.0, 0L, radiusM = 5_000.0) != null)
-    }
-
-    @Test
-    fun wazeViewRangeDoesNotChangeTheScore() {
-        val r = WazePolice.Report("x", 10.0, -20.0, null, null, null, 0, null)
-        val near = WazePolice.hit(r, 10.01, -20.0, 0L, radiusM = 2_000.0, maxM = 5_000.0)!!.first   // ~1.1 km
-        val wider = WazePolice.hit(r, 10.01, -20.0, 0L, radiusM = 2_000.0, maxM = 20_000.0)!!.first
-        assertEquals(near.confidence, wider.confidence)                                              // view range only decides what is kept
-        assertEquals(null, WazePolice.hit(r, 10.1, -20.0, 0L, radiusM = 2_000.0, maxM = 5_000.0))    // ~11 km: past the view range
-    }
-
-    @Test
-    fun cameraScoreFallsWithDistance() {
-        assertEquals(90, KnownCameras.proximityScore(30.0))
-        assertEquals(75, KnownCameras.proximityScore(100.0))
-        assertEquals(50, KnownCameras.proximityScore(200.0))
-        assertEquals(25, KnownCameras.proximityScore(350.0))
-        assertEquals(0, KnownCameras.proximityScore(600.0))
     }
 }

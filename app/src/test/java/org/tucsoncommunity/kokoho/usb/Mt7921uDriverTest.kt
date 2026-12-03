@@ -185,8 +185,7 @@ class Mt7921uDriverTest {
     // --- firmware: the official linux-firmware images, unmodified ---
 
     private val dir = "src/main/assets/usbwifi"
-    /** The non-free firmware ships in the full build only. */
-    private val fwDir = "src/full/assets/usbwifi"
+    private val fwDir = "src/main/assets/usbwifi"
     private fun sha256(path: String) = MessageDigest.getInstance("SHA-256").digest(File(path).readBytes()).joinToString("") { "%02x".format(it) }
 
     @Test

@@ -516,7 +516,7 @@ object DeviceRegistry {
         // Per key and atomic with report's lookup: a device heard right now is never dropped mid-update.
         for (mac in tracks.keys) {
             val kept = tracks.computeIfPresent(mac) { _, t ->
-                t.takeIf { now - maxOf(t.lastSeen, t.touchedAt) <= PRUNE_AFTER_MS || org.tucsoncommunity.kokoho.esp.HeardBy.peerMesh.recent(mac, now) }
+                t.takeIf { now - maxOf(t.lastSeen, t.touchedAt) <= PRUNE_AFTER_MS }
             }
             if (kept == null) {
                 apMiddleKey(mac)?.let { mid -> apMiddleOctetsTracks[mid]?.remove(mac) }

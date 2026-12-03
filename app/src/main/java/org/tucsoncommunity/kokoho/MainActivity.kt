@@ -24,7 +24,6 @@ import org.tucsoncommunity.kokoho.detect.Tier
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import org.tucsoncommunity.kokoho.settings.SettingsActivity
-import org.tucsoncommunity.kokoho.ui.DetectionLogActivity
 import org.tucsoncommunity.kokoho.ui.DeviceActions
 import org.tucsoncommunity.kokoho.ui.DeviceAdapter
 import org.tucsoncommunity.kokoho.ui.DeviceRow
@@ -146,22 +145,9 @@ class MainActivity : AppCompatActivity() {
 
         adapter = DeviceAdapter(
             onClick = {
-                if (it.mac.startsWith(RADIO_ROW)) startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java))
-                else if (it.mac.startsWith(TG_ROW)) startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.P25Activity::class.java))
-                else if (it.mac.startsWith(AIRCRAFT_ROW)) {
-                    val hex = it.mac.removePrefix(AIRCRAFT_ROW)
-                    currentAircraft(System.currentTimeMillis()).firstOrNull { a -> a.plane.hex == hex }?.let { a ->
-                        org.tucsoncommunity.kokoho.ui.MapActivity.onlineIntent(this, AIRCRAFT_ROW + hex, a.plane.lat, a.plane.lon)?.let { i -> startActivity(i) }
-                    }
+                if (!it.mac.startsWith(RADIO_ROW) && !it.mac.startsWith(TG_ROW) && !it.mac.startsWith(AIRCRAFT_ROW) && !it.mac.startsWith(WAZE_ROW)) {
+                    DeviceActions.openDetails(this, it.mac)
                 }
-                else if (it.mac.startsWith(WAZE_ROW)) {
-                    org.tucsoncommunity.kokoho.online.WazePolice.latest.firstOrNull { w -> WAZE_ROW + w.report.id == it.mac }?.let { w ->
-                        startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.MapActivity::class.java)
-                            .putExtra(org.tucsoncommunity.kokoho.ui.MapActivity.EXTRA_CENTER_LAT, w.report.lat)
-                            .putExtra(org.tucsoncommunity.kokoho.ui.MapActivity.EXTRA_CENTER_LON, w.report.lon))
-                    }
-                }
-                else DeviceActions.openDetails(this, it.mac)
             },
             onLongPress = { DeviceActions.showQuickActions(this, it.mac) { render(); kokohoViews.updatePosture() } },
             onMute = { row, forever -> toggleMute(row, forever) }
@@ -181,26 +167,12 @@ class MainActivity : AppCompatActivity() {
                 if (!rv.canScrollVertically(-1)) showNewAlertPill(false)
             }
         })
-        binding.refreshSwipe.setColorSchemeColors(org.tucsoncommunity.kokoho.ui.ChipStyle.accent(this).first)
-        binding.refreshSwipe.setOnRefreshListener { refreshAll() }
         // Rows rebind every second (RSSI / "seen Xs ago"); the default change
         // crossfade would make the whole list flicker and fight the match flash.
         (binding.recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.radarView.onBlipClick = { b ->
-            val at = if (b.bearing != null) DeviceRegistry.get(b.mac)?.let { s -> s.broadcast?.let { it.lat to it.lon } ?: s.located?.let { it.lat to it.lon } } else null
-            when {
-                b.mac.startsWith(RADIO_ROW) -> startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.DetectionLogActivity::class.java))
-                // A located alert: its details, or where it is on the map.
-                at != null -> com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                    .setTitle(b.label ?: b.mac)
-                    .setItems(arrayOf("Show details", "Show on map")) { _, which ->
-                        if (which == 0) DeviceActions.openDetails(this, b.mac)
-                        else startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.MapActivity::class.java)
-                            .putExtra(org.tucsoncommunity.kokoho.ui.MapActivity.EXTRA_CENTER_LAT, at.first)
-                            .putExtra(org.tucsoncommunity.kokoho.ui.MapActivity.EXTRA_CENTER_LON, at.second))
-                    }
-                    .show()
-                else -> DeviceActions.openDetails(this, b.mac)
+            if (!b.mac.startsWith(RADIO_ROW)) {
+                DeviceActions.openDetails(this, b.mac)
             }
         }
         // The app closed while the map was starting last time: switch it to OpenGL, or leave it off the main screen (and say so).
@@ -229,34 +201,7 @@ class MainActivity : AppCompatActivity() {
             applyViewMode()
             render()
         }
-        binding.toolsButton.setOnClickListener { v ->
-            androidx.appcompat.widget.PopupMenu(this, v).apply {
-                menu.add(0, 2, 1, "WiFi channels")
-                menu.add(0, 3, 2, "WiFi spectrum")
-                menu.add(0, 4, 3, "Satellites")
-                menu.add(0, 5, 4, "Antenna check")
-                menu.add(0, 6, 5, "Aircraft")
-                menu.add(0, 7, 6, "Radio waterfall")
-                menu.add(0, 8, 7, "P25 talkgroups")
-                menu.add(0, 9, 8, "Pager messages")
-                setOnMenuItemClickListener { item ->
-                    when (item.itemId) {
-                        7 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.WaterfallActivity::class.java))
-                        8 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.P25Activity::class.java))
-                        9 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.PagerActivity::class.java))
-                        6 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.AircraftActivity::class.java)
-                            .putExtra("demo", demoMode))
-                        5 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.AntennaCheckActivity::class.java)
-                            .putExtra("demo", demoMode).putExtra("single", intent.getBooleanExtra("single", false)))
-                        2 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.WifiAnalyzerActivity::class.java))
-                        4 -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.GnssActivity::class.java).putExtra("demo", demoMode))
-                        else -> startActivity(Intent(this@MainActivity, org.tucsoncommunity.kokoho.ui.WifiAnalyzerActivity::class.java)
-                            .putExtra(org.tucsoncommunity.kokoho.ui.WifiAnalyzerActivity.EXTRA_SPECTRUM, true))
-                    }
-                    true
-                }
-            }.show()
-        }
+        binding.toolsButton.visibility = View.GONE
         // One filter for this screen and the full screen map: the last one picked on either.
         filter = org.tucsoncommunity.kokoho.ui.DeviceFilter.parse(Prefs.mapFilter(this))
         setupFilterChips()
@@ -607,8 +552,6 @@ class MainActivity : AppCompatActivity() {
                 ).joinToString(" · ").ifEmpty { null }
             }
             val hardware = if (!running) emptyList() else listOfNotNull(
-                org.tucsoncommunity.kokoho.esp.OuiSpyBle.status.takeIf { it.isNotBlank() }?.let { org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it) },
-                org.tucsoncommunity.kokoho.esp.EspBoards.status.takeIf { it.isNotBlank() }?.let { org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it) },
                 org.tucsoncommunity.kokoho.usb.UsbWifi.status.takeIf { it.isNotBlank() }?.let {
                     org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it, { org.tucsoncommunity.kokoho.usb.MonitorFrames.frameCount.get() }, " frames/s")
                 },
@@ -620,14 +563,11 @@ class MainActivity : AppCompatActivity() {
                         when (org.tucsoncommunity.kokoho.sdr.SdrRadio.mode) {
                             org.tucsoncommunity.kokoho.sdr.SdrRadio.Mode.ADSB -> ({ org.tucsoncommunity.kokoho.sdr.SdrRadio.adsbMessages })
                             org.tucsoncommunity.kokoho.sdr.SdrRadio.Mode.P25 -> ({ org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Messages })
-                            org.tucsoncommunity.kokoho.sdr.SdrRadio.Mode.PAGER -> ({ org.tucsoncommunity.kokoho.sdr.SdrRadio.pagerLog.total })
                             else -> null
                         }, " msg/s")
                 },
                 org.tucsoncommunity.kokoho.sdr.RadioReference.status.takeIf { it.isNotBlank() && org.tucsoncommunity.kokoho.util.Prefs.radioReferenceOn(this) }
-                    ?.let { org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it) },
-                org.tucsoncommunity.kokoho.link.PhoneLink.status.takeIf { it.isNotBlank() }?.let { org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it) },
-                org.tucsoncommunity.kokoho.link.MeshNode.status.takeIf { it.isNotBlank() }?.let { org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it) }
+                    ?.let { org.tucsoncommunity.kokoho.ui.StatusPanel.Hardware(it) }
             )
             statusPanel.update(running, warning, hardware, if (locationOff) ::openLocationSettings else null,
                 gpsInTitleBar(if (running && !locationOff) org.tucsoncommunity.kokoho.ui.GpsDot.text(this, demoMode) else null))
@@ -635,10 +575,9 @@ class MainActivity : AppCompatActivity() {
         }
         val locationOff = running && !locationOn() && !demoMode
         val hardware = listOf(
-            org.tucsoncommunity.kokoho.esp.OuiSpyBle.status, org.tucsoncommunity.kokoho.esp.EspBoards.status, org.tucsoncommunity.kokoho.usb.UsbWifi.status,
+            org.tucsoncommunity.kokoho.usb.UsbWifi.status,
             org.tucsoncommunity.kokoho.usb.UsbBluetooth.status, org.tucsoncommunity.kokoho.sdr.SdrRadio.status,
-            org.tucsoncommunity.kokoho.sdr.RadioReference.status.takeIf { org.tucsoncommunity.kokoho.util.Prefs.radioReferenceOn(this) }.orEmpty(),
-            org.tucsoncommunity.kokoho.link.PhoneLink.status, org.tucsoncommunity.kokoho.link.MeshNode.status
+            org.tucsoncommunity.kokoho.sdr.RadioReference.status.takeIf { org.tucsoncommunity.kokoho.util.Prefs.radioReferenceOn(this) }.orEmpty()
         ).filter { it.isNotBlank() }
         when {
             locationOff -> binding.statusText.setOnClickListener { openLocationSettings() }
@@ -808,28 +747,17 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
-                    runOnUiThread {
-                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread
-                        if (binding.refreshSwipe.isRefreshing && org.tucsoncommunity.kokoho.online.WazePolice.latestAt >= refreshAskedAt) binding.refreshSwipe.isRefreshing = false
-                        renderAsync()
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    val appCtx = applicationContext
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx)
+                    val immediate = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekLatestSnapshot()
+                    if (immediate != null) {
+                        render(precomputedSnap = immediate, now = now)
                     }
-                }
-                try {
-                    while (true) {
-                        val now = System.currentTimeMillis()
-                        val appCtx = applicationContext
-                        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(appCtx)
-                        val immediate = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekLatestSnapshot()
-                        if (immediate != null) {
-                            render(precomputedSnap = immediate, now = now)
-                        }
-                        val onMap = ::kokohoViews.isInitialized &&
-                            kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
-                        delay(if (onMap) 4_000L else 2_500L)
-                    }
-                } finally {
-                    stopWaze()
+                    val onMap = ::kokohoViews.isInitialized &&
+                        kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP
+                    delay(if (onMap) 4_000L else 2_500L)
                 }
             }
         }
@@ -874,17 +802,14 @@ class MainActivity : AppCompatActivity() {
         val bleMs = Prefs.liveBleSec(this) * 1000L
         val wifiMs = Prefs.liveWifiSec(this) * 1000L
         val externalMs = Prefs.liveExternalSec(this) * 1000L
-        val meshMs = Prefs.liveMeshSec(this) * 1000L
         // Settings > Scanning: trusted (whitelisted) devices can be left out of the list and radar.
         val hideTrusted = Prefs.hideWhitelisted(this)
         val live = DeviceRegistry.snapshot(now).filter {
-            org.tucsoncommunity.kokoho.ui.LiveWindow.keep(it, now, bleMs, wifiMs, externalMs, meshMs) && !(hideTrusted && WhitelistCache.contains(it.mac))
+            org.tucsoncommunity.kokoho.ui.LiveWindow.keep(it, now, bleMs, wifiMs, externalMs) && !(hideTrusted && WhitelistCache.contains(it.mac))
         }
-        if (!ScanForegroundService.isRunning) unhideAll() // stopped from the notification, tile or car too
-        // Devices swiped left ([hideRow]) are listed as ordinary ones (no flag, banner or radar alert). Waze, aircraft, radio: see their rows.
+        if (!ScanForegroundService.isRunning) unhideAll()
         val all = if (hiddenRows.isEmpty()) live else live.map { if (hidden(it.mac, now)) it.copy(hits = emptyList(), following = false) else it }
         val threshold = Prefs.alertThreshold(this)
-        binding.refreshSwipe.isEnabled = panes.listShown
         deviceCount = all.size
         adapter.visual = org.tucsoncommunity.kokoho.ui.VisualMode.on(this, org.tucsoncommunity.kokoho.ui.VisualMode.Screen.DEVICE_LIST)
         adapter.size = Prefs.listSize(this)
@@ -941,81 +866,11 @@ class MainActivity : AppCompatActivity() {
      */
     /** The radio tag on ordinary rows, like the purple CELL tag on cell towers. */
     private fun radioTag(s: DeviceRegistry.Snapshot): String =
-        org.tucsoncommunity.kokoho.ui.DeviceRows.radioTag(s.sources, org.tucsoncommunity.kokoho.esp.isLoRaNode(s.mac, s.name))
+        org.tucsoncommunity.kokoho.ui.DeviceRows.radioTag(s.sources, false)
 
     private fun radioColor(s: DeviceRegistry.Snapshot): Int = org.tucsoncommunity.kokoho.ui.DeviceRows.radioColor(s.sources)
 
     private var shownCells = 0
-    /** When the list was last pulled down to check Waze. */
-    private var refreshAskedAt = 0L
-
-    /**
-     * The list's pull-down: WiFi scan, cell check and Waze check (when on) all at once, then the list redraws.
-     * The spinner stops when Waze answers, else after a WiFi scan's time.
-     */
-    private fun refreshAll() {
-        val swipe = binding.refreshSwipe
-        if (!ScanForegroundService.isRunning) {
-            android.widget.Toast.makeText(this, "Start scanning first", android.widget.Toast.LENGTH_SHORT).show()
-            swipe.isRefreshing = false
-            return
-        }
-        ScanForegroundService.rescan(this)
-        refreshAskedAt = System.currentTimeMillis()
-        val waze = org.tucsoncommunity.kokoho.online.WazePolice
-        val wazeAsked = org.tucsoncommunity.kokoho.ui.WazeUi.on(this) && waze.running && !Prefs.wazePaused(this) &&
-            waze.requestCheckNow(org.tucsoncommunity.kokoho.online.WazeTiming.minGapS(Prefs.wazeBackend(this) == Prefs.WAZE_DIRECT)) == null
-        swipe.postDelayed({ swipe.isRefreshing = false; render() }, if (wazeAsked) 12_000L else 4_000L) // never spin for ever
-        render()
-    }
-
-    /**
-     * The Waze reports inside the alert range (Settings > Waze), kept live by the checker: distance, direction
-     * and score follow you as you drive. The map still shows the wider view range.
-     */
-    private fun currentWaze(now: Long): List<org.tucsoncommunity.kokoho.online.WazePolice.Shown> {
-        if (!ScanForegroundService.isRunning) return emptyList()
-        val alertM = org.tucsoncommunity.kokoho.online.WazeStatus.alertM(this)
-        return org.tucsoncommunity.kokoho.online.WazePolice.forList(org.tucsoncommunity.kokoho.online.WazePolice.latest, alertM,
-            Prefs.wazeAheadOnly(this), Prefs.wazeHideOffWay(this)).filter { !hidden(WAZE_ROW + it.report.id, now) }
-    }
-
-    /**
-     * The Waze reports in range, nearest first, under the All and Waze filters. One that reaches the alert
-     * threshold (and is not silenced for its type, nor behind you when only reports ahead count) is tinted,
-     * flashes, and is pinned to the top.
-     */
-    private fun wazeRows(now: Long, threshold: Int): List<DeviceRow> {
-        if (filter != org.tucsoncommunity.kokoho.ui.DeviceFilter.ALL && filter != org.tucsoncommunity.kokoho.ui.DeviceFilter.WAZE) return emptyList()
-        val aheadOnly = Prefs.wazeAheadOnly(this)
-        return currentWaze(now)
-            // With "only ahead" on, the ones on your way come first; the others stay listed, quiet, below them.
-            .sortedWith(compareBy<org.tucsoncommunity.kokoho.online.WazePolice.Shown> { aheadOnly && !it.onMyWay }.thenBy { it.distanceM })
-            .filter { query.isBlank() || it.hit.label.contains(query.trim(), ignoreCase = true) }
-            .map { w ->
-                val off = aheadOnly && !w.onMyWay // behind you, another street, off your route
-                val muted = org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, WAZE_ROW + w.report.id, now)
-                val urgent = w.level != org.tucsoncommunity.kokoho.online.WazePolice.Level.LOG &&
-                    w.hit.confidence >= threshold && !off && !muted
-                DeviceRow(
-                    mac = WAZE_ROW + w.report.id,
-                    title = w.hit.label,
-                    // Where it is, then how long ago and how many reports, on the same line so they're seen at a glance.
-                    subtitle = org.tucsoncommunity.kokoho.online.WazePolice.relativeText(w.where, w.trend) + " · " +
-                        org.tucsoncommunity.kokoho.online.WazePolice.reportsText(w.report, now),
-                    meta = listOfNotNull(listOfNotNull(w.report.street, w.report.city).joinToString(", ").ifEmpty { null },
-                        "not on your way".takeIf { off }).joinToString(" · "),
-                    tag = org.tucsoncommunity.kokoho.ui.DeviceRows.matchTag("WAZE", w.hit.confidence),
-                    tagColor = w.report.type.color,
-                    highlight = if (urgent) w.report.type.color else null,
-                    flashing = urgent,
-                    bold = urgent,
-                    confidence = w.hit.confidence,
-                    canMute = true,
-                    muted = muted
-                )
-            }
-    }
 
     /**
      * RTL-SDR transmissions of the last few minutes (the radio log), under the All and Radio
@@ -1080,7 +935,7 @@ class MainActivity : AppCompatActivity() {
             val near = now - r.inputAt <= TG_NEAR_MS
             val held = r.tg != null && r.tg == sdr.p25Hold
             if (filter == org.tucsoncommunity.kokoho.ui.DeviceFilter.ALL && !near && !held) return@mapNotNull null
-            val title = org.tucsoncommunity.kokoho.ui.P25Activity.title(r) + (sdr.p25Watched[r.tg]?.ifEmpty { null }?.let { " · $it" } ?: "")
+            val title = (r.tg?.let { "TG $it" } ?: "Radio ${r.target}") + (sdr.p25Watched[r.tg]?.ifEmpty { null }?.let { " · $it" } ?: "")
             if (query.isNotBlank() && !title.contains(query.trim(), ignoreCase = true)) return@mapNotNull null
             val key = TG_ROW + (r.tg ?: "r${r.target}")
             val confidence = if (near) ScanForegroundService.p25InputConfidence(r.inputSnr, min) else ScanForegroundService.P25_CONFIDENCE
@@ -1150,11 +1005,12 @@ class MainActivity : AppCompatActivity() {
         val all = filter == org.tucsoncommunity.kokoho.ui.DeviceFilter.AIRCRAFT
         val me = (if (demoMode) org.tucsoncommunity.kokoho.ui.DemoData.fakeLocation else ScanForegroundService.lastFix)?.let { it.latitude to it.longitude }
         val color = org.tucsoncommunity.kokoho.ui.ThemeManager.ink(this, Category.AIRCRAFT.colorArgb)
-        val air = org.tucsoncommunity.kokoho.ui.AircraftActivity
         val alertM = Prefs.aircraftAlertDistanceMeters(this)
+        fun planeName(p: org.tucsoncommunity.kokoho.online.PoliceAircraft.Plane) =
+            p.callsign?.takeIf { it.isNotBlank() } ?: p.registration?.takeIf { it.isNotBlank() } ?: p.hex.uppercase()
         return currentAircraft(now)
             .filter { all || it.hit != null }
-            .filter { s -> query.isBlank() || listOfNotNull(air.name(s.plane), s.plane.type, s.plane.owner, s.plane.registration, s.hit?.label)
+            .filter { s -> query.isBlank() || listOfNotNull(planeName(s.plane), s.plane.type, s.plane.owner, s.plane.registration, s.hit?.label)
                 .any { it.contains(query.trim(), ignoreCase = true) } }
             .map { s -> s to me?.let { org.tucsoncommunity.kokoho.online.PoliceAircraft.distance(s.plane, it.first, it.second) } }
             .sortedWith(compareByDescending<Pair<org.tucsoncommunity.kokoho.online.PoliceAircraft.Seen, Double?>> { it.first.hit != null }
@@ -1163,16 +1019,15 @@ class MainActivity : AppCompatActivity() {
                 val p = s.plane
                 val hit = s.hit
                 val muted = hit != null && org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, AIRCRAFT_ROW + p.hex, now)
-                // Flashes only within Settings' alert distance, like its sound; with no GPS fix the distance is unknown, so it still flashes.
                 val urgent = hit != null && hit.confidence >= threshold && !muted && (d == null || d <= alertM)
-                val where = d?.let { m -> org.tucsoncommunity.kokoho.util.Units.distance(m) +
-                    me?.let { " " + air.compass(air.bearing(it.first, it.second, p.lat, p.lon)) }.orEmpty() }
+                val where = d?.let { m -> org.tucsoncommunity.kokoho.util.Units.distance(m) }
+                val alt = p.altitudeFt?.let { if (it <= 0) "on ground" else org.tucsoncommunity.kokoho.util.Units.altitude(it) }
                 DeviceRow(
                     mac = AIRCRAFT_ROW + p.hex,
-                    title = "Aircraft " + air.name(p) + (hit?.let { " · ${it.label}" } ?: ""),
-                    subtitle = listOfNotNull(where, air.altitude(p), p.speedKt?.let { String.format(java.util.Locale.US, "%.0f kt", it) })
+                    title = "Aircraft " + planeName(p) + (hit?.let { " · ${it.label}" } ?: ""),
+                    subtitle = listOfNotNull(where, alt, p.speedKt?.let { String.format(java.util.Locale.US, "%.0f kt", it) })
                         .joinToString(" · "),
-                    meta = listOfNotNull(p.type, p.owner, p.registration?.takeIf { it != air.name(p) }).joinToString(" · ").ifEmpty { p.hex.uppercase() },
+                    meta = listOfNotNull(p.type, p.owner, p.registration?.takeIf { it != planeName(p) }).joinToString(" · ").ifEmpty { p.hex.uppercase() },
                     tag = if (hit != null) org.tucsoncommunity.kokoho.ui.DeviceRows.matchTag("AIRCRAFT", hit.confidence) else "AIRCRAFT",
                     tagColor = color,
                     highlight = if (urgent) color else null,
@@ -1373,11 +1228,11 @@ class MainActivity : AppCompatActivity() {
             flashing = alert && !muted && org.tucsoncommunity.kokoho.ui.LiveWindow.inRange(s, now) &&
                 (s.following || (best!!.confidence >= Prefs.alertThreshold(this, best.category) && best.category != Category.TRACKER)),
             bold = alert,
-            heardByEsp = org.tucsoncommunity.kokoho.esp.HeardBy.esp.recent(s.mac, now) && !org.tucsoncommunity.kokoho.esp.isLoRaNode(s.mac, s.name),
-            heardByUsb = org.tucsoncommunity.kokoho.esp.HeardBy.usb.recent(s.mac, now),
-            heardByUsbBt = org.tucsoncommunity.kokoho.esp.HeardBy.usbBt.recent(s.mac, now),
-            heardByPhone = org.tucsoncommunity.kokoho.esp.HeardBy.phone.recent(s.mac, now),
-            heardByPeer = org.tucsoncommunity.kokoho.esp.HeardBy.peer.via(s.mac, now),
+            heardByEsp = false,
+            heardByUsb = org.tucsoncommunity.kokoho.usb.HeardBy.usb.recent(s.mac, now),
+            heardByUsbBt = org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.recent(s.mac, now),
+            heardByPhone = org.tucsoncommunity.kokoho.usb.HeardBy.phone.recent(s.mac, now),
+            heardByPeer = null,
             rssi = s.rssi,
             confidence = best?.confidence?.takeIf { !whitelisted },
             canMute = alert,
@@ -1485,7 +1340,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startScanning() {
-        Prefs.setStartedByCar(this, false) // started by hand: leaving the car must not stop it
         try {
             ScanForegroundService.start(this)
         } catch (e: Exception) {
@@ -1497,21 +1351,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopScanning() {
-        Prefs.setStartedByCar(this, false) // a manual choice: leaving the car must not override it
         ScanForegroundService.stop(this)
         unhideAll()
         binding.root.postDelayed({ updateStatus() }, 300)
     }
 
-    /** First launch: the setup wizard (theme, region, alerts, location, permissions). */
+    /** First launch: mark onboarding complete directly (welcome modal is handled in Kokoho home shell). */
     private fun showOnboarding() {
-        startActivity(Intent(this, org.tucsoncommunity.kokoho.ui.SetupActivity::class.java))
+        Prefs.setOnboardingDone(this)
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        val wazeOn = org.tucsoncommunity.kokoho.ui.WazeUi.on(this)
-        menu.findItem(R.id.action_waze_now)?.isVisible = wazeOn
-        menu.findItem(R.id.action_waze_status)?.isVisible = wazeOn
         menu.findItem(R.id.action_fullscreen)?.isChecked = Prefs.fullscreen(this)
         val muted = Prefs.alertsMuted(this)
         val left = snoozeMinutesLeft()
@@ -1633,19 +1483,12 @@ class MainActivity : AppCompatActivity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (org.tucsoncommunity.kokoho.ui.DeviceOrder.onMenuItem(item, this)) { render(); return true }
         return when (item.itemId) {
-            R.id.action_waze_now -> { org.tucsoncommunity.kokoho.ui.WazeUi.checkNow(this); true }
-            R.id.action_waze_status -> { org.tucsoncommunity.kokoho.ui.WazeUi.openStatus(this); true }
-            R.id.action_match_log -> { startActivity(Intent(this, DetectionLogActivity::class.java)); true }
-            R.id.action_false_alerts -> { startActivity(Intent(this, DetectionLogActivity::class.java).putExtra(DetectionLogActivity.EXTRA_FALSE_ALERTS, true)); true }
             R.id.action_settings -> { startActivity(Intent(this, SettingsActivity::class.java)); true }
             R.id.action_fullscreen -> {
                 Prefs.setFullscreen(this, !Prefs.fullscreen(this))
                 (application as KokohoApp).applyFullscreen(this)
                 true
             }
-            R.id.action_watchlist -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.ouilist.OuiListActivity::class.java)); true }
-            R.id.action_whitelist -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.whitelist.WhitelistActivity::class.java)); true }
-            R.id.action_probes -> { startActivity(Intent(this, org.tucsoncommunity.kokoho.probes.ProbeListActivity::class.java)); true }
             R.id.action_export -> { Exporter.showExportMenu(this); true }
             // Like a radar detector's mute: a tap snoozes for the set length; muted or snoozed, a tap brings the sound back.
             R.id.action_mute -> {

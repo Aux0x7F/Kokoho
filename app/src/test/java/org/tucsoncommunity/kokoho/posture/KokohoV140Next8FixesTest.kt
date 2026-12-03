@@ -28,7 +28,7 @@ import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
 import org.tucsoncommunity.kokoho.detect.Hit
-import org.tucsoncommunity.kokoho.esp.HeardBy
+import org.tucsoncommunity.kokoho.usb.HeardBy
 import org.tucsoncommunity.kokoho.online.PoliceAircraft
 import org.tucsoncommunity.kokoho.sdr.RadioLog
 import org.tucsoncommunity.kokoho.sdr.SdrRadio
@@ -52,13 +52,9 @@ class KokohoV140Next8FixesTest {
     private lateinit var ctx: Context
 
     private fun clearHeardBy() {
-        HeardBy.esp.clear()
         HeardBy.usb.clear()
         HeardBy.usbBt.clear()
         HeardBy.phone.clear()
-        HeardBy.peer.clear()
-        HeardBy.peerBluetooth.clear()
-        HeardBy.peerMesh.clear()
     }
 
     @Before
@@ -78,14 +74,12 @@ class KokohoV140Next8FixesTest {
         RadioLog.clear()
         TpmsLog.clear()
         clearHeardBy()
-        SdrRadio.p25ScreenOpen = false
         KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
         KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
     }
 
     @After
     fun tearDown() {
-        SdrRadio.p25ScreenOpen = false
         ScanForegroundService.setLastFixForTest(null)
         KokohoReferenceTables.clearAircraftDeltaForTest()
         KokohoPostureEngine.clearLocalState()
@@ -193,7 +187,6 @@ class KokohoV140Next8FixesTest {
             if (Prefs.sdrSweep(ctx)) add(SdrRadio.Mode.SWEEP)
             if (Prefs.sdrP25(ctx)) add(SdrRadio.Mode.P25)
             if (Prefs.sdrAdsb(ctx)) add(SdrRadio.Mode.ADSB)
-            if (Prefs.sdrPager(ctx)) add(SdrRadio.Mode.PAGER)
         }
         assertFalse(SdrRadio.Mode.P25 in SdrRadio.activeModesForTest)
         assertTrue(SdrRadio.Mode.SWEEP in SdrRadio.activeModesForTest)
@@ -203,13 +196,6 @@ class KokohoV140Next8FixesTest {
         assertTrue("Manual opt-in after migration must persist", Prefs.sdrP25(ctx))
         Prefs.setSdrP25(ctx, false)
         assertFalse(Prefs.sdrP25(ctx))
-
-        // Opening P25Activity temporarily activates Mode.P25 without mutating saved setting
-        SdrRadio.modes = setOf(SdrRadio.Mode.SWEEP)
-        SdrRadio.p25ScreenOpen = true
-        assertTrue("Mode.P25 must activate while P25Activity is open", SdrRadio.Mode.P25 in SdrRadio.activeModesForTest)
-        SdrRadio.p25ScreenOpen = false
-        assertFalse("Mode.P25 must deactivate when P25Activity closes", SdrRadio.Mode.P25 in SdrRadio.activeModesForTest)
 
         // 2. USB Wi-Fi DFS-free 22-channel mobile hop cycle & 180 ms 5 GHz dwell
         val mobileHop = Rtl8822buMonitor.hopCycle(0).toList()
@@ -352,7 +338,7 @@ class KokohoV140Next8FixesTest {
         val tVan = now + 20_000L
         val vanLoc = DeviceRegistry.GeoSample(tVan, 32.340312, -110.976437)
         ScanForegroundService.setLastFixForTest(gpsAt(32.340312, -110.976437, tVan))
-        org.tucsoncommunity.kokoho.esp.HeardBy.usb.mark("00:30:44:74:AD:39", tVan)
+        HeardBy.usb.mark("00:30:44:74:AD:39", tVan)
         DeviceRegistry.report(
             Advert(
                 mac = "00:30:44:74:AD:39",
@@ -374,7 +360,7 @@ class KokohoV140Next8FixesTest {
         val tIna = tVan + 180_000L
         val inaLoc = DeviceRegistry.GeoSample(tIna, 32.337611, -110.977468)
         ScanForegroundService.setLastFixForTest(gpsAt(32.337611, -110.977468, tIna))
-        org.tucsoncommunity.kokoho.esp.HeardBy.usb.mark("00:30:44:74:AD:37", tIna)
+        HeardBy.usb.mark("00:30:44:74:AD:37", tIna)
         DeviceRegistry.report(
             Advert(
                 mac = "00:30:44:74:AD:37",

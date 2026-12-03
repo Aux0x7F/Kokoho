@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 
 /** Settings > General > Upside down: the app asks for reverse portrait, and goes back to the default when it's off. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class UpsideDownTest {
 
     @Test

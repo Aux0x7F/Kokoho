@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 
 /** The map's layers are written once as style JSON and its data as GeoJSON, for both engines. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = android.app.Application::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class MapEngineTest {
 
     @Test

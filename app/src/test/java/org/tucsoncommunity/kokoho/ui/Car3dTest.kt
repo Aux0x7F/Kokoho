@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 
 /** The 3D car models for Mapbox: valid glTF binaries, car-sized, standing on the ground, front towards +z. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = android.app.Application::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class Car3dTest {
 
     private val cars = MarkerArt.Style.entries.filter { Car3d.supports(it) }

@@ -97,14 +97,8 @@ object HwLogs {
     val usbWifi = HwLog("USB WiFi adapter", "usbwifi.log", 4_000_000L)
     val usbBt = HwLog("USB Bluetooth adapter", "usbbt.log")
     val sdr = HwLog("RTL-SDR / HackRF", "sdr.log")
-    val esp = HwLog("ESP32 board", "esp32.log")
-    val meshRadio = HwLog("Mesh radio (Meshtastic / MeshCore)", "meshradio.log")
-    val ouiSpy = HwLog("OUI-SPY over Bluetooth", "ouispy.log")
-    val meshNode = HwLog("Sentinel Link Meshtastic node", "meshnode.log")
-    val link = HwLog("Sentinel Link Bluetooth", "link.log")
-    val relay = HwLog("Sentinel Link internet relay", "relay.log")
     val phone = HwLog("Phone Bluetooth and WiFi", "phone.log")
-    val all = listOf(phone, usbWifi, usbBt, sdr, esp, meshRadio, ouiSpy, meshNode, link, relay)
+    val all = listOf(phone, usbWifi, usbBt, sdr)
 
     /** [log]'s hardware status now, for its report. */
     fun status(log: HwLog): String = when (log) {
@@ -112,16 +106,10 @@ object HwLogs {
         usbWifi -> org.tucsoncommunity.kokoho.usb.UsbWifi.status
         usbBt -> org.tucsoncommunity.kokoho.usb.UsbBluetooth.status
         sdr -> org.tucsoncommunity.kokoho.sdr.SdrRadio.status
-        esp -> org.tucsoncommunity.kokoho.esp.EspBoards.status
-        meshRadio -> org.tucsoncommunity.kokoho.esp.MeshBle.status
-        ouiSpy -> org.tucsoncommunity.kokoho.esp.OuiSpyBle.status
-        meshNode -> org.tucsoncommunity.kokoho.link.MeshNode.status
-        link -> org.tucsoncommunity.kokoho.link.PhoneLink.status
-        relay -> org.tucsoncommunity.kokoho.link.MqttRelay.safeStatus
         else -> ""
     }
 
-    /** [log] as Settings › Export a hardware log sends it, and adb reads it ([LogProvider]). */
+    /** [log] as Settings export sends it. */
     fun report(context: Context, log: HwLog): String =
-        log.report(context, status(log), if (log in listOf(usbWifi, usbBt, sdr, esp)) org.tucsoncommunity.kokoho.usb.UsbWifi.usbDevices(context) else null)
+        log.report(context, status(log), if (log in listOf(usbWifi, usbBt, sdr)) org.tucsoncommunity.kokoho.usb.UsbWifi.usbDevices(context) else null)
 }

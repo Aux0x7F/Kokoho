@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 
 /** Alerts as a card over the full screen map: what it shows, when it goes, and when it stays quiet. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class AlertCardTest {
     private lateinit var activity: AppCompatActivity
     private lateinit var b: ActivityMapBinding

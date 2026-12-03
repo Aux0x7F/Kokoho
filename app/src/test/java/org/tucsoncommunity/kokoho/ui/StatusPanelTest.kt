@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 
 /** The main screen's hardware strip: folded by default, unfolds on a tap, ✕ hides it until a state changes. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class StatusPanelTest {
     private val ctx get() = RuntimeEnvironment.getApplication()
 

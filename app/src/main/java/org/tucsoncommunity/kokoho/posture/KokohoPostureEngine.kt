@@ -540,17 +540,13 @@ object KokohoPostureEngine {
         nowMs: Long = snap.lastSeen
     ): String {
         val normMac = KokohoSignatures.normalizeMac(snap.mac)
-        val usbHeard = org.tucsoncommunity.kokoho.esp.HeardBy.usb.recent(snap.mac, nowMs) ||
-            org.tucsoncommunity.kokoho.esp.HeardBy.usb.recent(normMac, nowMs) ||
-            org.tucsoncommunity.kokoho.esp.HeardBy.usbBt.recent(snap.mac, nowMs) ||
-            org.tucsoncommunity.kokoho.esp.HeardBy.usbBt.recent(normMac, nowMs) ||
-            org.tucsoncommunity.kokoho.esp.HeardBy.tag(snap.mac, snap.source, snap.name).contains("USB", ignoreCase = true) ||
+        val usbHeard = org.tucsoncommunity.kokoho.usb.HeardBy.usb.recent(snap.mac, nowMs) ||
+            org.tucsoncommunity.kokoho.usb.HeardBy.usb.recent(normMac, nowMs) ||
+            org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.recent(snap.mac, nowMs) ||
+            org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.recent(normMac, nowMs) ||
+            org.tucsoncommunity.kokoho.usb.HeardBy.tag(snap.mac, snap.source, snap.name).contains("USB", ignoreCase = true) ||
             snap.facts.any { (k, v) -> k.contains("USB", ignoreCase = true) || v.contains("USB", ignoreCase = true) }
         if (usbHeard) return "USB_WIFI"
-        val peerOnly = (org.tucsoncommunity.kokoho.esp.HeardBy.peer.recent(snap.mac, nowMs) ||
-            org.tucsoncommunity.kokoho.esp.HeardBy.peerMesh.recent(snap.mac, nowMs)) &&
-            !org.tucsoncommunity.kokoho.esp.HeardBy.ownRecent(snap.mac)
-        if (peerOnly) return "HUB_PEER"
         return if (snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.BLE &&
             org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI !in snap.sources
         ) {
@@ -1353,8 +1349,7 @@ object KokohoPostureEngine {
         val now = refNowMs
         org.tucsoncommunity.kokoho.ui.MapGps.best(
             listOf(
-                ScanForegroundService.lastFix,
-                org.tucsoncommunity.kokoho.nav.Navigator.lastFix
+                ScanForegroundService.lastFix
             ),
             now
         )?.takeIf { abs(now - it.time) <= 15 * 60_000L }?.let { return it }
@@ -6706,8 +6701,8 @@ object KokohoPostureEngine {
                 timestampMs = air.updatedAtMs,
                 emitterKey = "adsb:icao:$hexKey",
                 emitterKind = KokohoGraphBridge.EmitterKind.AIRCRAFT_TRANSPONDER,
-                lat = air.lat,
-                lon = air.lon,
+                lat = if (air.isPinpointed) air.lat else null,
+                lon = if (air.isPinpointed) air.lon else null,
                 altM = air.altitudeFtAgl?.let { it * 0.3048 },
                 uncertaintyM = air.uncertaintyRadiusM.toDouble().coerceAtLeast(25.0),
                 headingDeg = air.aircraftTrackDeg,

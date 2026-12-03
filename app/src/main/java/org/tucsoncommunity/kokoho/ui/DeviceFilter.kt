@@ -92,12 +92,9 @@ enum class DeviceFilter(val label: String, val liveOnly: Boolean = false) {
             TRACKER_TYPE.containsMatchIn(s.type))
         DRONES -> s.hits.any { it.category == Category.DRONE } || s.remoteId || s.type.startsWith("Drone")
         NEW -> s.isNew
-        CELLS, WAZE, RADIO, TALKGROUPS, AIRCRAFT -> false
-        EXTERNAL -> org.tucsoncommunity.kokoho.esp.HeardBy.esp.recent(s.mac) || org.tucsoncommunity.kokoho.esp.HeardBy.usb.recent(s.mac) ||
-            org.tucsoncommunity.kokoho.esp.HeardBy.usbBt.recent(s.mac)
-        SENTINELS -> org.tucsoncommunity.kokoho.esp.HeardBy.peerBluetooth.recent(s.mac)
-        MESH -> org.tucsoncommunity.kokoho.esp.HeardBy.peerMesh.recent(s.mac)
-        LORA -> org.tucsoncommunity.kokoho.esp.isLoRaNode(s.mac, s.name)
+        CELLS, WAZE, RADIO, TALKGROUPS, AIRCRAFT, SENTINELS, MESH, LORA -> false
+        EXTERNAL -> org.tucsoncommunity.kokoho.usb.HeardBy.usb.recent(s.mac) ||
+            org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.recent(s.mac)
         FAVORITES -> Favorites.contains(s.mac)
         BLE -> Advert.Source.BLE in s.sources
         WIFI -> Advert.Source.WIFI in s.sources

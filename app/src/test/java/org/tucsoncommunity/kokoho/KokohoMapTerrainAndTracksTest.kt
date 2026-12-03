@@ -747,6 +747,7 @@ class KokohoMapTerrainAndTracksTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val nowMs = System.currentTimeMillis()
         org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.clearLocalState()
+        org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearCachedObjects()
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(
             android.location.Location("test").apply {
                 latitude = 32.2226
@@ -754,7 +755,15 @@ class KokohoMapTerrainAndTracksTest {
                 time = nowMs
             }
         )
+        PoliceAircraft.clearTrailsForTest()
+        PoliceAircraft.shared.clear()
+        PoliceAircraft.latest = emptyList()
+        PoliceAircraft.latestAt = 0L
         PoliceAircraft.local = emptyList()
+        org.tucsoncommunity.kokoho.posture.KokohoSignatures.setAdsbEnabled(ctx, true)
+        org.tucsoncommunity.kokoho.posture.KokohoSignatures.setEnabledAgencies(ctx, org.tucsoncommunity.kokoho.posture.KokohoAgency.entries.toSet())
+        org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapVisibleAgencies(ctx, org.tucsoncommunity.kokoho.posture.KokohoAgency.entries.toSet())
+        org.tucsoncommunity.kokoho.posture.KokohoSignatures.setEnabledAircraftAgencies(ctx, org.tucsoncommunity.kokoho.posture.KokohoAgency.entries.toSet())
         PoliceAircraft.localUnlocated = listOf(
             PoliceAircraft.Seen(
                 plane = PoliceAircraft.Plane(

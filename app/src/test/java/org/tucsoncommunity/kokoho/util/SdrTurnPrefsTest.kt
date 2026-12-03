@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 
 /** Settings › RTL-SDR radio: each scan's own turn length, and the talkgroup alert chips. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class SdrTurnPrefsTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 

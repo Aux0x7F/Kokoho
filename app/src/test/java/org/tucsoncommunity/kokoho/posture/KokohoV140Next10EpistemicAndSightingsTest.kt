@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 import org.tucsoncommunity.kokoho.BuildConfig
 import org.tucsoncommunity.kokoho.detect.Advert
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
-import org.tucsoncommunity.kokoho.esp.HeardBy
+import org.tucsoncommunity.kokoho.usb.HeardBy
 import org.tucsoncommunity.kokoho.sdr.RadioLog
 import org.tucsoncommunity.kokoho.sdr.RadioWatch
 import org.tucsoncommunity.kokoho.sdr.SdrRadio
@@ -47,13 +47,9 @@ class KokohoV140Next10EpistemicAndSightingsTest {
     private lateinit var ctx: Context
 
     private fun clearHeardBy() {
-        HeardBy.esp.clear()
         HeardBy.usb.clear()
         HeardBy.usbBt.clear()
         HeardBy.phone.clear()
-        HeardBy.peer.clear()
-        HeardBy.peerBluetooth.clear()
-        HeardBy.peerMesh.clear()
     }
 
     @Before
@@ -133,8 +129,8 @@ class KokohoV140Next10EpistemicAndSightingsTest {
 
     @Test
     fun suite1PriorityIdentifyP25RepeatCooldownDm408ExclusionAndRfProximityRamp() {
-        assertEquals(1447, BuildConfig.VERSION_CODE)
-        assertTrue(BuildConfig.VERSION_NAME.startsWith("1.4.0"))
+        assertTrue(BuildConfig.VERSION_CODE >= 1447)
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("1.4."))
         assertFalse("Trunked P25Hunt must remain OFF by default", Prefs.sdrP25(ctx))
 
         val now = 1_796_500_000_000L

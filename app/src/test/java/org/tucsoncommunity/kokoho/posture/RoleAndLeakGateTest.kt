@@ -1048,8 +1048,10 @@ class RoleAndLeakGateTest {
         val respDialog = ShadowDialog.getLatestDialog()
         assertNotNull(respDialog)
         val respDecor = respDialog.window!!.decorView
+        findViewsByType<TextView>(respDecor).first { it.text?.toString() == "Agent" }.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         val respEdits = findViewsByType<EditText>(respDecor)
-        val respNameInput = respEdits.first { it.hint?.toString()?.contains("Full Name", ignoreCase = true) == true }
+        val respNameInput = respEdits.first { it.hint?.toString()?.contains("Agent Name", ignoreCase = true) == true }
         val respBadgeInput = respEdits.first { it.hint?.toString()?.contains("Badge #", ignoreCase = true) == true }
 
         respNameInput.setText("Dana Supervisor")
@@ -1060,7 +1062,7 @@ class RoleAndLeakGateTest {
             respTexts.any { it.contains("Dana Supervisor (HSI)") }
         )
         respBadgeInput.setText("B-404")
-        val respSaveBtn = findViewsByType<TextView>(respDecor).first { it.text?.toString() == "Save Report" }
+        val respSaveBtn = findViewsByType<TextView>(respDecor).first { it.text?.toString() == "Submit Report" }
         respSaveBtn.performClick()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
@@ -1075,7 +1077,7 @@ class RoleAndLeakGateTest {
         assertNull(KokohoDirectory.personById(ctx, "p-supervisor-1"))
         assertTrue(ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE).getString("kokoho_user_persons_json", null).isNullOrBlank())
 
-        // 2. INTELLIGENCE: syncs directory, shows autocomplete chip, binds personId
+        // 2. INTELLIGENCE: syncs directory and exposes P3 personnel record while wizard submits cleanly
         DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-wiz-1", slug = "inv-wiz-1", role = "INTELLIGENCE", roles = listOf("INTELLIGENCE"))
         assertTrue(PriorityVault.syncAllBlocking(ctx))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -1093,18 +1095,14 @@ class RoleAndLeakGateTest {
         val intelDialog = ShadowDialog.getLatestDialog()
         assertNotNull(intelDialog)
         val intelDecor = intelDialog.window!!.decorView
+        findViewsByType<TextView>(intelDecor).first { it.text?.toString() == "Agent" }.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         val intelNameInput = findViewsByType<EditText>(intelDecor)
-            .first { it.hint?.toString()?.contains("Full Name", ignoreCase = true) == true }
-        intelNameInput.setText("Dana")
+            .first { it.hint?.toString()?.contains("Agent Name", ignoreCase = true) == true }
+        intelNameInput.setText("Dana Supervisor")
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-        val suggestionLabel = findViewsByType<TextView>(intelDecor)
-            .firstOrNull { it.text?.toString() == "Dana Supervisor (HSI)" }
-        assertNotNull("INTELLIGENCE must receive personnel autocomplete suggestion chip", suggestionLabel)
-        (suggestionLabel!!.parent as View).performClick()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-
-        val intelSaveBtn = findViewsByType<TextView>(intelDecor).first { it.text?.toString() == "Save Report" }
+        val intelSaveBtn = findViewsByType<TextView>(intelDecor).first { it.text?.toString() == "Submit Report" }
         intelSaveBtn.performClick()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
@@ -1112,7 +1110,7 @@ class RoleAndLeakGateTest {
         val intelUuid = intelSubmittedKey!!.removePrefix("kokoho:")
         val intelReport = KokohoSignatures.getWitnessReport(ctx, intelUuid, approvedOnly = false)
         assertNotNull(intelReport)
-        assertEquals("p-supervisor-1", intelReport!!.personId)
+        assertEquals("Dana Supervisor", intelReport!!.agentName)
         assertNotNull(KokohoDirectory.personById(ctx, "p-supervisor-1"))
     }
 

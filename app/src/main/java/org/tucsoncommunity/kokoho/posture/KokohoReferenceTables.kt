@@ -17,7 +17,6 @@ import kotlin.math.abs
  *  2. `reference/az_airfields.tsv`: 968 AZ/Sonora airports, runways, gliderports, & hospital helipads (OurAirports)
  *  3. `reference/az_fcc_rf.tsv.gz`: 4,540 Active AZ FCC ULS Land-Mobile (`l_LMpriv` + `l_LMcomm`) + DHS NIFOG channels
  *  4. `reference/ieee_subblocks.tsv.gz`: 7,207 IEEE 36-bit (MA-S), 28-bit (MA-M), & tactical 24-bit (MA-L) blocks
- *  5. `reference/az_cells.tsv`: Surveyed Southern AZ LTE/NR carrier cell ground truth
  */
 object KokohoReferenceTables {
 
@@ -195,14 +194,6 @@ object KokohoReferenceTables {
         val vendor: String
     )
 
-    data class AzCellRef(
-        val idKey: String,
-        val area: Int,
-        val lat: Double?,
-        val lon: Double?,
-        val isFieldSurvey: Boolean
-    )
-
     data class TalkgroupRef(
         val system: String,
         val tgDec: Int,
@@ -235,13 +226,6 @@ object KokohoReferenceTables {
 
     private var macSubblocks = emptyMap<String, MacSubblockRef>()
 
-    private val CELL_RAT_NAMES = arrayOf("GSM", "CDMA", "WCDMA", "TDSCDMA", "LTE", "NR")
-    private var cellKeySorted = LongArray(0)
-    private var cellAreaAndSurvey = IntArray(0)
-    private var cellLatE4 = IntArray(0)
-    private var cellLonE4 = IntArray(0)
-    private var surveyCellsMap = emptyMap<String, AzCellRef>()
-
     private var talkgroupsByDec = emptyMap<Int, List<TalkgroupRef>>()
     private var totalTalkgroupRows = 0
 
@@ -273,7 +257,6 @@ object KokohoReferenceTables {
         runCatching { loadAzRf(app) }
         runCatching { loadAzTalkgroups(app) }
         runCatching { loadIeeeSubblocks(app) }
-        runCatching { loadAzCells(app) }
         if (!aircraftLoaded) {
             runCatching { loadAircraftMeta(app) }
         }
@@ -451,81 +434,6 @@ object KokohoReferenceTables {
         macSubblocks = map
     }
 
-    private fun packCellKey(ratIdx: Int, mccInt: Int, mncInt: Int, cellId: Long): Long =
-        ((ratIdx.toLong() and 0x7L) shl 58) or
-            ((mccInt.toLong() and 0x3FFL) shl 48) or
-            ((mncInt.toLong() and 0x3FFL) shl 38) or
-            (cellId and 0x3FFFFFFFFFL)
-
-    private fun ratNameToIndex(ratName: String?): Int = when (ratName?.trim()?.uppercase()) {
-        "GSM" -> 0
-        "CDMA" -> 1
-        "WCDMA", "UMTS" -> 2
-        "TDSCDMA" -> 3
-        "LTE" -> 4
-        "NR", "5G" -> 5
-        else -> -1
-    }
-
-    private fun loadAzCells(context: Context) {
-        val cap = 180_000
-        var keys = LongArray(cap)
-        var areas = IntArray(cap)
-        var lats = IntArray(cap)
-        var lons = IntArray(cap)
-        val surv = LinkedHashMap<String, AzCellRef>(256)
-        var n = 0
-        openReferenceReader(context, "reference/az_cells.tsv.gz", 65536).use { br ->
-            var line = br.readLine()
-            while (line != null) {
-                if (line.isNotEmpty() && line[0] != '#') {
-                    val p = line.split('\t')
-                    if (p.size >= 8) {
-                        val rIdx = p[0].toIntOrNull() ?: -1
-                        val mccI = p[1].toIntOrNull() ?: -1
-                        val mncI = p[2].toIntOrNull() ?: -1
-                        val cid = p[3].toLongOrNull() ?: -1L
-                        val area = p[4].toIntOrNull() ?: 0
-                        val latI = p[5].toIntOrNull() ?: 0
-                        val lonI = p[6].toIntOrNull() ?: 0
-                        val isSurv = p[7] == "1"
-                        if (rIdx in 0..5 && mccI >= 0 && mncI >= 0 && cid > 0L) {
-                            if (n >= keys.size) {
-                                val nextCap = keys.size + 65_536
-                                keys = keys.copyOf(nextCap)
-                                areas = areas.copyOf(nextCap)
-                                lats = lats.copyOf(nextCap)
-                                lons = lons.copyOf(nextCap)
-                            }
-                            keys[n] = packCellKey(rIdx, mccI, mncI, cid)
-                            areas[n] = (area and 0x3FFFFFFF) or (if (isSurv) (1 shl 30) else 0)
-                            lats[n] = latI
-                            lons[n] = lonI
-                            if (isSurv) {
-                                val rName = CELL_RAT_NAMES[rIdx]
-                                val idKey = "$rName ${"%03d".format(java.util.Locale.US, mccI)}-$mncI $cid"
-                                surv[idKey] = AzCellRef(
-                                    idKey = idKey,
-                                    area = area,
-                                    lat = if (latI != 0) latI / 10_000.0 else null,
-                                    lon = if (lonI != 0) lonI / 10_000.0 else null,
-                                    isFieldSurvey = true
-                                )
-                            }
-                            n++
-                        }
-                    }
-                }
-                line = br.readLine()
-            }
-        }
-        cellKeySorted = keys.copyOf(n)
-        cellAreaAndSurvey = areas.copyOf(n)
-        cellLatE4 = lats.copyOf(n)
-        cellLonE4 = lons.copyOf(n)
-        surveyCellsMap = surv
-    }
-
     private val TG_SYS_PRIORITY = listOf(
         "PCWIN", "AZWINS", "PINAL_P25", "MARANA_P25", "FCC_TUCSON", "RWC", "TRWC", "GILA_RIVER_P25", "SRPMIC_P25"
     )
@@ -692,30 +600,6 @@ object KokohoReferenceTables {
         return macSubblocks[hex.substring(0, 6)]
     }
 
-    /** Zero-allocation O(log N) lookup across 162,000+ Arizona & Sonora OpenCelliD / MLS / Surveyed cells. */
-    fun lookupAzCell(ratName: String?, mcc: String?, mnc: String?, cellId: Long?): AzCellRef? {
-        if (!loaded || cellKeySorted.isEmpty() || cellId == null || cellId <= 0L) return null
-        val rIdx = ratNameToIndex(ratName)
-        if (rIdx < 0) return null
-        val mccI = mcc?.trim()?.toIntOrNull() ?: return null
-        val mncI = mnc?.trim()?.toIntOrNull() ?: return null
-        val pk = packCellKey(rIdx, mccI, mncI, cellId)
-        val idx = Arrays.binarySearch(cellKeySorted, pk)
-        if (idx < 0) return null
-        val packedArea = cellAreaAndSurvey[idx]
-        val area = packedArea and 0x3FFFFFFF
-        val isSurv = (packedArea and (1 shl 30)) != 0
-        val latI = cellLatE4[idx]
-        val lonI = cellLonE4[idx]
-        return AzCellRef(
-            idKey = "${CELL_RAT_NAMES[rIdx]} $mcc-$mnc $cellId",
-            area = area,
-            lat = if (latI != 0) latI / 10_000.0 else null,
-            lon = if (lonI != 0) lonI / 10_000.0 else null,
-            isFieldSurvey = isSurv
-        )
-    }
-
     /** O(1) lookup of P25 Talkgroup ID across PCWIN, AZWINS, Pinal, Marana, FCC Tucson, RWC, & TRWC. */
     fun lookupTalkgroup(tgDec: Int, systemHint: String? = null): TalkgroupRef? {
         if (!loaded || talkgroupsByDec.isEmpty()) return null
@@ -726,11 +610,8 @@ object KokohoReferenceTables {
         return list.firstOrNull()
     }
 
-    fun fieldSurveyCells(): Map<String, AzCellRef> = surveyCellsMap
-
     fun airfieldCount(): Int = allAirfields.size
     fun aircraftMetaCount(): Int = aircraftHexSorted.size
     fun azRfCount(): Int = rfEntries.size
-    fun azCellCount(): Int = cellKeySorted.size
     fun azTalkgroupCount(): Int = totalTalkgroupRows
 }

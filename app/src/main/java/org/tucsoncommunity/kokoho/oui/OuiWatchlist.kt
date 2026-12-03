@@ -24,7 +24,7 @@ object OuiWatchlist {
     private const val PREFS = "oui_watchlist_prefs"
     private const val KEY_CUSTOM = "custom_entries"
     private const val KEY_ENABLED_PRESETS = "enabled_presets"
-    private val DEFAULT_PRESETS = setOf("global")
+    private val DEFAULT_PRESETS = setOf("global", "us")
 
     private val gson = Gson()
     private val listType = object : TypeToken<List<OuiEntry>>() {}.type
@@ -62,17 +62,14 @@ object OuiWatchlist {
     @Volatile
     private var state = State(emptyMap(), emptyList(), emptyList(), emptyList(), emptyMap(), emptyMap(), emptyMap(), emptyList(), emptyList())
 
-    /** Load order: regional presets after "global", so their labels win for shared prefixes. */
-    val availablePresets = listOf("global", "canada", "us", "france", "uk", "portugal", "germany", "spain", "italy", "netherlands", "sweden")
-
-    /** Regions where Flock isn't deployed: their presets turn Flock detection off (FlockNoise). */
-    private val NON_FLOCK_REGIONS = setOf("france", "uk", "portugal", "germany", "spain", "italy", "netherlands", "sweden")
+    /** Load order: US preset after global so US labels win for shared prefixes. */
+    val availablePresets = listOf("global", "us")
 
     @Synchronized
     fun load(context: Context) {
         val byKey = linkedMapOf<String, OuiEntry>()
         val enabled = getEnabledPresets(context)
-        flockRegion = enabled.none { it in NON_FLOCK_REGIONS } || "us" in enabled
+        flockRegion = true
         for (preset in availablePresets.filter { it in enabled }) {
             loadPresetAsset(context, preset).forEach { byKey[it.prefix] = it }
         }
@@ -146,15 +143,12 @@ object OuiWatchlist {
         }
     }
 
-    /** With no saved choice: an install set up before Canada stopped being a default keeps it, so its detection doesn't silently change. */
-    fun defaultPresets(setupDone: Boolean) = if (setupDone) DEFAULT_PRESETS + "canada" else DEFAULT_PRESETS
+    fun defaultPresets(@Suppress("UNUSED_PARAMETER") setupDone: Boolean) = DEFAULT_PRESETS
 
     fun getEnabledPresets(context: Context): Set<String> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val default = defaultPresets(org.tucsoncommunity.kokoho.util.Prefs.onboardingDone(context))
-        val set = prefs.getStringSet(KEY_ENABLED_PRESETS, default) ?: default
-        // Presets that no longer exist were merged into "canada".
-        return set.map { if (it in availablePresets) it else "canada" }.toSet()
+        val set = prefs.getStringSet(KEY_ENABLED_PRESETS, DEFAULT_PRESETS) ?: DEFAULT_PRESETS
+        return set.filter { it in availablePresets }.toSet().ifEmpty { DEFAULT_PRESETS }
     }
 
     fun setEnabledPresets(context: Context, presets: Set<String>) {

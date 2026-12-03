@@ -12,12 +12,9 @@ import org.tucsoncommunity.kokoho.databinding.ActivityMapBinding
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
 import org.tucsoncommunity.kokoho.detect.Tier
-import org.tucsoncommunity.kokoho.nav.NavFormat
-import org.tucsoncommunity.kokoho.nav.Navigator
-import org.tucsoncommunity.kokoho.online.RoadMatch
-import org.tucsoncommunity.kokoho.online.RouteAhead
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.util.Prefs
+import org.tucsoncommunity.kokoho.util.Units
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -112,21 +109,15 @@ internal class AlertCardController(
         b.alertCard.visibility = View.GONE
     }
 
-    /** "FOLLOWING YOU", "ON YOUR ROUTE" (guided, and it is on the part still ahead), else "NEARBY". */
-    private fun contextOf(c: AlertCards.Card): String {
-        if (c.following) return "FOLLOWING YOU"
-        val route = Navigator.route; val st = Navigator.state
-        if (c.lat != null && c.lon != null && Navigator.active && route != null && st != null && st.offM <= Navigator.OFF_ROUTE_M &&
-            RouteAhead.verdict(route, st.alongM, c.lat, c.lon, 2_000.0) == RoadMatch.Verdict.ON_MY_ROAD) return "ON YOUR ROUTE"
-        return "NEARBY"
-    }
+    private fun contextOf(c: AlertCards.Card): String =
+        if (c.following) "FOLLOWING YOU" else "NEARBY"
 
     /** How far it is: a device's own estimate, or the straight line to a place on the map. */
     private fun distanceOf(c: AlertCards.Card): String? {
         c.mac?.let { m -> DeviceRegistry.get(m)?.distanceM?.takeIf { it > 0 }?.let { return DeviceIntel.formatDistance(it) } }
         val me = fix() ?: return null
         if (c.lat == null || c.lon == null) return null
-        return NavFormat.distance(DeviceRegistry.metersBetween(me.latitude, me.longitude, c.lat, c.lon), NavFormat.miles(ctx))
+        return Units.distance(DeviceRegistry.metersBetween(me.latitude, me.longitude, c.lat, c.lon), Units.imperial(ctx))
     }
 
     /** "Strong match · 2 more flagged nearby". */

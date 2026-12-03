@@ -714,11 +714,11 @@ object UsbWifi {
 
     private fun notifyUsbWifiDisconnected() {
         val now = System.currentTimeMillis()
-        val usbExclusiveMacs = org.tucsoncommunity.kokoho.esp.HeardBy.usb
+        val usbExclusiveMacs = HeardBy.usb
             .recentKeys(now)
-            .filterTo(LinkedHashSet()) { !org.tucsoncommunity.kokoho.esp.HeardBy.phone.recent(it, now) }
+            .filterTo(LinkedHashSet()) { !HeardBy.phone.recent(it, now) }
         activeDroneBeacons.clear()
-        org.tucsoncommunity.kokoho.esp.HeardBy.usb.clear() // unplugged or stopped: nothing is "heard by USB" any more
+        HeardBy.usb.clear() // unplugged or stopped: nothing is "heard by USB" any more
         org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onUsbWifiDisconnected(usbExclusiveMacs, now)
     }
 

@@ -16,19 +16,18 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * The two internet sources, both off by default: police / government aircraft from community ADS-B
- * feeds (every 60 s), and Waze reports ([WazeWatch]: through the user's OpenWeb Ninja key or straight
- * from Waze, as often as Settings says). Aircraft send a position rounded to ~1 km. New sightings go to
- * [onAlert]; the strongest current one feeds the threat headline ([AmbientThreats]); [aircraftStatus] /
- * [wazeStatus] say how each source is doing (shown in Settings).
+ * Online and local ADS-B aircraft monitoring: police / government aircraft from community ADS-B
+ * feeds (when Hub sector sync is offline) and local RTL-SDR Mode-S reception.
  */
 class OnlineWatch(
     private val context: Context,
     private val scope: CoroutineScope,
     private val location: () -> Location?,
-    onCallout: (String) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onCallout: (String) -> Unit = {},
     private val onAlert: (Alert) -> Unit
 ) {
+    enum class Level { LOUD, QUIET, LOG }
+
     /** A new sighting for the service to log and, if it clears the alert threshold, to alert on. */
     data class Alert(
         val hit: Hit,
@@ -38,7 +37,7 @@ class OnlineWatch(
         /** What to say aloud; null for the short word of the hit. */
         val spoken: String? = null,
         /** Sound and voice, a notification only, or nothing beyond the log. */
-        val level: WazePolice.Level = WazePolice.Level.LOUD,
+        val level: Level = Level.LOUD,
         /** False for a sighting already logged that only now clears the alert threshold. */
         val log: Boolean = true
     )
@@ -49,12 +48,10 @@ class OnlineWatch(
     private var aircraftJob: Job? = null
     private val loiter get() = PoliceAircraft.sharedOrbitTracker
     private val lastAircraftHit = HashMap<String, Long>()
-    private val waze = WazeWatch(context, scope, location, onAlert, onCallout)
 
-    /** Aircraft wanted: the category is on and Sentinel Link's "Show only the other Sentinels" is off. */
-    private fun airOn() = Prefs.categoryEnabled(context, Category.AIRCRAFT) && !org.tucsoncommunity.kokoho.link.LinkStore.ownSensorsOff(context)
+    private fun airOn() = Prefs.categoryEnabled(context, Category.AIRCRAFT)
 
-    /** Starts or stops each source to match Settings (call on every scan (re)start and when Settings closes). */
+    /** Starts or stops aircraft polling to match Settings. */
     fun sync() {
         val wantAir = airOn() && Prefs.aircraftOnline(context)
         if (wantAir && aircraftJob?.isActive != true) {
@@ -66,13 +63,11 @@ class OnlineWatch(
             aircraftStatus = if (airOn()) "Online feeds off: only aircraft your RTL-SDR hears" else ""
             PoliceAircraft.latest = emptyList()
         }
-        waze.sync()
     }
 
     fun stop() {
         aircraftJob?.cancel()
         aircraftJob = null
-        waze.stop()
         AmbientThreats.clear()
         PoliceAircraft.latest = emptyList()
     }
@@ -390,7 +385,7 @@ class OnlineWatch(
     /** What an aircraft alert says: kind, distance and direction (short voice: the kind only). */
     private fun said(hit: Hit, distanceM: Double?, me: Location?, p: PoliceAircraft.Plane): String? =
         if (org.tucsoncommunity.kokoho.util.Spoken.short(context)) null else org.tucsoncommunity.kokoho.util.Spoken.aircraft(
-            hit, distanceM, me?.let { org.tucsoncommunity.kokoho.ui.AircraftActivity.bearing(it.latitude, it.longitude, p.lat, p.lon) })
+            hit, distanceM, me?.let { bearingDeg(it.latitude, it.longitude, p.lat, p.lon) })
 
     private fun reportAircraft(hit: Hit, hex: String, lat: Double, lon: Double, loud: Boolean, now: Long, spoken: String? = null) {
         val key = if (loud) "$hex!" else hex
@@ -399,19 +394,26 @@ class OnlineWatch(
         val loggedRecently = loud && now - (lastAircraftHit[hex] ?: 0L) < AIRCRAFT_REPEAT_MS
         lastAircraftHit[key] = now
         lastAircraftHit[hex] = now
-        onAlert(Alert(hit, lat, lon, "air:$hex", spoken, level = if (loud) WazePolice.Level.LOUD else WazePolice.Level.LOG, log = !loggedRecently))
+        onAlert(Alert(hit, lat, lon, "air:$hex", spoken, level = if (loud) Level.LOUD else Level.LOG, log = !loggedRecently))
     }
 
     private fun clock(t: Long) = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(t))
 
     companion object {
-        const val WAZE_KEY_NAME = "openwebninja_api_key"
         /** How long the receiver's own aircraft threat holds before a weaker one replaces it. */
         private const val AIRCRAFT_MS = 60_000L
         private const val AIRCRAFT_REPEAT_MS = 20 * 60_000L
 
         @Volatile var aircraftStatus = ""
-        @Volatile var wazeStatus = ""
+
+        internal fun bearingDeg(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+            val r1 = Math.toRadians(lat1)
+            val r2 = Math.toRadians(lat2)
+            val dl = Math.toRadians(lon2 - lon1)
+            val y = kotlin.math.sin(dl) * kotlin.math.cos(r2)
+            val x = kotlin.math.cos(r1) * kotlin.math.sin(r2) - kotlin.math.sin(r1) * kotlin.math.cos(r2) * kotlin.math.cos(dl)
+            return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0
+        }
 
         /** A plain GET returning the body as text; throws [HttpError] for any answer other than 200. */
         internal fun httpGet(url: String, headers: Map<String, String>): String {

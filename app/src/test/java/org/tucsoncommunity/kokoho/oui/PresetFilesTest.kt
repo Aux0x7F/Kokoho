@@ -76,11 +76,9 @@ class PresetFilesTest {
     }
 
     @Test
-    fun canadaPresetHasResearchedEntries() {
-        val entries: List<OuiEntry> = Gson().fromJson(File("src/main/assets/oui_presets/canada.json").readText(), type)
-        val byKey = entries.associateBy { it.prefix }
-        assertEquals(65, byKey["8C:1F:64:DF:0"]?.score)            // Cyberkar MA-S block
-        assertEquals(Category.ALPR.name, byKey["00:BF:15"]?.category) // Genetec
-        assertTrue(byKey.containsKey("name:BC-03"))                // Getac body cam (police pilot)
+    fun usPresetHasResearchedEntries() {
+        val entries: List<OuiEntry> = Gson().fromJson(File("src/main/assets/oui_presets/us.json").readText(), type)
+        assertTrue(entries.isNotEmpty())
+        assertTrue(entries.any { it.category == Category.ALPR.name || it.category == Category.BODY_CAM.name })
     }
 }

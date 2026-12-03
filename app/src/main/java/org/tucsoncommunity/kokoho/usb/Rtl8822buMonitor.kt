@@ -116,17 +116,6 @@ class Rtl8822buMonitor {
             chipIo(st) { chip.digStep() }
             st.digAt = now
         }
-        // Antenna check: hold the reference's channel, then go back to hopping.
-        val lock = AntennaCheck.lockChannel.takeIf { it in HOP_24 || it in HOP_5 || it in HOP_DFS }
-        if (lock != null && lock != st.parked) {
-            st.parked = lock; st.checkParked = true
-            chipIo(st) { chip.tune(lock) }
-            val (aps, clients) = frames.live(now, freshMs(st.plan.size))
-            onStatus("${st.label} · live · $aps access points · $clients devices · ch $lock (${if (lock > 14) "5 GHz" else "2.4 GHz"})")
-        } else if (lock == null && st.checkParked) {
-            st.parked = 0; st.checkParked = false; st.hopAt = 0L
-        }
-        if (lock != null && st.parked == lock) AntennaCheck.holding = lock
         if (st.parked == 0 && now - st.hopAt > DWELL_MS) {
             st.hopIdx++
             if (st.hopIdx >= st.plan.size) { st.cycle++; st.plan = UsbWifi.hops(hopCycle(st.cycle)); st.hopIdx = 0 }

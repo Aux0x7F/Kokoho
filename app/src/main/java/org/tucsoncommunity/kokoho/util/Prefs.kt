@@ -160,54 +160,8 @@ object Prefs {
     /** "100 m", "750 m", "1.5 km", "10 km". */
     fun formatRange(m: Int): String = if (Units.imperial) Units.length(m.toDouble())
         else if (m < 1000) "$m m" else if (m % 1000 == 0) "${m / 1000} km" else "${m / 1000.0} km"
-    /** How often Waze is asked for reports, in seconds: each backend has its own steps and default. */
-    val WAZE_DIRECT_INTERVALS_S get() = org.tucsoncommunity.kokoho.online.WazeTiming.DIRECT_STEPS_S
-    val WAZE_NINJA_INTERVALS_S get() = org.tucsoncommunity.kokoho.online.WazeTiming.NINJA_STEPS_S
-    private fun wazeIntervalKey(direct: Boolean) = if (direct) "waze_interval_direct_s" else "waze_interval_ninja_s"
-    fun wazeIntervalS(context: Context, direct: Boolean): Int {
-        val steps = org.tucsoncommunity.kokoho.online.WazeTiming.steps(direct)
-        val v = int(context, wazeIntervalKey(direct),
-            if (direct) org.tucsoncommunity.kokoho.online.WazeTiming.DIRECT_DEFAULT_S else org.tucsoncommunity.kokoho.online.WazeTiming.NINJA_DEFAULT_S)
-        return steps.minByOrNull { kotlin.math.abs(it - v) } ?: steps[0]
-    }
-    fun setWazeIntervalS(context: Context, direct: Boolean, seconds: Int) = setInt(context, wazeIntervalKey(direct), seconds)
     /** "15 s", "90 s", "2 min", "10 min". */
     fun formatInterval(seconds: Int): String = if (seconds < 120) "$seconds s" else "${seconds / 60} min"
-
-    /** Slower checks when parked and faster on fast roads (Waze direct only). On by default. */
-    fun wazeAdaptive(context: Context): Boolean = bool(context, "waze_adaptive", true)
-    fun setWazeAdaptive(context: Context, value: Boolean) = setBool(context, "waze_adaptive", value)
-    /** Alert only for reports that are not behind you while you drive. Off by default. */
-    fun wazeAheadOnly(context: Context): Boolean = bool(context, "waze_ahead_only", false)
-    fun setWazeAheadOnly(context: Context, value: Boolean) = setBool(context, "waze_ahead_only", value)
-    /** With "only ahead" on, reports that are not on your way are left off the list (the map keeps them). On by default. */
-    fun wazeHideOffWay(context: Context): Boolean = bool(context, "waze_hide_off_way", true)
-    fun setWazeHideOffWay(context: Context, value: Boolean) = setBool(context, "waze_hide_off_way", value)
-    /** Speak again as a report gets closer (1 km, 500 m, 200 m). On by default. */
-    fun wazeApproach(context: Context): Boolean = bool(context, "waze_approach", true)
-    fun setWazeApproach(context: Context, value: Boolean) = setBool(context, "waze_approach", value)
-    /** Waze checks paused from the Waze status screen (nothing is asked or shown). */
-    fun wazePaused(context: Context): Boolean = bool(context, "waze_paused", false)
-    fun setWazePaused(context: Context, value: Boolean) = setBool(context, "waze_paused", value)
-    /** What an alert of one Waze event type does: sound and voice, a notification only, or nothing beyond the list and map. */
-    fun wazeLevel(context: Context, type: org.tucsoncommunity.kokoho.online.WazePolice.Type): org.tucsoncommunity.kokoho.online.WazePolice.Level {
-        val levels = org.tucsoncommunity.kokoho.online.WazePolice.Level.entries
-        return levels.getOrNull(int(context, "waze_level_${type.name}", type.defaultLevel.ordinal)) ?: type.defaultLevel
-    }
-    fun setWazeLevel(context: Context, type: org.tucsoncommunity.kokoho.online.WazePolice.Type, level: org.tucsoncommunity.kokoho.online.WazePolice.Level) =
-        setInt(context, "waze_level_${type.name}", level.ordinal)
-
-    /** Which Waze event kinds to alert on (WazePolice.Type names); police only by default. */
-    fun wazeTypes(context: Context): Set<String> =
-        sp(context).getStringSet("waze_types", null)?.takeIf { it.isNotEmpty() } ?: setOf("POLICE")
-    fun setWazeTypes(context: Context, value: Set<String>) = sp(context).edit { putStringSet("waze_types", value) }
-
-    /** The user read and accepted the warning that "direct" sends a (blurred) position to Waze, a Google service. */
-    fun wazeDirectAccepted(context: Context): Boolean = bool(context, "waze_direct_accepted", false)
-    fun setWazeDirectAccepted(context: Context, value: Boolean) = setBool(context, "waze_direct_accepted", value)
-    /** True when the chosen Waze backend's warning has been accepted. */
-    fun wazeReady(context: Context): Boolean =
-        wazeAccepted(context) && (wazeBackend(context) != WAZE_DIRECT || wazeDirectAccepted(context))
 
     fun alertsMuted(context: Context): Boolean = bool(context, "alerts_muted", false)
     fun setAlertsMuted(context: Context, value: Boolean) = setBool(context, "alerts_muted", value)
@@ -535,70 +489,6 @@ object Prefs {
     fun listGroup(context: Context): String? = sp(context).getString("list_group", null)
     fun setListGroup(context: Context, name: String) = sp(context).edit { putString("list_group", name) }
 
-    /** Last destinations picked (newest first, kept on this phone only). */
-    fun recentDestinations(context: Context): List<org.tucsoncommunity.kokoho.nav.Place> = places(context, "recent_destinations")
-    fun addRecentDestination(context: Context, d: org.tucsoncommunity.kokoho.nav.Place) {
-        val list = (listOf(d) + recentDestinations(context).filterNot { sameSpot(it, d) }).take(8)
-        savePlaces(context, "recent_destinations", list)
-    }
-    fun clearRecentDestinations(context: Context) = placesSp(context).edit { remove("recent_destinations") }
-
-    // ---- navigation ----
-
-    /**
-     * Home, Work, starred and recent places live in a file of their own, which the cloud backup rules leave out
-     * (an address is not something to upload to a Google account). Recents used to sit in the main file, which is
-     * backed up: they are moved over the first time this is opened.
-     */
-    private fun placesSp(c: Context): android.content.SharedPreferences {
-        val own = c.getSharedPreferences(PLACES_FILE, Context.MODE_PRIVATE)
-        val main = sp(c)
-        for (key in PLACE_KEYS) if (main.contains(key)) {
-            if (!own.contains(key)) main.getString(key, null)?.let { v -> own.edit { putString(key, v) } }
-            main.edit { remove(key) }
-        }
-        return own
-    }
-    private const val PLACES_FILE = "nav_places"
-    private val PLACE_KEYS = listOf("recent_destinations", "nav_home", "nav_work", "nav_favorites")
-
-    private fun places(c: Context, key: String): List<org.tucsoncommunity.kokoho.nav.Place> = runCatching {
-        val json = placesSp(c).getString(key, null) ?: return emptyList()
-        com.google.gson.Gson().fromJson(json, Array<org.tucsoncommunity.kokoho.nav.Place>::class.java).toList()
-    }.getOrDefault(emptyList())
-    private fun savePlaces(c: Context, key: String, list: List<org.tucsoncommunity.kokoho.nav.Place>) =
-        placesSp(c).edit { putString(key, com.google.gson.Gson().toJson(list)) }
-    private fun sameSpot(a: org.tucsoncommunity.kokoho.nav.Place, b: org.tucsoncommunity.kokoho.nav.Place) =
-        kotlin.math.abs(a.lat - b.lat) < 0.0002 && kotlin.math.abs(a.lon - b.lon) < 0.0002
-
-    /** Home and Work, saved from the search screen (null = not set). Kept on this phone only. */
-    fun navHome(context: Context): org.tucsoncommunity.kokoho.nav.Place? = places(context, "nav_home").firstOrNull()
-    fun setNavHome(context: Context, p: org.tucsoncommunity.kokoho.nav.Place?) =
-        if (p == null) placesSp(context).edit { remove("nav_home") } else savePlaces(context, "nav_home", listOf(p))
-    fun navWork(context: Context): org.tucsoncommunity.kokoho.nav.Place? = places(context, "nav_work").firstOrNull()
-    fun setNavWork(context: Context, p: org.tucsoncommunity.kokoho.nav.Place?) =
-        if (p == null) placesSp(context).edit { remove("nav_work") } else savePlaces(context, "nav_work", listOf(p))
-
-    /** Starred places. */
-    fun navFavorites(context: Context): List<org.tucsoncommunity.kokoho.nav.Place> = places(context, "nav_favorites")
-    fun isNavFavorite(context: Context, p: org.tucsoncommunity.kokoho.nav.Place) = navFavorites(context).any { sameSpot(it, p) }
-    /** Stars [p], or un-stars it when it already is. Returns whether it is a favourite now. */
-    fun toggleNavFavorite(context: Context, p: org.tucsoncommunity.kokoho.nav.Place): Boolean {
-        val list = navFavorites(context)
-        val now = list.none { sameSpot(it, p) }
-        savePlaces(context, "nav_favorites", if (now) (listOf(p) + list).take(40) else list.filterNot { sameSpot(it, p) })
-        return now
-    }
-    /** Gives a starred place your own name; the new place, or null when it isn't starred. */
-    fun renameNavFavorite(context: Context, p: org.tucsoncommunity.kokoho.nav.Place, name: String): org.tucsoncommunity.kokoho.nav.Place? {
-        val list = navFavorites(context)
-        val i = list.indexOfFirst { sameSpot(it, p) }.takeIf { it >= 0 } ?: return null
-        val renamed = list[i].copy(name = name.trim().ifEmpty { list[i].name })
-        savePlaces(context, "nav_favorites", list.toMutableList().also { it[i] = renamed })
-        return renamed
-    }
-    fun clearNavPlaces(context: Context) = placesSp(context).edit { remove("nav_home"); remove("nav_work"); remove("nav_favorites") }
-
     /** Spoken driving directions (default on). Separate from the alert voice and its mute / snooze. */
     fun navVoice(context: Context): Boolean = bool(context, "nav_voice", true)
     fun setNavVoice(context: Context, v: Boolean) = setBool(context, "nav_voice", v)
@@ -659,21 +549,7 @@ object Prefs {
     /** When the US & Canada plate readers were last downloaded from DeFlock (0 = never). */
     fun deflockUpdated(context: Context): Long = sp(context).getLong("deflock_updated", 0L)
     fun setDeflockUpdated(context: Context, time: Long) = sp(context).edit { putLong("deflock_updated", time) }
-    /** Have the OUI-SPY board relay every network and Bluetooth device it hears (its Wardrive engine). */
-    fun ouiSpyRelayAll(context: Context): Boolean = bool(context, "ouispy_relay_all", true)
-    fun setOuiSpyRelayAll(context: Context, value: Boolean) = setBool(context, "ouispy_relay_all", value)
-    /** The OUI-SPY detection engines to switch on (all by default; Flock off where there are no Flock cameras). */
-    fun ouiSpyEngines(context: Context): List<Int> {
-        val off = sp(context).getStringSet("ouispy_engines_off", emptySet()).orEmpty()
-        return org.tucsoncommunity.kokoho.esp.OuiSpyBleProtocol.ENGINES.filter { it.toString() !in off }
-    }
-    fun setOuiSpyEngines(context: Context, on: List<Int>) = sp(context).edit {
-        putStringSet("ouispy_engines_off", org.tucsoncommunity.kokoho.esp.OuiSpyBleProtocol.ENGINES.filter { it !in on }.map { it.toString() }.toSet())
-    }
-    /** Keep the phone's own Bluetooth scan running while the OUI-SPY board is live (off: the board scans alone). */
-    fun ouiSpyPhoneBle(context: Context): Boolean = bool(context, "ouispy_phone_ble", true)
-    fun setOuiSpyPhoneBle(context: Context, value: Boolean) = setBool(context, "ouispy_phone_ble", value)
-    /** Two- or three-word spoken alerts ("Body cam", "Speed camera, 50") instead of full labels. */
+    /** Two- or three-word spoken alerts ("Body cam", "Police car") instead of full labels. */
     fun shortVoice(context: Context): Boolean = bool(context, "short_voice", false)
     fun setShortVoice(context: Context, value: Boolean) = setBool(context, "short_voice", value)
 
@@ -847,37 +723,6 @@ object Prefs {
         ensureSdrP25DefaultOffMigrated(context)
         keepSdrSweep(context)
         setBool(context, "sdr_p25", v)
-    }
-    /** The SDR decodes pager messages (off by default); they stay in memory ([org.tucsoncommunity.kokoho.sdr.PagerLog]). */
-    fun sdrPager(context: Context): Boolean = bool(context, "sdr_pager", false)
-    fun setSdrPager(context: Context, v: Boolean) { keepSdrSweep(context); setBool(context, "sdr_pager", v) }
-    /** Paging frequencies typed by the user, one per line in MHz: listened to instead of scanning for a channel. */
-    fun pagerFreqs(context: Context) = str(context, "pager_freqs")
-    fun setPagerFreqs(context: Context, v: String) = sp(context).edit { putString("pager_freqs", v) }
-    /** The channel picked on the Pager messages screen, in Hz; 0 listens to all of [pagerFreqs]. */
-    fun pagerChannel(context: Context): Long = sp(context).getLong("pager_channel", 0L)
-    fun setPagerChannel(context: Context, hz: Long) = sp(context).edit { putLong("pager_channel", hz) }
-    /** Pager messages screen: tone-only pages (no text) left out of the list, only counted. */
-    fun pagerHideTone(context: Context) = bool(context, "pager_hide_tone", false)
-    fun setPagerHideTone(context: Context, v: Boolean) = setBool(context, "pager_hide_tone", v)
-    /** The POCSAG speeds to decode; all by default. */
-    fun pagerSpeeds(context: Context): Set<Int> = sp(context).getString("pager_speeds", null)
-        ?.split(",")?.mapNotNull { it.toIntOrNull() }?.toSet() ?: org.tucsoncommunity.kokoho.sdr.PagerDemod.SPEEDS
-    fun setPagerSpeeds(context: Context, v: Set<Int>) = sp(context).edit { putString("pager_speeds", v.joinToString(",")) }
-    /** Capcodes and words that alert ([org.tucsoncommunity.kokoho.sdr.PagerRules]). */
-    fun pagerWatch(context: Context) = str(context, "pager_watch")
-    fun setPagerWatch(context: Context, v: String) = sp(context).edit { putString("pager_watch", v) }
-    /** Capcodes whose pages are dropped. */
-    fun pagerIgnore(context: Context) = str(context, "pager_ignore")
-    fun setPagerIgnore(context: Context, v: String) = sp(context).edit { putString("pager_ignore", v) }
-    /** Page text in watch alerts: off by default, pages can hold private details. */
-    fun pagerAlertText(context: Context): Boolean = bool(context, "pager_alert_text", false)
-    fun setPagerAlertText(context: Context, v: Boolean) = setBool(context, "pager_alert_text", v)
-    /** The ways pager watch alerts don't alert you; none by default. */
-    fun pagerAlertsOff(context: Context): Set<org.tucsoncommunity.kokoho.data.AlertKind> =
-        org.tucsoncommunity.kokoho.data.AlertKind.parse(sp(context).getString("pager_alerts_off", null))
-    fun setPagerAlertsOff(context: Context, off: Set<org.tucsoncommunity.kokoho.data.AlertKind>) = sp(context).edit {
-        org.tucsoncommunity.kokoho.data.AlertKind.format(off)?.let { putString("pager_alerts_off", it) } ?: remove("pager_alerts_off")
     }
     /** The sweep's default follows the ADS-B and P25 settings: store it before they change, or ticking one would untick it. */
     private fun keepSdrSweep(context: Context) { if (!sp(context).contains("sdr_sweep")) setSdrSweep(context, sdrSweep(context)) }

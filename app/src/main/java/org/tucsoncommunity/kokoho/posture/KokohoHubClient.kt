@@ -1222,8 +1222,7 @@ object KokohoHubClient {
         val now = System.currentTimeMillis()
         org.tucsoncommunity.kokoho.ui.MapGps.best(
             listOf(
-                org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix,
-                org.tucsoncommunity.kokoho.nav.Navigator.lastFix
+                org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix
             ),
             now
         )?.let { return it }

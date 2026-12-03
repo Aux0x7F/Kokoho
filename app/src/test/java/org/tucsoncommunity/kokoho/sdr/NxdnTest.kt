@@ -147,20 +147,4 @@ class NxdnTest {
         assertEquals(0, nx.frames)
         assertTrue(!nx.active)
     }
-
-    /** A recording saved by "Save played calls" (32 kHz WAV), given in NXDN_WAV: decoded and summed up. Off by default. */
-    @Test
-    fun recordingDecodes() {
-        val path = System.getenv("NXDN_WAV")
-        assumeTrue(path != null)
-        val b = java.io.File(path!!).readBytes()
-        val bb = java.nio.ByteBuffer.wrap(b, 44, b.size - 44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        val out = java.io.ByteArrayOutputStream()
-        val nx = Nxdn(32_000, 8_000) { pcm -> for (s in pcm) { out.write(s.toInt() and 0xff); out.write(s.toInt() shr 8 and 0xff) } }
-        while (bb.remaining() >= 2) nx.sample(bb.short / 32767.0)
-        println("frames ${nx.frames} bad ${nx.badFrames} voice ${nx.voiceFrames} encrypted ${nx.encryptedFrames} " +
-            "cipher ${nx.cipher} AMBE errors ${nx.ambeErrors}")
-        System.getenv("NXDN_OUT")?.let { java.io.File(it).writeBytes(P25Record.header(out.size(), 1, 8_000) + out.toByteArray()) }
-        assertTrue(nx.voiceFrames > 0)
-    }
 }

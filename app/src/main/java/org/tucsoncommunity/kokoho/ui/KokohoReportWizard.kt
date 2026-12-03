@@ -1407,11 +1407,14 @@ object KokohoReportWizard {
                     Toast.makeText(activity, t(activity, "Please enter a brief bug description.", "Describe el problema."), Toast.LENGTH_SHORT).show()
                     return@primaryActionButton
                 }
+                val parsedBugCoords = KokohoReportCatalog.parseCoordsText(coordsText)
                 org.tucsoncommunity.kokoho.posture.KokohoHubClient.submitBugReport(
                     context = activity,
                     category = selectedCategory,
                     summary = summary,
                     targetKey = targetKey,
+                    lat = parsedBugCoords?.first ?: droppedLat,
+                    lon = parsedBugCoords?.second ?: droppedLon,
                     includeDiagnostics = diagCheck.isChecked
                 ) { uploadedNow ->
                     val msg = if (uploadedNow) {

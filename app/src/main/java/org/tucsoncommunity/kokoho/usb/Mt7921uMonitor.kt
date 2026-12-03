@@ -436,19 +436,13 @@ class Mt7921uMonitor {
             // As the kernel does, a channel switch is only done once the firmware confirms it: the
             // dwell is counted from that answer, so slow switches don't eat the listening time.
             if (st.pendingSeq >= 0 && now - st.sentAt > SWITCH_TIMEOUT_MS) { st.unconfirmed++; st.pendingSeq = -1; st.hopAt = now }
-            // Antenna check: hold the reference's channel (once the firmware confirms the switch).
-            val lock = AntennaCheck.lockChannel.let { l -> if (l == 0) null else HOP.firstOrNull { monitorChannel(it.first, it.second) == l } }
-            if (lock != null && lock == st.locked && st.pendingSeq < 0) AntennaCheck.holding = AntennaCheck.lockChannel
-            if (lock != st.locked || (lock == null && st.pendingSeq < 0 && now - st.hopAt > DWELL_MS)) {
-                if (lock != null || st.locked != null) st.locked = lock
-                else {
-                    st.hopIdx++
-                    if (st.hopIdx >= st.plan.size) {
-                        st.round++
-                        st.plan = roundPlan(st.round, st.heard6.filterValues { now - it < SIX_GHZ_ACTIVE_MS }.keys,
-                            st.heardDfs.filterValues { now - it < SIX_GHZ_ACTIVE_MS }.keys)
-                        st.hopIdx = 0
-                    }
+            if (st.pendingSeq < 0 && now - st.hopAt > DWELL_MS) {
+                st.hopIdx++
+                if (st.hopIdx >= st.plan.size) {
+                    st.round++
+                    st.plan = roundPlan(st.round, st.heard6.filterValues { now - it < SIX_GHZ_ACTIVE_MS }.keys,
+                        st.heardDfs.filterValues { now - it < SIX_GHZ_ACTIVE_MS }.keys)
+                    st.hopIdx = 0
                 }
                 val (band, ch) = st.current
                 UsbWifi.visiting(monitorChannel(band, ch))

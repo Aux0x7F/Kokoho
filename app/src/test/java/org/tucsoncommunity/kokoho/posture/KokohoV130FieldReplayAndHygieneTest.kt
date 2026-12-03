@@ -125,7 +125,7 @@ class KokohoV130FieldReplayAndHygieneTest {
                 "category": "POLICE",
                 "label": "Tucson PD",
                 "recurrence_summary": "Broadway & Kolb",
-                "evidence_sources": [{ "kind": "RF_P25", "facet_key": "rf:chan:809837500:ANY", "detail": "809.8375 MHz", "weight": 0.88, "last_seen_ms": $t0 }]
+                "evidence_sources": [{ "kind": "RF_P25", "facet_key": "rf:chan:809837500:293", "detail": "809.8375 MHz NAC 293", "weight": 0.88, "last_seen_ms": $t0 }]
               }
             }
             """.trimIndent()
@@ -845,7 +845,8 @@ class KokohoV130FieldReplayAndHygieneTest {
 
         val bugDialog = org.tucsoncommunity.kokoho.ui.KokohoReportWizard.openGenericBugReportModal(act)
         assertTrue("Generic Bug Report modal must show", bugDialog.isShowing)
-        assertEquals("Bug Report modal must be 90% screen width", expectedMenuWidth, bugDialog.window!!.attributes.width)
+        val expectedBugWidth = (act.resources.displayMetrics.widthPixels * 0.93f).toInt()
+        assertEquals("Bug Report modal must be 93% screen width", expectedBugWidth, bugDialog.window!!.attributes.width)
         assertTrue(collectAllText(bugDialog.window!!.decorView).contains("Submit Bug Report"))
         bugDialog.dismiss()
 

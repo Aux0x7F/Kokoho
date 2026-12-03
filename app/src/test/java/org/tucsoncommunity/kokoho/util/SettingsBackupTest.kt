@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 
 /** Settings backup and restore, and when the live map takes you back to your position. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = android.app.Application::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class SettingsBackupTest {
 
     private val ctx get() = ApplicationProvider.getApplicationContext<Context>()

@@ -81,8 +81,6 @@ class MonitorFrames {
         when { ftype == 0 && (sub == 8 || sub == 5) -> c.beacons++; ftype == 0 && sub == 4 -> c.probes++; ftype == 2 -> c.data++ }
         val fc1 = u8(d + 1); val toDs = fc1 and 0x01; val fromDs = (fc1 shr 1) and 0x01
         val a1 = d + 4; val a2 = d + 10; val a3 = d + 16
-        val check = AntennaCheck.listening
-        if (check) AntennaCheck.frame(b, a2, rssi, pathA, pathB, now)
         // [sent]: the device transmitted this frame, so its signal is this device's (not so for the receiver of a router's frame).
         fun touch(at: Int, ap: Boolean, ch: Int = channel, sent: Boolean = true): Sighting? {
             if (!isReal(b, at)) return null
@@ -142,7 +140,6 @@ class MonitorFrames {
                         } else if (UsbWifi.isDronePriorityOui(it.mac)) {
                             UsbWifi.noteDroneActivity(it.mac, hasPosition = false, nowMs = now)
                         }
-                        if (check) AntennaCheck.heardAp(it.mac, it.ssid, it.channel, rssi, now)
                     }
                     // One transmitter answering under many network names: a Karma / PineAP fake access point.
                     if (isReal(b, a2)) ies.ssid?.takeIf { validSsid(it) }?.let { KarmaWatch.frame(mac(b, a2), it, channel, now) }

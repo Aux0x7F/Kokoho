@@ -245,7 +245,7 @@ object UsbBluetooth {
         halt.set(true)
         runningDevice = null
         status = newStatus
-        org.tucsoncommunity.kokoho.esp.HeardBy.usbBt.clear()
+        HeardBy.usbBt.clear()
     }
 
     // ---- bring-up and scanning ----

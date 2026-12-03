@@ -182,35 +182,6 @@ internal object MapDialogs {
         )
     }
 
-    fun showWaze(a: AppCompatActivity, w: org.tucsoncommunity.kokoho.online.WazePolice.Shown) {
-        MaterialAlertDialogBuilder(a)
-            .setTitle(w.hit.label)
-            .setMessage("${w.hit.tier.label} ${w.hit.confidence}%\n${org.tucsoncommunity.kokoho.online.WazePolice.relativeText(w.where, w.trend)}\n${w.hit.evidence}")
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    /** A network pinned from a WiGLE search; [remove] takes the pin off the map. */
-    fun showWigle(a: AppCompatActivity, p: org.tucsoncommunity.kokoho.online.WiglePins.Pin, me: Pair<Double, Double>?, remove: () -> Unit) {
-        val n = p.net
-        val text = buildString {
-            append("Address (BSSID): ${n.bssid}\n")
-            n.encryption?.let { append("Security: $it\n") }
-            n.channel?.let { append("Channel: $it\n") }
-            n.place?.let { append("Where: $it\n") }
-            n.lastSeen?.let { append("Last seen by WiGLE: ${it.take(10)}\n") }
-            me?.let { append("Distance: " + org.tucsoncommunity.kokoho.util.Units.distance(
-                DeviceRegistry.metersBetween(it.first, it.second, n.lat, n.lon)) + "\n") }
-            append("\nFrom a WiGLE search for \"${p.searched}\". WiGLE's position is an estimate from wardriving uploads.")
-        }
-        MaterialAlertDialogBuilder(a)
-            .setTitle(n.ssid ?: "Hidden network")
-            .setMessage(text)
-            .setPositiveButton("Remove pin") { _, _ -> remove() }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
     /** A place where [ssid] was asked for; [hide] takes that network's places off the map. */
     fun showAsked(a: AppCompatActivity, ssid: String, s: org.tucsoncommunity.kokoho.data.ProbeBook.Spot, me: Pair<Double, Double>?, hide: () -> Unit) {
         val df = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
@@ -274,92 +245,6 @@ internal object MapDialogs {
             .setMessage(text + "\n\nPositions are broadcast by the drone itself (ASTM F3411 Remote ID).")
             .setPositiveButton("Details") { _, _ -> DeviceActions.openDetails(a, mac) }
             .setNegativeButton("Close", null)
-            .show()
-    }
-
-    fun showCctv(a: AppCompatActivity, c: org.tucsoncommunity.kokoho.alpr.CctvCamera) {
-        val text = buildString {
-            append(when (c.zone) {
-                "public" -> "Watches a public space (street, square, station...).\n"
-                "outdoor" -> "A private camera that watches outside (an entrance, a car park...).\n"
-                "indoor" -> "Inside a building or shop.\n"
-                else -> "Whether it watches public space isn't mapped.\n"
-            })
-            c.area?.let { append("Watches: $it\n") }
-            c.operator?.let { append("Operator: $it\n") }
-            c.mount?.let { append("Mounted on: $it\n") }
-            c.height?.let { append("Height: ${"%.0f".format(it)} m\n") }
-            c.direction?.let { append("Faces: $it°" + (c.angle?.let { ang -> ", $ang° wide" } ?: "") + "\n") }
-            append("OSM: ${c.osmId}\n\n")
-            append("Mapped by OpenStreetMap volunteers. Most of these cameras are wired and give off no Bluetooth or WiFi " +
-                "signal, so the scan can't detect them - this layer shows the ones that have been mapped. " +
-                "The shaded area is an estimate of what it sees.\n\nMap data © OpenStreetMap contributors (ODbL).")
-        }
-        MaterialAlertDialogBuilder(a)
-            .setTitle(org.tucsoncommunity.kokoho.alpr.Cctv.title(c))
-            .setMessage(text)
-            .setPositiveButton("Close", null)
-            .setNeutralButton("Open in OpenStreetMap") { _, _ ->
-                runCatching { a.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.openstreetmap.org/${c.osmId}"))) }
-            }
-            .show()
-    }
-
-    /** [onChanged] after its alerts were turned off or on again (redraw it faded / normal). */
-    fun showKnownCamera(a: AppCompatActivity, cam: org.tucsoncommunity.kokoho.alpr.KnownCamera, onChanged: () -> Unit) {
-        val ignored = org.tucsoncommunity.kokoho.alpr.IgnoredCameras.contains(a, cam.osmId)
-        val userDir = if (cam.direction == null) org.tucsoncommunity.kokoho.alpr.CameraDirections.userSet(a, cam.osmId) else null
-        val text = buildString {
-            if (ignored) append("Alerts for this camera are off.\n\n")
-            append(when (cam.type) {
-                org.tucsoncommunity.kokoho.alpr.KnownCamera.Kind.ALPR -> "A license-plate reader mapped in OpenStreetMap.\n\n"
-                org.tucsoncommunity.kokoho.alpr.KnownCamera.Kind.SPEED -> "A speed camera mapped in OpenStreetMap.\n\n"
-                org.tucsoncommunity.kokoho.alpr.KnownCamera.Kind.RED_LIGHT -> "A red-light camera mapped in OpenStreetMap.\n\n"
-            })
-            cam.brand?.let { append("Maker: $it\n") }
-            cam.operator?.let { append("Operator: $it\n") }
-            cam.direction?.let { append("Faces: $it°\n") }
-            userDir?.let { append("Faces: ${compass(it).lowercase()} (set by you)\n") }
-            append("OSM: ${cam.osmId}\n\n")
-            append("These cameras send their data over cellular or wire and have no Bluetooth/WiFi signature, so they can't be detected by radio - this map is the only warning. Mobile speed cameras move and are rarely mapped.\n\nMap data © OpenStreetMap contributors (ODbL).")
-        }
-        MaterialAlertDialogBuilder(a)
-            .setTitle(cam.label)
-            .setMessage(text)
-            // Kept until turned back on here (or cleared in Settings).
-            .setPositiveButton(if (ignored) "Alert again" else "Ignore alerts") { _, _ ->
-                org.tucsoncommunity.kokoho.alpr.IgnoredCameras.set(a, cam.osmId, !ignored)
-                Toast.makeText(a, if (ignored) "You'll be warned about this camera again"
-                    else "No more alerts for this camera (tap it again to undo)", Toast.LENGTH_SHORT).show()
-                onChanged()
-            }
-            .apply {
-                // No direction in OpenStreetMap: let the user say which way it faces (this phone only).
-                if (cam.direction == null) setNegativeButton("Set direction") { _, _ -> pickDirection(a, cam, userDir, onChanged) }
-                else setNegativeButton("Close", null)
-            }
-            .setNeutralButton("Open in OpenStreetMap") { _, _ ->
-                runCatching { a.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.openstreetmap.org/${cam.osmId}"))) }
-            }
-            .show()
-    }
-
-    private val COMPASS = listOf("North", "North-east", "East", "South-east", "South", "South-west", "West", "North-west")
-
-    private fun compass(deg: Int) = COMPASS[((deg + 22) % 360) / 45]
-
-    /** Which way the camera faces, from 8 compass points; saved on this phone, drawn as its cone. */
-    private fun pickDirection(a: AppCompatActivity, cam: org.tucsoncommunity.kokoho.alpr.KnownCamera, current: Int?, onChanged: () -> Unit) {
-        val items = COMPASS.map { "Faces ${it.lowercase()}" } + "Not set"
-        val checked = current?.let { ((it + 22) % 360) / 45 } ?: COMPASS.size
-        MaterialAlertDialogBuilder(a)
-            .setTitle("Which way does it face?")
-            .setSingleChoiceItems(items.toTypedArray(), checked) { d, i ->
-                org.tucsoncommunity.kokoho.alpr.CameraDirections.set(a, cam.osmId, if (i < COMPASS.size) i * 45 else null)
-                d.dismiss()
-                onChanged()
-            }
-            .setNegativeButton("Cancel", null)
             .show()
     }
 }

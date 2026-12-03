@@ -1,7 +1,5 @@
 package org.tucsoncommunity.kokoho.usb
 
-import org.tucsoncommunity.kokoho.esp.FreeWiliReports
-import org.tucsoncommunity.kokoho.esp.SerialPort
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -10,7 +8,7 @@ import org.junit.Test
 import java.io.File
 import java.security.MessageDigest
 
-/** RTL8814AU, MT7612U and AR9271 drivers and the FREE-WiLi 2 reader (ported from Wardrive Go). */
+/** RTL8814AU, MT7612U and AR9271 drivers. */
 class WardriveGoDriverTest {
 
     private fun mac(s: String) = s.split(":").map { it.toInt(16).toByte() }.toByteArray()
@@ -40,7 +38,6 @@ class WardriveGoDriverTest {
         assertEquals(UsbWifi.Driver.MT7612U, UsbWifi.chipOf(0x0846, 0x9053)?.driver)    // Netgear A6210
         assertEquals(UsbWifi.Driver.RTL88X2BU, UsbWifi.chipOf(0x0846, 0x9055)?.driver)  // Netgear A6150 stays 88x2bu
         assertNull(UsbWifi.chipOf(0x0cf3, 0x7010)) // AR7010: other firmware, not supported
-        assertEquals(SerialPort.Chip.FREEWILI, SerialPort.chipOf(0x093C, 0x205A))
     }
 
     // --- RTL8814AU: | RX descriptor (24) | PHY status (drv * 8) | frame + FCS |, padded to 8 ---
@@ -167,22 +164,6 @@ class WardriveGoDriverTest {
         assertEquals(2, count)
     }
 
-    // --- FREE-WiLi 2 ---
-
-    @Test
-    fun freeWiliScanLines() {
-        val out = FreeWiliReports.parseScan(
-            "\u001B[32m*wifiscan 1 WPA2 aa:bb:cc:dd:ee:ff -61 6 20 0 Coffee Shop x]\r\n" +
-            "*wifiscan 2 OPEN 11:22:33:44:55:66 -80 149 20 0 x]\r\n" +
-            "Scan for Access Points\r\n")
-        assertEquals(2, out.size)
-        val a = out.first { it.mac == "AA:BB:CC:DD:EE:FF" }
-        assertEquals("Coffee Shop", a.name); assertEquals(-61, a.rssi); assertEquals(2437, a.frequencyMhz)
-        val b = out.first { it.mac == "11:22:33:44:55:66" }
-        assertNull(b.name); assertEquals(5745, b.frequencyMhz)
-        assertTrue(FreeWiliReports.isWifiMenu("1) Wifi Functions"))
-    }
-
     // --- firmware: the official linux-firmware images, unmodified ---
 
     private fun sha1(path: String) = MessageDigest.getInstance("SHA-1").digest(File(path).readBytes()).joinToString("") { "%02x".format(it) }
@@ -190,8 +171,8 @@ class WardriveGoDriverTest {
     @Test
     fun firmwareImagesAreTheLinuxFirmwareOnes() {
         val dir = "src/main/assets/usbwifi"
-        assertEquals("a28c063e6e488444d67607254f65b3ac4ab14717", sha1("src/full/assets/usbwifi/mt7662.bin"))
-        assertEquals("71b764a6911af6e092bcd2c98e663888fd5d71ea", sha1("src/full/assets/usbwifi/mt7662_rom_patch.bin"))
+        assertEquals("a28c063e6e488444d67607254f65b3ac4ab14717", sha1("$dir/mt7662.bin"))
+        assertEquals("71b764a6911af6e092bcd2c98e663888fd5d71ea", sha1("$dir/mt7662_rom_patch.bin"))
         assertEquals("62686323432b63ec8091234f9b1b9ee6d746eec4", sha1("$dir/htc_9271-1.4.0.fw"))
         assertTrue(File("$dir/LICENCE.ralink_a_mediatek_company_firmware").readText().contains("MediaTek"))
         assertTrue(File("$dir/LICENCE.open-ath9k-htc-firmware").readText().contains("Qualcomm Atheros"))

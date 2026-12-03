@@ -204,11 +204,9 @@ class Rtl8812auMonitor {
             st.lastLog = now
         }
         if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
-        val lock = AntennaCheck.lockIndex(HOP) // antenna check: hold the reference's channel
-        if (lock >= 0 && lock == st.hopIdx) AntennaCheck.holding = HOP[lock]
-        if (if (lock >= 0) lock != st.hopIdx else now - st.hopAt > DWELL_MS) {
-            if (lock < 0 && st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
-            val ni = if (lock >= 0) lock else (st.hopIdx + 1) % HOP.size
+        if (now - st.hopAt > DWELL_MS) {
+            if (st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
+            val ni = (st.hopIdx + 1) % HOP.size
             if (ni != st.hopIdx) { st.hopIdx = ni; runCatching { channelTune(conn, HOP[st.hopIdx]) } }
             val (aps, clients) = frames.live(now, FRESH_MS)
             onStatus("RTL8812AU · live · $aps access points · $clients devices · ch ${HOP[st.hopIdx]}" +

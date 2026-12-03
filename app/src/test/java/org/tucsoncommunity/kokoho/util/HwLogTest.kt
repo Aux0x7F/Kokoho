@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 
 /** Each piece of hardware's own log: status lines once per change, its own file, no server names or IP addresses. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class HwLogTest {
     private val ctx: Application = ApplicationProvider.getApplicationContext()
 
@@ -43,7 +43,7 @@ class HwLogTest {
         val report = a.report(ctx, "A · live", "USB devices plugged in now:\n  none\n")
         assertTrue(report, "Kokoho - A log" in report && "Status: A · live" in report && "only in A" in report && "none" in report)
         assertFalse("only in A" in b.report(ctx, ""))
-        assertEquals(10, HwLogs.all.map { it.file }.toSet().size)
+        assertEquals(4, HwLogs.all.map { it.file }.toSet().size)
     }
 
     @Test

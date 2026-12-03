@@ -2,8 +2,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("com.google.devtools.ksp")
-    id("com.google.protobuf")
 }
 
 // Bump both for every release or staged next build. versionName ends up in the APK file name.
@@ -134,53 +132,24 @@ android {
     }
 }
 
-// Generates WazeProto (the Waze direct backend's wire format) from src/main/proto/waze.proto.
-protobuf {
-    // -Prfs.protoc=/path/to/protoc uses a local protoc (e.g. a distribution's) instead of the one from Maven Central.
-    protoc {
-        val local = providers.gradleProperty("rfs.protoc").orNull
-        if (local != null) path = local else artifact = "com.google.protobuf:protoc:4.35.0"
-    }
-    generateProtoTasks {
-        all().forEach { task -> task.builtins { maybeCreate("java").option("lite") } }
-    }
-}
-
 dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
-    // Pull the list down to check Waze now.
-    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.2.0")
     implementation("androidx.lifecycle:lifecycle-service:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.activity:activity-ktx:1.13.0")
 
-    implementation("androidx.room:room-runtime:2.8.5")
-    implementation("androidx.room:room-ktx:2.8.5")
-    ksp("androidx.room:room-compiler:2.8.5")
-
     implementation("com.google.code.gson:gson:2.14.0")
     implementation("com.google.zxing:core:3.5.4")
-    // Waze direct backend: lite protobuf runtime for the app protocol.
-    implementation("com.google.protobuf:protobuf-javalite:4.35.0")
 
-    // OpenStreetMap map view (Apache-2.0, no API key). Tiles are the only network use.
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
     // The map engine (3D driving view): vector maps with a real 3D camera. The Vulkan + OpenGL build picks Vulkan only
     // where the phone has it and OpenGL ES everywhere else (the plain build is Vulkan-only and crashes the app on phones
     // without Vulkan, e.g. Android 9 phones with a PowerVR GE8320).
     implementation("org.maplibre.gl:android-sdk-vulkan-opengl:13.6.1")
 
-    // Android Auto (Car App Library, template-based UI; "projected" = phone-driven Android Auto)
-    implementation("androidx.car.app:app:1.7.0")
-    implementation("androidx.car.app:app-projected:1.7.0")
-    // Android Auto media-style screen (MediaBrowserServiceCompat).
-    implementation("androidx.media:media:1.7.0")
-
     testImplementation("junit:junit:4.13.2")
-    testImplementation("androidx.car.app:app-testing:1.7.0")
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core:1.7.0")
 }

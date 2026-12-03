@@ -11,73 +11,38 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import org.tucsoncommunity.kokoho.car.CarState
 import org.tucsoncommunity.kokoho.detect.Tier
 
 /**
  * Plays match alerts directly (synthesized beeps, a vibration pattern
- * that encodes the confidence tier, optional spoken announcement) instead of
- * relying on the notification, so alerts still work when notifications are
- * denied or muted. On the phone, silent and vibrate ringer modes mute the
- * beeps; in the car they always play.
- *
- * Vibration: one pulse = weak, two = probable, three = strong, long-short-long
- * = something is following you.
+ * that encodes the confidence tier, optional spoken announcement).
  */
 object AlertPlayer {
 
-    /**
-     * Phone sounds and voice play on the volume chosen in Settings › Alerts ([Prefs.AlertVolume]). The default,
-     * navigation guidance, follows the media volume on most phones (usually up while driving) and dips music.
-     */
     private fun phoneAttributes(context: Context, contentType: Int): AudioAttributes = AudioAttributes.Builder()
         .setUsage(Prefs.alertVolume(context).usage)
         .setContentType(contentType)
         .build()
 
-    /** Alert beeps and ticks: the car's speakers in the car, else the chosen phone volume. */
-    private fun toneAttributes(context: Context, inCar: Boolean = CarState.connected) =
-        if (inCar) carToneAttributes else phoneAttributes(context, AudioAttributes.CONTENT_TYPE_SONIFICATION)
+    private fun toneAttributes(context: Context) =
+        phoneAttributes(context, AudioAttributes.CONTENT_TYPE_SONIFICATION)
 
-    /** Alert speech: navigation guidance in the car, else the chosen phone volume. */
     private fun alertSpeech(context: Context) =
-        if (CarState.connected) speechAttributes else phoneAttributes(context, AudioAttributes.CONTENT_TYPE_SPEECH)
-
-    /**
-     * On Android Auto, alerts use the navigation-guidance usage: the car plays
-     * it through its speakers and ducks the music, exactly like a turn prompt.
-     * (Plain notification sounds can be quiet or suppressed on car audio.)
-     */
-    private val carToneAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .build()
-    /**
-     * Speech too, on the phone as in the car: a notification usage is muted by Do Not Disturb, which
-     * the phone's driving mode turns on when it joins the car's Bluetooth - silent voice, even the test.
-     */
-    private val speechAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
+        phoneAttributes(context, AudioAttributes.CONTENT_TYPE_SPEECH)
 
     private val main = Handler(Looper.getMainLooper())
     private var focusRequest: AudioFocusRequest? = null
 
     /** [off]: the ways this device's watchlist entry says not to alert ([AlertKind]). */
     fun play(context: Context, tier: Tier, spoken: String?, following: Boolean = false, off: Set<AlertKind> = emptySet()) {
-        val inCar = CarState.connected
         val muted = Prefs.alertsSilenced(context)
-        val willSpeak = !muted && spoken != null && AlertKind.VOICE !in off && (Prefs.voiceEnabled(context) || (inCar && Prefs.carVoice(context)))
+        val willSpeak = !muted && spoken != null && AlertKind.VOICE !in off && Prefs.voiceEnabled(context)
         var beepMs = 0
-        if (!muted && AlertKind.SOUND !in off && Prefs.soundEnabled(context) && (inCar || ringerAllowsSound(context))) {
-            // Speech holds its own audio focus for exactly as long as it talks; this covers the beeps.
+        if (!muted && AlertKind.SOUND !in off && Prefs.soundEnabled(context) && ringerAllowsSound(context)) {
             val detector = Prefs.detectorSound(context)
             duckOthers(context, if (detector) 4_500L else 2_500L)
-            // Our own beeps (1 weak, 2 probable, 3 strong, long-short-long following) at
-            // media volume, like Locate: the notification chime was too soft and too quiet.
             val beeps = when (tier) { Tier.STRONG -> 3; Tier.MEDIUM -> 2; else -> 1 }
-            val attrs = toneAttributes(context, inCar)
+            val attrs = toneAttributes(context)
             beepMs = if (detector) {
                 val chosen = Prefs.detectorEffect(context)
                 val clip = SoundClips.Clip.effect(when {
@@ -110,109 +75,81 @@ object AlertPlayer {
                 tier == Tier.MEDIUM -> VoiceQueue.PROBABLE
                 else -> VoiceQueue.WEAK
             }
-            // Speak after the beeps, not over them.
             if (beepMs > 0) main.postDelayed({ Voice.say(app, spoken!!, priority, attrs) }, beepMs + 150L)
             else Voice.say(app, spoken!!, priority, attrs)
         }
     }
 
-    /**
-     * One short radar-detector tick (no vibration, no voice). Same rules as the alert
-     * beeps: off when alerts are muted or the sound is off, and on the phone also in
-     * silent / vibrate / Do Not Disturb.
-     */
     fun tick(context: Context) {
-        val inCar = CarState.connected
-        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !(inCar || ringerAllowsSound(context))) return
-        // Never over an alert sound that is still playing.
+        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !ringerAllowsSound(context)) return
         if (System.currentTimeMillis() < alertSoundUntil) return
-        val attrs = toneAttributes(context, inCar)
+        val attrs = toneAttributes(context)
         if (Prefs.detectorSound(context)) detectorTick(context, attrs) else Beeper.play(attrs, listOf(70 to 0))
     }
 
-    /** The recorded detector pulse, or the synthesized chirp until the clips are loaded. */
     private fun detectorTick(context: Context, attrs: AudioAttributes) {
         val tick = SoundClips.Clip.tick(Prefs.detectorEffect(context).takeIf { it != 0 } ?: 1)
         if (SoundClips.play(context, attrs, tick) == 0) Beeper.playTones(attrs, Beeper.detectorTick)
     }
 
-    /** Settings preview of a detector effect (0 = the strong one), whatever the alert settings. */
     fun previewEffect(context: Context, effect: Int) {
         main.removeCallbacks(retryPreview)
         val clip = SoundClips.Clip.effect(effect.takeIf { it != 0 } ?: 1)
-        val attrs = toneAttributes(context, false)
+        val attrs = toneAttributes(context)
         if (SoundClips.playPreview(context, attrs, clip)) return
-        // First use: the clips are still loading.
         retryPreview = Runnable { SoundClips.playPreview(context, attrs, clip) }
         main.postDelayed(retryPreview, 250L)
     }
 
     private var retryPreview = Runnable { }
 
-    /** Stops a Settings preview (an effect or the intro test). */
     fun stopPreview(stopIntro: Boolean) {
         main.removeCallbacks(retryPreview)
         SoundClips.stopPreview()
         if (stopIntro) SoundClips.stopIntro()
     }
 
-    /** The Settings "Test intro" button: plays the intro, or stops it if playing. True if it started. */
     fun testIntro(context: Context, onDone: () -> Unit): Boolean {
         stopPreview(false)
         if (SoundClips.introPlaying()) { SoundClips.stopIntro(); return false }
-        SoundClips.playIntro(context, toneAttributes(context, false)) { main.post(onDone) }
+        SoundClips.playIntro(context, toneAttributes(context)) { main.post(onDone) }
         return true
     }
 
-    /** Until when an alert sound plays (radar ticks wait for it). */
     @Volatile private var alertSoundUntil = 0L
 
-    /** Loads the recorded sounds so the first alert can use them. */
     fun preload(context: Context) = SoundClips.preload(context, toneAttributes(context))
 
-    /**
-     * One Locate tick (the device screen's proximity beeps): a pulse in the radar-detector sound style, else a
-     * short beep. Started by the user, so it plays whatever the alert settings, on the chosen phone volume.
-     */
     fun locateTick(context: Context) {
-        val attrs = toneAttributes(context, false)
+        val attrs = toneAttributes(context)
         if (Prefs.detectorSound(context)) detectorTick(context, attrs) else Beeper.play(attrs, listOf(60 to 0))
     }
 
-    /**
-     * When a scan starts: the optional intro sound, else the radar-detector power-on sweep
-     * (in that sound style). Same rules as the alert sound.
-     */
     fun startup(context: Context) {
-        val inCar = CarState.connected
         val intro = Prefs.scanIntro(context)
-        // The power-on sweep only with the detector sound style and its start beep on (off by default).
         if (!intro && !(Prefs.detectorSound(context) && Prefs.startupSweep(context))) return
-        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !(inCar || ringerAllowsSound(context))) return
-        val attrs = toneAttributes(context, inCar)
+        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !ringerAllowsSound(context)) return
+        val attrs = toneAttributes(context)
         if (intro) SoundClips.playIntro(context, attrs) else Beeper.playTones(attrs, Beeper.detectorStartup)
     }
 
     fun stopIntro() = SoundClips.stopIntro()
 
-    /** Radar-detector sound style: "GPS connected" once the first good fix arrives. */
     fun gpsConnected(context: Context) {
         if (Prefs.detectorSound(context) && Prefs.gpsVoice(context)) announce(context, "GPS connected")
     }
 
     /** Crisp rising two-tone chime when an external USB sensor connects. Respects mute/ringer rules like [tick]. */
     fun usbConnected(context: Context) {
-        val inCar = CarState.connected
-        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !(inCar || ringerAllowsSound(context))) return
-        val attrs = toneAttributes(context, inCar)
+        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !ringerAllowsSound(context)) return
+        val attrs = toneAttributes(context)
         Beeper.playTones(attrs, Beeper.usbConnected)
     }
 
     /** Falling unplug alert tone + short double vibration when an external USB sensor disconnects or stalls. */
     fun usbDropped(context: Context) {
-        val inCar = CarState.connected
-        if (!Prefs.alertsSilenced(context) && Prefs.soundEnabled(context) && (inCar || ringerAllowsSound(context))) {
-            val attrs = toneAttributes(context, inCar)
+        if (!Prefs.alertsSilenced(context) && Prefs.soundEnabled(context) && ringerAllowsSound(context)) {
+            val attrs = toneAttributes(context)
             Beeper.playTones(attrs, Beeper.usbDropped)
         }
         if (Prefs.vibrateEnabled(context)) {
@@ -220,29 +157,13 @@ object AlertPlayer {
         }
     }
 
-    /** A spoken navigation instruction (no beep, no vibration); silent when alerts are muted. */
     fun announce(context: Context, text: String) {
         if (Prefs.alertsSilenced(context)) return
         Voice.say(context.applicationContext, text, VoiceQueue.STRONG, alertSpeech(context))
     }
 
-    /**
-     * A spoken driving direction. Not an alert: it follows the navigation voice setting, not the alert
-     * mute or snooze, and plays as navigation guidance (the car's speakers, music ducked, the
-     * navigation volume) on the phone too.
-     */
-    fun navigate(context: Context, text: String, urgent: Boolean) {
-        if (!Prefs.navVoice(context)) return
-        Voice.sayNav(context.applicationContext, text, urgent, speechAttributes)
-    }
-
-    /**
-     * A spoken call-out only, no beep or vibration (Waze reports getting closer). It follows the voice
-     * settings: spoken when voice alerts are on or Android Auto is connected, and never when muted or snoozed.
-     */
     fun callout(context: Context, text: String) {
-        val inCar = CarState.connected
-        if (Prefs.alertsSilenced(context) || !(Prefs.voiceEnabled(context) || (inCar && Prefs.carVoice(context)))) return
+        if (Prefs.alertsSilenced(context) || !Prefs.voiceEnabled(context)) return
         Voice.say(context.applicationContext, text, VoiceQueue.STRONG, alertSpeech(context))
     }
 
@@ -270,7 +191,7 @@ object AlertPlayer {
         val am = context.getSystemService(AudioManager::class.java) ?: return
         focusRequest?.let { am.abandonAudioFocusRequest(it) }
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(speechAttributes)
+            .setAudioAttributes(alertSpeech(context))
             .build()
         focusRequest = req
         am.requestAudioFocus(req)

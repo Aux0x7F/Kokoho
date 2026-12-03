@@ -4,7 +4,6 @@ import androidx.core.view.children
 import androidx.core.view.isVisible
 import android.app.Application
 import android.util.Log
-import org.tucsoncommunity.kokoho.car.CarState
 import org.tucsoncommunity.kokoho.data.WhitelistCache
 import org.tucsoncommunity.kokoho.detect.VendorDb
 import org.tucsoncommunity.kokoho.oui.OuiWatchlist
@@ -125,38 +124,12 @@ class KokohoApp : Application() {
         org.tucsoncommunity.kokoho.detect.DeviceIntel.applyUnits(this)
         // A downloaded update is done with once the app starts again (installed, or given up on).
         appScope.launch { org.tucsoncommunity.kokoho.util.UpdateInstaller.cleanUp(this@KokohoApp) }
-        // A fresh process means no camera download is running: drop any leftover progress.
-        NotificationHelper.clearStaleCameraDownload(this)
         // Off the main thread: the scanner loads it itself before it starts, so nothing waits on this one.
         appScope.launch(Dispatchers.IO) { OuiWatchlist.load(this@KokohoApp) }
         WhitelistCache.start(this, appScope)
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.data.TrackerMutes.load(this@KokohoApp) }
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.data.TrustedNetworks.load(this@KokohoApp) }
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.data.TrustRules.load(this@KokohoApp) }
-        appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.alpr.IgnoredCameras.load(this@KokohoApp) }
-        CarState.start(this)
-        // The CCTV cache too, at the same time, so the map has both ready when it opens.
-        if (org.tucsoncommunity.kokoho.util.Prefs.showCctv(this)) appScope.launch(Dispatchers.IO) {
-            runCatching { org.tucsoncommunity.kokoho.alpr.CctvStore.load(this@KokohoApp) }
-        }
-        appScope.launch(Dispatchers.IO) {
-            runCatching { org.tucsoncommunity.kokoho.alpr.AlprStore.load(this@KokohoApp) }
-            runCatching { org.tucsoncommunity.kokoho.alpr.DeflockBulk.refreshIfDue(this@KokohoApp) }
-            // A scanner started before the cache loaded (e.g. at boot) must now watch for cameras.
-            if (org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning && org.tucsoncommunity.kokoho.alpr.AlprStore.cameras.isNotEmpty()) {
-                runCatching {
-                    startService(android.content.Intent(this@KokohoApp, org.tucsoncommunity.kokoho.service.ScanForegroundService::class.java)
-                        .setAction(org.tucsoncommunity.kokoho.service.ScanForegroundService.ACTION_REFRESH_LOCATION))
-                }
-            }
-        }
-        // Open the map's tile database off the main thread now, so the first map of the session does not wait for it.
-        appScope.launch(Dispatchers.IO) {
-            runCatching {
-                org.tucsoncommunity.kokoho.ui.MapIcons.configureOsm(this@KokohoApp)
-                org.osmdroid.tileprovider.modules.SqlTileWriter().onDetach()
-            }
-        }
         appScope.launch(Dispatchers.IO) {
             runCatching { VendorDb.load { assets.open(it) } }
                 .onFailure { Log.e("KokohoApp", "Vendor database failed to load", it) }

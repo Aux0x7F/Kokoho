@@ -204,12 +204,10 @@ class Rtl8814auMonitor {
                 "ch ${HOP[st.hopIdx]}, $aps access points, $clients devices, USB errors $ctlErrors"
             }
             if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
-            val lock = AntennaCheck.lockIndex(HOP) // antenna check: hold the reference's channel
-            if (lock >= 0 && lock == st.hopIdx) AntennaCheck.holding = HOP[lock]
             val dwellMs = dwellMsForChannel(HOP[st.hopIdx])
-            if (if (lock >= 0) lock != st.hopIdx else now - st.hopAt > dwellMs) {
-                if (lock < 0 && st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
-                st.hopIdx = if (lock >= 0) lock else (st.hopIdx + 1) % HOP.size
+            if (now - st.hopAt > dwellMs) {
+                if (st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
+                st.hopIdx = (st.hopIdx + 1) % HOP.size
                 runCatching { tune(HOP[st.hopIdx]) }
                 val (aps, clients) = frames.live(now, FRESH_MS)
                 onStatus("$chipName · live · $aps access points · $clients devices · ch ${HOP[st.hopIdx]}")

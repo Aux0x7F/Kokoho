@@ -14,15 +14,8 @@
          makes Android strip some beacon-style advertisements from results, and we
          hold location permission anyway (WiFi scan results require it). -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
-    <!-- Your car's Bluetooth connection for auto-start, OUI-SPY boards and Sentinel Link (asked when you turn them on). -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Sentinel Link: other Kokoho phones find this one by a Bluetooth advert (API 31+). -->
-    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    <!-- Android Auto: the plate camera & drone map screen (PlaceListMapTemplate). -->
-    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
-    <!-- Android Auto: draw Kokoho's own pannable map (devices, cameras, route). -->
-    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
-    <!-- Optional ESP32 boards (OUI-Spy / GhostESP / Marauder, or a Flipper Zero bridging one) on a USB OTG cable. -->
+    <!-- Optional external USB WiFi, USB Bluetooth, and RTL-SDR adapters on a USB OTG cable. -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -40,31 +33,20 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
-    <!-- Only used for map data (the map's tiles, the roads for the Waze "ahead" check, camera lists). Scanning,
-         detections and history never leave the phone. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Settings > About > Check for updates: downloads the new release and installs it over the app (Android asks once). -->
+    <!-- Settings OTA updates: downloads the new release and installs it over the app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Optional floating threat bubble over other apps (the user grants it in Settings). -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Android 11+ hides other apps: without this, speech engines other than the built-in one can't be found (GrapheneOS, a Play Store Google TTS). -->
+    <!-- Android 11+ hides other apps: without this, speech engines other than the built-in one cannot be found. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-        <!-- Music apps for Settings > Autostart > Play music in the car (receiver.CarMusic). -->
-        <intent>
-            <action android:name="android.media.browse.MediaBrowserService" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.MEDIA_BUTTON" />
         </intent>
     </queries>
 
@@ -89,11 +71,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Voice "play Kokoho" (Android Auto media app): the scan starts through the media session. -->
-            <intent-filter>
-                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -103,7 +80,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Plugging in an SDR, ESP32 board or USB WiFi adapter: Android offers Kokoho, which then has USB access. -->
+        <!-- Plugging in an SDR, USB WiFi, or USB Bluetooth adapter: Android offers Kokoho USB access. -->
         <activity
             android:name=".usb.UsbAttachActivity"
             android:exported="true"
@@ -118,65 +95,15 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/usb_device_filter" />
         </activity>
-        <activity android:name=".settings.SettingsActivity" android:exported="false" />
-        <activity android:name=".whitelist.WhitelistActivity" android:exported="false" />
-        <activity android:name=".ouilist.OuiListActivity" android:exported="false" />
-        <activity android:name=".probes.ProbeListActivity" android:exported="false" />
-        <activity android:name=".ui.DetectionLogActivity" android:exported="false" />
-        <activity android:name=".ui.ThemeMakerActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
-        <activity android:name=".ui.GnssActivity" android:exported="false" />
-        <activity android:name=".ui.WazeStatusActivity" android:exported="false" />
-        <activity android:name=".ui.SentinelLinkActivity" android:exported="false" />
-        <activity android:name=".ui.WifiAnalyzerActivity" android:exported="false" />
-        <activity android:name=".ui.AntennaCheckActivity" android:exported="false" />
-        <activity android:name=".ui.AircraftActivity" android:exported="false" />
-        <activity android:name=".ui.P25Activity" android:exported="false" />
-        <activity android:name=".ui.PagerActivity" android:exported="false" />
-        <activity android:name=".ui.WaterfallActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
+
         <activity
-            android:name=".ui.SetupActivity"
+            android:name=".settings.SettingsActivity"
             android:exported="false" />
-        <activity
-            android:name=".ui.MapActivity"
-            android:exported="false"
-            android:parentActivityName=".MainActivity" />
-        <activity
-            android:name=".nav.NavSearchActivity"
-            android:exported="false"
-            android:windowSoftInputMode="stateVisible|adjustResize" />
+
         <activity
             android:name=".ui.DeviceDetailActivity"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
-
-        <!-- Android Auto (Car App Library). A real car only runs Car App Library apps
-             installed from a trusted store (Google Play, ONE store); Android Auto's
-             "Unknown sources" setting doesn't cover them, so a GitHub APK shows only on
-             the Desktop Head Unit (developer.android.com/training/cars/testing). -->
-        <service
-            android:name=".car.KokohoCarAppService"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="androidx.car.app.CarAppService" />
-                <!-- POI only: its map templates and surface drawing are what the car
-                     screens use (IOT apps may not draw maps). -->
-                <category android:name="androidx.car.app.category.POI" />
-            </intent-filter>
-        </service>
-        <!-- Android Auto media-style screen: tabs (threats, cameras, alerts, status) and
-             a "now playing" card. Works in a real car from the GitHub APK. -->
-        <service
-            android:name=".car.KokohoMediaService"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.media.browse.MediaBrowserService" />
-            </intent-filter>
-        </service>
-        <meta-data
-            android:name="androidx.car.app.minCarApiLevel"
-            android:value="1" />
 
         <receiver
             android:name=".posture.AuxnetCheckinReceiver"
@@ -199,26 +126,6 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
 
-        <!-- Turn-by-turn guidance: keeps the GPS running with the screen off while a route is followed. -->
-        <service
-            android:name=".nav.NavigationService"
-            android:exported="false"
-            android:foregroundServiceType="location" />
-
-        <service
-            android:name=".service.ScanTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_tile_scan"
-            android:label="@string/tile_label"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.quicksettings.ACTIVE_TILE"
-                android:value="true" />
-        </service>
-
         <receiver
             android:name=".receiver.BootReceiver"
             android:exported="true">
@@ -227,25 +134,13 @@
             </intent-filter>
         </receiver>
 
-        <!-- Alert buttons: snooze / mute this on the phone, "Mute N min" / "Ignore" on the car screen. -->
         <receiver
             android:name=".receiver.AlertActionReceiver"
             android:exported="false" />
-        <!-- Reply / mark-as-read on the alert conversation shown in Android Auto. -->
+
         <receiver
-            android:name=".receiver.CarMessageReceiver"
+            android:name=".util.UpdateStatusReceiver"
             android:exported="false" />
-
-        <receiver
-            android:name=".receiver.CarBluetoothReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
-                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
-            </intent-filter>
-        </receiver>
-
-        <receiver android:name=".util.UpdateStatusReceiver" android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

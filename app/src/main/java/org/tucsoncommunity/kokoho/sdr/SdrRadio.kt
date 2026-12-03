@@ -206,44 +206,31 @@ object SdrRadio {
     /** [short] and [color]: the hardware card's graph, coloured by the scan whose turn it was. */
     enum class Mode(val label: String, val short: String, val color: Int) {
         SWEEP("radio sweep", "Sweep", 0xFF3D7BD9.toInt()), ADSB("ADS-B", "ADS-B", 0xFFE0A33A.toInt()),
-        P25("P25", "P25", 0xFF9C5BD0.toInt()), PAGER("pagers", "Pagers", 0xFF2EA6A0.toInt())
+        P25("P25", "P25", 0xFF9C5BD0.toInt())
     }
-    /** What the SDR does (Settings > RTL-SDR radio); with more than one it takes turns ([turnMs]). */
+    /** What the SDR does; with more than one it takes turns ([turnMs]). */
     @Volatile var modes: Set<Mode> = setOf(Mode.SWEEP)
-    /** How long each scan's turn lasts (Settings › RTL-SDR radio); 60 s when not set. */
+    /** How long each scan's turn lasts; 60 s when not set. */
     @Volatile var turnMs: Map<Mode, Long> = emptyMap()
     /** The scan whose turn it is now; null when none is ticked. */
     @Volatile var mode: Mode? = null; private set
     @Volatile private var turnEnd = 0L
     @Volatile private var turnStart = 0L
-    /** Settings › Stay on activity: a scan that hears something keeps the SDR ([activity]). */
+    /** Stay on activity: a scan that hears something keeps the SDR ([activity]). */
     @Volatile var stayOnActivity = false
     /** This turn was lengthened by [activity]. */
     @Volatile private var stayed = false
     /** A turn starts and [activity] lengthens it under this lock (activity can come from the service's thread). */
     private val turnLock = Any()
-    /** Numbers each sweep's waterfall line, unique across turns (the screen redraws a line while its number repeats). */
-    private var sweepLines = 0L
-    /** True while P25Activity is visible on screen, temporarily enabling Mode.P25 even when sdrP25 is off in Settings. */
-    @Volatile var p25ScreenOpen: Boolean = false
-        set(value) {
-            field = value
-            if (value && Mode.P25 !in modes) {
-                turnEnd = 0L
-            }
-        }
-    /** The scans that get turns: P25 alone while a talkgroup is held ([p25Hold]), plus P25 while [p25ScreenOpen]. */
+    /** The scans that get turns: P25 alone while a talkgroup is held ([p25Hold]). */
     internal val activeModesForTest: Set<Mode> get() = active
     private val active get() = when {
         p25Hold != null -> setOf(Mode.P25)
-        p25ScreenOpen -> modes + Mode.P25
         else -> modes
     }
-    /** The waterfall screen is open: the sweep keeps the SDR so it always draws (a held P25 talkgroup still wins). */
-    private val sweepHeld get() = SdrWaterfall.listening && p25Hold == null
-    /** [m] keeps the SDR: its turn, still ticked (or the waterfall holds the sweep), and the waterfall not zoomed in. */
+    /** [m] keeps the SDR while its turn is active. */
     private fun keeps(m: Mode) = mode == m && tuneHz == null && antennaCheck == null && !reapplyNow &&
-        if (sweepHeld) m == Mode.SWEEP else m in active && (active.size == 1 || System.currentTimeMillis() < turnEnd)
+        m in active && (active.size == 1 || System.currentTimeMillis() < turnEnd)
 
     /** Bias-tee or frequency correction changed: applied by the worker between turns ([reapplyNow]: cut this one short). */
     @Volatile private var reapply = false
@@ -310,7 +297,7 @@ object SdrRadio {
             sdr.ppm = ppm
             if (start && ppm != 0.0 || changed) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: frequency correction " + "%+.1f ppm".format(java.util.Locale.US, ppm))
             // Everything learned so far was heard through the old correction: learn it again.
-            if (changed) { sweepWatch = null; p25Lock = null; pagerHz = null }
+            if (changed) { sweepWatch = null; p25Lock = null }
         }
         freqFix = if (org.tucsoncommunity.kokoho.util.Prefs.sdrPpmAuto(c) && freqFixes < MAX_FREQ_FIXES) FreqCorrection(sdr.ppm) else null
     }
@@ -331,10 +318,6 @@ object SdrRadio {
     private fun next(): Mode? = nextAfter(mode, active)
     private fun nextAfter(m: Mode?, active: Set<Mode>): Mode? =
         Mode.entries.filter { it in active }.let { l -> l.firstOrNull { it.ordinal > (m?.ordinal ?: -1) } ?: l.firstOrNull() }
-    /**
-     * Whose turn it is now, and the scan to give it back to later: [held] (the waterfall open) keeps the sweep and
-     * remembers the scan it cut short; back from the waterfall ([resume], or [tuned]: zoomed in), that scan carries on.
-     */
     /** The dongle [backId] ("vid:pid") just plugged in is the one [goneId] that dropped off at [goneAt], moments ago. */
     /** The status line's start after a reset; from the second in a few minutes ([resets]), what to do about it. */
     internal fun resetLine(label: String, resets: Int, biasTee: Boolean) =
@@ -351,12 +334,12 @@ object SdrRadio {
         if (held) Mode.SWEEP to (if (mode != Mode.SWEEP) mode else resume)
         else ((resume ?: mode?.takeIf { tuned })?.takeIf { it in active } ?: nextAfter(mode, active)) to null
     /**
-     * [m] heard something worth staying for (a P25 call, a police aircraft, a page, a following car): with
+     * [m] heard something worth staying for (a P25 call, a police aircraft, a following car): with
      * [stayOnActivity], its turn runs on [STAY_MS] past now, up to [MAX_STAY_MS] from its start. Any thread.
      */
     fun activity(m: Mode) {
         synchronized(turnLock) {
-            if (!stayOnActivity || mode != m || active.size < 2 || sweepHeld) return
+            if (!stayOnActivity || mode != m || active.size < 2) return
             val end = stayUntil(turnEnd, turnStart, System.currentTimeMillis())
             if (end == turnEnd) return
             turnEnd = end
@@ -369,7 +352,6 @@ object SdrRadio {
     /** " · ADS-B in 40 s" while taking turns, or " · holding talkgroup 1234", for the status line. */
     private fun turnNote(): String {
         p25Hold?.let { return " · holding talkgroup $it" }
-        if (sweepHeld) return if (modes.any { it != Mode.SWEEP }) " · other scans wait while the waterfall is open" else ""
         if (modes.size < 2) return ""
         val left = ((turnEnd - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
         return (if (stayed) " · staying for activity" else "") + " · ${next()?.label} in $left s"
@@ -380,16 +362,8 @@ object SdrRadio {
     private var p25Nac: Int? = null
     /** Control-channel messages decoded since the app started. */
     @Volatile var p25Messages = 0L; private set
-    /** Talkgroups and calls heard on the current control channel (the P25 screen). */
+    /** Talkgroups and calls heard on the current control channel. */
     val p25Log = P25Log()
-    /** Pages heard, in memory only (the Pager messages screen). */
-    val pagerLog = PagerLog()
-    /** The paging channel to go back to on its next turn. */
-    private var pagerHz: Long? = null
-    /** The Pager messages screen's chosen channel in Hz; 0 for all of them. */
-    @Volatile var pagerChannel = 0L
-    /** A page that wasn't ignored, for the watch alerts. */
-    @Volatile var onPagerPage: ((PagerLog.Page) -> Unit)? = null
     /** A call started on this talkgroup (the service alerts on watched ones). */
     @Volatile var onP25Call: ((Int) -> Unit)? = null
     /** Settings › RTL-SDR radio: after a call starts, briefly listen where its radio transmits (the site's input). */
@@ -813,25 +787,21 @@ object SdrRadio {
         if (!name.startsWith(NET)) {
             org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbConnected("sdr:$name", appContext)
         }
-        sweepWatch = null; p25Hunt = null; p25Lock = null; pagerHz = null
+        sweepWatch = null; p25Hunt = null; p25Lock = null
         biasOn = false; freqFixes = 0; adsbGain = AdsbGain(); adsbTracker = AdsbTracker(); lastAdsbCprHoldAtMs = 0L
         applyDeviceSettings(sdr, start = true)
         var tuned = false
-        // The scan the open waterfall cut short: its turn again once the screen closes.
         var resume: Mode? = null
         while (!halted && !sdr.lost && !gone(name)) {
-            // Settings changed mid-turn: apply them, then the interrupted scan carries on.
             if (reapply) { applyDeviceSettings(sdr, start = false); tuned = true }
             antennaCheck?.let { ask -> antennaCheck = null; ask(runCatching { checkAntenna(sdr) }.getOrDefault(AntennaReading(0, 0, 0, 0, ok = false))); tuned = true }
             if (tuneHz != null) { runTuned(sdr, name); tuned = true; continue }
-            val held = sweepHeld
-            if (held && mode != Mode.SWEEP) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: radio sweep while the waterfall is open")
-            val (m, after) = pickTurn(held, mode, tuned, resume, active)
+            val (m, after) = pickTurn(false, mode, tuned, resume, active)
             resume = after
             tuned = false
             if (m == null) {
                 mode = null
-                status = "$deviceLabel · idle: no scan ticked in Settings › RTL-SDR radio"
+                status = "$deviceLabel · idle: no scan enabled"
                 Thread.sleep(500); continue
             }
             val defaultTurnMs = if (m == Mode.P25 && Mode.SWEEP in active && p25Hold == null && p25Listen == Listen.OFF) {
@@ -840,18 +810,15 @@ object SdrRadio {
                 54_000L
             }
             val turn = turnMs[m] ?: if (active.size > 1) defaultTurnMs else 60_000L
-            if (!held && active.size > 1) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: turn: ${m.label} for ${turn / 1000} s")
-            // Held for the waterfall in another scan's place: no sweep turn left once the screen closes, the cut-short scan
-            // goes on at once (it ran on for the rest of a 30 s turn).
+            if (active.size > 1) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: turn: ${m.label} for ${turn / 1000} s")
             synchronized(turnLock) {
                 stayed = false; turnStart = System.currentTimeMillis()
-                mode = m; turnEnd = turnStart + if (held && after != null) 0L else turn
+                mode = m; turnEnd = turnStart + turn
             }
             when (m) {
                 Mode.SWEEP -> runSweep(sdr, name)
                 Mode.ADSB -> runAdsb(sdr, name)
                 Mode.P25 -> runP25(sdr, name)
-                Mode.PAGER -> runPager(sdr, name)
             }
         }
         if (sdr.lost) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: the dongle stopped answering (unplugged?)")
@@ -914,7 +881,7 @@ object SdrRadio {
         }
         fun keepsAdsbTurn(): Boolean {
             if (keeps(Mode.ADSB)) return true
-            if (mode != Mode.ADSB || tuneHz != null || antennaCheck != null || reapplyNow || sweepHeld || Mode.ADSB !in active) {
+            if (mode != Mode.ADSB || tuneHz != null || antennaCheck != null || reapplyNow || Mode.ADSB !in active) {
                 return false
             }
             val now = System.currentTimeMillis()
@@ -926,7 +893,7 @@ object SdrRadio {
                     lastHoldAtMs = lastAdsbCprHoldAtMs,
                     alreadyExtendedThisTurn = cprHoldUsed,
                     multiMode = active.size > 1,
-                    sweepHeldByWaterfall = sweepHeld
+                    sweepHeldByWaterfall = false
                 )?.also { (newEnd, holdAt) ->
                     turnEnd = newEnd
                     lastAdsbCprHoldAtMs = holdAt
@@ -1020,25 +987,6 @@ object SdrRadio {
         // Each band's noise floor since the last log line (sum of chunk medians, chunks): a noisy band or a dead antenna shows here.
         val noise = java.util.TreeMap<Long, Pair<Double, Int>>()
         var lastCheck = System.currentTimeMillis()
-        // The waterfall's row for this sweep, while it is on screen.
-        // Drawn chunk by chunk: each new chunk redraws this sweep's line, the chunks not reached yet from the sweep before.
-        var row = HashMap<Long, SdrWaterfall.Segment>()
-        var lastRow = HashMap<Long, SdrWaterfall.Segment>()
-        var sweepId = ++sweepLines
-        fun bandOf(center: Long) = cfg.bands.firstOrNull { RadioWatch.covers(it, center) }?.label
-        // Each chunk's empty segment, made once per plan (sorted by centre): show() runs for every chunk.
-        val blanks = java.util.TreeMap<Long, SdrWaterfall.Segment>()
-        var blanksFor: List<Long>? = null
-        fun show(center: Long, seg: SdrWaterfall.Segment) {
-            val l = SdrWaterfall.listener ?: return
-            row[center] = seg
-            if (blanksFor !== plan) {
-                blanksFor = plan; blanks.clear(); plan.forEach { c -> blanks[c] = SdrWaterfall.blank(c, sdr.sampleRate, RadioWatch.USABLE_HZ, bandOf(c)) }
-            }
-            // Every chunk has the same span, so centre order is start order.
-            l(SdrWaterfall.Row(blanks.keys.map { c -> row[c] ?: lastRow[c] ?: blanks.getValue(c) },
-                tuned = false, at = System.currentTimeMillis(), sweep = sweepId))
-        }
         // "Log everything": every channel heard in this sweep.
         val heard = ArrayList<P25Hunt.Candidate>()
         var lastIdentify = 0L; var identified = 0; var p25Found = 0; var played = 0
@@ -1048,7 +996,7 @@ object SdrRadio {
         var hot: Pair<RadioWatch.Event, Long>? = null; var hotUntil = 0L; var hotChecked = 0L
         fun hotOn(): Boolean {
             val now = System.currentTimeMillis()
-            if (hot == null || now > hotUntil || !(sweepListen || sweepRecord) || SdrWaterfall.listening) return false
+            if (hot == null || now > hotUntil || !(sweepListen || sweepRecord)) return false
             hotChecked = now
             return (measureInput(sdr, hot!!.second) ?: 0) >= RadioWatch.activeDb(cfg.minSnrDb)
         }
@@ -1071,10 +1019,7 @@ object SdrRadio {
                 if (System.currentTimeMillis() - lastCheck >= 2_000L) { lastCheck = System.currentTimeMillis(); if (gone(name)) break }
                 if (System.currentTimeMillis() - hotChecked >= HOT_CHECK_MS && hotOn()) hot?.let { (e, hz) -> play(e, hz) }
                 var hotLooked = false
-                fun skipped() {
-                    if (SdrWaterfall.listening) show(center, SdrWaterfall.blank(center, sdr.sampleRate, RadioWatch.USABLE_HZ, bandOf(center)))
-                }
-                if (!sdr.tune(center)) { unlocked++; skipped(); continue }
+                if (!sdr.tune(center)) { unlocked++; continue }
                 repeat(sdr.settleReads) { sdr.read(buf) }
                 // TETRA and DMR chunks also keep the power in 2 ms steps, to see a radio's time-slot bursts.
                 val slotted = cfg.bands.any { cfg.slotted(it) && RadioWatch.covers(it, center) }
@@ -1092,7 +1037,6 @@ object SdrRadio {
                         sdr.resetBuffer()
                     }
                     emptyChunks++
-                    skipped()
                     continue
                 }
                 failedChunks = 0
@@ -1105,12 +1049,9 @@ object SdrRadio {
                     val med = psd.sorted()[psd.size / 2].toDouble()
                     noise.merge(b.startHz, med to 1) { a, c -> (a.first + c.first) to (a.second + c.second) }
                 }
-                if (SdrWaterfall.listening) show(center, SdrWaterfall.segment(center, psd, sdr.sampleRate, RadioWatch.USABLE_HZ, bandOf(center)))
                 if (logAll) heard += P25Hunt.candidates(center, psd, sdr.sampleRate)
-                // Play voice transmissions: the first new one in this chunk, once the others are reported. Not while the
-                // waterfall is open (it holds the sweep to draw; Tune › Listen plays there).
                 var toPlay: Pair<RadioWatch.Event, Long>? = null
-                val playing = (sweepListen || sweepRecord) && !SdrWaterfall.listening
+                val playing = (sweepListen || sweepRecord)
                 watch.walkies = playing
                 val chunkAt = System.currentTimeMillis()
                 val pending806Verifies = ArrayDeque<PendingUplinkVerify>()
@@ -1229,9 +1170,6 @@ object SdrRadio {
             if (logAll) logHeard("sweep ${watch.sweeps}: ${P25Hunt.heard(heard)}")
             heard.clear()
             val now = System.currentTimeMillis()
-            // The next chunk starts a new line; every line has the whole plan's layout (chunks not heard as blanks).
-            if (row.isNotEmpty()) lastRow = row
-            row = HashMap(); sweepId = ++sweepLines
             sweepMs = now - sweepStart; sweepStart = now
             if (gone(name)) break
             if (!halted) status = (if (watch.sweeps < 6) "$deviceLabel · learning the radio bands here…"
@@ -1253,7 +1191,7 @@ object SdrRadio {
 
     private fun maybeRunSparingTpmsSlice(sdr: SdrDevice, name: String): Boolean {
         val cb = onTpms ?: return false
-        if (SdrWaterfall.listening || Mode.SWEEP !in active || halted || sdr.lost || !keeps(Mode.SWEEP)) return false
+        if (Mode.SWEEP !in active || halted || sdr.lost || !keeps(Mode.SWEEP)) return false
         val now = System.currentTimeMillis()
         val triggered = now <= requestedTpmsHarvestUntilMs && (now - lastTpmsSliceAtMs) >= TPMS_TRIGGERED_COOLDOWN_MS
         val opportunistic = !triggered &&
@@ -1281,7 +1219,7 @@ object SdrRadio {
             sdr.setGain(gain)
             sdr.resetBuffer()
             for ((hz, dwellMs) in slices) {
-                if (halted || sdr.lost || !keeps(Mode.SWEEP) || SdrWaterfall.listening) break
+                if (halted || sdr.lost || !keeps(Mode.SWEEP)) break
                 if (!sdr.tune(hz - TPMS_OFFSET_HZ)) continue
                 sdr.resetBuffer()
                 val demod = Tpms.Demod(sdr.sampleRate, TPMS_OFFSET_HZ.toDouble()) { reading, snrDb ->
@@ -1289,7 +1227,7 @@ object SdrRadio {
                 }
                 val until = System.currentTimeMillis() + dwellMs
                 var fails = 0
-                while (!halted && !sdr.lost && keeps(Mode.SWEEP) && !SdrWaterfall.listening && System.currentTimeMillis() < until) {
+                while (!halted && !sdr.lost && keeps(Mode.SWEEP) && System.currentTimeMillis() < until) {
                     val n = sdr.read(streamBuf)
                     if (n <= 0) {
                         if (++fails >= STALL_CHUNKS) {
@@ -1426,7 +1364,7 @@ object SdrRadio {
         var gain = GAIN_TENTHS_DB; var gainAt = 0L; var clipped = 0L; var bytes = 0L
         val ahead = ReadAhead(sdr, buf.size)
         try {
-            while (!halted && !sdr.lost && (sweepListen || sweepRecord) && keeps(Mode.SWEEP) && !SdrWaterfall.listening &&
+            while (!halted && !sdr.lost && (sweepListen || sweepRecord) && keeps(Mode.SWEEP) &&
                 System.currentTimeMillis() - start < PLAY_MAX_MS) {
                 val n = ahead.read(buf)
                 if (n <= 0) { if (++fails >= STALL_CHUNKS) break; continue }
@@ -1834,70 +1772,6 @@ object SdrRadio {
         return RadioWatch.channelSnrDb(RadioWatch.powerSpectrum(iq, got / 2), sdr.sampleRate, INPUT_OFFSET_HZ)
     }
 
-    /** Finds a paging channel and decodes it; looks again when it goes quiet or none decoded. */
-    private fun runPager(sdr: SdrDevice, name: String) {
-        sdr.setGain(GAIN_TENTHS_DB)
-        sdr.resetBuffer()
-        var shown = ""
-        fun show(text: String) { shown = text; status = text }
-        var stalls = 0
-        val hunt = PagerHunt(sdr, { appContext?.let { org.tucsoncommunity.kokoho.util.Prefs.pagerSpeeds(it) } ?: PagerDemod.SPEEDS }, STREAM_XFER, { stalled ->
-            stalls = if (stalled) stalls + 1 else 0
-            status = if (stalled) "$deviceLabel · pagers · " + stalledLine(stalls, sdr is RtlTcp) + turnNote() else shown
-        }, { logAll }) {
-            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: $it")
-        }
-        var lastCheck = System.currentTimeMillis(); var away = false
-        val stop = {
-            val now = System.currentTimeMillis()
-            if (now - lastCheck >= 2_000L) { lastCheck = now; away = gone(name) }
-            halted || sdr.lost || away || !keeps(Mode.PAGER)
-        }
-        val onPage = { page: PagerLog.Page, hz: Long ->
-            val ignored = appContext?.let { page.capcode in PagerRules.ignored(org.tucsoncommunity.kokoho.util.Prefs.pagerIgnore(it)) } == true
-            // Never the text: pages are never saved or exported.
-            if (logAll) logHeard("%s page to capcode %d on %.4f MHz, %s, %d characters%s%s".format(java.util.Locale.US, page.protocol, page.capcode,
-                hz / 1e6, page.kind.name.lowercase(), page.text.length, if (page.partial) ", partly garbled" else "", if (ignored) ", ignored" else ""))
-            if (!ignored) {
-                pagerLog.add(page, hz, System.currentTimeMillis())
-                onPagerPage?.invoke(page); activity(Mode.PAGER)
-            }
-        }
-        var next = 0
-        while (!stop()) {
-            // Frequencies typed in Settings: listen to those in turn, no scan.
-            val typed = appContext?.let { c -> RadioSettings.targets(org.tucsoncommunity.kokoho.util.Prefs.pagerFreqs(c)).map { it.freqHz } }.orEmpty()
-            val picked = pagerChannel
-            val mine = typed.filter { it == picked }.ifEmpty { typed }
-            if (mine.isNotEmpty()) {
-                val hz = mine[next++ % mine.size]
-                show("$deviceLabel · pagers · listening on %.4f MHz".format(java.util.Locale.US, hz / 1e6) + turnNote())
-                val from = System.currentTimeMillis()
-                hunt.listen(hz, { stop() || pagerChannel != picked }, onPage)
-                if (System.currentTimeMillis() - from < 1_000L) Thread.sleep(1_000L) // the tuner didn't lock: don't spin
-                continue
-            }
-            val known = pagerHz
-            if (known == null) show("$deviceLabel · pagers · looking for a paging channel…" + turnNote())
-            val hz = known ?: hunt.hunt(stop, onPage)
-            if (hz == null) {
-                if (stop()) break
-                show("$deviceLabel · pagers · nothing decoding here · looking again shortly" + turnNote())
-                val until = System.currentTimeMillis() + PAGER_RETRY_MS
-                while (!stop() && System.currentTimeMillis() < until) Thread.sleep(200)
-                continue
-            }
-            pagerHz = hz
-            show("$deviceLabel · pagers · listening on %.4f MHz".format(java.util.Locale.US, hz / 1e6) + turnNote())
-            val before = pagerLog.total
-            val quiet = hunt.listen(hz, stop, onPage)
-            if (quiet) pagerHz = null
-            // A count only: frequency, capcodes and text stay off the log (the frequency too with "log everything").
-            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: pagers ${if (quiet) "channel went quiet" else "turn over or stopped"} after ${pagerLog.total - before} pages" +
-                (if (logAll) " on %.4f MHz".format(java.util.Locale.US, hz / 1e6) else ""))
-        }
-    }
-
     /** One look at FM radio, chunk by chunk, then at the weather channels, all inside one tuned chunk away from the centre spike. */
     private fun checkAntenna(sdr: SdrDevice): AntennaReading {
         sdr.setSampleRate(SAMPLE_RATE)
@@ -2004,14 +1878,9 @@ object SdrRadio {
             fails = 0
             val now = System.currentTimeMillis()
             val logNow = now - lastHeard >= TUNED_LOG_MS && logAll
-            val listener = SdrWaterfall.listener
-            if (!logNow && (listener == null || now - lastRow < TUNED_ROW_MS)) continue
+            if (!logNow) continue
             val psd = RadioWatch.powerSpectrum(iq, got / 2)
-            if (logNow) { lastHeard = now; logHeard("waterfall on $mhz: ${P25Hunt.heard(P25Hunt.candidates(center, psd, sdr.sampleRate))}") }
-            if (listener == null || now - lastRow < TUNED_ROW_MS) continue
-            lastRow = now
-            // The outer tenth on each side rolls off in the receiver's filter: left out.
-            listener(SdrWaterfall.Row(listOf(SdrWaterfall.segment(center, psd, sdr.sampleRate, sdr.sampleRate * 0.45, null)), tuned = true, at = now))
+            lastHeard = now; logHeard("waterfall on $mhz: ${P25Hunt.heard(P25Hunt.candidates(center, psd, sdr.sampleRate))}")
         } } finally {
             ahead?.close()
             speakerOut?.let { runCatching { it.stop(); it.release() } }

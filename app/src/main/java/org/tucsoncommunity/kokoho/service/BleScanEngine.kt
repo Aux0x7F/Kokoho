@@ -221,13 +221,11 @@ class BleScanEngine(
     private fun everythingFilters(): List<ScanFilter> =
         intArrayOf(0x01, 0x02, 0x03, 0x06, 0x07, 0x08, 0x09, 0x16, 0xFF).map { ScanFilter.Builder().setAdvertisingDataType(it).build() }
 
-    /** The short list, for a phone with few hardware filters: surveillance makers, Apple, Remote ID, linked Sentinels, watched addresses. */
+    /** The short list, for a phone with few hardware filters: surveillance makers, Apple, Remote ID, watched addresses. */
     private fun priorityFilters(watchedMacs: List<String>): List<ScanFilter> {
         val out = mutableListOf<ScanFilter>()
         for (cid in intArrayOf(0x034D, 0x04EC, 0x09C8, 0x004C)) out += ScanFilter.Builder().setManufacturerData(cid, ByteArray(0)).build()
         out += ScanFilter.Builder().setServiceData(ParcelUuid(Advert.uuid16(0xFFFA)), ByteArray(0)).build()
-        out += ScanFilter.Builder().setManufacturerData(org.tucsoncommunity.kokoho.link.PhoneLink.COMPANY,
-            byteArrayOf(0xA1.toByte()), byteArrayOf(0xFF.toByte())).build()
         watchedMacs.take(8).forEach { mac -> runCatching { out += ScanFilter.Builder().setDeviceAddress(mac).build() } }
         return out
     }
@@ -257,9 +255,6 @@ class BleScanEngine(
         val heyCyan = ParcelUuid.fromString("7905fff0-b5ce-4e99-a40f-4b1e122d00d0")
         out += ScanFilter.Builder().setServiceUuid(heyCyan).build()
         out += ScanFilter.Builder().setServiceData(heyCyan, ByteArray(0)).build()
-        // Linked Sentinels (Sentinel Link), so phones keep finding each other with the screen off.
-        out += ScanFilter.Builder().setManufacturerData(org.tucsoncommunity.kokoho.link.PhoneLink.COMPANY,
-            byteArrayOf(0xA1.toByte()), byteArrayOf(0xFF.toByte())).build()
         // Controllers offload a limited number of filters; keep the total around 40.
         watchedMacs.take(8).forEach { mac ->
             runCatching { out += ScanFilter.Builder().setDeviceAddress(mac).build() }

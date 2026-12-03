@@ -23,7 +23,7 @@ import java.time.Duration
  * while the Test button (which clears the wait) still works.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class VoiceRecoveryTest {
 
     private val ctx = ApplicationProvider.getApplicationContext<Application>()

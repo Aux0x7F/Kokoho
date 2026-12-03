@@ -551,7 +551,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             defaultDtos.map { it.facetKey }.toSet()
         )
 
-        // 3. Verify KokohoReportWizard UI: unchecked-by-default checkbox + plain-language path disclosure
+        // 3. Verify converged KokohoReportWizard attaches strictly Tier A/B only (never AMBIENT or own TPMS)
         val actCtrl = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
         val act = actCtrl.get()
         try {
@@ -564,23 +564,10 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             val dialog = ShadowDialog.getLatestDialog()
             assertNotNull(dialog)
             val root = dialog.window!!.decorView
-            val checkBoxes = findViewsByType<CheckBox>(root)
-            val shareAllBox = checkBoxes.firstOrNull {
-                it.text.toString().startsWith("Share all nearby signals from the last ")
-            }
-            assertNotNull("Expected 'Share all nearby signals from the last X min' CheckBox", shareAllBox)
-            assertFalse("Share all nearby signals checkbox MUST be unchecked by default", shareAllBox!!.isChecked)
 
-            val allTexts = findViewsByType<TextView>(root).map { it.text?.toString().orEmpty() }
-            assertTrue(
-                "Expected plain-language path disclosure underneath checkbox",
-                allTexts.any { it.contains("along your path", ignoreCase = true) && it.contains("blocks you traveled", ignoreCase = true) }
-            )
-
-            // Fill notes & click "Save Report" with checkbox UNCHECKED -> AMBIENT excluded!
-            val edits = findViewsByType<EditText>(root)
-            edits.last().setText("Observed unmarked Tahoe")
-            val saveBtn = findViewsByType<TextView>(root).first { it.text?.toString() == "Save Report" }
+            val notes = findViewsByType<EditText>(root).first { it.hint?.toString()?.contains("Details") == true }
+            notes.setText("Observed unmarked Tahoe")
+            val saveBtn = findViewsByType<TextView>(root).first { it.text?.toString() == "Submit Report" }
             saveBtn.performClick()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
@@ -590,32 +577,13 @@ class KokohoV1318TierBKinematicsAndPassByTest {
                 .map { uncheckedSignals.getJSONObject(it).getString("facet_key") }
                 .toSet()
             assertEquals(setOf("hw:mac:00:30:44:74:AB:80", "hw:kit:tpms:SCHRADER:ABCD1234"), uncheckedKeys)
-            assertFalse("AMBIENT BSSID must NOT be attached when unchecked", "hw:mac:DE:AD:BE:EF:12:34" in uncheckedKeys)
+            assertFalse("AMBIENT BSSID must NOT be attached", "hw:mac:DE:AD:BE:EF:12:34" in uncheckedKeys)
+            assertFalse("Own-vehicle TPMS must still be excluded", ownTpms in uncheckedKeys)
 
-            // Re-open wizard, CHECK the opt-in box, and submit -> AMBIENT included!
-            KokohoReportWizard.open(
-                activity = act,
-                mode = KokohoReportWizard.Mode.NEW_SIGHTING,
-                droppedLat = 32.2226,
-                droppedLon = -110.9747
-            ) {}
-            val dialog2 = ShadowDialog.getLatestDialog()
-            val root2 = dialog2.window!!.decorView
-            val shareAllBox2 = findViewsByType<CheckBox>(root2).first {
-                it.text.toString().startsWith("Share all nearby signals from the last ")
-            }
-            shareAllBox2.isChecked = true
-            findViewsByType<EditText>(root2).last().setText("Opted in to full path signals")
-            findViewsByType<TextView>(root2).first { it.text?.toString() == "Save Report" }.performClick()
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-
-            val checkedJson = JSONObject(KokohoHubClient.lastSubmittedWitnessJsonForTest!!)
-            val checkedSignals = checkedJson.getJSONArray("nearby_signals")
-            val checkedKeys = (0 until checkedSignals.length())
-                .map { checkedSignals.getJSONObject(it).getString("facet_key") }
-                .toSet()
-            assertTrue("AMBIENT BSSID must be attached when checked", "hw:mac:DE:AD:BE:EF:12:34" in checkedKeys)
-            assertFalse("Own-vehicle TPMS must still be excluded", ownTpms in checkedKeys)
+            // Explicit includeAmbient snapshot includes AMBIENT while still excluding own-vehicle TPMS
+            val optInKeys = RecentSignalRingBuffer.snapshotDtosForReport(ctx, includeAmbient = true).map { it.facetKey }.toSet()
+            assertTrue("AMBIENT BSSID must appear when includeAmbient = true", "hw:mac:DE:AD:BE:EF:12:34" in optInKeys)
+            assertFalse("Own-vehicle TPMS must still be excluded", ownTpms in optInKeys)
         } finally {
             actCtrl.pause().stop().destroy()
         }

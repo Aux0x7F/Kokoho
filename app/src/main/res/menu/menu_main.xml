@@ -17,20 +17,6 @@
         android:icon="@drawable/ic_settings"
         android:title="Settings"
         app:showAsAction="always" />
-    <!-- In the overflow: a fourth icon would reach the camera hole and cost Fullscreen its top strip. -->
     <item android:id="@+id/action_fullscreen" android:title="Fullscreen" android:checkable="true" app:showAsAction="never" />
-    <item android:id="@+id/action_waze_now" android:title="Check Waze now" app:showAsAction="never" />
-    <item android:id="@+id/action_waze_status" android:title="Waze status" app:showAsAction="never" />
-    <item android:id="@+id/action_watchlist" android:title="Watchlist" app:showAsAction="never" />
-    <item android:id="@+id/action_whitelist" android:title="Whitelist" app:showAsAction="never" />
-    <!-- Everything the app remembers, in one place. -->
-    <item android:id="@+id/action_history_menu" android:title="History" app:showAsAction="never">
-        <menu>
-            <item android:id="@+id/action_match_log" android:title="Match history" />
-            <item android:id="@+id/action_false_alerts" android:title="False alerts" />
-            <item android:id="@+id/action_probes" android:title="Requested networks" />
-        </menu>
-    </item>
-
     <item android:id="@+id/action_export" android:title="Export..." app:showAsAction="never" />
 </menu>

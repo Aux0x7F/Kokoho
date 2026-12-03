@@ -1021,116 +1021,18 @@ object KokohoJourneyUi {
         body.addView(filtersHeader)
         body.addView(filtersSubmenu)
 
-        // ---- Entry 2: UTILITIES (Default Collapsed Submenu) ----
-        val utilsChevron = TextView(activity).apply {
-            text = "▸"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(accentText(activity))
-        }
-        val utilsHeader = buildMenuSectionButton(VectorIconKind.TOOLBOX, "Utilities", utilsChevron)
-        val utilsSubmenu = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardDrawable(activity, submenuBg(activity), borderSubtle(activity), 12)
-            setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(activity, 10)
-            }
-        }
-        themeRestyleHooks += {
-            utilsSubmenu.background = cardDrawable(activity, submenuBg(activity), borderSubtle(activity), 12)
-        }
-
-        fun addUtilEntry(title: String, subtitle: String, highlight: Boolean = false, onOpen: () -> Unit) {
-            val t = TextView(activity).apply {
-                text = title
-                textSize = 14.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(if (highlight) accentText(activity) else inkPrimary(activity))
-            }
-            val s = TextView(activity).apply {
-                text = subtitle
-                textSize = 12.5f
-                setTextColor(inkSecondary(activity))
-                setPadding(0, dp(activity, 2), 0, 0)
-            }
-            val itemCard = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = cardDrawable(
-                    activity,
-                    if (highlight) accentCardBg(activity) else surfaceCard(activity),
-                    if (highlight) accentFill(activity) else borderSubtle(activity),
-                    10
-                )
-                setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(activity, 6)
-                }
+        // ---- Optional OTA Update banner in root menu (zero Utilities submenu) ----
+        UpdateChecker.availableUpdate?.let { rel ->
+            val updateCard = buildMenuSectionButton(VectorIconKind.BACK_SYNC, "Update App (v${rel.version})", null).apply {
                 setOnClickListener {
                     dialog.dismiss()
-                    onOpen()
+                    UpdateChecker.installNow(activity, rel)
                 }
-                addView(t)
-                addView(s)
             }
-            themeRestyleHooks += {
-                itemCard.background = cardDrawable(
-                    activity,
-                    if (highlight) accentCardBg(activity) else surfaceCard(activity),
-                    if (highlight) accentFill(activity) else borderSubtle(activity),
-                    10
-                )
-                t.setTextColor(if (highlight) accentText(activity) else inkPrimary(activity))
-                s.setTextColor(inkSecondary(activity))
-            }
-            utilsSubmenu.addView(itemCard)
+            body.addView(updateCard)
         }
 
-        UpdateChecker.availableUpdate?.let { rel ->
-            addUtilEntry(
-                title = "Update App (v${rel.version})",
-                subtitle = "New release ready on Kokoho Hub. Tap to install.",
-                highlight = true
-            ) { UpdateChecker.installNow(activity, rel) }
-        }
-        addUtilEntry("P25 Talkgroups & Trunking", "Live P25 control channel decode, talkgroups, & mobile inputs") {
-            activity.startActivity(Intent(activity, P25Activity::class.java))
-        }
-        addUtilEntry("Radio Waterfall", "Live RTL-SDR spectrum waterfall & narrowband hold") {
-            activity.startActivity(Intent(activity, WaterfallActivity::class.java))
-        }
-        addUtilEntry("Antenna & NOAA Check", "Verify RTL-SDR receive gain on 162.400-162.550 MHz") {
-            activity.startActivity(Intent(activity, AntennaCheckActivity::class.java))
-        }
-        addUtilEntry("Aircraft Monitor", "Active ADS-B & orbiting aircraft feed") {
-            activity.startActivity(Intent(activity, AircraftActivity::class.java))
-        }
-        addUtilEntry("Wi-Fi Spectrum", "2.4 / 5 / 6 GHz channel occupancy") {
-            activity.startActivity(Intent(activity, WifiAnalyzerActivity::class.java))
-        }
-        addUtilEntry("Satellites (GNSS)", "Constellation skyplot & fix quality") {
-            activity.startActivity(Intent(activity, GnssActivity::class.java))
-        }
-        addUtilEntry("Logs & Archive", "Chronological detection & telemetry log") {
-            activity.startActivity(Intent(activity, DetectionLogActivity::class.java))
-        }
-
-        utilsHeader.setOnClickListener {
-            val expand = utilsSubmenu.visibility != View.VISIBLE
-            utilsSubmenu.visibility = if (expand) View.VISIBLE else View.GONE
-            utilsChevron.text = if (expand) "▾" else "▸"
-        }
-        body.addView(utilsHeader)
-        body.addView(utilsSubmenu)
-
-        // ---- Entry 3: AUTHORIZE WEB SESSION (Unified build supports both invite enrollment & browser QR grants) ----
+        // ---- Entry 2: AUTHORIZE WEB SESSION (Unified build supports both invite enrollment & browser QR grants) ----
         val webAuthHeader = buildMenuSectionButton(VectorIconKind.QR_SCAN, "Authorize Web Session", null).apply {
             setOnClickListener {
                 dialog.dismiss()

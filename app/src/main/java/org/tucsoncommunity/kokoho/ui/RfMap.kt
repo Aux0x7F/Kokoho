@@ -3,14 +3,8 @@ package org.tucsoncommunity.kokoho.ui
 import android.graphics.RectF
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import org.tucsoncommunity.kokoho.alpr.AlprStore
-import org.tucsoncommunity.kokoho.alpr.Cctv
-import org.tucsoncommunity.kokoho.alpr.CctvStore
-import org.tucsoncommunity.kokoho.alpr.KnownCamera
 import org.tucsoncommunity.kokoho.data.ProbeLog
 import org.tucsoncommunity.kokoho.online.PoliceAircraft
-import org.tucsoncommunity.kokoho.online.WazePolice
-import org.tucsoncommunity.kokoho.online.WiglePins
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import org.tucsoncommunity.kokoho.util.Prefs
@@ -203,7 +197,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     private var pins: Map<String, MapPin> = emptyMap()
     private var locationsById: Map<String, org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation> = emptyMap()
     private var activeSelection: MapSelection? = null
-    private var wazeShown: Map<String, WazePolice.Shown> = emptyMap()
     private var planes: Map<String, PoliceAircraft.Seen> = emptyMap()
     private var drones: Map<String, DeviceRegistry.Snapshot> = emptyMap()
     private var airThreatsByUuid: Map<String, org.tucsoncommunity.kokoho.posture.EvaluatedThreat> = emptyMap()
@@ -223,21 +216,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     private var lastDroneDome2dHidden: Boolean? = null
     private val badgeBitmapsById = HashMap<String, android.graphics.Bitmap>()
     private var selectionRingBmp: android.graphics.Bitmap? = null
-    private var cameras: Map<String, KnownCamera> = emptyMap()
-    private var cctvs: Map<String, org.tucsoncommunity.kokoho.alpr.CctvCamera> = emptyMap()
-    private var wigle: Map<String, WiglePins.Pin> = emptyMap()
-    /** What the WiGLE layer was drawn for (pins' version, filter, trace mode): redrawn only when it changes. */
-    private var wigleDrawn: String? = null
     /** The places the shown requested network was asked for, by id, and what they were drawn for. */
     private var asked: Map<String, org.tucsoncommunity.kokoho.data.ProbeBook.Spot> = emptyMap()
     private var askedDrawn: String? = null
-    /** The area the camera, CCTV and tower layers were drawn for (redrawn when the view leaves it). */
     private var staticBox: MapEngine.Box? = null
-    private var staticAt = 0L
-    /** Whether the CCTV were drawn (zoomed in enough): zooming back in past that level redraws them at once. */
-    private var staticCctv = false
-    private var lastCameraFetch = 0L
-    private var lastCctvFetch = 0L
     private val sourceJsonCache = HashMap<String, String>()
     private val smoothedTrackMemo = HashMap<String, Pair<List<Pair<Double, Double>>, List<Pair<Double, Double>>>>(256)
     private var locationsDrawnKey: String? = null
@@ -266,7 +248,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 map.setPaint("$ASKED-labels", "text-color", ink); map.setPaint("$ASKED-labels", "text-halo-color", halo)
             }
             staticBox = null
-            wigleDrawn = null
             askedDrawn = null
             locationsDrawnKey = null
             staticCleared = false
@@ -423,7 +404,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (selClipped.size >= 2) {
             drawTrace(PoliceAircraft.chaikinSmooth(selClipped, 2), selectedFlightTrackColorHex, selUuid)
         }
-        drawSelection(activeSelection)
+        if (activeSelection != null) {
+            drawSelection(activeSelection)
+        }
     }
 
     internal fun badgeBitmapCountForTest(): Int = badgeBitmapsById.size
@@ -473,7 +456,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         pins = emptyMap()
         locationsById = emptyMap()
         activeSelection = null
-        wazeShown = emptyMap()
         planes = emptyMap()
         drones = emptyMap()
         airThreatsByUuid = emptyMap()
@@ -602,9 +584,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         registeredBadgeIcons.clear()
         badgeBitmapsById.clear()
         val dp = activity.resources.displayMetrics.density
-        KnownCamera.Kind.entries.forEach { map.addImage("rf-cam-${it.name}", MapIcons.cameraIcon(dp, it)) }
-        map.addImage("rf-cctv-public", MapIcons.cctvIcon(dp, false))
-        map.addImage("rf-cctv-private", MapIcons.cctvIcon(dp, true))
         map.addImage("rf-plane-police", MapIcons.planeIcon(dp, true))
         map.addImage("rf-plane", MapIcons.planeIcon(dp, false))
         map.addImage("rf-plane-clear", MapIcons.planeIcon(dp, false, clear = true))
@@ -1103,7 +1082,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             // flight tracks, airborne 3D overlay, and 3D building extrusions.
             drawLocations(excludedIds = emptySet())
             drawPins(emptyList())
-            wazeShown = emptyMap()
             set(WAZE, emptyList())
             set(WIGLE, emptyList())
             set(ASKED, emptyList())
@@ -1644,7 +1622,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val allShownPins = shown + droneDomePins + aircraftDomePins + panicPins
         drawPins(allShownPins)
 
-        wazeShown = emptyMap()
         set(WAZE, emptyList())
         set(WIGLE, emptyList())
         set(ASKED, emptyList())
@@ -2453,20 +2430,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         return allShownPins
     }
 
-    /** Networks pinned from WiGLE searches (the All and WiFi views), when they changed. */
-    fun drawWigle() {
-        if (!ready()) return
-        val key = "${WiglePins.version}|$filter"
-        if (key == wigleDrawn) return
-        wigleDrawn = key
-        val show = filter == DeviceFilter.ALL || filter == DeviceFilter.WIFI
-        val list = if (show) WiglePins.all(activity) else emptyList()
-        wigle = list.associateBy { it.net.bssid }
-        set(WIGLE, list.map { p ->
-            GeoJson.feature(GeoJson.point(p.net.lat, p.net.lon), "id" to p.net.bssid, "label" to (p.net.ssid ?: p.net.bssid).take(32))
-        })
-    }
-
     /** Where the network picked in the requested-networks list was asked for, when it changed. */
     fun drawAsked() {
         if (!ready()) return
@@ -2482,10 +2445,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         })
     }
 
-    /**
-     * Cameras, CCTV and cell towers: many, and they don't move - drawn for the area in view (and
-     * around it), again once the view leaves that area or every 15 s for new downloads.
-     */
     fun maybeRedrawStatic(force: Boolean = false) {
         if (!ready()) return
         if (!staticCleared || force) {
@@ -2495,68 +2454,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     private fun clearStatic() {
-        listOf(CAMERAS, CAM_CONES, CCTV, CONES).forEach { set(it, emptyList()) }
-        cameras = emptyMap(); cctvs = emptyMap(); staticBox = null
-    }
-
-    /** The CCTV layer's state for the status line, as before; [view] null = the layer is off. */
-    private fun updateCctvLine(view: MapEngine.Box?) {
-        if (!Prefs.showCctv(activity)) { cctvLine = null; return }
-        val store = CctvStore
-        if (view == null) {
-            cctvLine = store.progress?.let { "CCTV: downloading around you, $it" }
-            return
-        }
-        val private = Prefs.cctvPrivate(activity)
-        fun inView(c: org.tucsoncommunity.kokoho.alpr.CctvCamera) = view.contains(c.lat, c.lon)
-        val shown = cctvs.values.count { inView(it) }
-        val hiddenPrivate = if (private) 0 else store.cameras.count { it.isPrivate && inView(it) }
-        cctvLine = when {
-            map.camera.zoom < CCTV_MIN_ZOOM -> store.progress?.let { "CCTV: downloading around you, $it" }
-            store.progress != null -> "CCTV: downloading around you, ${store.progress}"
-            store.isBusy -> "CCTV: downloading..."
-            System.currentTimeMillis() - store.lastFailureAt < 60_000 -> "CCTV: map server busy - retrying"
-            store.missingAreas > 0 && shown > 0 -> "CCTV: $shown in view - ${store.missingAreas} area(s) around you still missing (servers busy), retried next time"
-            shown == 0 && store.needsDownload(view.south, view.west, view.north, view.east) -> "CCTV: downloading..."
-            shown == 0 && hiddenPrivate > 0 -> "CCTV: only private ones here ($hiddenPrivate) - Settings > Known cameras > Include private"
-            shown == 0 -> null // nothing to say: no banner
-            else -> "CCTV: $shown in view" + if (hiddenPrivate > 0) " (+$hiddenPrivate private hidden)" else ""
-        }
-    }
-
-    /**
-     * Fetches the plate / speed cameras of the area in view when they aren't cached yet, and the CCTV
-     * around you and in view; at most every 20 s so following you at speed doesn't hammer the servers.
-     */
-    private fun maybeFetchCameras(view: MapEngine.Box) {
-        val now = System.currentTimeMillis()
-        val span = AlprStore.MAX_SPAN_DEG
-        val small = view.north - view.south <= span && view.east - view.west <= span
-        if (Prefs.showCctv(activity) && now - lastCctvFetch > 20_000 && !CctvStore.isBusy) {
-            lastCctvFetch = now
-            // What's on screen first; the area around you (many tiles, minutes) only once that is there.
-            // (Unless the servers just refused it: then the next tile around you is worth a try meanwhile.)
-            if (small && map.camera.zoom >= CCTV_MIN_ZOOM && now - CctvStore.lastFailureAt > 60_000 &&
-                CctvStore.needsDownload(view.south, view.west, view.north, view.east)) {
-                activity.lifecycleScope.launch {
-                    val changed = runCatching { CctvStore.autoDownload(activity, view.south, view.west, view.north, view.east) }.getOrDefault(false)
-                    if (changed) lastCctvFetch = 0L // straight on to the area around you
-                    safe("static") { maybeRedrawStatic(force = true); onStaticChanged?.invoke() }
-                }
-            } else {
-                val here = ScanForegroundService.lastFix
-                if (here != null) CctvStore.ensureAround(activity, here.latitude, here.longitude, Prefs.cameraRadiusKm(activity).toDouble())
-            }
-        }
-        if (now - lastCameraFetch < 20_000) return
-        if (!Prefs.autoCameras(activity) || !Prefs.showKnownAlpr(activity) || AlprStore.isBusy || !small) return
-        lastCameraFetch = now
-        activity.lifecycleScope.launch {
-            val changed = runCatching {
-                AlprStore.autoDownload(activity, view.south, view.west, view.north, view.east)
-            }.getOrDefault(false)
-            if (changed) safe("static") { maybeRedrawStatic(force = true); onStaticChanged?.invoke() }
-        }
+        listOf(CAMERAS, CAM_CONES, CCTV, CONES, WAZE, WIGLE).forEach { set(it, emptyList()) }
+        staticBox = null
     }
 
     /** What's under the finger: the topmost kind of thing wins; several devices at one spot give a list. */
@@ -2865,11 +2764,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         for (id in air) {
             if (selectOrOpenAirborneUuid(id, tapLat, tapLon, me)) return
         }
-        waze.firstNotNullOfOrNull { wazeShown[it] }?.let { MapDialogs.showWaze(activity, it); return }
-        wigleHits.firstNotNullOfOrNull { wigle[it] }?.let { p ->
-            MapDialogs.showWigle(activity, p, me) { WiglePins.remove(activity, p.net.bssid); drawWigle() }
-            return
-        }
         askedHits.firstNotNullOfOrNull { asked[it] }?.let { s ->
             val ssid = ProbeLog.onMap ?: return
             MapDialogs.showAsked(activity, ssid, s, me) { ProbeLog.showOnMap(null); drawAsked() }
@@ -2959,8 +2853,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
             return
         }
-        cams.firstNotNullOfOrNull { cameras[it] }?.let { c -> MapDialogs.showKnownCamera(activity, c) { maybeRedrawStatic(force = true) }; return }
-        cctv.firstNotNullOfOrNull { cctvs[it] }?.let { MapDialogs.showCctv(activity, it); return }
         onTapEmpty?.invoke()
     }
 

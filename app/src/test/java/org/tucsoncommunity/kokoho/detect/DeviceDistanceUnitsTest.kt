@@ -16,7 +16,7 @@ import java.util.Locale
 
 /** Device distance estimates in metres or in feet and miles (Settings > General > Device distances). */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class DeviceDistanceUnitsTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 
@@ -56,8 +56,8 @@ class DeviceDistanceUnitsTest {
         // Navigation's old own choice carries over until the app-wide one is set.
         ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().remove("device_units").putString("nav_units", "mi").commit()
         assertEquals("ft", Prefs.units(ctx))
-        assertTrue(org.tucsoncommunity.kokoho.nav.NavFormat.miles(ctx, Locale.GERMANY))
-        Prefs.setUnits(ctx, "m"); assertFalse(org.tucsoncommunity.kokoho.nav.NavFormat.miles(ctx, Locale.US))
+        Prefs.setUnits(ctx, "m")
+        assertEquals("m", Prefs.units(ctx))
         assertEquals("0.26 mi", U.precise(412.2, true)); assertEquals("328 ft", U.precise(100.0, true)); assertEquals("412 m", U.precise(412.2, false))
         assertEquals("16 mi", U.km(25, true)); assertEquals("25 km", U.km(25, false))
         val (m, label) = org.tucsoncommunity.kokoho.ui.ScaleBarView.niceImperial(200.0)

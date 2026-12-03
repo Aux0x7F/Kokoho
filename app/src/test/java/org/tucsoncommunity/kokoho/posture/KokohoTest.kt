@@ -1317,6 +1317,8 @@ class KokohoTest {
         org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
         RadioLog.clear()
         KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
+        KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
+        KokohoSignatures.setAuxnetEnabled(ctx, true)
 
         val t0 = 1_794_790_000_000L // 2026-11-15 evening trip home baseline
 
@@ -1340,7 +1342,7 @@ class KokohoTest {
             org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.SHARED
         )
         RadioLog.observe(
-            org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(807_450_000L, 42, band800, 88),
+            org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(807_450_000L, 42, band800, 88, p25Nac = 0x293),
             "PS-800-IN",
             3,
             t0,
@@ -1360,7 +1362,7 @@ class KokohoTest {
                 "category": "POLICE",
                 "label": "Tucson PD / State",
                 "recurrence_summary": "PS-800-IN",
-                "evidence_sources": [{ "kind": "RF_P25", "facet_key": "rf:chan:807450000:ANY", "detail": "807.4500 MHz", "weight": 0.70, "last_seen_ms": $t0 }]
+                "evidence_sources": [{ "kind": "RF_P25", "facet_key": "rf:chan:807450000:293", "detail": "807.4500 MHz NAC 293", "weight": 0.70, "last_seen_ms": $t0 }]
               }
             }
             """.trimIndent()
@@ -1373,7 +1375,7 @@ class KokohoTest {
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(homeLoc)
         val driveHomeSnap = KokohoPostureEngine.evaluate(ctx, t0 + 90_000L)
         val rf807Threats = driveHomeSnap.mapThreats.filter {
-            it.evidenceSources.any { b -> b.facetKey.startsWith("rf:chan:807450000:") }
+            it.evidenceSources.any { b -> b.facetKey.startsWith("rf:chan:807450000:", ignoreCase = true) }
         }
         assertEquals("Local RF + Hub echo for 807.4500 MHz must deduplicate to 1 puck", 1, rf807Threats.size)
         val rf807 = rf807Threats.single()
@@ -1515,9 +1517,7 @@ class KokohoTest {
         assertTrue("Expected > 200k aircraft in aircraft_meta.tsv.gz", KokohoReferenceTables.aircraftMetaCount() > 200_000)
         assertTrue("Expected > 900 airfields in az_airfields.tsv", KokohoReferenceTables.airfieldCount() > 900)
         assertTrue("Expected > 5,000 AZ FCC + NTIA + RR + NIFOG channels in az_fcc_rf.tsv.gz", KokohoReferenceTables.azRfCount() > 5_000)
-        assertTrue("Expected > 160,000 AZ & Sonora cells in az_cells.tsv.gz", KokohoReferenceTables.azCellCount() > 160_000)
         assertTrue("Expected > 1,500 AZ P25 talkgroups in az_talkgroups.tsv.gz", KokohoReferenceTables.azTalkgroupCount() > 1_500)
-        assertTrue("Expected > 100 surveyed AZ cells in fieldSurveyCells", KokohoReferenceTables.fieldSurveyCells().size > 100)
         assertTrue("Expected > 2,500 verified LE/DHS/shell aircraft in law_enforcement.tsv", leRegistry.size > 2_500)
 
         // 2. Offline Mode-S enrichment (`a25082` -> `N2483K`, `PA38`, `'F'`, `"TRN"`)
@@ -1613,12 +1613,6 @@ class KokohoTest {
         val fpsRep = KokohoSignatures.matchFrequency(409_400_000L, includeRepeaters = true)
         assertEquals("REPEATER", fpsRep?.role)
         assertEquals(KokohoAgency.DHS_FPS, fpsRep?.agencyEnum)
-
-        // 7. OpenCelliD (310-314, 334) + MLS 162,000+ cell O(log N) lookup (FirstNet 313 & Mexico Sonora 334)
-        val firstNetCell = KokohoReferenceTables.lookupAzCell("WCDMA", "313", "100", 6687427L)
-        assertNotNull("Expected FirstNet 313-100 cell in az_cells.tsv.gz", firstNetCell)
-        val sonoraCell = KokohoReferenceTables.lookupAzCell("GSM", "334", "00", 453L)
-        assertNotNull("Expected Sonora Mexico 334 cell in az_cells.tsv.gz", sonoraCell)
     }
 
     @Test

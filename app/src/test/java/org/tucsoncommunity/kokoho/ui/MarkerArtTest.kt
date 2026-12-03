@@ -16,7 +16,7 @@ import org.robolectric.annotation.GraphicsMode
 /** The position marker: every style in every colour draws, points up, and can be told apart. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], application = android.app.Application::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class MarkerArtTest {
 
     private val blue = MarkerArt.colorOf("blue").argb

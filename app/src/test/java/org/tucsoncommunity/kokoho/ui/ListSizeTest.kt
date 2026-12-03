@@ -5,11 +5,8 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
 import org.tucsoncommunity.kokoho.R
-import org.tucsoncommunity.kokoho.data.DetectionEntity
-import org.tucsoncommunity.kokoho.online.WazePolice
 import org.tucsoncommunity.kokoho.util.Prefs
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -20,7 +17,7 @@ import org.robolectric.annotation.Config
 
 /** Settings › Appearance › List size: what each size shows, for alerting rows too, and sizes switching back. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class ListSizeTest {
     private lateinit var activity: AppCompatActivity
     private lateinit var parent: FrameLayout
@@ -97,21 +94,6 @@ class ListSizeTest {
     }
 
     @Test
-    fun historyDenseMergesTheLines() {
-        val a = DetectionAdapter({}).apply { size = Prefs.ListSize.DENSE }
-        a.submitList(listOf(DetectionEntity(mac = "00:25:DF:12:34:56", label = "Axon body camera", category = "BODY_CAM",
-            confidence = 90, rssi = -62, timestamp = 1_700_000_000_000L, source = "BLE")))
-        val h = a.onCreateViewHolder(parent, 0)
-        a.onBindViewHolder(h, 0)
-        assertEquals(View.GONE, h.binding.macText.visibility)
-        assertTrue(h.binding.metaText.text.toString().startsWith("00:25:DF:12:34:56"))
-        a.size = Prefs.ListSize.REGULAR
-        a.onBindViewHolder(h, 0)
-        assertEquals(View.VISIBLE, h.binding.macText.visibility)
-        assertFalse(h.binding.metaText.text.toString().startsWith("00:25:DF:12:34:56"))
-    }
-
-    @Test
     fun flashIsOneBeatFromTheClock() {
         val low = 0x26D0503C; val high = 0xE6D0503C.toInt()
         assertEquals(low, DeviceAdapter.flashColor(low, high, 0))
@@ -122,18 +104,5 @@ class ListSizeTest {
         assertEquals(DeviceAdapter.flashColor(low, high, 1_700_000_000_123L), DeviceAdapter.flashColor(low, high, 1_700_000_000_123L))
         val mid = DeviceAdapter.flashColor(low, high, DeviceAdapter.FLASH_MS / 2)
         assertTrue(mid != low && mid != high)
-    }
-
-    @Test
-    fun wazeRowSaysHowLongAgoAndHowManyReports() {
-        val now = 1_700_000_000_000L
-        fun r(published: Long?, thumbs: Int) = WazePolice.Report("a", 0.0, 0.0, published, null, null, thumbs, null)
-        assertEquals("12 min ago · 3 reports", WazePolice.reportsText(r(now - 12 * 60_000, 2), now))
-        assertEquals("just now · 1 report", WazePolice.reportsText(r(now - 20_000, 0), now))
-        assertEquals("1 h 5 min ago · 1 report", WazePolice.reportsText(r(now - 65 * 60_000, 0), now))
-        // No time from Waze: left out rather than a wrong "just now".
-        assertEquals("2 reports", WazePolice.reportsText(r(null, 1), now))
-        // A clock a little ahead of the phone's.
-        assertEquals("just now · 1 report", WazePolice.reportsText(r(now + 30_000, 0), now))
     }
 }

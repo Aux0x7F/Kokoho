@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 
 /** Live alerts stop once a flagged device is out of range, and a removed watchlist match doesn't linger. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class AlertRangeTest {
 
     private val t0 = 1_000_000L

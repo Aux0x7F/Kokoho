@@ -1,8 +1,8 @@
 package org.tucsoncommunity.kokoho.ui
 
 import org.tucsoncommunity.kokoho.detect.Advert
-import org.tucsoncommunity.kokoho.esp.HeardBy
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
+import org.tucsoncommunity.kokoho.usb.HeardBy
 
 /**
  * How long a device stays in the live list and radar after it was last heard (Settings >
@@ -51,23 +51,12 @@ object LiveWindow {
     fun alerting(s: DeviceRegistry.Snapshot, now: Long = System.currentTimeMillis()): Boolean =
         s.best?.listOnly == false && !org.tucsoncommunity.kokoho.data.WhitelistCache.contains(s.mac) && inRange(s, now)
 
-    fun keep(s: DeviceRegistry.Snapshot, now: Long, bleMs: Long, wifiMs: Long, externalMs: Long = wifiMs,
-             meshMs: Long = HeardBy.MESH_HOLD_MS): Boolean {
+    fun keep(s: DeviceRegistry.Snapshot, now: Long, bleMs: Long, wifiMs: Long, externalMs: Long = wifiMs): Boolean {
         if (s.following || s.known?.favorite == true) return true
         val wifi = Advert.Source.WIFI in s.sources || s.source == Advert.Source.WIFI
-        // A flagged device never leaves the list while it still alerts (bubble, banner, beeps).
         if (s.best != null && inRange(s, now)) return true
-        // Heard over the mesh: its own time (Settings), by default until the sender repeats it (see HeardBy.peerMesh).
-        if (HeardBy.peerMesh.recent(s.mac, now)) {
-            if (HeardBy.peerMesh.within(s.mac, meshMs, now)) return true
-            val alsoHere = HeardBy.phone.recent(s.mac, now) || HeardBy.esp.recent(s.mac, now) ||
-                HeardBy.usb.recent(s.mac, now) || HeardBy.usbBt.recent(s.mac, now)
-            if (!alsoHere) return false
-        }
         val phoneMs = if (wifi) wifiMs else bleMs
-        // Heard by an ESP32 board, a USB adapter or a linked Sentinel: its own time, or the longer one when the
-        // phone hears it too.
-        val external = HeardBy.esp.recent(s.mac, now) || HeardBy.usb.recent(s.mac, now) || HeardBy.usbBt.recent(s.mac, now) || HeardBy.peer.recent(s.mac, now)
+        val external = HeardBy.usb.recent(s.mac, now) || HeardBy.usbBt.recent(s.mac, now)
         val ms = when {
             !external -> phoneMs
             HeardBy.phone.recent(s.mac, now) -> maxOf(phoneMs, externalMs)

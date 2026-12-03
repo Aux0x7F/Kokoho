@@ -41,11 +41,7 @@ import org.tucsoncommunity.kokoho.sdr.RadioLog
 import org.tucsoncommunity.kokoho.sdr.SdrRadio
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
 import org.tucsoncommunity.kokoho.settings.SettingsActivity
-import org.tucsoncommunity.kokoho.ui.AntennaCheckActivity
-import org.tucsoncommunity.kokoho.ui.DetectionLogActivity
 import org.tucsoncommunity.kokoho.ui.DeviceDetailActivity
-import org.tucsoncommunity.kokoho.ui.P25Activity
-import org.tucsoncommunity.kokoho.ui.WaterfallActivity
 import org.tucsoncommunity.kokoho.util.UpdateChecker
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1830,26 +1826,6 @@ class KokohoViews(
             })
         }
 
-        addCard(
-            "P25 Trunking & Talkgroup Monitor",
-            "Live P25 control channel decode, talkgroups, NACs, and close mobile input checks"
-        ) { activity.startActivity(Intent(activity, P25Activity::class.java)) }
-
-        addCard(
-            "Radio Waterfall & Channel Spectrum",
-            "Live RTL-SDR spectrum waterfall and narrowband frequency hold"
-        ) { activity.startActivity(Intent(activity, WaterfallActivity::class.java)) }
-
-        addCard(
-            "Antenna & NOAA Weather Check",
-            "Verify RTL-SDR receive sensitivity against 162.400-162.550 MHz NOAA weather stations"
-        ) { activity.startActivity(Intent(activity, AntennaCheckActivity::class.java)) }
-
-        addCard(
-            "Logs",
-            "Chronological detection & telemetry log with archive export"
-        ) { activity.startActivity(Intent(activity, DetectionLogActivity::class.java)) }
-
         val updateCardTitle = TextView(activity).apply {
             text = "Update App"
             textSize = 15.5f
@@ -1926,16 +1902,7 @@ class KokohoViews(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val fullLogBtn = MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Archive / Export"
-            textSize = 12f
-            setOnClickListener {
-                activity.startActivity(Intent(activity, DetectionLogActivity::class.java))
-            }
-        }
-
         headerRow.addView(title)
-        headerRow.addView(fullLogBtn)
         wrapper.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })

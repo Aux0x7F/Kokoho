@@ -13,7 +13,7 @@ import java.io.File
 
 /** One-button updates: reading the release, what Android's answers mean, and refusing a wrong file. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = android.app.Application::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class UpdateInstallerTest {
 
     private val release = """
@@ -85,16 +85,16 @@ class UpdateInstallerTest {
     }
 
     @Test
-    fun theAutomaticCheckIsDueAfterSixHoursOrSoonerAfterAFailure() {
-        val h = 3_600_000L; val now = 100 * h
+    fun theAutomaticCheckIsDueAfterOneMinuteOrSoonerAfterAFailure() {
+        val m = 60_000L; val now = 100 * m
         assertTrue("never checked", UpdateChecker.due(0L, now))
-        assertTrue("six hours later", UpdateChecker.due(now - 6 * h, now))
-        assertTrue("not yet", !UpdateChecker.due(now - 5 * h, now))
-        // A check that couldn't reach GitHub at time T is recorded as T - 6 h + 30 min: due again 30 minutes after T.
-        val t = now; val recorded = t - 6 * h + h / 2
-        assertTrue("10 minutes after a failure", !UpdateChecker.due(recorded, t + h / 6))
-        assertTrue("30 minutes after a failure", UpdateChecker.due(recorded, t + h / 2))
-        assertTrue("a clock set back never blocks it", UpdateChecker.due(now + h, now))
+        assertTrue("one minute later", UpdateChecker.due(now - m, now))
+        assertTrue("not yet", !UpdateChecker.due(now - 30_000L, now))
+        // A check that couldn't reach Hub at time T is recorded as T - 60 s + 30 s: due again 30 s after T.
+        val t = now; val recorded = t - m + 30_000L
+        assertTrue("10 seconds after a failure", !UpdateChecker.due(recorded, t + 10_000L))
+        assertTrue("30 seconds after a failure", UpdateChecker.due(recorded, t + 30_000L))
+        assertTrue("a clock set back never blocks it", UpdateChecker.due(now + m, now))
     }
 
     @Test

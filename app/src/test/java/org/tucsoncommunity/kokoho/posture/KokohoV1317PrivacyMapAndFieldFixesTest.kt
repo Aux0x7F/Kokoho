@@ -287,7 +287,7 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
         val dialog = ShadowDialog.getLatestDialog()
         assertNotNull(dialog)
         val decor = dialog.window!!.decorView
-        val bugInput = findViewsByType(decor, EditText::class.java).single()
+        val bugInput = findViewsByType(decor, EditText::class.java).first()
         bugInput.setText("Dropped pin false echo near intersection")
         val submitBtn = findViewsByType(decor, TextView::class.java)
             .first { it.text?.toString() == "Submit Bug Report" && it.isClickable }
@@ -368,10 +368,11 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
         waitUntil { captured.count { it.path == "/v1/witness" } >= 2 }
 
         // 3. Civilian pill inside Mode.CONFIRM_ADJUST absorbs False Positive -> report_kind = FALSE_POSITIVE
+        val fpUuid = KokohoPostureEngine.deterministicUuidV5("hw:mac:00:30:44:99:88:78")
         KokohoReportWizard.open(
             activity = act,
             mode = KokohoReportWizard.Mode.CONFIRM_ADJUST,
-            existingEntityUuid = detUuid,
+            existingEntityUuid = fpUuid,
             initialAgency = KokohoAgency.UNKNOWN,
             droppedLat = 32.2160,
             droppedLon = -110.9620
@@ -399,7 +400,7 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         run {
             val decor = ShadowDialog.getLatestDialog().window!!.decorView
-            findViewsByType(decor, EditText::class.java).single().setText("Unenrolled map glitch")
+            findViewsByType(decor, EditText::class.java).first().setText("Unenrolled map glitch")
             findViewsByType(decor, TextView::class.java)
                 .first { it.text?.toString() == "Submit Bug Report" && it.isClickable }
                 .performClick()

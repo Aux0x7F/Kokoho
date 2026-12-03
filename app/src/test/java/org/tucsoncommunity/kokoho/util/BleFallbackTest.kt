@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 
 /** The extended Bluetooth scan falls back to the ordinary one after the phone's Bluetooth stops twice, until Android updates. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class BleFallbackTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 

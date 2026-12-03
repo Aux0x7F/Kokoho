@@ -41,8 +41,17 @@ class KokohoGraphJniParityTest {
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
         KokohoSignatures.ensureLoaded(ctx)
+        KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
+        KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
+        KokohoHubClient.clearCachedObjects()
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.clearTrailsForTest()
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.shared.clear()
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.latest = emptyList()
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.latestAt = 0L
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.local = emptyList()
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.localAt = 0L
         KokohoPostureEngine.clearLocalState()
-        KokohoEntityLedger.clearAll(ctx)
+        KokohoEntityLedger.clearAll(ctx, synchronous = true)
         DeviceRegistry.clear()
         RadioLog.clear()
     }

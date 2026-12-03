@@ -25,7 +25,7 @@ import java.io.ByteArrayOutputStream
 /** Custom themes: reading, saving, sharing as a file, importing part by part, the settings backup, and the colours they make. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], application = android.app.Application::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class CustomThemeTest {
 
     private val ctx get() = ApplicationProvider.getApplicationContext<Context>()

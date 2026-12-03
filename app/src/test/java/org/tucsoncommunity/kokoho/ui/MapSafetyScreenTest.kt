@@ -18,9 +18,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 
-/** What the full screen map and the main screen say when the map closed the app while starting. */
+/** What the main screen says when the map closed the app while starting. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [34], application = Application::class)
 class MapSafetyScreenTest {
     private lateinit var ctx: Context
 
@@ -33,31 +33,6 @@ class MapSafetyScreenTest {
     }
 
     private fun titleOf(d: AlertDialog) = d.findViewById<android.widget.TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString()
-
-    /** A second start-up crash in a row (OpenGL already tried). */
-    private fun secondCrash() {
-        ctx.getSharedPreferences("map_safety", Context.MODE_PRIVATE).edit()
-            .putBoolean("opengl", true).putLong("armed_at", 1L).putString("armed_provider", "OPENFREEMAP").commit()
-    }
-
-    @Test
-    fun theFullScreenMapAsksBeforeTryingAgainAndLeavesWhenNotNow() {
-        secondCrash()
-        val controller = Robolectric.buildActivity(MapActivity::class.java).create()
-        val activity = controller.get()
-        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
-        assertTrue(dialog.isShowing)
-        assertEquals(MapSafetyUi.OFF_TITLE, titleOf(dialog))
-        assertEquals("Try the map again", dialog.getButton(DialogInterface.BUTTON_POSITIVE).text.toString())
-        assertNotNull(dialog.getButton(DialogInterface.BUTTON_NEGATIVE))
-        assertTrue("the map is not started behind the question",
-            activity.supportFragmentManager.findFragmentById(org.tucsoncommunity.kokoho.R.id.mapHost) == null)
-        assertEquals("the saved main screen view lost the map", setOf("list"), Prefs.viewPanes(ctx))
-
-        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        assertTrue("Not now closes the screen", activity.isFinishing)
-    }
 
     @Test
     fun theMainScreenJustSaysSo() {

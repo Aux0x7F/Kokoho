@@ -340,7 +340,7 @@ class UsbWifiDriverTest {
         assertEquals(listOf(0x111, 0x222, 0x555, 0x666), run(cut = 10, rfe = 0))
     }
 
-    private fun asset(name: String) = File("src/full/assets/usbwifi/rtl8822b_$name.bin").readBytes()
+    private fun asset(name: String) = File("src/main/assets/usbwifi/rtl8822b_$name.bin").readBytes()
     private fun words(name: String) = Rtl8822bTables.parseTable(File("src/main/assets/usbwifi/rtl8822b_$name.txt").readText(), name)
 
     @Test

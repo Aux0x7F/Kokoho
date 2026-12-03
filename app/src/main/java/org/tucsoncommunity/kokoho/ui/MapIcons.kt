@@ -7,65 +7,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
-import org.tucsoncommunity.kokoho.BuildConfig
-import org.tucsoncommunity.kokoho.alpr.KnownCamera
-import org.osmdroid.config.Configuration
-import java.io.File
 
-/** Map pieces shared by the phone map and the Android Auto map. */
+/** Map marker icons shared across MapLibre layers. */
 object MapIcons {
-
-    /** CCTV cameras and their view: public ones slate, private ones brown-grey. */
-    const val CCTV_PUBLIC_COLOR = 0xFF455A64.toInt()
-    const val CCTV_PRIVATE_COLOR = 0xFF8D6E63.toInt()
-
-    /** A small CCTV camera (body on a bracket) for the OpenStreetMap CCTV layer. */
-    fun cctvIcon(dp: Float, private: Boolean): Bitmap {
-        val w = (16 * dp).toInt(); val h = (14 * dp).toInt()
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val color = if (private) CCTV_PRIVATE_COLOR else CCTV_PUBLIC_COLOR
-        val body = RectF(1.5f * dp, 2 * dp, w - 3 * dp, 8 * dp)
-        p.color = color
-        c.drawRoundRect(body, 2 * dp, 2 * dp, p)
-        c.drawRect(w / 2f - 1 * dp, 8 * dp, w / 2f + 1 * dp, h - 1.5f * dp, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * dp; p.color = Color.WHITE
-        c.drawRoundRect(body, 2 * dp, 2 * dp, p)
-        p.style = Paint.Style.FILL
-        c.drawCircle(w - 4.5f * dp, 5 * dp, 1.3f * dp, p)
-        return bmp
-    }
-
-    /** osmdroid: identify ourselves to the tile server (OSM tile policy), cache tiles privately. */
-    fun configureOsm(context: Context) {
-        Configuration.getInstance().apply {
-            userAgentValue = "${BuildConfig.APPLICATION_ID}/${BuildConfig.VERSION_NAME}"
-            osmdroidBasePath = File(context.cacheDir, "osmdroid")
-            osmdroidTileCache = File(context.cacheDir, "osmdroid/tiles")
-        }
-    }
-
-    fun cameraColor(kind: KnownCamera.Kind): Int = when (kind) {
-        KnownCamera.Kind.ALPR -> 0xFFB3261E.toInt()
-        KnownCamera.Kind.SPEED -> 0xFFE08A00.toInt()
-        KnownCamera.Kind.RED_LIGHT -> 0xFF7B1FA2.toInt()
-    }
-
-    /** A small camera glyph, distinct from the round device dots: red plate reader, amber speed, purple red-light. */
-    fun cameraIcon(dp: Float, kind: KnownCamera.Kind): Bitmap {
-        val w = (22 * dp).toInt(); val h = (16 * dp).toInt()
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val body = RectF(1 * dp, 3 * dp, w - 1 * dp, h - 1 * dp)
-        p.color = cameraColor(kind)
-        c.drawRoundRect(body, 3 * dp, 3 * dp, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * dp; p.color = Color.WHITE
-        c.drawRoundRect(body, 3 * dp, 3 * dp, p)
-        c.drawCircle(w / 2f, (h + 2 * dp) / 2f, 3.5f * dp, p)
-        return bmp
-    }
 
     const val POLICE_AIRCRAFT_COLOR = 0xFF5E35B1.toInt()
     /** Other aircraft under the map's Aircraft filter. */

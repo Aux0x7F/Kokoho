@@ -27,10 +27,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.tucsoncommunity.kokoho.databinding.ActivityMapBinding
 import org.tucsoncommunity.kokoho.detect.DeviceIntel
-import org.tucsoncommunity.kokoho.nav.NavCamera
-import org.tucsoncommunity.kokoho.nav.NavSearchActivity
-import org.tucsoncommunity.kokoho.nav.Navigator
-import org.tucsoncommunity.kokoho.nav.Place
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.Tier
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
@@ -444,8 +440,6 @@ class MapFragment : Fragment() {
     private var cardSeen = -1
 
     private var engine: MapEngine? = null
-    private var nav: MapNav? = null
-    private var navArgsHandled = false
     private var alertCards: AlertCardController? = null
     private var stopAlertCards: (() -> Unit)? = null
     private var stopLiveRead: (() -> Unit)? = null
@@ -454,7 +448,6 @@ class MapFragment : Fragment() {
     private val map: MapEngine? get() = rf?.map
     private var lastFix: Location? = null
     private var smoothKmh = -1f
-    private var stopObservingBulk: (() -> Unit)? = null
     private var stopTrustStateListener: (() -> Unit)? = null
     private var stopThemeListener: (() -> Unit)? = null
     private var syncMilPillState: (() -> Unit)? = null
@@ -478,58 +471,6 @@ class MapFragment : Fragment() {
         }
         pendingWizardPhotoCb = null
     }
-
-    /** Where to? The search screen's answer: a destination (plan the routes) or a stop on the way. */
-    private val searchLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
-        if (r.resultCode != android.app.Activity.RESULT_OK || !alive) return@registerForActivityResult
-        val place = NavSearchActivity.placeOf(r.data) ?: return@registerForActivityResult
-        when (r.data?.getStringExtra(NavSearchActivity.EXTRA_MODE)) {
-            NavSearchActivity.MODE_STOP -> Navigator.addStop(act, place)
-            // The pane on the main screen stays where it is: the card and routes open in it, and only a tap on
-            // the guidance banner or arrival time goes to the full screen map.
-            else -> nav?.showPlace(place, plan = true)
-        }
-    }
-
-    private val navHost = object : MapNav.Host {
-        override fun navLookAtRoute() {
-            if (following) { following = false; applyMode(animate = false); styleFollowButton() }
-        }
-
-        override fun navGuidingChanged(on: Boolean) {
-            if (!alive) return
-            binding.root.keepScreenOn = on && Prefs.navKeepScreenOn(act)
-            // The Record / Traces bar gives way to the arrival bar while you are being guided.
-            // In the small pane the round buttons stay while guiding: they sit just above the arrival bar.
-            if (!embedded) { binding.controls.visibility = if (on || immersive) View.GONE else View.VISIBLE; layoutBottomInset() }
-            if (on) { following = true; userZoom = false; applyMode(animate = true); styleFollowButton() }
-            else { lastZoomTarget = 0.0; applyMode(animate = true) } // the zoom for a turn goes with the guidance
-            renderLive()
-        }
-
-        override fun navCheckStyle() {
-            if (alive && rf != null && rf?.isDark != darkTiles()) loadStyle()
-        }
-
-        override fun navSearch(mode: String) = searchLauncher.launch(NavSearchActivity.intent(act, mode))
-
-        override fun navOpenFull(place: Place?) = openFullMap(place)
-
-        override fun navPanelsChanged() { if (alive) { renderLive(); fitSideButtonsSoon(); layoutBottomInset() } }
-    }
-
-    /** The map on its own screen, on [place] to plan a route to when given (else on the route being followed). */
-    private fun openFullMap(place: Place?) {
-        startActivity(fullMapIntent().apply {
-            if (place != null) {
-                putExtra(EXTRA_NAV_NAME, place.name); putExtra(EXTRA_NAV_ADDRESS, place.address)
-                putExtra(EXTRA_NAV_LAT, place.lat); putExtra(EXTRA_NAV_LON, place.lon)
-            }
-        })
-    }
-
-    /** The map on its own screen, looking where this one looks (see [MapScreens], written as this one pauses). */
-    private fun fullMapIntent() = Intent(act, MapActivity::class.java)
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = ActivityMapBinding.inflate(inflater, container, false)
@@ -581,11 +522,9 @@ class MapFragment : Fragment() {
         binding.root.addOnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob -> if (r - l != or - ol || bt - t != ob - ot) { placeScaleBar(); fitSideButtonsSoon() } }
 
         createEngine(savedInstanceState, null)
-        nav = null // Navigation features removed in v1.3.0
         if (!embedded) {
             val cards = AlertCardController(act, binding, { lastFix ?: knownFix() }) { lat, lon ->
                 if (following) setFollow(false, quiet = true)
-                navHost.navLookAtRoute()
                 rf?.map?.easeTo(lat, lon, ms = 500)
             }
             alertCards = cards
@@ -600,7 +539,6 @@ class MapFragment : Fragment() {
 
         org.tucsoncommunity.kokoho.posture.KokohoDirectory.preloadAsync(act)
         org.tucsoncommunity.kokoho.posture.KokohoEntityLedger.preloadAsync(act)
-        observeBulk()
         binding.recordButton.visibility = View.GONE
         org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(act)
         viewLifecycleOwner.lifecycleScope.launch {
@@ -615,17 +553,10 @@ class MapFragment : Fragment() {
         }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                val stopWaze = org.tucsoncommunity.kokoho.online.WazePolice.addListener {
-                    activity?.runOnUiThread { if (alive && viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) renderLive() }
-                }
-                try {
-                    while (isActive) {
-                        renderLive()
-                        rf?.safe("static") { rf?.maybeRedrawStatic() }
-                        delay(3_000)
-                    }
-                } finally {
-                    stopWaze()
+                while (isActive) {
+                    renderLive()
+                    rf?.safe("static") { rf?.maybeRedrawStatic() }
+                    delay(3_000)
                 }
             }
         }
@@ -835,50 +766,28 @@ class MapFragment : Fragment() {
                 if (alive) renderLive()
             }
             r.safe("static") { r.maybeRedrawStatic(force = true) }
-            r.safe("nav") { nav?.redraw() }
-            // Opened from a search on the main screen's map: the routes to that place.
-            // (Not again after a rotation once you are being guided: that would plan a second route over the first.)
-            if (!navArgsHandled && args.containsKey(EXTRA_NAV_LAT) && !Navigator.active) {
-                navArgsHandled = true
-                nav?.showPlace(Place(args.getString(EXTRA_NAV_NAME).orEmpty(), args.getString(EXTRA_NAV_ADDRESS).orEmpty(),
-                    args.getDouble(EXTRA_NAV_LAT), args.getDouble(EXTRA_NAV_LON)), plan = true)
-            }
         }
     }
 
     /**
-     * Where the map first looks: a place it was opened on (an aircraft, a Waze report, a tower), else
+     * Where the map first looks: a place it was opened on (an aircraft or center coordinate), else
      * where you are or were (never open sea at street zoom), else a world view.
      */
     private fun placeCameraAtStart(m: MapEngine) {
         val planeHex = args.getString(EXTRA_AIRCRAFT)
-        val wazeId = args.getString(EXTRA_WAZE)
         val focusPlane = planeHex?.let { org.tucsoncommunity.kokoho.online.PoliceAircraft.current(it) }
-        val focusWaze = wazeId?.let { org.tucsoncommunity.kokoho.online.WazePolice.current(it) }
         val focus = focusPlane?.let { it.plane.lat to it.plane.lon }
-            ?: focusWaze?.let { it.report.lat to it.report.lon }
             ?: if (args.containsKey(EXTRA_CENTER_LAT)) args.getDouble(EXTRA_CENTER_LAT) to args.getDouble(EXTRA_CENTER_LON) else null
         if (focus != null) {
-            // Aircraft: room around it to see where it's going.
             m.jumpTo(focus.first, focus.second, (if (planeHex != null) 12.0 else 15.0) - ZOOM_SHIFT)
             centeredOnce = true
             binding.map.post {
                 if (!alive) return@post
                 when {
                     focusPlane != null -> rf?.showAircraft(focusPlane, myPosition())
-                    focusWaze != null -> MapDialogs.showWaze(act, focusWaze)
                     planeHex != null -> Toast.makeText(act, "No longer in range - this is where it was last seen", Toast.LENGTH_LONG).show()
-                    wazeId != null -> Toast.makeText(act, "This Waze report has expired - this is where it was", Toast.LENGTH_LONG).show()
                 }
             }
-            return
-        }
-        // The other map screen was looked at not long ago (opened full screen from the small map, or back to it):
-        // carry on from its view rather than snap north.
-        val shared = MapScreens.view?.takeIf { System.currentTimeMillis() - it.at < SHARED_VIEW_MS }
-        if (shared != null) {
-            viewSeen = MapScreens.version
-            lookAsShared(m, shared)
             return
         }
         val knownFix = knownFix()
@@ -889,41 +798,12 @@ class MapFragment : Fragment() {
         startedOnWorld = start.zoom <= MapStart.WORLD_ZOOM - ZOOM_SHIFT
         m.jumpTo(start.lat, start.lon, start.zoom)
         if (start.fresh) { centeredOnce = true; lastFix = knownFix }
-        // Live map: keep your position centred until you pan away.
         if (Permissions.granted(act, android.Manifest.permission.ACCESS_FINE_LOCATION)) following = true
         styleFollowButton()
     }
 
-    /** A live map, not a map opened on one thing (an aircraft, a Waze report, a place): its view is the one both map screens share. */
     private fun liveMap() =
         !args.containsKey(EXTRA_CENTER_LAT) && !args.containsKey(EXTRA_AIRCRAFT) && !args.containsKey(EXTRA_WAZE)
-
-    private fun lookAsShared(m: MapEngine, v: MapScreens.View) {
-        m.jumpTo(v.lat, v.lon, v.zoom)
-        m.easeTo(bearing = v.bearing, tilt = v.tilt, ms = 0)
-        centeredOnce = true
-        lastFix = knownFix()
-        following = v.following && Permissions.granted(act, android.Manifest.permission.ACCESS_FINE_LOCATION)
-        userZoom = following && v.userZoom
-        styleFollowButton()
-    }
-
-    /** Leaving the screen: the other map screen opens on what this one shows. */
-    private fun shareView() {
-        if (!liveMap()) return
-        val cam = map?.camera ?: return
-        if (kotlin.math.abs(cam.lat) < 1e-4 && kotlin.math.abs(cam.lon) < 1e-4) return // it never looked anywhere
-        MapScreens.save(MapScreens.View(cam.lat, cam.lon, cam.zoom, cam.bearing, cam.tilt, following, userZoom, System.currentTimeMillis()), nav?.card())
-        viewSeen = MapScreens.version; cardSeen = MapScreens.version
-    }
-
-    /** Back on screen: what the other map screen showed since (its view, its place card and routes). */
-    private fun pickUpShared() {
-        if (!liveMap()) return
-        if (cardSeen != MapScreens.version) { cardSeen = MapScreens.version; nav?.restore(MapScreens.card) }
-        val m = map ?: return // not up yet: it starts on the shared view
-        if (viewSeen != MapScreens.version) { viewSeen = MapScreens.version; MapScreens.view?.let { lookAsShared(m, it) } }
-    }
 
     /** Your position (lat, lon) for distances in the details, when known. */
     private fun myPosition(): Pair<Double, Double>? =
@@ -1161,7 +1041,6 @@ class MapFragment : Fragment() {
         b.themeButton.visibility = View.GONE
         b.mapSettingsButton.visibility = View.GONE
         b.fullscreenButton.visibility = View.GONE
-        b.speedGauge.visibility = View.GONE
         b.controls.visibility = View.GONE
         b.compactControls.visibility = View.GONE
         b.recordFab.visibility = View.GONE
@@ -1663,14 +1542,11 @@ class MapFragment : Fragment() {
         val b = _binding ?: return
         val gap = (8 * resources.displayMetrics.density).toInt()
         val box = b.statusBox
-        // On its side while guiding the banner fills the left and the arrival bar sits right under it: the credit goes
-        // to the free top right corner instead of being hidden under the bar.
-        val atEnd = wideScreen() && Navigator.active
-        val y = (if (atEnd) box.translationY.toInt() + gap / 2 else if (box.height > 0) box.bottom + box.translationY.toInt() + gap else box.top + box.translationY.toInt()).coerceAtLeast(gap)
+        val y = (if (box.height > 0) box.bottom + box.translationY.toInt() + gap else box.top + box.translationY.toInt()).coerceAtLeast(gap)
         // The credit wraps to a second line rather than run under the compass and follow buttons at the right.
         val d = resources.displayMetrics.density
         val (brandW, brandH) = engine?.brandingDp ?: (0f to 0f)
-        if (brandW > 0f && !atEnd) {
+        if (brandW > 0f) {
             // Mapbox: its logo and info button at the very top, the credit line beside them, the scale under them.
             val rowH = (brandH * d).toInt()
             engine?.placeBranding(y, false)
@@ -1680,7 +1556,6 @@ class MapFragment : Fragment() {
             b.osmCredit.translationX = brandW * d - b.osmCredit.left
             b.osmCredit.translationY = (y + (rowH - b.osmCredit.height) / 2).toFloat()
             b.scaleBar.translationY = (y + maxOf(rowH, b.osmCredit.height) + gap / 2).toFloat()
-            placeGauge()
             return
         }
         b.scaleBar.translationY = y.toFloat()
@@ -1689,25 +1564,14 @@ class MapFragment : Fragment() {
         }
         val scaleH = if (b.scaleBar.visibility == View.GONE) 0 else b.scaleBar.height
         b.osmCredit.translationY = (y + scaleH).toFloat()
-        b.osmCredit.translationX = if (atEnd && b.osmCredit.width > 0) (b.root.width - b.osmCredit.width - b.osmCredit.left - gap).toFloat() else 0f
+        b.osmCredit.translationX = 0f
         // Mapbox's logo and info button just under the credit line.
-        engine?.placeBranding(y + scaleH + b.osmCredit.height + gap / 2, atEnd)
-        placeGauge()
+        engine?.placeBranding(y + scaleH + b.osmCredit.height + gap / 2, false)
     }
-
-    /** The CCTV line on one short line for the small pane: "CCTV 7/8 · 60 found". */
-    private fun shortCctv(line: String) =
-        line.replace("CCTV: downloading around you, ", "CCTV ").replace(" areas, ", " · ").replace(" area, ", " · ")
 
     private fun updateScale() {
         val m = map ?: return
         val b = _binding ?: return
-        // The small pane while guiding has no room for it between the turn banner and the buttons above the
-        // arrival bar: the credit moves up in its place.
-        if ((embedded || wideScreen()) && Navigator.active) {
-            if (b.scaleBar.visibility != View.GONE) { b.scaleBar.visibility = View.GONE; placeScaleBar() }
-            return
-        }
         val wasGone = b.scaleBar.visibility == View.GONE
         // Tilted, the scale differs across the screen: no single scale to show.
         if (m.camera.tilt > 5) { b.scaleBar.visibility = View.INVISIBLE; if (wasGone) placeScaleBar(); return }
@@ -1962,36 +1826,9 @@ class MapFragment : Fragment() {
     /** The newest fix from the screen's own GPS (not a position remembered from before). */
     private var gpsFix: Location? = null
 
-    /** Speedometer disabled in v1.3.0: always hidden. */
-    private fun updateGauge() {
-        val b = _binding ?: return
-        if (b.speedGauge.visibility != View.GONE) {
-            b.speedGauge.visibility = View.GONE
-            fitSideButtonsSoon()
-        }
-    }
+    private fun updateGauge() = Unit
 
-    /**
-     * The gauge sits bottom left, just above whatever is at the bottom of the screen on that side: the filter chips, the
-     * Record bar, the arrival bar or place card, or the small pane's row of round buttons (which may ride above the arrival
-     * bar). Only moved, never resized: no layout pass of its own.
-     */
-    private fun placeGauge() {
-        val b = _binding ?: return
-        val g = b.speedGauge
-        if (g.visibility != View.VISIBLE || b.root.height == 0) return
-        val d = resources.displayMetrics.density
-        var top = b.root.height.toFloat() - (if (embedded) 0 else bottomInset)
-        for (p in listOf(b.navCard, b.navBar, b.mapFilterScroll, b.controls)) {
-            if (p.visibility == View.VISIBLE && p.height > 0) top = minOf(top, (b.bottomPanel.top + p.top).toFloat())
-        }
-        val row = b.compactControls
-        if (row.visibility == View.VISIBLE && row.height > 0) top = minOf(top, row.top + row.translationY)
-        // Never over the scale and the credit line at the top left: a short pane gives up the gap above the buttons first.
-        val below = listOf(b.osmCredit, b.scaleBar).filter { it.visibility == View.VISIBLE && it.height > 0 }
-            .maxOfOrNull { it.top + it.translationY + it.height + 4 * d } ?: 0f
-        g.translationY = maxOf(-(b.root.height - top + 8 * d), below - g.top)
-    }
+    private fun placeGauge() = Unit
 
     // ---- Hiding the bars -------------------------------------------------------------------------------
 
@@ -2014,8 +1851,7 @@ class MapFragment : Fragment() {
 
     /**
      * Full screen map hiding even more: the toolbar, the status and navigation bars, the filter chips, the Record bar and the
-     * status line go; the map, its round buttons, the speedometer, the alert cards and the turn banner and arrival bar while
-     * guiding stay (the credit line too - it is the map's licence).
+     * status line go; the map, its round buttons, and the alert cards stay (the credit line too - it is the map's licence).
      */
     private fun applyImmersive() {
         val b = _binding ?: return
@@ -2029,7 +1865,7 @@ class MapFragment : Fragment() {
         bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (on || Prefs.fullscreen(act)) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
         b.mapFilterScroll.visibility = View.GONE
-        b.controls.visibility = if (on || Navigator.active) View.GONE else View.VISIBLE
+        b.controls.visibility = if (on) View.GONE else View.VISIBLE
         layoutBottomInset()
         renderLive()
         fitSideButtonsSoon()
@@ -2058,7 +1894,7 @@ class MapFragment : Fragment() {
         val m = map ?: return
         applyMarker()
         if (!m.startPuck()) return
-        (lastFix ?: knownFix())?.let { m.pushFix(steady(onRoute(it))) }
+        (lastFix ?: knownFix())?.let { m.pushFix(steady(it)) }
         applyMode(animate = false)
     }
 
@@ -2081,13 +1917,10 @@ class MapFragment : Fragment() {
         if (!MapGps.shouldAcceptLiveFix(bestFix, lastFix)) return
         lastFix = bestFix
         gpsFix = bestFix
-        if (shouldRecenter(Prefs.mapAutoRecenter(act), following, true, Navigator.active, if (bestFix.hasSpeed()) bestFix.speed else 0f,
-                nav?.cardShown == true, android.os.SystemClock.elapsedRealtime() - touchedAt, Prefs.mapRecenterSec(act) * 1000L)) setFollow(true, quiet = true)
-        if (!Navigator.active && Prefs.mapSpeedometer(act) && Prefs.mapSpeedLimitLive(act) && bestFix.hasSpeed())
-            org.tucsoncommunity.kokoho.nav.SpeedLimits.Live.onFix(bestFix.latitude, bestFix.longitude, bestFix.speed)
-        updateGauge()
+        if (shouldRecenter(Prefs.mapAutoRecenter(act), following, true, false, if (bestFix.hasSpeed()) bestFix.speed else 0f,
+                false, android.os.SystemClock.elapsedRealtime() - touchedAt, Prefs.mapRecenterSec(act) * 1000L)) setFollow(true, quiet = true)
         val m = map?.takeIf { it.puckOn } ?: return
-        m.pushFix(steady(onRoute(bestFix)))
+        m.pushFix(steady(bestFix))
         val kmh = if (bestFix.hasSpeed()) bestFix.speed * 3.6f else 0f
         val before = smoothKmh
         smoothKmh = if (smoothKmh < 0f) kmh else smoothKmh * 0.7f + kmh * 0.3f
@@ -2099,36 +1932,14 @@ class MapFragment : Fragment() {
         // 3D: re-aim only when the speed changed enough to matter (no constant zoom pumping).
         val base = Prefs.mapDefaultZoom(act)
         val drives = is3d() || Prefs.mapHeadingUp(act)
-        // Zoom in as a turn comes up while guided, out again after it (the speed's own zoom otherwise).
-        val target = (if (drives) zoomFor(smoothKmh, base) else base) + turnBoost()
+        val target = if (drives) zoomFor(smoothKmh, base) else base
         val moved = kotlin.math.abs(target - lastZoomTarget) > 0.1
-        if ((drives && before < 0f) || (moved && (drives || Navigator.active))) { lastZoomTarget = target; applyMode(animate = true) }
+        if ((drives && before < 0f) || (moved && drives)) { lastZoomTarget = target; applyMode(animate = true) }
     }
 
-    private var snapState: org.tucsoncommunity.kokoho.nav.RouteProgress.State? = null
+    private fun onRoute(fix: Location): Location = fix
 
-    /** While guided and close to the route: the fix drawn on it, turned along it ([org.tucsoncommunity.kokoho.nav.RouteSnap]); else as it is. */
-    private fun onRoute(fix: Location): Location {
-        val route = org.tucsoncommunity.kokoho.nav.Navigator.route
-        if (!Navigator.active || route == null) { snapState = null; return fix }
-        val moving = fix.hasSpeed() && fix.speed >= HEADING_MIN_SPEED_MS && fix.hasBearing()
-        val s = org.tucsoncommunity.kokoho.nav.RouteSnap.snap(route, fix.latitude, fix.longitude, if (moving) fix.bearing.toDouble() else null,
-            if (fix.hasAccuracy()) fix.accuracy.toDouble() else null, snapState?.takeIf { route === snappedRoute })
-        snappedRoute = route
-        if (s == null) { snapState = null; return fix }
-        snapState = s.state
-        return Location(fix).apply {
-            latitude = s.lat; longitude = s.lon
-            if (moving) bearing = s.bearingDeg.toFloat()
-        }
-    }
-    private var snappedRoute: org.tucsoncommunity.kokoho.nav.Route? = null
-
-    /** Zoom levels added for the turn coming up (only while guiding). */
-    private fun turnBoost(): Double {
-        val s = Navigator.state ?: return 0.0
-        return if (Navigator.active) NavCamera.turnBoost(s.toManeuverM, smoothKmh.coerceAtLeast(0f)) else 0.0
-    }
+    private fun turnBoost(): Double = 0.0
     private var lastZoomTarget = 0.0
 
     // ---- Battery: the map's own GPS ---------------------------------------------------------------------
@@ -2317,13 +2128,13 @@ class MapFragment : Fragment() {
         following = on
         if (on) {
             userZoom = false
-            val freshest = MapGps.best(listOf(lastFix, ScanForegroundService.lastFix, org.tucsoncommunity.kokoho.nav.Navigator.lastFix, systemLastKnown()))
+            val freshest = MapGps.best(listOf(lastFix, ScanForegroundService.lastFix, systemLastKnown()))
                 ?: lastFix
                 ?: knownFix()
             if (freshest != null) {
                 lastFix = freshest
                 gpsFix = freshest
-                map?.takeIf { it.puckOn }?.pushFix(steady(onRoute(freshest)))
+                map?.takeIf { it.puckOn }?.pushFix(steady(freshest))
             }
             if (map?.puckOn != true && !quiet) Toast.makeText(act, "Waiting for a GPS fix...", Toast.LENGTH_SHORT).show()
             else if (freshest == null && !quiet) Toast.makeText(act, "Waiting for a GPS fix...", Toast.LENGTH_SHORT).show()
@@ -2352,7 +2163,7 @@ class MapFragment : Fragment() {
     }
 
     /** The best position known before this screen's own GPS answers: the freshest precise fix from any source (see [MapGps.best]). */
-    private fun knownFix(): Location? = MapGps.best(listOf(ScanForegroundService.lastFix, org.tucsoncommunity.kokoho.nav.Navigator.lastFix, systemLastKnown()))
+    private fun knownFix(): Location? = MapGps.best(listOf(ScanForegroundService.lastFix, systemLastKnown()))
 
     @SuppressLint("MissingPermission")
     private fun systemLastKnown(): Location? {
@@ -2381,20 +2192,10 @@ class MapFragment : Fragment() {
         super.onResume()
         runCatching { engine?.onResume() }
         swapEngineIfChanged()
-        pickUpShared()
         applyMarker() // back from Settings > Map: a new marker shows at once
         startGps()
         // Precise GPS while the map is on screen, so devices land where they were heard.
         ScanForegroundService.mapShown(act)
-        org.tucsoncommunity.kokoho.alpr.CctvStore.onChanged = { activity?.runOnUiThread { if (alive) rf?.safe("static") { rf?.maybeRedrawStatic(force = true); renderLive() } } }
-        viewLifecycleOwner.lifecycleScope.launch {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { org.tucsoncommunity.kokoho.alpr.AlprStore.load(act) }
-            rf?.safe("static") { rf?.maybeRedrawStatic(force = true) }
-        }
-        if (Prefs.showCctv(act)) viewLifecycleOwner.lifecycleScope.launch {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { org.tucsoncommunity.kokoho.alpr.CctvStore.load(act) }
-            rf?.safe("static") { rf?.maybeRedrawStatic(force = true) }
-        }
         if (rf != null && appliedStyleSig != currentStyleSig()) loadStyle()
         syncMilPillState?.invoke()
         syncModeCapsuleUi?.invoke()
@@ -2424,7 +2225,6 @@ class MapFragment : Fragment() {
     override fun onPause() {
         if (safetyArmed) { safetyArmed = false; MapSafety.disarm(act) } // paused normally: not a crash
         saveView()
-        shareView()
         stopGps()
         ScanForegroundService.mapHidden(act)
         runCatching { engine?.onPause() }
@@ -2445,13 +2245,10 @@ class MapFragment : Fragment() {
         stopAlertCards?.invoke(); stopAlertCards = null
         stopLiveRead?.invoke(); stopLiveRead = null
         alertCards?.hide(); alertCards = null
-        nav?.destroy(); nav = null
-        stopObservingBulk?.invoke()
         stopTrustStateListener?.invoke(); stopTrustStateListener = null
         stopThemeListener?.invoke(); stopThemeListener = null
         syncMilPillState = null
         syncModeCapsuleUi = null
-        org.tucsoncommunity.kokoho.alpr.CctvStore.onChanged = null
         stopGps()
         rf = null
         airborneOverlayView = null
@@ -2490,7 +2287,6 @@ class MapFragment : Fragment() {
         for ((f, chip) in filterChips) {
             val n = when (f) {
                 DeviceFilter.CELLS -> 0
-                DeviceFilter.WAZE -> org.tucsoncommunity.kokoho.online.WazePolice.latest.size
                 DeviceFilter.AIRCRAFT -> org.tucsoncommunity.kokoho.online.PoliceAircraft.all().size
                 DeviceFilter.RADIO, DeviceFilter.TALKGROUPS -> 0
                 else -> placed.count { f.matches(it) }
@@ -2552,36 +2348,23 @@ class MapFragment : Fragment() {
         updateFilterCounts(devices)
 
         val positioned = devices.count { it.place != null }
-        val download = when {
-            downloadsHidden -> null
-            bulkStatus() != null -> bulkStatus() // a camera download's progress wins
-            System.currentTimeMillis() - org.tucsoncommunity.kokoho.alpr.AlprStore.lastAutoFailureAt < CAMERA_FAIL_SHOWN_MS ->
-                "Couldn't download the cameras for this area (map server busy or offline) - retrying"
-            else -> null
-        }
-        val cctv = rf?.cctvLine?.takeUnless { downloadsHidden }
         val status = when {
-            download != null -> download
-            Navigator.active -> null // the guidance banner is the status
-            embedded && nav?.cardShown == true -> null
             !ScanForegroundService.isRunning -> null
             positioned == 0 -> "Scanning · waiting for GPS to place devices"
             embedded -> null
             else -> "Scanning · ${drawn.size} on map" + if (filter != DeviceFilter.ALL) " (${filter.label} only)" else ""
         }
-        val lines = listOfNotNull(status, cctv?.let { if (embedded) shortCctv(it) else it })
+        val lines = listOfNotNull(status)
         val text = lines.joinToString("\n")
         binding.statusText.text = text
         binding.statusText.maxLines = if (embedded) lines.size.coerceAtLeast(1) else Int.MAX_VALUE
         binding.statusText.ellipsize = if (embedded) android.text.TextUtils.TruncateAt.END else null
         val noRoom = embedded && rowCrowdsStatus(lines.size)
-        binding.statusText.visibility = if (text.isEmpty() || noRoom || (immersive && !Navigator.active)) View.GONE else View.VISIBLE
-        downloadShown = download != null || cctv != null
-        val dismissable = downloadShown && binding.statusText.visibility == View.VISIBLE
-        binding.statusDismiss.visibility = if (dismissable) View.VISIBLE else View.GONE
+        binding.statusText.visibility = if (text.isEmpty() || noRoom || immersive) View.GONE else View.VISIBLE
+        downloadShown = false
+        binding.statusDismiss.visibility = View.GONE
         binding.statusText.setPaddingRelative(binding.statusText.paddingStart, binding.statusText.paddingTop,
-            ((if (dismissable) 48 else 12) * resources.displayMetrics.density).toInt(), binding.statusText.paddingBottom)
-        updateGauge()
+            (12 * resources.displayMetrics.density).toInt(), binding.statusText.paddingBottom)
         binding.statusText.background.mutate().setTint(0xCC0B5C63.toInt())
     }
 
@@ -2593,50 +2376,9 @@ class MapFragment : Fragment() {
         }
     }
 
-    // ---- DeFlock downloads ----------------------------------------------------------------
-
-    /** Status text while a DeFlock download runs, or null when none does. */
-    private fun bulkStatus(): String? = when (val s = org.tucsoncommunity.kokoho.alpr.DeflockBulk.state) {
-        is org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.Downloading ->
-            "Downloading plate cameras · ${s.detail.ifEmpty { "${s.done}/${s.total} regions" }} · ${s.found} found"
-        is org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.CheckingExtras ->
-            "${s.cameras} plate cameras on the map · checking OpenStreetMap for more (up to 45 s)..."
-        else -> null
-    }
-
-    /** Follows every DeFlock download (from here, Settings or the weekly refresh) with the progress bar. */
-    private fun observeBulk() {
-        stopObservingBulk = org.tucsoncommunity.kokoho.alpr.DeflockBulk.observe { s ->
-            if (!alive) return@observe
-            val bar = binding.downloadProgress
-            when (s) {
-                is org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.Downloading -> {
-                    if (bar.isIndeterminate) { bar.visibility = View.INVISIBLE; bar.isIndeterminate = false }
-                    bar.visibility = View.VISIBLE
-                    bar.setProgressCompat((s.fraction * 100).toInt(), true)
-                }
-                is org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.CheckingExtras -> {
-                    // DeFlock's cameras are saved: show them now; the bar keeps moving for the extras.
-                    Prefs.setShowKnownAlpr(act, true)
-                    rf?.safe("static") { rf?.maybeRedrawStatic(force = true) }; refreshServiceLocation()
-                    bar.visibility = View.INVISIBLE; bar.isIndeterminate = true; bar.visibility = View.VISIBLE
-                }
-                is org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.Done -> {
-                    bar.visibility = View.GONE
-                    rf?.safe("static") { rf?.maybeRedrawStatic(force = true) }; refreshServiceLocation()
-                }
-                is org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.Failed -> {
-                    bar.visibility = View.GONE
-                }
-                org.tucsoncommunity.kokoho.alpr.DeflockBulk.State.Idle -> bar.visibility = View.GONE
-            }
-            bulkStatus()?.let { binding.statusText.text = it; binding.statusText.visibility = View.VISIBLE }
-        }
-    }
-
     // ---- Menu ---------------------------------------------------------------------------
 
-    /** Full screen: the action bar's menu. Embedded, the main screen's menu has the same items (Waze, Settings). */
+    /** Full screen: the action bar's menu. */
     private fun setupMenu() {
         if (embedded) return
         act.addMenuProvider(object : MenuProvider {
@@ -2646,8 +2388,6 @@ class MapFragment : Fragment() {
     }
 
     private fun addMenuItems(menu: Menu) {
-        menu.add(0, 13, 1, "Check Waze now")
-        menu.add(0, 14, 2, "Waze status")
         // The map's options live in Settings > Map.
         menu.add(0, 12, 0, "Map settings").apply {
             setIcon(org.tucsoncommunity.kokoho.R.drawable.ic_settings)
@@ -2658,8 +2398,6 @@ class MapFragment : Fragment() {
     private fun onMenuItem(itemId: Int): Boolean {
         return when (itemId) {
             12 -> { openMapSettings(); true }
-            13 -> { WazeUi.checkNow(act); true }
-            14 -> { WazeUi.openStatus(act); true }
             else -> false
         }
     }
