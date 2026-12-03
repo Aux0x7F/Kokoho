@@ -829,6 +829,34 @@ object DeviceRegistry {
         return false
     }
 
+    /**
+     * Flushes in-memory tracks exclusively heard via external USB Wi-Fi on disconnect
+     * so stale USB-only detections vanish immediately without touching onboard BLE/Wi-Fi tracks.
+     */
+    fun removeUsbExclusiveTracks(usbExclusiveMacs: Set<String>): Int {
+        if (usbExclusiveMacs.isEmpty()) return 0
+        val normalized = usbExclusiveMacs.mapTo(HashSet()) {
+            org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(it)
+        }.filterTo(HashSet()) { it.isNotEmpty() }
+        if (normalized.isEmpty()) return 0
+        var removed = 0
+        val iter = tracks.entries.iterator()
+        while (iter.hasNext()) {
+            val (key, track) = iter.next()
+            val normKey = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(key)
+            if (normKey !in normalized) continue
+            val isWifiOnly = synchronized(track) {
+                track.sources.all { it == Advert.Source.WIFI }
+            }
+            if (isWifiOnly) {
+                iter.remove()
+                apMiddleKey(key)?.let { mid -> apMiddleOctetsTracks[mid]?.remove(key) }
+                removed++
+            }
+        }
+        return removed
+    }
+
     /** Great-circle distance in metres (haversine). */
     fun metersBetween(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
         val r = 6_371_000.0

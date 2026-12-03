@@ -179,11 +179,12 @@ object UsbWifi {
 
     private fun supervisorSourceId(deviceName: String): String = "wifi:$deviceName"
 
-    /** Refreshes UsbSensorSupervisor liveness whenever BulkRx receives bytes from the active adapter. */
+    /** Refreshes UsbSensorSupervisor and SensorHealthSupervisor liveness whenever BulkRx receives bytes from the active adapter. */
     internal fun noteBulkRxActivity() {
         val s = current.get() ?: return
         if (!s.stopped) {
             UsbSensorSupervisor.onUsbActivity(supervisorSourceId(s.device), appContext)
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiActivity(s.device)
         }
     }
 
@@ -192,6 +193,7 @@ object UsbWifi {
         val s = current.get() ?: return
         if (s.stopped) return
         log("$tag: stall soft-reset invoked at ${elapsedMs} ms on ${s.device}")
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiStallSoftReset(s.device, elapsedMs)
     }
 
     /**
@@ -204,9 +206,21 @@ object UsbWifi {
         val ctx = appContext
         log("$tag: escalating ${elapsedMs} ms RX stall on ${s.device} to UsbSensorSupervisor drop")
         UsbSensorSupervisor.onUsbDropped(supervisorSourceId(s.device), "rx_stall_${elapsedMs}ms", ctx)
-        stopAdapter(s.device, "USB WiFi adapter stalled - reconnecting")
+        stopAdapter(s.device, "USB WiFi adapter stalled - reconnecting", reason = "rx_stall_${elapsedMs}ms", unexpectedDrop = true)
         if (ctx != null && receiver != null) {
             main.postDelayed({ if (receiver != null) connect(ctx, ask = false) }, 1_200L)
+        }
+    }
+
+    /** Reports bad-checksum RX stats for periodic hardware health auditing (e.g. RTL8814AU). */
+    internal fun reportBadChecksumStats(badChecksums: Long, totalFrames: Long) {
+        val s = current.get() ?: return
+        if (!s.stopped) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiBadChecksumAudit(
+                deviceName = s.device,
+                badChecksums = badChecksums,
+                totalFrames = totalFrames
+            )
         }
     }
 
@@ -336,14 +350,94 @@ object UsbWifi {
 
     internal fun weightPatrolChannels(plan: List<Int>): List<Int> = weightPatrolChannels(plan) { it }
 
-    /** [all]'s channels in the chosen band (2.4 GHz is 1-14); all of them when none are (a 2.4 GHz-only adapter on 5 GHz). */
-    fun hops(all: IntArray): IntArray = (share(all.toList()).filter { inBand(it > 14) }.takeIf { it.isNotEmpty() }
-        ?: all.filter { inBand(it > 14) }.takeIf { it.isNotEmpty() } ?: all.toList())
-        .let { p -> mostlyLow(p) { it <= 14 } }
-        .let { p -> weightPatrolChannels(p) { it } }
-        .let { p -> prioritizeDroneBeaconChannels(p, hasActiveUnpositionedDrone()) { it } }
-        .toIntArray()
-        .also { p -> current.get()?.planned?.addAll(p.asList()) }
+    /** [all]'s US-legal channels in the chosen band (strictly 1-11 on 2.4 GHz; zero ch 12/13/14). */
+    fun hops(all: IntArray): IntArray {
+        val usLegal = all.filter { org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.isUsLegalPatrolChannel(it) }
+            .ifEmpty { HOP_24.toList() }
+        return (share(usLegal).filter { inBand(it > 14) }.takeIf { it.isNotEmpty() }
+            ?: usLegal.filter { inBand(it > 14) }.takeIf { it.isNotEmpty() } ?: usLegal)
+            .let { p -> mostlyLow(p) { it <= 14 } }
+            .let { p -> weightPatrolChannels(p) { it } }
+            .let { p -> prioritizeDroneBeaconChannels(p, hasActiveUnpositionedDrone()) { it } }
+            .toIntArray()
+            .also { p -> current.get()?.planned?.addAll(p.asList()) }
+    }
+
+    private val wifiSchedulerLock = Any()
+    private var wifiSchedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.SchedulerState()
+
+    fun requestSsidMicroPark(mac: String, channel: Int, nowMs: Long = System.currentTimeMillis()) {
+        if (!org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.isUsLegalPatrolChannel(channel)) return
+        synchronized(wifiSchedulerLock) {
+            wifiSchedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.submitCue(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = wifiSchedulerState,
+                cue = org.tucsoncommunity.kokoho.capture.ScanCue.WifiTargetWithoutSsidCue(mac, channel),
+                sensorHealth = org.tucsoncommunity.kokoho.capture.SensorContext(usbWifiAttached = true),
+                kinematicState = org.tucsoncommunity.kokoho.capture.KinematicContext(),
+                nowMs = nowMs
+            )
+        }
+    }
+
+    fun onWifiSsidCaptured(mac: String, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(wifiSchedulerLock) {
+            wifiSchedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.markWifiSsidCaptured(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = wifiSchedulerState,
+                mac = mac,
+                nowMs = nowMs
+            )
+        }
+    }
+
+    fun requestDroneRidHold(channel: Int = 6, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(wifiSchedulerLock) {
+            wifiSchedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.submitCue(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = wifiSchedulerState,
+                cue = org.tucsoncommunity.kokoho.capture.ScanCue.DroneRidFrameCue(channel),
+                sensorHealth = org.tucsoncommunity.kokoho.capture.SensorContext(usbWifiAttached = true),
+                kinematicState = org.tucsoncommunity.kokoho.capture.KinematicContext(),
+                nowMs = nowMs
+            )
+        }
+    }
+
+    fun onDroneRidDecoded(channel: Int = 6, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(wifiSchedulerLock) {
+            wifiSchedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.markDroneRidDecoded(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = wifiSchedulerState,
+                channel = channel,
+                nowMs = nowMs
+            )
+        }
+    }
+
+    /**
+     * Returns an active bounded investigative hold (`WifiTargetWithoutSsidCue` or `DroneRidFrameCue`)
+     * if one is live for a channel tunable by [capableChannels], or null when normal patrol should advance.
+     */
+    internal fun activeInvestigativeHold(
+        capableChannels: IntArray,
+        nowMs: Long = System.currentTimeMillis()
+    ): org.tucsoncommunity.kokoho.capture.ScanCommand.WifiTune? = synchronized(wifiSchedulerLock) {
+        if (wifiSchedulerState.activeLeases.isEmpty()) return null
+        val outcome = org.tucsoncommunity.kokoho.capture.ScanScheduler.advance(
+            table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+            state = wifiSchedulerState,
+            sensorHealth = org.tucsoncommunity.kokoho.capture.SensorContext(
+                usbWifiAttached = true,
+                usbWifiCapableChannels = capableChannels.toList()
+            ),
+            kinematicState = org.tucsoncommunity.kokoho.capture.KinematicContext(),
+            nowMs = nowMs
+        )
+        wifiSchedulerState = outcome.nextState
+        val cmd = outcome.command as? org.tucsoncommunity.kokoho.capture.ScanCommand.WifiTune ?: return null
+        if (cmd.leaseKey != null && cmd.channel in capableChannels) cmd else null
+    }
 
     /** Primary Wi-Fi beacon / NAN Remote ID & DJI DroneID channels interleaved sparingly until GPS locks. */
     internal val DRONE_BEACON_PRIORITY_CHANNELS = setOf(1, 6, 11, 149)
@@ -462,10 +556,10 @@ object UsbWifi {
     private const val LOW_PER_HIGH = 3
 
     /**
-     * The 2.4 GHz channels in hop order. Neighbouring channels overlap (a beacon on 6 is heard from 5 and 7 too), so
-     * visiting them far apart in time halves the longest wait before an access point is heard again, at no cost.
+     * Strictly US FCC-legal 2.4 GHz channels (1-11; zero ch 12, 13, 14) sourced from [ScanStrategyTable].
+     * Non-overlapping primary channels (1, 6, 11) lead the hop order and are weighted 4:1 by patrol scheduling.
      */
-    val HOP_24 = intArrayOf(1, 6, 11, 3, 9, 2, 7, 13, 4, 10, 5, 8, 12)
+    val HOP_24 = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.allUs24Channels.toIntArray()
 
     /** The adapter waiting for its chip firmware (FOSS build, not downloaded yet), for [FirmwarePrompt]; null when none. */
     @Volatile var firmwareNeeded: Chip? = null
@@ -540,7 +634,7 @@ object UsbWifi {
                             val d = deviceOf(intent)
                             if (d != null && sessions.any { it.device == d.deviceName }) {
                                 UsbSensorSupervisor.onUsbDropped(supervisorSourceId(d.deviceName), "detached", app)
-                                stopAdapter(d.deviceName, "USB WiFi adapter unplugged")
+                                stopAdapter(d.deviceName, "USB WiFi adapter unplugged", reason = "detached", unexpectedDrop = true)
                             } else if (firmwareNeeded != null && d != null && chipOf(d) == firmwareNeeded) {
                                 firmwareNeeded = null; idle = ""; FirmwarePrompt.cancel(app)
                             }
@@ -583,7 +677,7 @@ object UsbWifi {
         for (s in sessions) {
             UsbSensorSupervisor.onUsbStopped(supervisorSourceId(s.device))
         }
-        stopAdapter(null, "")
+        stopAdapter(null, "", reason = "stopped", unexpectedDrop = false)
         onSightings = null
     }
 
@@ -646,6 +740,7 @@ object UsbWifi {
         s.status = "USB WiFi (${chip.name}) · starting…"
         sessions += s
         UsbSensorSupervisor.onUsbConnected(supervisorSourceId(d.deviceName), context)
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiConnected(d.deviceName, chip.name)
         log("Starting ${chip.name} (${"%04x:%04x".format(d.vendorId, d.productId)}) - Kokoho ${org.tucsoncommunity.kokoho.BuildConfig.VERSION_NAME}, " +
             "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}" +
             if (sessions.size > 1) " - adapter ${sessions.size} of ${sessions.size}, sharing the channels" else "")
@@ -705,30 +800,63 @@ object UsbWifi {
                 // It ended on its own (an error, a failed start): its last word stays up while nothing else runs.
                 if (sessions.isEmpty()) {
                     if (!s.stopped) idle = last
-                    notifyUsbWifiDisconnected()
+                    notifyUsbWifiDisconnected(s.device, reason = if (s.stopped) "stopped" else "driver_ended", unexpectedDrop = !s.stopped)
+                } else {
+                    org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiDisconnected(
+                        context = appContext,
+                        deviceName = s.device,
+                        reason = if (s.stopped) "stopped" else "driver_ended",
+                        unexpectedDrop = !s.stopped
+                    )
                 }
                 if (!s.stopped && sessions.isNotEmpty()) log("${chip.name} stopped; ${sessions.size} adapter${if (sessions.size == 1) "" else "s"} still running, taking over its channels")
             }
         }, "usb-wifi-${sessions.size}").also { it.start() }
     }
 
-    private fun notifyUsbWifiDisconnected() {
+    private fun notifyUsbWifiDisconnected(
+        deviceName: String = "usb-wifi",
+        reason: String = "disconnected",
+        unexpectedDrop: Boolean = true
+    ) {
         val now = System.currentTimeMillis()
-        val usbExclusiveMacs = HeardBy.usb
-            .recentKeys(now)
-            .filterTo(LinkedHashSet()) { !HeardBy.phone.recent(it, now) }
         activeDroneBeacons.clear()
-        HeardBy.usb.clear() // unplugged or stopped: nothing is "heard by USB" any more
-        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onUsbWifiDisconnected(usbExclusiveMacs, now)
+        synchronized(wifiSchedulerLock) {
+            wifiSchedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.SchedulerState()
+        }
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiDisconnected(
+            context = appContext,
+            deviceName = deviceName,
+            reason = reason,
+            unexpectedDrop = unexpectedDrop,
+            nowMs = now
+        )
     }
 
     /** Stops the adapter [device], or all of them (null); [newStatus] shows once none is left. */
     @Synchronized
-    private fun stopAdapter(device: String?, newStatus: String) {
-        for (s in sessions.filter { device == null || it.device == device }) { s.stop(); sessions -= s }
+    private fun stopAdapter(
+        device: String?,
+        newStatus: String,
+        reason: String = "stopped",
+        unexpectedDrop: Boolean = false
+    ) {
+        val targets = sessions.filter { device == null || it.device == device }
+        for (s in targets) { s.stop(); sessions -= s }
         if (sessions.isEmpty()) {
             idle = newStatus
-            notifyUsbWifiDisconnected()
+            notifyUsbWifiDisconnected(
+                deviceName = device ?: targets.firstOrNull()?.device ?: "usb-wifi",
+                reason = reason,
+                unexpectedDrop = unexpectedDrop
+            )
+        } else if (device != null) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiDisconnected(
+                context = appContext,
+                deviceName = device,
+                reason = reason,
+                unexpectedDrop = unexpectedDrop
+            )
         }
     }
 }

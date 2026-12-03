@@ -48,6 +48,7 @@ class WifiScanEngine(
                 if (fresh.isNotEmpty()) {
                     newestUs = fresh.maxOf { it.timestamp }
                     PassByWifiScanScheduler.onPassiveBroadcastIngested(fresh.size)
+                    org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiResultsReceived(fresh.size)
                     onResults(fresh)
                 }
             } catch (e: SecurityException) {
@@ -90,9 +91,18 @@ class WifiScanEngine(
             @Suppress("DEPRECATION") // no replacement API; still the only way to request a scan
             val started = wifiManager.startScan()
             if (started) refused = 0 else refused++
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
+                started = started,
+                consecutiveRefusals = refused
+            )
             org.tucsoncommunity.kokoho.util.HwLogs.phone.logStatus("WiFi", if (refused >= 3) "WiFi: Android is refusing scan requests (its limit, or WiFi scanning is off)" else "WiFi: scanning")
             started
         } catch (e: Exception) {
+            refused++
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
+                started = false,
+                consecutiveRefusals = refused
+            )
             // Throttled or disabled - safe to ignore, next cycle will retry.
             false
         }

@@ -145,25 +145,25 @@ class KokohoV140Next10EpistemicAndSightingsTest {
                 nowMs = now
             )
         )
-        // Honors 6s per-channel retry cooldown
+        // Honors 10s per-channel retry cooldown (VhfUhfPriorityBurstCue Slice 3 SLA)
         assertFalse(
             SdrRadio.shouldPriorityIdentifyP25(
                 freqHz = 170_725_000L,
                 snrDb = 36,
                 minSnrDb = 16,
                 lastDecodedAtMs = null,
-                lastAttemptAtMs = now - 3_500L,
+                lastAttemptAtMs = now - 9_500L,
                 nowMs = now
             )
         )
         assertTrue(
-            "Must re-attempt priority identifyP25 on repeat bursts once 6s cooldown expires",
+            "Must re-attempt priority identifyP25 on repeat bursts once 10s cooldown expires",
             SdrRadio.shouldPriorityIdentifyP25(
                 freqHz = 170_725_000L,
                 snrDb = 36,
                 minSnrDb = 16,
                 lastDecodedAtMs = null,
-                lastAttemptAtMs = now - 6_100L,
+                lastAttemptAtMs = now - 10_100L,
                 nowMs = now
             )
         )

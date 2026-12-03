@@ -445,9 +445,17 @@ class Ar9271Monitor {
             }
             if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
             if (now - st.hopAt > DWELL_MS) {
-                if (st.hopIdx + 1 >= HOP.size) HOP = UsbWifi.hops(UsbWifi.HOP_24) // its share, with other adapters running
-                st.hopIdx = (st.hopIdx + 1) % HOP.size
-                runCatching { hop(HOP[st.hopIdx]) }
+                val hold = UsbWifi.activeInvestigativeHold(HOP, now)
+                val nextCh = if (hold != null) {
+                    hold.channel
+                } else {
+                    if (st.hopIdx + 1 >= HOP.size) HOP = UsbWifi.hops(UsbWifi.HOP_24)
+                    st.hopIdx = (st.hopIdx + 1) % HOP.size
+                    HOP[st.hopIdx]
+                }
+                if (nextCh != curChannel) {
+                    runCatching { hop(nextCh) }
+                }
                 val (aps, clients) = frames.live(now, FRESH_MS)
                 onStatus("$chipName · live · $aps access points · $clients devices · ch $curChannel")
                 st.hopAt = System.currentTimeMillis() // the dwell starts once the retune is done
@@ -458,7 +466,7 @@ class Ar9271Monitor {
     }
 
     companion object {
-        private const val DWELL_MS = 500L
+        private const val DWELL_MS = 200L
 
         private const val FW_DOWNLOAD = 0x30; private const val FW_DOWNLOAD_COMP = 0x31
         private const val FW_ADDR = 0x501000; private const val FW_TEXT_ADDR = 0x903000; private const val FW_BLOCK = 4096

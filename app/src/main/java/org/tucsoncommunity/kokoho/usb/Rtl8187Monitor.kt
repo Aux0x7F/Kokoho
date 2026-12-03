@@ -475,11 +475,17 @@ class Rtl8187Monitor {
             }
             if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
             if (now - st.hopAt > DWELL_MS) {
-                if (st.hopIdx + 1 >= HOP.size) HOP = UsbWifi.hops(UsbWifi.HOP_24) // its share, with other adapters running
-                st.hopIdx = (st.hopIdx + 1) % HOP.size
-                runCatching { tune(HOP[st.hopIdx]) }
+                val hold = UsbWifi.activeInvestigativeHold(HOP, now)
+                val nextCh = if (hold != null) {
+                    hold.channel
+                } else {
+                    if (st.hopIdx + 1 >= HOP.size) HOP = UsbWifi.hops(UsbWifi.HOP_24)
+                    st.hopIdx = (st.hopIdx + 1) % HOP.size
+                    HOP[st.hopIdx]
+                }
+                runCatching { tune(nextCh) }
                 val (aps, clients) = frames.live(now, FRESH_MS)
-                onStatus("$chipName · live · $aps access points · $clients devices · ch ${HOP[st.hopIdx]}")
+                onStatus("$chipName · live · $aps access points · $clients devices · ch $nextCh")
                 st.hopAt = System.currentTimeMillis() // the dwell starts once the retune is done
             }
         }
@@ -663,7 +669,7 @@ class Rtl8187Monitor {
         intArrayOf(0x8F, 0x00, 0))
 
     companion object {
-        private const val DWELL_MS = 350L
+        private const val DWELL_MS = 200L
 
         private const val REQT_READ = 0xC0; private const val REQT_WRITE = 0x40; private const val REQ_REG = 0x05
         /** One frame per bulk transfer, at most this long (RTL8187_MAX_RX). */

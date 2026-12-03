@@ -707,6 +707,16 @@ object KokohoHubClient {
     var statusLabel: String = "standby"
         private set
 
+    /** True when the Hub SSE stream is connected/live and heard from within [staleThresholdMs] (default 30 s). */
+    fun isAdsbFeedOnline(
+        nowMs: Long = System.currentTimeMillis(),
+        staleThresholdMs: Long = 30_000L
+    ): Boolean {
+        val label = statusLabel
+        val connected = label.startsWith("connected") || label.startsWith("live")
+        return connected && lastCheckinMs > 0L && (nowMs - lastCheckinMs) in 0L..staleThresholdMs
+    }
+
     private var streamJob: Job? = null
 
     internal fun resolveHubUrl(

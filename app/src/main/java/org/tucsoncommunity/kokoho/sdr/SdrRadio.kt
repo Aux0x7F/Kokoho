@@ -57,16 +57,15 @@ object SdrRadio {
     private const val P25_WEAK_RETRY_MS = 5_000L // one heard but too weak to decode: sooner, the antenna may be moving
     internal const val STAY_MS = 30_000L       // Stay on activity: the turn runs on this long after the last activity
     internal const val MAX_STAY_MS = 10 * 60_000L // ...but at most this long in all, so the other scans still get turns
-    private const val PAGER_RETRY_MS = 5_000L  // no paging channel decoded: look again after this (they can be silent between pages)
     private const val INPUT_DELAY_MS = 400L    // after a grant: the radio is on the air by then
     private const val INPUT_GAP_MS = 5_000L    // at most one input check this often: each costs ~0.2 s of control channel
     private const val INPUT_READS = 16         // ~70 ms of the input
     private const val INBOUND_GAP_MS = 20_000L // the control channel's input: one listen this often (radios checking in nearby)
     private const val INBOUND_S = 1.5          // each that long: the control channel misses ~7% of its messages
-    private const val IDENTIFY_S = 0.6         // sweep: listening this long to a transmission tells P25 from other radios
+    private const val IDENTIFY_S = 0.8         // VhfUhfPriorityBurstCue 0.8s narrowband P25 NAC+RID verify
     private const val IDENTIFY_GAP_MS = 3_000L // at most one such check this often, so the sweep keeps its pace
     internal const val PRIORITY_P25_NAC_CACHE_MS = 45_000L
-    internal const val PRIORITY_P25_ATTEMPT_COOLDOWN_MS = 6_000L
+    internal const val PRIORITY_P25_ATTEMPT_COOLDOWN_MS = 10_000L
     internal const val MOBILE_UPLINK_VERIFY_START_HZ = 806_000_000L
     internal const val MOBILE_UPLINK_VERIFY_END_HZ = 815_000_000L
     internal const val MOBILE_UPLINK_VERIFY_MIN_SNR_DB = 28
@@ -150,12 +149,6 @@ object SdrRadio {
     private const val KNOWN_PPM = 100e-6       // a heard / announced frequency pair further apart than this is a different channel
     /** Tire sensors: tuned this far below the channel, a multiple of [Tpms.RATE] so the centre spike lands on a null. */
     private const val TPMS_OFFSET_HZ = 512_000L
-    private const val TPMS_TRIGGERED_SLICE_MS = 1_400L
-    private const val TPMS_OPPORTUNISTIC_SLICE_MS = 1_500L
-    private const val TPMS_TRIGGERED_COOLDOWN_MS = 60_000L
-    private const val TPMS_OPPORTUNISTIC_GAP_MS = 75_000L
-    /** An FM station fills at least this much. */
-    private const val FM_WIDTH_HZ = 100_000L
     private const val INPUT_OFFSET_HZ = 250_000L // the input this far above the tuned centre, clear of the DC spike
     private const val RECORD_GAP_MS = 20_000L  // at most one call recording this often: each costs P25Record.SECONDS of control channel
     private const val FOLLOW_START_S = 3.0     // no voice this long after tuning to a call: it isn't there (op25/dsd-neo grant timeout; radios can take 1-2 s to key up)
@@ -174,8 +167,11 @@ object SdrRadio {
     /** The hardware status line. */
     @Volatile var status: String = ""
         private set
-    /** With P25 voice on, a second SDR (USB device name, thread) plays the calls ([launchVoice]): the first stays on the control channel. */
+    /** Second SDR thread for either P25 voice follow or automatic dual-SDR TPMS split. */
     @Volatile private var voiceRx: Pair<String, Thread>? = null
+    @Volatile private var tpmsRx2: Pair<String, Thread>? = null
+    private val activeSdrCount: Int
+        get() = (if (runningDevice != null) 1 else 0) + (if (tpmsRx2 != null) 1 else 0)
     /** The call handed to [voiceRx], taken as soon as it's free; [voiceBusy] while it plays one. */
     private val voiceNext = java.util.concurrent.atomic.AtomicReference<P25History.Call?>(null)
     @Volatile private var voiceBusy = false
@@ -229,7 +225,7 @@ object SdrRadio {
         else -> modes
     }
     /** [m] keeps the SDR while its turn is active. */
-    private fun keeps(m: Mode) = mode == m && tuneHz == null && antennaCheck == null && !reapplyNow &&
+    private fun keeps(m: Mode) = mode == m && tuneHz == null && !reapplyNow &&
         m in active && (active.size == 1 || System.currentTimeMillis() < turnEnd)
 
     /** Bias-tee or frequency correction changed: applied by the worker between turns ([reapplyNow]: cut this one short). */
@@ -423,43 +419,6 @@ object SdrRadio {
     @Volatile var tuneHz: Long? = null
     /** The waterfall's Listen: play [tuneHz] through the speaker ([AudioDemod]) while it's held. */
     @Volatile var listen = false
-    /**
-     * The Radio waterfall's "Antenna check": set to get one reading of the FM radio band (on the air everywhere) and of the
-     * 7 weather-radio channels (162.400-162.550 MHz, United States only: Canada's went off the air in March 2026), then the
-     * scans carry on. Called on the SDR's thread.
-     */
-    @Volatile var antennaCheck: ((AntennaReading) -> Unit)? = null
-    /**
-     * The strongest FM station and weather channel, and how far each stands above the noise; [ok] false when the tuner
-     * or the samples failed.
-     * shortcut: the 20 / 8 dB steps are not calibrated on real antennas, adjust them from testers' hardware logs.
-     */
-    data class AntennaReading(val fmHz: Long, val fmDb: Int, val weatherHz: Long, val weatherDb: Int, val ok: Boolean = true) {
-        /** What it says about the antenna, in words. */
-        val verdict: String get() {
-            if (!ok) return "The SDR gave no reading. Try again."
-            val fm = "FM radio %.1f MHz: %d dB above the noise.".format(java.util.Locale.US, fmHz / 1e6, fmDb)
-            val weather = if (weatherDb >= 8) "\nWeather radio %.3f MHz: %d dB above the noise.".format(java.util.Locale.US, weatherHz / 1e6, weatherDb) else ""
-            return when {
-                maxOf(fmDb, weatherDb) >= 20 -> "The antenna and SDR receive well.\n\n$fm$weather"
-                maxOf(fmDb, weatherDb) >= 8 -> "Stations are heard, but weak. Pull the antenna out fully, or try near a window or outside.\n\n$fm$weather"
-                else -> "No station heard. Check that the antenna is screwed on and its cable is plugged into the SDR. " +
-                    "A filter that blocks FM radio also hides these stations."
-            }
-        }
-    }
-    internal val WEATHER_HZ = (0 until 7).map { 162_400_000L + it * 25_000L }
-    /** Chunk centres covering FM radio, 87.5 to 108 MHz.
-     *  shortcut: not Japan's 76-95 MHz band, add its chunks if a tester there asks. */
-    private val FM_CENTERS = (0 until 13).map { 88_300_000L + it * 1_600_000L }
-    /**
-     * Where remotes send (car keys, garage openers, sensors), each tuned a little off so the usual channels clear the
-     * centre spike: 300 / 303.875 / 304.25, 310, 315, 318, 390, 418, 433.92 / 434.42, 868.35 and 915 MHz.
-     */
-    private val FINDER_CENTERS = listOf(300_400_000L, 303_600_000L, 310_400_000L, 315_400_000L, 318_400_000L,
-        390_400_000L, 418_400_000L, 434_200_000L, 868_000_000L, 915_400_000L)
-    private const val FINDER_READS = 15         // ~60 ms a look, in 4 ms spectra: all of them in under a second
-    private const val FINDER_MIN_DB = 15.0      // a remote pressed near the antenna stands far above this
 
     /** Learned channels for the sweep, kept while the waterfall zooms in and out (new per device). */
     private var sweepWatch: RadioWatch? = null
@@ -473,16 +432,55 @@ object SdrRadio {
     @Volatile var onTpms: ((Tpms.Reading, Double) -> Unit)? = null
     /** True when moving (>= ~10 mph) or when corroborated agent TPMS signatures exist to watch for. */
     @Volatile var shouldOpportunisticTpmsProbe: (() -> Boolean)? = null
-    @Volatile private var requestedTpmsHarvestUntilMs = 0L
-    @Volatile private var lastTpmsSliceAtMs = 0L
-    private var nextTpmsBandIdx = 0
+    /** Live kinematic and TPMS watchlist context for [org.tucsoncommunity.kokoho.capture.ScanScheduler]. */
+    @Volatile var kinematicProvider: (() -> org.tucsoncommunity.kokoho.capture.KinematicContext)? = null
+    /** Live Hub ADS-B feed liveness check (conditional 1090 MHz ADS-B patrol runs ONLY when offline/stale > 30 s). */
+    @Volatile var hubAdsbOnlineProvider: ((Long) -> Boolean)? = null
 
-    fun requestTpmsHarvest(nowMs: Long = System.currentTimeMillis()) {
-        val until = nowMs + 20_000L
-        if (until > requestedTpmsHarvestUntilMs) {
-            requestedTpmsHarvestUntilMs = until
+    private val schedulerLock = Any()
+    private var schedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.SchedulerState()
+
+    fun submitCorroboratedVehicleCue(entityKey: String, nowMs: Long = System.currentTimeMillis()) {
+        val kin = resolveKinematicContext()
+        synchronized(schedulerLock) {
+            schedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.submitCue(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = schedulerState,
+                cue = org.tucsoncommunity.kokoho.capture.ScanCue.CorroboratedVehicleCue(entityKey),
+                sensorHealth = org.tucsoncommunity.kokoho.capture.SensorContext(sdrCount = activeSdrCount.coerceAtLeast(1)),
+                kinematicState = kin,
+                nowMs = nowMs
+            )
         }
     }
+
+    fun recordNonOwnTpmsWheel(wheelId: String, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(schedulerLock) {
+            schedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.recordHarvestedTpmsWheel(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = schedulerState,
+                wheelId = wheelId,
+                nowMs = nowMs
+            )
+        }
+    }
+
+    fun requestTpmsHarvest(nowMs: Long = System.currentTimeMillis()) {
+        submitCorroboratedVehicleCue("vehicle_corroborated", nowMs)
+    }
+
+    private fun resolveKinematicContext(): org.tucsoncommunity.kokoho.capture.KinematicContext {
+        kinematicProvider?.invoke()?.let { return it }
+        val opportunistic = shouldOpportunisticTpmsProbe?.invoke() == true
+        return org.tucsoncommunity.kokoho.capture.KinematicContext(
+            speedMph = if (opportunistic) 15.0 else 0.0,
+            hasVerifiedAgentTpmsWatchlist = opportunistic
+        )
+    }
+
+    private fun isHubAdsbOnline(nowMs: Long): Boolean =
+        hubAdsbOnlineProvider?.invoke(nowMs)
+            ?: org.tucsoncommunity.kokoho.posture.KokohoHubClient.isAdsbFeedOnline(nowMs)
 
     fun isSdr(d: UsbDevice) = RtlSdr.isRtlSdr(d.vendorId, d.productId) || HackRf.isHackRf(d.vendorId, d.productId)
     fun labelOf(d: UsbDevice) = if (HackRf.isHackRf(d.vendorId, d.productId)) "HackRF" else "RTL-SDR"
@@ -520,7 +518,21 @@ object SdrRadio {
                             val d = deviceOf(intent)
                             if (d != null && d.deviceName == runningDevice) {
                                 org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbDropped("sdr:${d.deviceName}", "detached", app)
+                                org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                                    context = app,
+                                    deviceName = d.deviceName,
+                                    reason = "detached",
+                                    unexpectedDrop = true
+                                )
                                 droppedOff(); halt(UNPLUGGED); clearUnpluggedSoon()
+                            } else if (d != null && d.deviceName == tpmsRx2?.first) {
+                                org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                                    context = app,
+                                    deviceName = d.deviceName,
+                                    reason = "rx2_detached",
+                                    unexpectedDrop = true
+                                )
+                                tpmsRx2 = null
                             }
                         }
                     }
@@ -545,7 +557,22 @@ object SdrRadio {
         receiver = null
         runningDevice?.takeIf { !it.startsWith(NET) }?.let { devName ->
             org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbStopped("sdr:$devName")
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                context = context,
+                deviceName = devName,
+                reason = "stopped",
+                unexpectedDrop = false
+            )
         }
+        tpmsRx2?.first?.let { devName ->
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                context = context,
+                deviceName = devName,
+                reason = "stopped",
+                unexpectedDrop = false
+            )
+        }
+        tpmsRx2 = null
         halt("")
         onEvent = null
         onP25Position = null
@@ -641,19 +668,89 @@ object SdrRadio {
     /** P25 voice wanted from a second SDR: P25 on, and calls to play. */
     private fun voiceWanted() = Mode.P25 in modes && (p25Listen != Listen.OFF || p25Hold != null)
 
-    /** The first SDR other than [first] plays P25 calls ([launchVoice]) while [voiceWanted]. Access is asked for once it is. */
+    /**
+     * Secondary SDR role assignment:
+     * - When P25 voice listening is enabled, assigns RX2 to P25 voice calls.
+     * - Otherwise automatically activates dual-SDR split: RX2 continuously alternates 433.92 / 315 MHz TPMS
+     *   while RX1 stays 100% dedicated to tactical patrol (799-815 / VHF / UHF).
+     */
     private fun connectVoice(context: Context, mgr: UsbManager, all: List<UsbDevice>, first: String) {
-        if (voiceRx != null || !voiceWanted()) return
         val x = org.tucsoncommunity.kokoho.usb.UsbPick.candidates(org.tucsoncommunity.kokoho.usb.UsbPick.Kind.SDR, all)
             .firstOrNull { it.deviceName != first } ?: return
+        if (voiceWanted()) {
+            if (voiceRx != null) return
+            if (!mgr.hasPermission(x)) {
+                org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: a second ${labelOf(x)} is plugged in - asking for USB access")
+                val pi = PendingIntent.getBroadcast(context, 3, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
+                runCatching { mgr.requestPermission(x, pi) }
+                return
+            }
+            val conn = mgr.openDevice(x) ?: run { org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: couldn't open the second ${labelOf(x)} - the first one plays calls"); return }
+            launchVoice(x, conn)
+            return
+        }
+        if (tpmsRx2 != null || onTpms == null) return
         if (!mgr.hasPermission(x)) {
-            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: a second ${labelOf(x)} is plugged in - asking for USB access")
+            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("Dual-SDR TPMS: a second ${labelOf(x)} is plugged in - asking for USB access")
             val pi = PendingIntent.getBroadcast(context, 3, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
             runCatching { mgr.requestPermission(x, pi) }
             return
         }
-        val conn = mgr.openDevice(x) ?: run { org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: couldn't open the second ${labelOf(x)} - the first one plays calls"); return }
-        launchVoice(x, conn)
+        val conn = mgr.openDevice(x) ?: return
+        launchTpmsRx2(x, conn)
+    }
+
+    /** Dual-SDR automatic split: SDR #2 continuously alternates 433.92 MHz and 315 MHz TPMS slices. */
+    private fun launchTpmsRx2(d: UsbDevice, conn: android.hardware.usb.UsbDeviceConnection) {
+        val name = d.deviceName
+        val lbl = labelOf(d)
+        val t = Thread({
+            val me = Thread.currentThread()
+            val policy = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.sdr
+            val freqs = longArrayOf(policy.tpmsFreq433Hz, policy.tpmsFreq315Hz)
+            var idx = 0
+            try {
+                val sdr = device(conn, d)
+                if (!sdr.open()) return@Thread
+                org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrConnected(name, "$lbl RX2 (TPMS)")
+                org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("Dual-SDR split active: RX2 ($lbl) continuously alternating 433.92 / 315 MHz TPMS")
+                val quit = { stop || tpmsRx2?.second !== me || sdr.lost || voiceWanted() || gone(name) }
+                while (!quit()) {
+                    val cb = onTpms ?: break
+                    val hz = freqs[idx % freqs.size]
+                    idx++
+                    org.tucsoncommunity.kokoho.capture.SdrSliceExecutor.runTpmsSlice(
+                        sdr = sdr,
+                        deviceName = name,
+                        deviceLabel = "$lbl RX2",
+                        freqHz = hz,
+                        dwellMs = policy.dualSdrSecondaryTpmsSliceMs,
+                        sweepSampleRate = SAMPLE_RATE,
+                        sweepGainTenths = GAIN_TENTHS_DB,
+                        streamXferBytes = STREAM_XFER,
+                        shouldContinue = { !quit() },
+                        isDeviceGone = { gone(name) },
+                        onReading = cb,
+                        restoreSweepAfter = false,
+                        logAll = logAll
+                    )
+                }
+                if (!sdr.lost && !gone(name)) sdr.close()
+            } catch (e: Exception) {
+                org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("Dual-SDR TPMS RX2 failed: ${org.tucsoncommunity.kokoho.util.HwLog.describe(e)}")
+            } finally {
+                runCatching { conn.close() }
+                if (tpmsRx2?.second === me) tpmsRx2 = null
+                org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                    context = appContext,
+                    deviceName = name,
+                    reason = if (stop) "stopped" else "rx2_ended",
+                    unexpectedDrop = !stop
+                )
+            }
+        }, "sdr-tpms-rx2")
+        tpmsRx2 = name to t
+        t.start()
     }
 
     /**
@@ -740,8 +837,6 @@ object SdrRadio {
             runCatching { previous?.join(3_000) }
             val sdr = open()
             val result = runCatching { run(sdr, name, intro) }
-            // An antenna check still waiting (the SDR failed or was unplugged): answer it, never silence.
-            antennaCheck?.let { ask -> antennaCheck = null; ask(AntennaReading(0, 0, 0, 0, ok = false)) }
             val failure = result.exceptionOrNull()
             if (net) sdr.close()
             runCatching { release() }
@@ -754,6 +849,12 @@ object SdrRadio {
                     org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: ${if (net) "can't reach it" else "unplugged or not answering"}")
                     if (!net) {
                         org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbDropped("sdr:$name", "lost_or_stalled", appContext)
+                        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                            context = appContext,
+                            deviceName = name,
+                            reason = "lost_or_stalled",
+                            unexpectedDrop = true
+                        )
                         droppedOff()
                     }
                     status = if (net) "$deviceLabel: " + ((sdr as? RtlTcp)?.why?.let { "can't connect, $it" } ?: "connection lost") + ", retrying" else UNPLUGGED
@@ -786,6 +887,7 @@ object SdrRadio {
         }
         if (!name.startsWith(NET)) {
             org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbConnected("sdr:$name", appContext)
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrConnected(name, deviceLabel)
         }
         sweepWatch = null; p25Hunt = null; p25Lock = null
         biasOn = false; freqFixes = 0; adsbGain = AdsbGain(); adsbTracker = AdsbTracker(); lastAdsbCprHoldAtMs = 0L
@@ -794,9 +896,15 @@ object SdrRadio {
         var resume: Mode? = null
         while (!halted && !sdr.lost && !gone(name)) {
             if (reapply) { applyDeviceSettings(sdr, start = false); tuned = true }
-            antennaCheck?.let { ask -> antennaCheck = null; ask(runCatching { checkAntenna(sdr) }.getOrDefault(AntennaReading(0, 0, 0, 0, ok = false))); tuned = true }
             if (tuneHz != null) { runTuned(sdr, name); tuned = true; continue }
-            val (m, after) = pickTurn(false, mode, tuned, resume, active)
+            val nowMs = System.currentTimeMillis()
+            // Conditional 1090 MHz ADS-B patrol: skip ADS-B turn when Hub ADS-B feed is live & fresh (<= 30s) and SWEEP is active.
+            val effectiveActive = if (Mode.SWEEP in active && Mode.ADSB in active && isHubAdsbOnline(nowMs)) {
+                active - Mode.ADSB
+            } else {
+                active
+            }
+            val (m, after) = pickTurn(false, mode, tuned, resume, effectiveActive)
             resume = after
             tuned = false
             if (m == null) {
@@ -881,7 +989,7 @@ object SdrRadio {
         }
         fun keepsAdsbTurn(): Boolean {
             if (keeps(Mode.ADSB)) return true
-            if (mode != Mode.ADSB || tuneHz != null || antennaCheck != null || reapplyNow || Mode.ADSB !in active) {
+            if (mode != Mode.ADSB || tuneHz != null || reapplyNow || Mode.ADSB !in active) {
                 return false
             }
             val now = System.currentTimeMillis()
@@ -1032,8 +1140,12 @@ object SdrRadio {
                 if (got < 2 * 1024) {
                     // The sample stream stalled: restart it (as librtlsdr's reset_buffer) instead of sweeping on with nothing.
                     if (++failedChunks % STALL_CHUNKS == 0) {
+                        val stallCount = failedChunks / STALL_CHUNKS
                         if (failedChunks <= STALL_CHUNKS * 3) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: no samples for $failedChunks chunks in a row - restarting the stream")
-                        if (!halted) status = "$deviceLabel · " + stalledLine(failedChunks / STALL_CHUNKS, sdr is RtlTcp) + turnNote()
+                        if (!halted) status = "$deviceLabel · " + stalledLine(stallCount, sdr is RtlTcp) + turnNote()
+                        if (!name.startsWith(NET)) {
+                            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrStallRecovery(name, stallCount)
+                        }
                         sdr.resetBuffer()
                     }
                     emptyChunks++
@@ -1042,6 +1154,10 @@ object SdrRadio {
                 failedChunks = 0
                 if (!name.startsWith(NET)) {
                     org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbActivity("sdr:$name", appContext)
+                    org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrActivity(name)
+                }
+                if (center in 799_000_000L..815_500_000L) {
+                    org.tucsoncommunity.kokoho.capture.ScanSchedulerTelemetry.recordUplinkBandVisit(System.currentTimeMillis())
                 }
                 val bursts = if (slotted) RadioWatch.burstSpectrum(iq, got / 2, sdr.sampleRate) else null
                 val psd = bursts?.psd ?: RadioWatch.powerSpectrum(iq, got / 2)
@@ -1192,75 +1308,48 @@ object SdrRadio {
     private fun maybeRunSparingTpmsSlice(sdr: SdrDevice, name: String): Boolean {
         val cb = onTpms ?: return false
         if (Mode.SWEEP !in active || halted || sdr.lost || !keeps(Mode.SWEEP)) return false
+        // Automatic dual-SDR split: when RX2 is dedicated to TPMS, RX1 spends 0 ms on TPMS.
+        if (activeSdrCount >= 2) return false
         val now = System.currentTimeMillis()
-        val triggered = now <= requestedTpmsHarvestUntilMs && (now - lastTpmsSliceAtMs) >= TPMS_TRIGGERED_COOLDOWN_MS
-        val opportunistic = !triggered &&
-            (now - lastTpmsSliceAtMs) >= TPMS_OPPORTUNISTIC_GAP_MS &&
-            (shouldOpportunisticTpmsProbe?.invoke() == true)
-        if (!triggered && !opportunistic) return false
-
-        lastTpmsSliceAtMs = now
-        if (triggered) requestedTpmsHarvestUntilMs = 0L
-
-        val slices = if (triggered) {
-            Tpms.CHANNELS.map { it to TPMS_TRIGGERED_SLICE_MS }
-        } else {
-            val idx = (nextTpmsBandIdx++ and 0x7fffffff) % Tpms.CHANNELS.size
-            listOf(Tpms.CHANNELS[idx] to TPMS_OPPORTUNISTIC_SLICE_MS)
-        }
-
-        val streamBuf = ByteArray(STREAM_XFER)
-        var gain = AdsbGain.STEPS.last()
-        var gainAt = 0L
-        var totalBursts = 0
-        var totalFrames = 0
-        try {
-            sdr.setSampleRate(SAMPLE_RATE)
-            sdr.setGain(gain)
-            sdr.resetBuffer()
-            for ((hz, dwellMs) in slices) {
-                if (halted || sdr.lost || !keeps(Mode.SWEEP)) break
-                if (!sdr.tune(hz - TPMS_OFFSET_HZ)) continue
-                sdr.resetBuffer()
-                val demod = Tpms.Demod(sdr.sampleRate, TPMS_OFFSET_HZ.toDouble()) { reading, snrDb ->
-                    cb(reading, snrDb)
-                }
-                val until = System.currentTimeMillis() + dwellMs
-                var fails = 0
-                while (!halted && !sdr.lost && keeps(Mode.SWEEP) && System.currentTimeMillis() < until) {
-                    val n = sdr.read(streamBuf)
-                    if (n <= 0) {
-                        if (++fails >= STALL_CHUNKS) {
-                            if (gone(name)) break
-                            sdr.resetBuffer()
-                            fails = 0
-                        }
-                        continue
-                    }
-                    fails = 0
-                    val stepNow = System.currentTimeMillis()
-                    if (P25Hunt.clips(streamBuf, n) * 200 > n && gain > AdsbGain.STEPS.first() && stepNow - gainAt >= 300L) {
-                        gain = P25Hunt.lowerGain(gain)
-                        sdr.setGain(gain)
-                        gainAt = stepNow
-                    }
-                    demod.feed(streamBuf, n / 2)
-                }
-                totalBursts += demod.bursts
-                totalFrames += demod.frames
-            }
-        } finally {
-            runCatching {
-                sdr.setSampleRate(SAMPLE_RATE)
-                sdr.setGain(GAIN_TENTHS_DB)
-                sdr.resetBuffer()
-            }
-        }
-        if (totalFrames > 0 || logAll) {
-            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
-                "$deviceLabel: TPMS ${if (triggered) "agent-harvest" else "probe"} slice: $totalBursts bursts, $totalFrames frames decoded, gain ${gain / 10.0} dB"
+        val kin = resolveKinematicContext()
+        // Mathematically honest TPMS: 0 ms when stationary.
+        if (!kin.isRolling) return false
+        val cmd = synchronized(schedulerLock) {
+            val outcome = org.tucsoncommunity.kokoho.capture.ScanScheduler.advance(
+                table = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT,
+                state = schedulerState,
+                sensorHealth = org.tucsoncommunity.kokoho.capture.SensorContext(
+                    sdrCount = 1,
+                    hubAdsbOnlineOverride = isHubAdsbOnline(now)
+                ),
+                kinematicState = kin,
+                nowMs = now
             )
+            schedulerState = outcome.nextState
+            outcome.command
         }
+        val tpmsCmd = when (cmd) {
+            is org.tucsoncommunity.kokoho.capture.ScanCommand.SdrTpmsListen -> cmd
+            is org.tucsoncommunity.kokoho.capture.ScanCommand.Composite ->
+                cmd.sdrPrimary as? org.tucsoncommunity.kokoho.capture.ScanCommand.SdrTpmsListen
+            else -> null
+        } ?: return false
+
+        org.tucsoncommunity.kokoho.capture.SdrSliceExecutor.runTpmsSlice(
+            sdr = sdr,
+            deviceName = name,
+            deviceLabel = deviceLabel,
+            freqHz = tpmsCmd.freqHz,
+            dwellMs = tpmsCmd.dwellMs,
+            sweepSampleRate = SAMPLE_RATE,
+            sweepGainTenths = GAIN_TENTHS_DB,
+            streamXferBytes = STREAM_XFER,
+            shouldContinue = { !halted && !sdr.lost && keeps(Mode.SWEEP) },
+            isDeviceGone = { gone(name) },
+            onReading = cb,
+            restoreSweepAfter = true,
+            logAll = logAll
+        )
         return true
     }
 
@@ -1772,50 +1861,6 @@ object SdrRadio {
         return RadioWatch.channelSnrDb(RadioWatch.powerSpectrum(iq, got / 2), sdr.sampleRate, INPUT_OFFSET_HZ)
     }
 
-    /** One look at FM radio, chunk by chunk, then at the weather channels, all inside one tuned chunk away from the centre spike. */
-    private fun checkAntenna(sdr: SdrDevice): AntennaReading {
-        sdr.setSampleRate(SAMPLE_RATE)
-        sdr.setGain(GAIN_TENTHS_DB)
-        // The strongest station against the quietest chunk: a city's FM band can be full from end to end in places.
-        var fmHz = 0L; var fmPeak = Float.NEGATIVE_INFINITY; var floor = Float.POSITIVE_INFINITY; var chunks = 0
-        for (center in FM_CENTERS) {
-            if (halted || sdr.lost) break
-            val (offset, peak, quiet) = RadioWatch.widePeak(spectrum(sdr, center) ?: continue, sdr.sampleRate, FM_WIDTH_HZ)
-            chunks++
-            if (peak > fmPeak) { fmPeak = peak; fmHz = center + offset }
-            if (quiet < floor) floor = quiet
-        }
-        val weatherCenter = WEATHER_HZ.first() - INPUT_OFFSET_HZ
-        val weather = spectrum(sdr, weatherCenter)?.let { psd -> WEATHER_HZ.map { RadioWatch.channelSnrDb(psd, sdr.sampleRate, it - weatherCenter) } }
-        if (chunks == 0 && weather == null) return AntennaReading(0, 0, 0, 0, ok = false)
-        val fmDb = if (chunks == 0) 0 else (fmPeak - floor).toInt()
-        val best = weather?.indices?.maxBy { weather[it] }
-        // FM stations sit on a 100 kHz grid.
-        val reading = AntennaReading((fmHz + 50_000) / 100_000 * 100_000, fmDb, best?.let { WEATHER_HZ[it] } ?: 0, best?.let { weather[it] } ?: 0)
-        // Levels only: which station is strongest would tell where the phone is (unless "log everything" is on).
-        org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: antenna check: FM radio $fmDb dB in $chunks of ${FM_CENTERS.size} chunks, " +
-            "weather channels ${weather?.max() ?: "not read"} dB, gain ${GAIN_TENTHS_DB / 10.0} dB" +
-            (if (logAll) ", strongest FM %.1f MHz, weather %.3f MHz".format(java.util.Locale.US, reading.fmHz / 1e6, reading.weatherHz / 1e6) else ""))
-        return reading
-    }
-
-    /** The power spectrum with the SDR tuned to [center]; null when the tuner or the samples failed. */
-    private fun spectrum(sdr: SdrDevice, center: Long): FloatArray? {
-        if (!sdr.tune(center)) return null
-        sdr.resetBuffer()
-        val buf = ByteArray(XFER)
-        repeat(sdr.settleReads) { sdr.read(buf) }
-        val iq = ByteArray(XFER * INPUT_READS)
-        var got = 0
-        for (i in 0 until INPUT_READS) {
-            val n = sdr.read(buf)
-            if (n <= 0) break
-            System.arraycopy(buf, 0, iq, got, n); got += n
-        }
-        if (got < 2 * 1024) return null
-        return RadioWatch.powerSpectrum(iq, got / 2)
-    }
-
     /**
      * Holds [tuneHz] for the waterfall screen: a row of the ~2 MHz around it every few tens of ms. With [listen] on,
      * it's also played: tuned [INPUT_OFFSET_HZ] below so the channel sits clear of the centre spike, read without gaps.
@@ -1827,7 +1872,7 @@ object SdrRadio {
         sdr.setSampleRate(SAMPLE_RATE)
         sdr.setGain(GAIN_TENTHS_DB)
         val mhz = "%.3f MHz".format(java.util.Locale.US, hz / 1e6)
-        val still = { !halted && !sdr.lost && tuneHz == hz && listen == listening && antennaCheck == null && !reapplyNow }
+        val still = { !halted && !sdr.lost && tuneHz == hz && listen == listening && !reapplyNow }
         if (!sdr.tune(center)) {
             org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: the tuner didn't lock on $mhz")
             status = "$deviceLabel · waterfall: the tuner can't tune to $mhz"

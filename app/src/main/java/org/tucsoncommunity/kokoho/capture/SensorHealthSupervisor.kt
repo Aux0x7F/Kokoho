@@ -1,0 +1,724 @@
+package org.tucsoncommunity.kokoho.capture
+
+import android.content.Context
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
+import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
+import org.tucsoncommunity.kokoho.service.DeviceRegistry
+import org.tucsoncommunity.kokoho.service.ScanForegroundService
+import org.tucsoncommunity.kokoho.ui.StatusWidget
+import org.tucsoncommunity.kokoho.usb.HeardBy
+import java.util.EnumMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Automated single-source health posture supervisor for all sensing inputs:
+ * Onboard BLE, Onboard Wi-Fi, USB Wi-Fi, USB SDR, and GPS / Location.
+ *
+ * Replaces manual RF utility screens with automatic stall detection, Android Wi-Fi
+ * scan throttling detection, USB disconnect flushing + immediate Monitor re-evaluation,
+ * and a live typed health snapshot surfaced in Settings -> System -> Sensor Health Summary.
+ */
+object SensorHealthSupervisor {
+
+    enum class SensorKind(val labelEn: String, val labelEs: String) {
+        ONBOARD_BLE("Onboard BLE", "BLE integrado"),
+        ONBOARD_WIFI("Onboard Wi-Fi", "Wi-Fi integrado"),
+        USB_WIFI("USB Wi-Fi", "Wi-Fi USB"),
+        USB_SDR("USB SDR", "SDR USB"),
+        GPS("GPS / Location", "GPS / Ubicacion");
+
+        fun label(context: Context): String = KokohoLocale.t(context, labelEn, labelEs)
+    }
+
+    sealed class SensorHealth {
+        data object Healthy : SensorHealth()
+        data class Degraded(val reason: String) : SensorHealth()
+        data class Throttled(val reason: String) : SensorHealth()
+        data class Dropped(val reason: String) : SensorHealth()
+
+        fun shortTag(): String = when (this) {
+            is Healthy -> "HEALTHY"
+            is Degraded -> "DEGRADED"
+            is Throttled -> "THROTTLED"
+            is Dropped -> "DROPPED"
+        }
+
+        fun displayLabel(context: Context, active: Boolean): String = when (this) {
+            is Healthy -> if (active) {
+                KokohoLocale.t(context, "Healthy", "Saludable")
+            } else {
+                KokohoLocale.t(context, "Standby", "En espera")
+            }
+            is Degraded -> KokohoLocale.t(context, "Degraded: $reason", "Degradado: $reason")
+            is Throttled -> KokohoLocale.t(context, "Throttled: $reason", "Limitado: $reason")
+            is Dropped -> KokohoLocale.t(context, "Dropped: $reason", "Desconectado: $reason")
+        }
+    }
+
+    data class SensorStatus(
+        val kind: SensorKind,
+        val health: SensorHealth,
+        val active: Boolean,
+        val detail: String,
+        val updatedAtMs: Long,
+        val recoveryCount: Int = 0
+    )
+
+    data class HealthSnapshot(
+        val statuses: Map<SensorKind, SensorStatus>,
+        val wifiThrottleHint: String?,
+        val evaluatedAtMs: Long
+    ) {
+        val isWifiThrottled: Boolean
+            get() = statuses[SensorKind.ONBOARD_WIFI]?.health is SensorHealth.Throttled
+
+        val hasAnyIssue: Boolean
+            get() = statuses.values.any { it.health !is SensorHealth.Healthy }
+
+        fun statusOf(kind: SensorKind): SensorStatus =
+            statuses[kind] ?: SensorStatus(kind, SensorHealth.Healthy, active = false, detail = "", updatedAtMs = evaluatedAtMs)
+
+        fun compactSummary(context: Context): String {
+            val issues = statuses.values.filter { it.health !is SensorHealth.Healthy }
+            if (issues.isEmpty()) {
+                val activeCount = statuses.values.count { it.active }
+                return if (activeCount > 0) {
+                    KokohoLocale.t(
+                        context,
+                        "All sensors healthy ($activeCount active)",
+                        "Todos los sensores saludables ($activeCount activos)"
+                    )
+                } else {
+                    KokohoLocale.t(
+                        context,
+                        "All sensors ready (standby)",
+                        "Todos los sensores listos (en espera)"
+                    )
+                }
+            }
+            return issues.joinToString(" · ") { s ->
+                "${s.kind.label(context)}: ${s.health.displayLabel(context, s.active)}"
+            }
+        }
+    }
+
+    const val WIFI_THROTTLE_REFUSAL_THRESHOLD = 2
+    const val WIFI_THROTTLE_REASON = "Android Wi-Fi scan throttle"
+    const val WIFI_THROTTLE_HINT_EN =
+        "Android is throttling onboard Wi-Fi scans (limit: 4 scans per 2 min). Disable 'Wi-Fi scan throttling' in Android Developer Options or attach an external USB Wi-Fi adapter."
+    const val WIFI_THROTTLE_HINT_ES =
+        "Android esta limitando los escaneos Wi-Fi integrados (limite: 4 cada 2 min). Desactiva la limitacion de escaneo Wi-Fi en Opciones de desarrollador o conecta un adaptador Wi-Fi USB."
+
+    private const val BLE_SCAN_FAILED_TOO_OFTEN = 6
+    private const val GPS_COARSE_ACCURACY_M = 120f
+
+    private val lock = Any()
+    private val states = EnumMap<SensorKind, SensorStatus>(SensorKind::class.java)
+    private val activeUsbWifiDevices = LinkedHashMap<String, String>()
+    private val activeUsbSdrDevices = LinkedHashMap<String, String>()
+    private val listeners = CopyOnWriteArrayList<(HealthSnapshot) -> Unit>()
+
+    @Volatile
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
+
+    @Volatile
+    private var lastGpsFixAtMs: Long = 0L
+
+    @Volatile
+    private var lastBleResultAtMs: Long = 0L
+
+    @Volatile
+    private var lastWifiRefusals: Int = 0
+
+    init {
+        resetEntriesLocked(0L)
+    }
+
+    private fun resetEntriesLocked(nowMs: Long) {
+        states.clear()
+        for (kind in SensorKind.entries) {
+            states[kind] = SensorStatus(
+                kind = kind,
+                health = SensorHealth.Healthy,
+                active = false,
+                detail = "Standby",
+                updatedAtMs = nowMs,
+                recoveryCount = 0
+            )
+        }
+    }
+
+    fun addListener(listener: (HealthSnapshot) -> Unit): () -> Unit {
+        listeners.add(listener)
+        return { listeners.remove(listener) }
+    }
+
+    private fun updateLocked(
+        kind: SensorKind,
+        health: SensorHealth,
+        active: Boolean,
+        detail: String,
+        nowMs: Long,
+        incrementRecovery: Boolean = false
+    ): HealthSnapshot {
+        val prev = states[kind]
+        val nextRecoveries = (prev?.recoveryCount ?: 0) + if (incrementRecovery) 1 else 0
+        val next = SensorStatus(
+            kind = kind,
+            health = health,
+            active = active,
+            detail = detail,
+            updatedAtMs = nowMs,
+            recoveryCount = nextRecoveries
+        )
+        states[kind] = next
+        if (prev == null || prev.health != health) {
+            val reason = when (health) {
+                is SensorHealth.Healthy -> detail
+                is SensorHealth.Degraded -> health.reason
+                is SensorHealth.Throttled -> health.reason
+                is SensorHealth.Dropped -> health.reason
+            }
+            ScanSchedulerTelemetry.recordHealthTransition(
+                sensor = kind.name,
+                fromState = prev?.health?.shortTag() ?: "NONE",
+                toState = health.shortTag(),
+                reason = reason,
+                nowMs = nowMs
+            )
+        }
+        return buildSnapshotLocked(nowMs)
+    }
+
+    private fun buildSnapshotLocked(nowMs: Long): HealthSnapshot {
+        val wifiHealth = states[SensorKind.ONBOARD_WIFI]?.health
+        val hint = if (wifiHealth is SensorHealth.Throttled) WIFI_THROTTLE_HINT_EN else null
+        return HealthSnapshot(
+            statuses = EnumMap(states),
+            wifiThrottleHint = hint,
+            evaluatedAtMs = nowMs
+        )
+    }
+
+    private fun notifyListeners(snap: HealthSnapshot) {
+        for (listener in listeners) {
+            runCatching { listener(snap) }
+        }
+    }
+
+    fun snapshot(nowMs: Long = clockMs()): HealthSnapshot = synchronized(lock) {
+        buildSnapshotLocked(nowMs)
+    }
+
+    fun wifiThrottleHintLocalized(context: Context): String? {
+        val isThrottled = synchronized(lock) {
+            states[SensorKind.ONBOARD_WIFI]?.health is SensorHealth.Throttled
+        }
+        return if (isThrottled) {
+            KokohoLocale.t(context, WIFI_THROTTLE_HINT_EN, WIFI_THROTTLE_HINT_ES)
+        } else {
+            null
+        }
+    }
+
+    fun isHealthy(kind: SensorKind): Boolean = synchronized(lock) {
+        states[kind]?.health is SensorHealth.Healthy
+    }
+
+    fun activeUsbWifiCount(): Int = synchronized(lock) { activeUsbWifiDevices.size }
+
+    fun activeUsbSdrCount(): Int = synchronized(lock) { activeUsbSdrDevices.size }
+
+    // ---- Onboard BLE ----
+
+    fun onBleStarted(nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            updateLocked(
+                kind = SensorKind.ONBOARD_BLE,
+                health = SensorHealth.Healthy,
+                active = true,
+                detail = "Scanning",
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onBleStopped(nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            updateLocked(
+                kind = SensorKind.ONBOARD_BLE,
+                health = SensorHealth.Healthy,
+                active = false,
+                detail = "Stopped",
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onBleResult(nowMs: Long = clockMs()) {
+        lastBleResultAtMs = nowMs
+        val snap = synchronized(lock) {
+            val prev = states[SensorKind.ONBOARD_BLE]
+            if (prev != null && prev.active && prev.health is SensorHealth.Healthy && nowMs - prev.updatedAtMs < 5_000L) {
+                return
+            }
+            updateLocked(
+                kind = SensorKind.ONBOARD_BLE,
+                health = SensorHealth.Healthy,
+                active = true,
+                detail = "Receiving BLE adverts",
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onBleScanFailed(errorCode: Int, reason: String, nowMs: Long = clockMs()) {
+        val health = if (errorCode == BLE_SCAN_FAILED_TOO_OFTEN) {
+            SensorHealth.Throttled("BLE scan rate limited")
+        } else {
+            SensorHealth.Degraded("BLE scan error $errorCode ($reason)")
+        }
+        val snap = synchronized(lock) {
+            updateLocked(
+                kind = SensorKind.ONBOARD_BLE,
+                health = health,
+                active = false,
+                detail = reason,
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    /**
+     * Evaluates the BLE zero-packet stall watchdog (18 s moving / 30 s stationary) and
+     * triggers [onRestart] automatically when stalled.
+     */
+    fun checkBleStall(
+        nowMs: Long = clockMs(),
+        speedMps: Float?,
+        screenInteractive: Boolean,
+        bleEnabled: Boolean,
+        lastResultAtMs: Long,
+        startedAtMs: Long,
+        onRestart: () -> Unit
+    ): Boolean {
+        if (!screenInteractive || !bleEnabled) return false
+        val thresholdMs = ScanForegroundService.computeBleSilenceThresholdMs(speedMps)
+        val silentMs = nowMs - maxOf(lastResultAtMs, startedAtMs)
+        if (silentMs <= thresholdMs) return false
+        val snap = synchronized(lock) {
+            updateLocked(
+                kind = SensorKind.ONBOARD_BLE,
+                health = SensorHealth.Degraded("BLE silent for ${silentMs / 1000}s; restarting"),
+                active = true,
+                detail = "Auto-restarting after ${silentMs / 1000}s silence",
+                nowMs = nowMs,
+                incrementRecovery = true
+            )
+        }
+        notifyListeners(snap)
+        onRestart()
+        return true
+    }
+
+    // ---- Onboard Wi-Fi ----
+
+    fun onWifiScanRequestResult(
+        started: Boolean,
+        consecutiveRefusals: Int,
+        nowMs: Long = clockMs()
+    ) {
+        lastWifiRefusals = if (started) 0 else consecutiveRefusals
+        val snap = synchronized(lock) {
+            if (!started && consecutiveRefusals >= WIFI_THROTTLE_REFUSAL_THRESHOLD) {
+                updateLocked(
+                    kind = SensorKind.ONBOARD_WIFI,
+                    health = SensorHealth.Throttled(WIFI_THROTTLE_REASON),
+                    active = true,
+                    detail = "Android refused $consecutiveRefusals scan requests",
+                    nowMs = nowMs
+                )
+            } else if (started) {
+                updateLocked(
+                    kind = SensorKind.ONBOARD_WIFI,
+                    health = SensorHealth.Healthy,
+                    active = true,
+                    detail = "Scanning",
+                    nowMs = nowMs
+                )
+            } else {
+                return
+            }
+        }
+        notifyListeners(snap)
+    }
+
+    fun onWifiResultsReceived(resultCount: Int, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            val cur = states[SensorKind.ONBOARD_WIFI]
+            if (cur?.health is SensorHealth.Throttled) {
+                // Keep Throttled posture until Android accepts a fresh startScan(), updating detail only.
+                updateLocked(
+                    kind = SensorKind.ONBOARD_WIFI,
+                    health = cur.health,
+                    active = true,
+                    detail = "Throttled (ingested $resultCount cached/passive APs)",
+                    nowMs = nowMs
+                )
+            } else {
+                updateLocked(
+                    kind = SensorKind.ONBOARD_WIFI,
+                    health = SensorHealth.Healthy,
+                    active = true,
+                    detail = "Receiving Wi-Fi results ($resultCount APs)",
+                    nowMs = nowMs
+                )
+            }
+        }
+        notifyListeners(snap)
+    }
+
+    fun onWifiStopped(nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            updateLocked(
+                kind = SensorKind.ONBOARD_WIFI,
+                health = SensorHealth.Healthy,
+                active = false,
+                detail = "Stopped",
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    // ---- USB Wi-Fi ----
+
+    fun onUsbWifiConnected(deviceName: String, chipName: String, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            activeUsbWifiDevices[deviceName] = chipName
+            updateLocked(
+                kind = SensorKind.USB_WIFI,
+                health = SensorHealth.Healthy,
+                active = true,
+                detail = activeUsbWifiDevices.values.joinToString(" + "),
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbWifiActivity(deviceName: String, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            val prev = states[SensorKind.USB_WIFI]
+            if (deviceName !in activeUsbWifiDevices) {
+                activeUsbWifiDevices[deviceName] = "USB Wi-Fi"
+            }
+            if (prev != null && prev.active && prev.health is SensorHealth.Healthy && nowMs - prev.updatedAtMs < 5_000L) {
+                return
+            }
+            updateLocked(
+                kind = SensorKind.USB_WIFI,
+                health = SensorHealth.Healthy,
+                active = true,
+                detail = activeUsbWifiDevices.values.joinToString(" + "),
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbWifiStallSoftReset(deviceName: String, elapsedMs: Long, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            val label = activeUsbWifiDevices[deviceName] ?: "USB Wi-Fi"
+            updateLocked(
+                kind = SensorKind.USB_WIFI,
+                health = SensorHealth.Degraded("$label RX stall (${elapsedMs}ms); soft-reset"),
+                active = true,
+                detail = "Recovering RX stall on $label",
+                nowMs = nowMs,
+                incrementRecovery = true
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbWifiBadChecksumAudit(
+        deviceName: String,
+        badChecksums: Long,
+        totalFrames: Long,
+        nowMs: Long = clockMs()
+    ) {
+        if (totalFrames < 50L) return
+        val ratio = badChecksums.toDouble() / totalFrames.toDouble()
+        if (ratio < 0.45) return
+        val pct = (ratio * 100.0).toInt()
+        val snap = synchronized(lock) {
+            val label = activeUsbWifiDevices[deviceName] ?: "USB Wi-Fi"
+            updateLocked(
+                kind = SensorKind.USB_WIFI,
+                health = SensorHealth.Degraded("$label high bad-CRC RX ($pct%)"),
+                active = true,
+                detail = "$badChecksums/$totalFrames bad FCS frames on $label",
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    /**
+     * Handles external USB Wi-Fi disconnect or unrecoverable stall:
+     * 1. Updates USB_WIFI posture (`Dropped` on unexpected drop, standby on clean stop).
+     * 2. Flushes USB-only detections from [DeviceRegistry] and [KokohoPostureEngine] when no USB Wi-Fi adapters remain.
+     * 3. Immediately triggers Monitor posture re-evaluation and refreshes [StatusWidget].
+     */
+    fun onUsbWifiDisconnected(
+        context: Context?,
+        deviceName: String,
+        reason: String,
+        unexpectedDrop: Boolean,
+        nowMs: Long = clockMs(),
+        explicitUsbExclusiveMacs: Set<String>? = null,
+        evaluateSynchronously: Boolean = false
+    ): Set<String> {
+        val remainingEmpty: Boolean
+        val snap = synchronized(lock) {
+            val removedChip = activeUsbWifiDevices.remove(deviceName) ?: "USB Wi-Fi"
+            remainingEmpty = activeUsbWifiDevices.isEmpty()
+            if (remainingEmpty) {
+                val nextHealth = if (unexpectedDrop) {
+                    SensorHealth.Dropped("$removedChip disconnected ($reason)")
+                } else {
+                    SensorHealth.Healthy
+                }
+                updateLocked(
+                    kind = SensorKind.USB_WIFI,
+                    health = nextHealth,
+                    active = false,
+                    detail = if (unexpectedDrop) "Dropped: $reason" else "Not attached",
+                    nowMs = nowMs
+                )
+            } else {
+                updateLocked(
+                    kind = SensorKind.USB_WIFI,
+                    health = SensorHealth.Healthy,
+                    active = true,
+                    detail = activeUsbWifiDevices.values.joinToString(" + "),
+                    nowMs = nowMs
+                )
+            }
+        }
+        notifyListeners(snap)
+
+        if (!remainingEmpty) return emptySet()
+
+        val usbExclusiveMacs = explicitUsbExclusiveMacs ?: HeardBy.usb
+            .recentKeys(nowMs)
+            .filterTo(LinkedHashSet()) { !HeardBy.phone.recent(it, nowMs) }
+        HeardBy.usb.clear()
+        if (usbExclusiveMacs.isNotEmpty()) {
+            DeviceRegistry.removeUsbExclusiveTracks(usbExclusiveMacs)
+        }
+        KokohoPostureEngine.onUsbWifiDisconnected(usbExclusiveMacs, nowMs)
+        if (context != null) {
+            if (evaluateSynchronously) {
+                val updated = runCatching { KokohoPostureEngine.evaluate(context, nowMs) }.getOrNull()
+                runCatching { StatusWidget.updateAll(context, snapshotOverride = updated, force = true) }
+            } else {
+                KokohoPostureEngine.requestEvaluationAsync(context, urgent = true)
+                runCatching { StatusWidget.updateAll(context, force = true) }
+            }
+        }
+        return usbExclusiveMacs
+    }
+
+    // ---- USB SDR ----
+
+    fun onUsbSdrConnected(deviceName: String, label: String, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            activeUsbSdrDevices[deviceName] = label
+            updateLocked(
+                kind = SensorKind.USB_SDR,
+                health = SensorHealth.Healthy,
+                active = true,
+                detail = activeUsbSdrDevices.values.joinToString(" + "),
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbSdrActivity(deviceName: String, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            val prev = states[SensorKind.USB_SDR]
+            if (deviceName !in activeUsbSdrDevices) {
+                activeUsbSdrDevices[deviceName] = "RTL-SDR"
+            }
+            if (prev != null && prev.active && prev.health is SensorHealth.Healthy && nowMs - prev.updatedAtMs < 5_000L) {
+                return
+            }
+            updateLocked(
+                kind = SensorKind.USB_SDR,
+                health = SensorHealth.Healthy,
+                active = true,
+                detail = activeUsbSdrDevices.values.joinToString(" + "),
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbSdrStallRecovery(deviceName: String, consecutiveStalls: Int, nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            val label = activeUsbSdrDevices[deviceName] ?: "RTL-SDR"
+            updateLocked(
+                kind = SensorKind.USB_SDR,
+                health = SensorHealth.Degraded("$label bulk-RX stall #$consecutiveStalls; buffer reset"),
+                active = true,
+                detail = "Resetting bulk buffer on $label",
+                nowMs = nowMs,
+                incrementRecovery = true
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbSdrDisconnected(
+        context: Context?,
+        deviceName: String,
+        reason: String,
+        unexpectedDrop: Boolean,
+        nowMs: Long = clockMs(),
+        evaluateSynchronously: Boolean = false
+    ) {
+        val remainingEmpty: Boolean
+        val snap = synchronized(lock) {
+            val label = activeUsbSdrDevices.remove(deviceName) ?: "RTL-SDR"
+            remainingEmpty = activeUsbSdrDevices.isEmpty()
+            if (remainingEmpty) {
+                val nextHealth = if (unexpectedDrop) {
+                    SensorHealth.Dropped("$label disconnected ($reason)")
+                } else {
+                    SensorHealth.Healthy
+                }
+                updateLocked(
+                    kind = SensorKind.USB_SDR,
+                    health = nextHealth,
+                    active = false,
+                    detail = if (unexpectedDrop) "Dropped: $reason" else "Not attached",
+                    nowMs = nowMs
+                )
+            } else {
+                updateLocked(
+                    kind = SensorKind.USB_SDR,
+                    health = SensorHealth.Healthy,
+                    active = true,
+                    detail = activeUsbSdrDevices.values.joinToString(" + "),
+                    nowMs = nowMs
+                )
+            }
+        }
+        notifyListeners(snap)
+
+        if (remainingEmpty) {
+            KokohoPostureEngine.onSdrDisconnected(nowMs)
+            if (context != null) {
+                if (evaluateSynchronously) {
+                    val updated = runCatching { KokohoPostureEngine.evaluate(context, nowMs) }.getOrNull()
+                    runCatching { StatusWidget.updateAll(context, snapshotOverride = updated, force = true) }
+                } else {
+                    KokohoPostureEngine.requestEvaluationAsync(context, urgent = true)
+                    runCatching { StatusWidget.updateAll(context, force = true) }
+                }
+            }
+        }
+    }
+
+    // ---- GPS / Location ----
+
+    fun onGpsFix(accuracyM: Float?, nowMs: Long = clockMs()) {
+        lastGpsFixAtMs = nowMs
+        val health = if (accuracyM != null && accuracyM.isFinite() && accuracyM > GPS_COARSE_ACCURACY_M) {
+            SensorHealth.Degraded("Coarse GPS accuracy (${accuracyM.toInt()} m)")
+        } else {
+            SensorHealth.Healthy
+        }
+        val detail = if (accuracyM != null && accuracyM.isFinite()) {
+            "Locked (+/-${accuracyM.toInt()} m)"
+        } else {
+            "Locked"
+        }
+        val snap = synchronized(lock) {
+            val prev = states[SensorKind.GPS]
+            if (prev != null && prev.active && prev.health == health && nowMs - prev.updatedAtMs < 5_000L) {
+                return
+            }
+            updateLocked(
+                kind = SensorKind.GPS,
+                health = health,
+                active = true,
+                detail = detail,
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun checkGpsFreshness(nowMs: Long = clockMs(), staleAfterMs: Long = 30_000L, scanningActive: Boolean = true) {
+        if (!scanningActive) return
+        val last = lastGpsFixAtMs
+        if (last > 0L && nowMs - last <= staleAfterMs) return
+        val reason = if (last == 0L) "Waiting for initial GPS fix" else "GPS fix stale (${(nowMs - last) / 1000}s)"
+        val snap = synchronized(lock) {
+            updateLocked(
+                kind = SensorKind.GPS,
+                health = SensorHealth.Degraded(reason),
+                active = true,
+                detail = reason,
+                nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onScanningStopped(nowMs: Long = clockMs()) {
+        val snap = synchronized(lock) {
+            activeUsbWifiDevices.clear()
+            activeUsbSdrDevices.clear()
+            resetEntriesLocked(nowMs)
+            buildSnapshotLocked(nowMs)
+        }
+        notifyListeners(snap)
+    }
+
+    fun formatDiagnosticReport(nowMs: Long = clockMs()): String {
+        val snap = snapshot(nowMs)
+        val sb = StringBuilder()
+        for (kind in SensorKind.entries) {
+            val s = snap.statusOf(kind)
+            sb.appendLine(
+                "${kind.labelEn}: ${s.health.shortTag()} | active=${s.active} | recoveries=${s.recoveryCount} | ${s.detail}"
+            )
+        }
+        if (snap.wifiThrottleHint != null) {
+            sb.appendLine("Hint: ${snap.wifiThrottleHint}")
+        }
+        return sb.toString().trimEnd()
+    }
+
+    internal fun resetForTest() {
+        synchronized(lock) {
+            activeUsbWifiDevices.clear()
+            activeUsbSdrDevices.clear()
+            lastGpsFixAtMs = 0L
+            lastBleResultAtMs = 0L
+            lastWifiRefusals = 0
+            resetEntriesLocked(0L)
+        }
+        listeners.clear()
+        clockMs = { System.currentTimeMillis() }
+    }
+}

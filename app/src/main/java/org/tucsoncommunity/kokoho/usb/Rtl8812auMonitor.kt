@@ -205,11 +205,17 @@ class Rtl8812auMonitor {
         }
         if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
         if (now - st.hopAt > DWELL_MS) {
-            if (st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
-            val ni = (st.hopIdx + 1) % HOP.size
-            if (ni != st.hopIdx) { st.hopIdx = ni; runCatching { channelTune(conn, HOP[st.hopIdx]) } }
+            val hold = UsbWifi.activeInvestigativeHold(HOP, now)
+            val nextCh = if (hold != null) {
+                hold.channel
+            } else {
+                if (st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
+                st.hopIdx = (st.hopIdx + 1) % HOP.size
+                HOP[st.hopIdx]
+            }
+            runCatching { channelTune(conn, nextCh) }
             val (aps, clients) = frames.live(now, FRESH_MS)
-            onStatus("RTL8812AU · live · $aps access points · $clients devices · ch ${HOP[st.hopIdx]}" +
+            onStatus("RTL8812AU · live · $aps access points · $clients devices · ch $nextCh" +
                 if (st.revivals > MAX_REVIVALS) " · nothing heard: if WiFi networks are around, unplug the adapter for 5 s and plug it back in" else "")
             st.hopAt = System.currentTimeMillis() // the dwell starts once the retune is done
         }
@@ -332,7 +338,7 @@ class Rtl8812auMonitor {
 
     companion object {
         private const val MAX_PKT = 12000
-        private const val DWELL_MS = 350L
+        private const val DWELL_MS = 200L
         /** Chip restarts when nothing arrives ([revive]) before asking for a replug. */
         private const val MAX_REVIVALS = 2
         /** RX packet count and RX DMA state (REG_RXPKT_NUM), logged when the receiver is deaf. */

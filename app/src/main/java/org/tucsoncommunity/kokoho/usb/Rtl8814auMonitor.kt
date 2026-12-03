@@ -184,33 +184,60 @@ class Rtl8814auMonitor {
 
     // ---- receive ----
 
-    private class RxState { var hopAt = 0L; var lastEmit = 0L; var hopIdx = 0; var round = 0 }
+    private class RxState {
+        var hopAt = 0L
+        var lastEmit = 0L
+        var hopIdx = 0
+        var round = 0
+        var activeCh = 1
+        var activeDwellMs = DWELL_24G_MS
+        var goodFrames = 0L
+        var lastCrcAuditAt = 0L
+    }
 
     private fun rxLoop(chipName: String, ep: android.hardware.usb.UsbEndpoint,
                        onFrame: (List<MonitorSighting>) -> Unit, onStatus: (String) -> Unit) {
         val st = RxState()
-        val t0 = System.currentTimeMillis(); st.hopAt = t0; st.lastEmit = t0
+        val t0 = System.currentTimeMillis()
+        st.hopAt = t0; st.lastEmit = t0; st.lastCrcAuditAt = t0
+        st.activeCh = HOP[0]; st.activeDwellMs = dwellMsForChannel(st.activeCh)
         val stats = BulkRx.Stats("RTL8814AU")
         val total = BulkRx.run("RTL8814AU", conn, ep, 24, 16384, { stop || UsbCtl.gone }, { b, n ->
             stats.transfer(n)
             stats.sample("$n bytes, first RX descriptor", b, 0, RXDESC_SIZE)
             forEachFrame(b, n, onBad = { crc -> if (crc) stats.badChecksum++ else stats.malformed++ }) { s, e, rssi, pa, pb ->
                 stats.frame(rssi)
-                frames.frame(b, s, e, HOP[st.hopIdx], rssi, pathA = pa, pathB = pb)
+                st.goodFrames++
+                frames.frame(b, s, e, st.activeCh, rssi, pathA = pa, pathB = pb)
             }
         }) { now ->
             stats.maybeLog(now) {
                 val (aps, clients) = frames.live(now, FRESH_MS)
-                "ch ${HOP[st.hopIdx]}, $aps access points, $clients devices, USB errors $ctlErrors"
+                "ch ${st.activeCh}, $aps access points, $clients devices, USB errors $ctlErrors"
+            }
+            if (now - st.lastCrcAuditAt >= 10_000L) {
+                st.lastCrcAuditAt = now
+                UsbWifi.reportBadChecksumStats(stats.badChecksum, stats.badChecksum + st.goodFrames)
             }
             if (now - st.lastEmit > 2000) { frames.emit(FRESH_MS, onFrame); st.lastEmit = now }
-            val dwellMs = dwellMsForChannel(HOP[st.hopIdx])
-            if (now - st.hopAt > dwellMs) {
-                if (st.hopIdx + 1 >= HOP.size) HOP = round(++st.round) // same length every round
-                st.hopIdx = (st.hopIdx + 1) % HOP.size
-                runCatching { tune(HOP[st.hopIdx]) }
+            if (now - st.hopAt > st.activeDwellMs) {
+                val hold = UsbWifi.activeInvestigativeHold(HOP, now)
+                val nextCh = if (hold != null) {
+                    st.activeDwellMs = hold.dwellMs
+                    hold.channel
+                } else {
+                    if (st.hopIdx + 1 >= HOP.size) HOP = round(++st.round)
+                    st.hopIdx = (st.hopIdx + 1) % HOP.size
+                    val ch = HOP[st.hopIdx]
+                    st.activeDwellMs = dwellMsForChannel(ch)
+                    ch
+                }
+                if (nextCh != st.activeCh) {
+                    st.activeCh = nextCh
+                    runCatching { tune(nextCh) }
+                }
                 val (aps, clients) = frames.live(now, FRESH_MS)
-                onStatus("$chipName · live · $aps access points · $clients devices · ch ${HOP[st.hopIdx]}")
+                onStatus("$chipName · live · $aps access points · $clients devices · ch ${st.activeCh}")
                 st.hopAt = System.currentTimeMillis() // the dwell starts once the retune is done
             }
         }
@@ -262,9 +289,10 @@ class Rtl8814auMonitor {
                 }
             } else ((u8(di + 4) shr 1) and 0x7f) - 110
         }
-        internal const val DWELL_24G_MS = 125L
-        internal const val DWELL_5G_MS = 180L
-        internal fun dwellMsForChannel(ch: Int): Long = if (ch > 14) DWELL_5G_MS else DWELL_24G_MS
+        internal const val DWELL_24G_MS = 200L
+        internal const val DWELL_5G_MS = 200L
+        internal fun dwellMsForChannel(ch: Int): Long =
+            org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.dwellMsForChannel(ch)
         private const val RXDESC_SIZE = 24
         private const val FCS_LEN = 4
 

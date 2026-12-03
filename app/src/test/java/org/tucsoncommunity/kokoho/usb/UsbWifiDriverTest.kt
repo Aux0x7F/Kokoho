@@ -262,17 +262,19 @@ class UsbWifiDriverTest {
     @Test
     fun hopPlanCovers24GhzAndNonDfs5GhzTacticalChannelsOnly() {
         val first = Rtl8822buMonitor.hopCycle(0)
-        assertEquals(22, first.size)
+        assertEquals(20, first.size)
         assertEquals(1, first[0])
         assertTrue(first.all { MonitorFrames.validChannel(it) })
+        assertTrue("Non-US channels 12, 13, 14 must never appear in patrol cycle", first.none { it in 12..14 })
         val allSeen = (0 until 8).flatMap { Rtl8822buMonitor.hopCycle(it).toList() }.toSet()
         assertTrue(Rtl8822buMonitor.HOP_DFS.none { it in allSeen })
         assertTrue(allSeen.none { it in 52..144 })
+        assertTrue(allSeen.none { it in 12..14 })
         assertTrue(Rtl8822buMonitor.HOP_5.all { it in first } && Rtl8822buMonitor.HOP_24.all { it in first })
-        assertEquals(125L, Rtl8814auMonitor.dwellMsForChannel(1))
-        assertEquals(125L, Rtl8814auMonitor.dwellMsForChannel(14))
-        assertEquals(180L, Rtl8814auMonitor.dwellMsForChannel(36))
-        assertEquals(180L, Rtl8814auMonitor.dwellMsForChannel(149))
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(1) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(11) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(36) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(149) in 180L..220L)
     }
 
     @Test

@@ -87,7 +87,13 @@ class Rtl8822buMonitor {
         /** [parked] was set by the antenna check (released when the check ends). */
         var checkParked = false
         var dig = true
-        val channel get() = if (parked > 0) parked else plan[hopIdx]
+        var leaseCh = 0
+        var activeDwellMs = DWELL_MS
+        val channel get() = when {
+            parked > 0 -> parked
+            leaseCh > 0 -> leaseCh
+            else -> plan[hopIdx]
+        }
         fun start() { val t = System.currentTimeMillis(); lastLog = t; hopAt = t; lastEmit = t; digAt = t }
     }
 
@@ -116,10 +122,21 @@ class Rtl8822buMonitor {
             chipIo(st) { chip.digStep() }
             st.digAt = now
         }
-        if (st.parked == 0 && now - st.hopAt > DWELL_MS) {
-            st.hopIdx++
-            if (st.hopIdx >= st.plan.size) { st.cycle++; st.plan = UsbWifi.hops(hopCycle(st.cycle)); st.hopIdx = 0 }
-            chipIo(st) { chip.tune(st.channel) }
+        if (st.parked == 0 && now - st.hopAt > st.activeDwellMs) {
+            val prevCh = st.channel
+            val hold = UsbWifi.activeInvestigativeHold(st.plan, now)
+            if (hold != null) {
+                st.leaseCh = hold.channel
+                st.activeDwellMs = hold.dwellMs
+            } else {
+                st.leaseCh = 0
+                st.hopIdx++
+                if (st.hopIdx >= st.plan.size) { st.cycle++; st.plan = UsbWifi.hops(hopCycle(st.cycle)); st.hopIdx = 0 }
+                st.activeDwellMs = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.dwellMsForChannel(st.channel)
+            }
+            if (st.channel != prevCh) {
+                chipIo(st) { chip.tune(st.channel) }
+            }
             val (aps, clients) = frames.live(now, freshMs(st.plan.size))
             val band = if (st.channel > 14) "5 GHz" else "2.4 GHz"
             onStatus("${st.label} · live · $aps access points · $clients devices · ch ${st.channel} ($band)")

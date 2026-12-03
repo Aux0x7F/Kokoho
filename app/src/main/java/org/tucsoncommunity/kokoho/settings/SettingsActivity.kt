@@ -1,8 +1,8 @@
 package org.tucsoncommunity.kokoho.settings
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -15,6 +15,8 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -27,22 +29,32 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.launch
+import org.tucsoncommunity.kokoho.BuildConfig
+import org.tucsoncommunity.kokoho.capture.ScanSchedulerTelemetry
+import org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor
+import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
+import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.ui.KokohoJourneyUi
+import org.tucsoncommunity.kokoho.ui.ScreenAwake
+import org.tucsoncommunity.kokoho.ui.StatusWidget
 import org.tucsoncommunity.kokoho.util.Permissions
 import org.tucsoncommunity.kokoho.util.Prefs
 import org.tucsoncommunity.kokoho.util.UpdateChecker
 import org.tucsoncommunity.kokoho.util.applySystemBarInsets
 
 /**
- * Kokoho `v1.3.x` Settings Activity.
+ * Kokoho `v1.5.x` Settings Activity.
  *
- * Agency & Location filters now live cleanly in the root `☰ -> Filters` menu (with independent
- * Alarm + Map Eye toggles). Settings focuses on scan rate permissions, privacy, units, alerts,
- * live updates, and diagnostic exports using the unified Subjourney header and WCAG AAA contrast.
+ * Organized into three focused sections (Caution Level lives solely in Map Filters):
+ *  1. Privacy & Sharing: Seat/Enrollment status, Allow Sharing, Self-Hosted Push Alerts.
+ *  2. Preferences: Theme, Language, Units, Screen Awake, Audio/Vibration Alerts.
+ *  3. System: Background Scanning & Battery Exemption, Sensor Health Summary, Detection Log
+ *     (native `KokohoDatabaseV2`-backed viewer), Export Diagnostic & Crash Logs, OTA Updates,
+ *     Clear Cache, and Version/Build info.
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -51,20 +63,14 @@ class SettingsActivity : AppCompatActivity() {
         const val SECTION_MAP = "map"
         const val SECTION_NAV = "navigation"
         const val SECTION_DATA = "data"
-        const val WAZE_WARNING_SHORT =
-            "Use at your own risk. Reports come from third-party services."
-        const val WAZE_WARNING =
-            "Waze police reports are read through OpenWeb Ninja's Waze API with your own API key."
-        const val WAZE_DIRECT_WARNING =
-            "Direct reads Waze police reports from Waze itself."
 
-        internal fun screenModeShortLabel(context: android.content.Context, mode: Prefs.ScreenMode): String = when (mode) {
+        internal fun screenModeShortLabel(context: Context, mode: Prefs.ScreenMode): String = when (mode) {
             Prefs.ScreenMode.ALWAYS_ON -> KokohoLocale.t(context, "Always awake", "Siempre encendida")
             Prefs.ScreenMode.ON_WHILE_CHARGING -> KokohoLocale.t(context, "While charging (Default)", "Mientras carga (Por defecto)")
             Prefs.ScreenMode.NORMAL -> KokohoLocale.t(context, "Normal system timeout", "Tiempo de espera normal")
         }
 
-        internal fun screenModeSubtitle(context: android.content.Context, mode: Prefs.ScreenMode): String {
+        internal fun screenModeSubtitle(context: Context, mode: Prefs.ScreenMode): String {
             val modeName = screenModeShortLabel(context, mode)
             val opsecNote = KokohoLocale.t(
                 context,
@@ -72,6 +78,22 @@ class SettingsActivity : AppCompatActivity() {
                 "Presiona el boton fisico de encendido para bloquear la pantalla antes de guardar o dejar tu telefono, y nunca dejes el dispositivo desbloqueado sin supervision. El escaneo continua en segundo plano."
             )
             return "$modeName. $opsecNote"
+        }
+
+        internal fun seatStatusSummary(context: Context): String {
+            val enrolled = DeviceTrustManager.isEnrolled(context)
+            return if (enrolled) {
+                val roles = DeviceTrustManager.enrolledRoles(context)
+                    .joinToString(", ") { it.lowercase().replaceFirstChar { c -> c.uppercase() } }
+                    .ifBlank { "Responder" }
+                KokohoLocale.t(context, "Seated ($roles)", "Asiento activo ($roles)")
+            } else {
+                KokohoLocale.t(
+                    context,
+                    "Public Mode (Unseated): Monitor, Map, and Search work without an invite",
+                    "Modo Publico (Sin asiento): Monitor, Mapa y Busqueda funcionan sin invitacion"
+                )
+            }
         }
     }
 
@@ -81,15 +103,19 @@ class SettingsActivity : AppCompatActivity() {
     )
 
     private data class SearchableSection(
+        val title: String,
         val container: LinearLayout,
         val rows: MutableList<SearchableRow> = mutableListOf()
     )
 
     private val sections = mutableListOf<SearchableSection>()
+    private var seatStatusSubView: TextView? = null
     private var bgPermSubView: TextView? = null
     private var batterySubView: TextView? = null
     internal var screenAwakeSubView: TextView? = null
-    private var cautionSubView: TextView? = null
+    internal var sensorHealthSubView: TextView? = null
+    internal var detectionLogSubView: TextView? = null
+    private var removeHealthListener: (() -> Unit)? = null
     private var createdDarkUi: Boolean = true
     private var createdLocaleCode: String = "en"
 
@@ -97,13 +123,15 @@ class SettingsActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         bgPermSubView?.text = if (granted || Permissions.hasBackgroundLocation(this)) {
-            "Granted: unthrottled background Wi-Fi & BLE scanning active"
+            KokohoLocale.t(this, "Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
         } else {
-            "Not granted: allow 'All the time' in Android Location permissions for background scanning"
+            KokohoLocale.t(this, "Not granted: allow 'All the time' in Android Location permissions for background scanning", "No concedido: permite 'Todo el tiempo' en permisos de ubicacion para escaneo en segundo plano")
         }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    internal fun sectionTitlesForTest(): List<String> = sections.map { it.title }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,13 +156,16 @@ class SettingsActivity : AppCompatActivity() {
         }
         root.applySystemBarInsets()
 
-        val T = { en: String, es: String -> org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, en, es) }
+        val T = { en: String, es: String -> KokohoLocale.t(this, en, es) }
         val header = KokohoJourneyUi.createSubjourneyHeader(
             activity = this,
             initialTitle = T("Settings", "Ajustes"),
             showCloseAll = false,
             menuItemsProvider = {
                 listOf(
+                    KokohoJourneyUi.SubjourneyMenuItem(T("Detection Log", "Registro de Detecciones")) {
+                        DetectionLogSheet.show(this)
+                    },
                     KokohoJourneyUi.SubjourneyMenuItem(T("Check for App Updates", "Buscar Actualizaciones")) {
                         UpdateChecker.check(this, silent = false)
                     },
@@ -148,8 +179,8 @@ class SettingsActivity : AppCompatActivity() {
 
         val searchBox = EditText(this).apply {
             hint = T(
-                "Search settings (e.g. background, battery, privacy, units, logs)…",
-                "Buscar ajustes (ej. idioma, bateria, privacidad, unidades, registros)…"
+                "Search settings (e.g. theme, language, sensor, log, cache)...",
+                "Buscar ajustes (ej. tema, idioma, sensor, registro, cache)..."
             )
             setSingleLine(true)
             textSize = 14.5f
@@ -198,25 +229,51 @@ class SettingsActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(8))
             }
-            val titleTv = TextView(this).apply {
+            headerBox.addView(TextView(this).apply {
                 text = titleText
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(primaryInk)
-            }
-            headerBox.addView(titleTv)
+            })
             if (!subtitleText.isNullOrBlank()) {
-                val subTv = TextView(this).apply {
+                headerBox.addView(TextView(this).apply {
                     text = subtitleText
                     textSize = 13f
                     setTextColor(secondaryInk)
                     setPadding(0, dp(2), 0, 0)
-                }
-                headerBox.addView(subTv)
+                })
             }
             secLayout.addView(headerBox)
             scrollContent.addView(secLayout)
-            return SearchableSection(secLayout).also { sections += it }
+            return SearchableSection(titleText, secLayout).also { sections += it }
+        }
+
+        fun addInfoRow(
+            section: SearchableSection,
+            titleText: String,
+            subtitleText: String,
+            keywords: String = ""
+        ): TextView {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            row.addView(TextView(this).apply {
+                text = titleText
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(primaryInk)
+            })
+            val sub = TextView(this).apply {
+                text = subtitleText
+                textSize = 13f
+                setTextColor(secondaryInk)
+                setPadding(0, dp(2), 0, 0)
+            }
+            row.addView(sub)
+            section.container.addView(row)
+            section.rows += SearchableRow(row, "$titleText $subtitleText $keywords".lowercase())
+            return sub
         }
 
         fun addSwitchRow(
@@ -241,13 +298,12 @@ class SettingsActivity : AppCompatActivity() {
             }
             row.addView(sw)
             if (!subtitleText.isNullOrBlank()) {
-                val sub = TextView(this).apply {
+                row.addView(TextView(this).apply {
                     text = subtitleText
                     textSize = 13f
                     setTextColor(secondaryInk)
                     setPadding(dp(4), 0, dp(48), dp(2))
-                }
-                row.addView(sub)
+                })
             }
             section.container.addView(row)
             section.rows += SearchableRow(row, "$titleText ${subtitleText.orEmpty()} $keywords".lowercase())
@@ -307,61 +363,20 @@ class SettingsActivity : AppCompatActivity() {
             return s
         }
 
-        // ---- SECTION 1: High-Rate Background Scanning & Permissions ----
-        val secPermissions = createSection(
-            T("Scan Rate & Background Permissions", "Velocidad de Escaneo y Permisos"),
-            T(
-                "Grant background location and unrestricted battery so BLE, Wi-Fi, and USB SDR never throttle while driving with the screen off.",
-                "Permite ubicacion en segundo plano y bateria sin restricciones para que BLE, Wi-Fi y radio SDR no se pausen al manejar con la pantalla apagada."
-            )
-        )
-
-        bgPermSubView = addActionRow(
-            section = secPermissions,
-            titleText = T("Background Location ('Allow all the time')", "Ubicacion en Segundo Plano ('Permitir todo el tiempo')"),
-            subtitleText = if (Permissions.hasBackgroundLocation(this)) {
-                T("Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
-            } else {
-                T("Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background", "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano")
-            },
-            buttonLabel = if (Permissions.hasBackgroundLocation(this)) T("Granted", "Concedido") else T("Allow", "Permitir"),
-            keywords = "background location ubicacion scan rate permissions permisos wifi ble"
-        ) { _ ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Permissions.hasBackgroundLocation(this)) {
-                bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-            } else {
-                runCatching {
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", packageName, null)
-                        )
-                    )
-                }
-            }
-        }
-
-        batterySubView = addActionRow(
-            section = secPermissions,
-            titleText = T("Unrestricted Battery Usage", "Uso de Bateria Sin Restricciones"),
-            subtitleText = if (Permissions.isIgnoringBatteryOptimizations(this)) {
-                T("Active: Android Doze will not throttle sensor sweeps", "Activo: Android no pausara los barridos en reposo")
-            } else {
-                T("Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
-            },
-            buttonLabel = if (Permissions.isIgnoringBatteryOptimizations(this)) T("Active", "Activo") else T("Exempt", "Eximir"),
-            keywords = "battery bateria optimization unrestricted doze scan rate"
-        ) { _ ->
-            runCatching { startActivity(Permissions.batteryOptimizationExemptionIntent(this)) }
-        }
-
-        // ---- SECTION 2: Privacy ----
+        // ---- SECTION 1: Privacy & Sharing ----
         val secPrivacy = createSection(
-            T("Privacy", "Privacidad"),
+            T("Privacy & Sharing", "Privacidad y Compartir"),
             T(
                 "Sharing defaults to OFF on every startup. Use the top-bar Share / Stop button when you choose to contribute.",
                 "Compartir inicia APAGADO cada vez. Usa el boton Compartir / Pausar arriba cuando decidas colaborar."
             )
+        )
+
+        seatStatusSubView = addInfoRow(
+            section = secPrivacy,
+            titleText = T("Seat & Enrollment Status", "Estado de Asiento e Inscripcion"),
+            subtitleText = seatStatusSummary(this),
+            keywords = "seat enrollment status responder validator public invite asiento"
         )
 
         addSwitchRow(
@@ -396,99 +411,14 @@ class SettingsActivity : AppCompatActivity() {
             KokohoSignatures.setPushNotificationsEnabled(this, isOn)
         }
 
-        // ---- SECTION 3: Units, Alerts & Diagnostics ----
-        val secDisplay = createSection(
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Localization, Units & Alerts", "Idioma, Unidades y Alertas"),
-            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                this,
-                "Language preference, distance formatting, alert sound/vibration, and diagnostics.",
-                "Preferencia de idioma, formato de distancia, sonido/vibracion de alertas y diagnosticos."
+        // ---- SECTION 2: Preferences ----
+        val secPreferences = createSection(
+            T("Preferences", "Preferencias"),
+            T(
+                "Theme, language, distance units, screen awake mode, and audio/vibration alerts.",
+                "Tema, idioma, unidades de distancia, pantalla activa y alertas de sonido o vibracion."
             )
         )
-
-        val locRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        val locLabelCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addView(TextView(this@SettingsActivity).apply {
-                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this@SettingsActivity, "Localization", "Idioma")
-                textSize = 14.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(primaryInk)
-            })
-            addView(TextView(this@SettingsActivity).apply {
-                text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
-                    this@SettingsActivity,
-                    "Auto-detects system language; tap a flag to override.",
-                    "Detecta el idioma del sistema; toca una bandera para cambiar."
-                )
-                textSize = 12f
-                setTextColor(secondaryInk)
-            })
-        }
-        val locRadioGroup = android.widget.RadioGroup(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            val rbUs = android.widget.RadioButton(this@SettingsActivity).apply {
-                id = View.generateViewId()
-                text = "\uD83C\uDDFA\uD83C\uDDF8"
-                textSize = 18f
-                setTextColor(primaryInk)
-                buttonTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.accentFill(this@SettingsActivity))
-                setPadding(dp(4), 0, dp(10), 0)
-            }
-            val rbMx = android.widget.RadioButton(this@SettingsActivity).apply {
-                id = View.generateViewId()
-                text = "\uD83C\uDDF2\uD83C\uDDFD"
-                textSize = 18f
-                setTextColor(primaryInk)
-                buttonTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.accentFill(this@SettingsActivity))
-                setPadding(dp(4), 0, dp(4), 0)
-            }
-            addView(rbUs)
-            addView(rbMx)
-            val isEs = org.tucsoncommunity.kokoho.posture.KokohoLocale.isSpanish(this@SettingsActivity)
-            check(if (isEs) rbMx.id else rbUs.id)
-            setOnCheckedChangeListener { _, checkedId ->
-                val next = if (checkedId == rbMx.id) "es" else "en"
-                org.tucsoncommunity.kokoho.posture.KokohoLocale.setLocaleOverride(this@SettingsActivity, next)
-                recreate()
-            }
-        }
-        locRow.addView(locLabelCol)
-        locRow.addView(locRadioGroup)
-        secDisplay.container.addView(locRow)
-        secDisplay.rows += SearchableRow(locRow, "localization idioma language spanish english")
-
-        addActionRow(
-            section = secDisplay,
-            titleText = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Distance Units", "Unidades de Distancia"),
-            subtitleText = if (KokohoSignatures.isImperialUnits(this)) {
-                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")
-            } else {
-                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Metric (m / km)", "Metrico (m / km)")
-            },
-            buttonLabel = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Change", "Cambiar"),
-            keywords = "units imperial metric miles feet kilometers meters distance localization language spanish"
-        ) { subTv ->
-            KokohoJourneyUi.showActionSheetModal(
-                this,
-                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Distance Units", "Unidades de Distancia"),
-                listOf(
-                    KokohoJourneyUi.SubjourneyMenuItem(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")) {
-                        KokohoSignatures.setImperialUnits(this, true)
-                        subTv.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")
-                    },
-                    KokohoJourneyUi.SubjourneyMenuItem(org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Metric (m / km)", "Metrico (m / km)")) {
-                        KokohoSignatures.setImperialUnits(this, false)
-                        subTv.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Metric (m / km)", "Metrico (m / km)")
-                    }
-                )
-            )
-        }
 
         fun themeModeLabel(mode: String): String = when (mode) {
             Prefs.THEME_DAY_NIGHT -> T("Day/Night (Solar Cycle)", "Dia/Noche (Ciclo Solar)")
@@ -498,15 +428,15 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         addActionRow(
-            section = secDisplay,
-            titleText = T("Map & Surface Theme", "Tema de Mapa e Interfaz"),
+            section = secPreferences,
+            titleText = T("Theme", "Tema"),
             subtitleText = themeModeLabel(Prefs.themeMode(this)),
             buttonLabel = T("Change", "Cambiar"),
             keywords = "theme dark light day night solar system map appearance tema oscuro claro"
         ) { subTv ->
             KokohoJourneyUi.showActionSheetModal(
                 this,
-                T("Map & Surface Theme", "Tema de Mapa e Interfaz"),
+                T("Theme", "Tema"),
                 listOf(
                     KokohoJourneyUi.SubjourneyMenuItem(themeModeLabel(Prefs.THEME_SYSTEM)) {
                         Prefs.setThemeMode(this, Prefs.THEME_SYSTEM)
@@ -532,8 +462,91 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
+        val locRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val locLabelCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@SettingsActivity).apply {
+                text = T("Language", "Idioma")
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(primaryInk)
+            })
+            addView(TextView(this@SettingsActivity).apply {
+                text = T(
+                    "English or Spanish (auto-detects system language).",
+                    "Ingles o Espanol (detecta el idioma del sistema)."
+                )
+                textSize = 12.5f
+                setTextColor(secondaryInk)
+            })
+        }
+        val locRadioGroup = RadioGroup(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val rbEn = RadioButton(this@SettingsActivity).apply {
+                id = View.generateViewId()
+                text = "English"
+                textSize = 13.5f
+                setTextColor(primaryInk)
+                buttonTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.accentFill(this@SettingsActivity))
+                setPadding(dp(4), 0, dp(10), 0)
+            }
+            val rbEs = RadioButton(this@SettingsActivity).apply {
+                id = View.generateViewId()
+                text = T("Spanish", "Espanol")
+                textSize = 13.5f
+                setTextColor(primaryInk)
+                buttonTintList = android.content.res.ColorStateList.valueOf(KokohoJourneyUi.accentFill(this@SettingsActivity))
+                setPadding(dp(4), 0, dp(4), 0)
+            }
+            addView(rbEn)
+            addView(rbEs)
+            val isEs = KokohoLocale.isSpanish(this@SettingsActivity)
+            check(if (isEs) rbEs.id else rbEn.id)
+            setOnCheckedChangeListener { _, checkedId ->
+                val next = if (checkedId == rbEs.id) "es" else "en"
+                KokohoLocale.setLocaleOverride(this@SettingsActivity, next)
+                recreate()
+            }
+        }
+        locRow.addView(locLabelCol)
+        locRow.addView(locRadioGroup)
+        secPreferences.container.addView(locRow)
+        secPreferences.rows += SearchableRow(locRow, "language localization idioma spanish espanol english")
+
+        addActionRow(
+            section = secPreferences,
+            titleText = T("Distance Units", "Unidades de Distancia"),
+            subtitleText = if (KokohoSignatures.isImperialUnits(this)) {
+                T("Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")
+            } else {
+                T("Metric (m / km)", "Metrico (m / km)")
+            },
+            buttonLabel = T("Change", "Cambiar"),
+            keywords = "units imperial metric miles feet kilometers meters distance"
+        ) { subTv ->
+            KokohoJourneyUi.showActionSheetModal(
+                this,
+                T("Distance Units", "Unidades de Distancia"),
+                listOf(
+                    KokohoJourneyUi.SubjourneyMenuItem(T("Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")) {
+                        KokohoSignatures.setImperialUnits(this, true)
+                        subTv.text = T("Imperial (ft / mi), Default", "Imperial (pies / millas), Por defecto")
+                    },
+                    KokohoJourneyUi.SubjourneyMenuItem(T("Metric (m / km)", "Metrico (m / km)")) {
+                        KokohoSignatures.setImperialUnits(this, false)
+                        subTv.text = T("Metric (m / km)", "Metrico (m / km)")
+                    }
+                )
+            )
+        }
+
         screenAwakeSubView = addActionRow(
-            section = secDisplay,
+            section = secPreferences,
             titleText = T("Keep Screen Awake (Wakelock)", "Mantener Pantalla Activa"),
             subtitleText = screenModeSubtitle(this, Prefs.screenMode(this)),
             buttonLabel = T("Change", "Cambiar"),
@@ -545,17 +558,17 @@ class SettingsActivity : AppCompatActivity() {
                 listOf(
                     KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(this, Prefs.ScreenMode.ON_WHILE_CHARGING)) {
                         Prefs.setScreenMode(this, Prefs.ScreenMode.ON_WHILE_CHARGING)
-                        org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
+                        ScreenAwake.apply(this)
                         subTv.text = screenModeSubtitle(this, Prefs.ScreenMode.ON_WHILE_CHARGING)
                     },
                     KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(this, Prefs.ScreenMode.ALWAYS_ON)) {
                         Prefs.setScreenMode(this, Prefs.ScreenMode.ALWAYS_ON)
-                        org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
+                        ScreenAwake.apply(this)
                         subTv.text = screenModeSubtitle(this, Prefs.ScreenMode.ALWAYS_ON)
                     },
                     KokohoJourneyUi.SubjourneyMenuItem(screenModeShortLabel(this, Prefs.ScreenMode.NORMAL)) {
                         Prefs.setScreenMode(this, Prefs.ScreenMode.NORMAL)
-                        org.tucsoncommunity.kokoho.ui.ScreenAwake.apply(this)
+                        ScreenAwake.apply(this)
                         subTv.text = screenModeSubtitle(this, Prefs.ScreenMode.NORMAL)
                     }
                 )
@@ -563,25 +576,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         screenAwakeSubView?.text = screenModeSubtitle(this, Prefs.screenMode(this))
 
-        cautionSubView = addActionRow(
-            section = secDisplay,
-            titleText = T("Caution Level", "Nivel de Precaucion"),
-            subtitleText = cautionRowSubtitle(Prefs.cautionLevel(this)),
-            buttonLabel = T("Cycle", "Cambiar"),
-            keywords = "caution level radius paranoid attentive casual alert visibility flight aircraft drone precaucion radio"
-        ) { subTv ->
-            val next = Prefs.cycleCautionLevel(this)
-            subTv.text = cautionRowSubtitle(next)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearFlightTracksForFilterChange()
-            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
-            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(this)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(this) {}
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(this, explicitWindowMs = trendsWindowMs) {}
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(this, target = null, windowMs = trendsWindowMs) {}
-        }
-
         addSwitchRow(
-            section = secDisplay,
+            section = secPreferences,
             titleText = T("Alert Sound", "Sonido de Alerta"),
             subtitleText = T(
                 "Play audible alert tone when an Alarm-enabled category is detected",
@@ -594,7 +590,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         addSwitchRow(
-            section = secDisplay,
+            section = secPreferences,
             titleText = T("Alert Vibration", "Vibracion de Alerta"),
             subtitleText = T(
                 "Vibrate when Monitor posture escalates",
@@ -606,31 +602,119 @@ class SettingsActivity : AppCompatActivity() {
             Prefs.setVibrateEnabled(this, isOn)
         }
 
+        // ---- SECTION 3: System ----
+        val secSystem = createSection(
+            T("System", "Sistema"),
+            T(
+                "Background permissions, automated sensor health, native detection log, logs export, updates, and cache.",
+                "Permisos en segundo plano, salud de sensores, registro de detecciones, diagnosticos, actualizaciones y cache."
+            )
+        )
+
+        bgPermSubView = addActionRow(
+            section = secSystem,
+            titleText = T("Background Location ('Allow all the time')", "Ubicacion en Segundo Plano ('Permitir todo el tiempo')"),
+            subtitleText = if (Permissions.hasBackgroundLocation(this)) {
+                T("Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
+            } else {
+                T("Recommended: prevents Android from pausing Wi-Fi & BLE scans when Kokoho is in the background", "Recomendado: evita que Android pause el escaneo Wi-Fi y BLE en segundo plano")
+            },
+            buttonLabel = if (Permissions.hasBackgroundLocation(this)) T("Granted", "Concedido") else T("Allow", "Permitir"),
+            keywords = "background location ubicacion scan rate permissions permisos wifi ble"
+        ) { _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Permissions.hasBackgroundLocation(this)) {
+                bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            } else {
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null)
+                        )
+                    )
+                }
+            }
+        }
+
+        batterySubView = addActionRow(
+            section = secSystem,
+            titleText = T("Unrestricted Battery Usage", "Uso de Bateria Sin Restricciones"),
+            subtitleText = if (Permissions.isIgnoringBatteryOptimizations(this)) {
+                T("Active: Android Doze will not throttle sensor sweeps", "Activo: Android no pausara los barridos en reposo")
+            } else {
+                T("Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
+            },
+            buttonLabel = if (Permissions.isIgnoringBatteryOptimizations(this)) T("Active", "Activo") else T("Exempt", "Eximir"),
+            keywords = "battery bateria optimization unrestricted doze scan rate background"
+        ) { _ ->
+            runCatching { startActivity(Permissions.batteryOptimizationExemptionIntent(this)) }
+        }
+
+        sensorHealthSubView = addActionRow(
+            section = secSystem,
+            titleText = T("Sensor Health Summary", "Resumen de Salud de Sensores"),
+            subtitleText = formatSensorHealthSubtitle(),
+            buttonLabel = T("Inspect", "Ver"),
+            keywords = "sensor health ble wifi usb sdr gps throttle stall watchdog supervisor"
+        ) { _ ->
+            DetectionLogSheet.showSensorHealthSheet(this)
+        }
+
+        detectionLogSubView = addActionRow(
+            section = secSystem,
+            titleText = T("Detection Log", "Registro de Detecciones"),
+            subtitleText = formatDetectionLogSubtitle(),
+            buttonLabel = T("Open", "Abrir"),
+            keywords = "detection log history entities kokoho_v2 database registros detecciones"
+        ) { _ ->
+            DetectionLogSheet.show(this)
+        }
+
         addActionRow(
-            section = secDisplay,
-            titleText = T("Live App Updates", "Actualizaciones de la App"),
+            section = secSystem,
+            titleText = T("Export Diagnostic & Crash Logs", "Exportar Registros de Diagnostico y Fallos"),
             subtitleText = T(
-                "Check Kokoho Hub (${KokohoHubClient.hubUrl(this)}) for newer releases on your channel (${org.tucsoncommunity.kokoho.BuildConfig.RELEASE_CHANNEL})",
-                "Revisar en el servidor (${KokohoHubClient.hubUrl(this)}) si hay una version nueva en tu canal (${org.tucsoncommunity.kokoho.BuildConfig.RELEASE_CHANNEL})"
+                "Share crash_log.txt, sensor health, SDR telemetry, and process logcat for diagnostics",
+                "Comparte crash_log.txt, salud de sensores, telemetria SDR y registros para diagnostico"
+            ),
+            buttonLabel = T("Export", "Exportar"),
+            keywords = "crash log debug export exportar diagnostics share bug report telemetry"
+        ) { _ ->
+            exportCrashAndDebugLogs()
+        }
+
+        addActionRow(
+            section = secSystem,
+            titleText = T("OTA Updates", "Actualizaciones OTA"),
+            subtitleText = T(
+                "Check Kokoho Hub (${KokohoHubClient.hubUrl(this)}) for newer releases on channel (${BuildConfig.RELEASE_CHANNEL})",
+                "Revisar en el servidor (${KokohoHubClient.hubUrl(this)}) si hay una version nueva en tu canal (${BuildConfig.RELEASE_CHANNEL})"
             ),
             buttonLabel = T("Check Now", "Revisar"),
-            keywords = "update actualizar live apk version upgrade"
+            keywords = "update actualizar live ota apk version upgrade"
         ) { _ ->
             UpdateChecker.check(this, silent = false)
         }
 
         addActionRow(
-            section = secDisplay,
-            titleText = T("Export Crash & Debug Logs", "Exportar Registros de Fallos"),
+            section = secSystem,
+            titleText = T("Clear Cache", "Limpiar Cache"),
             subtitleText = T(
-                "Share crash_log.txt, SDR telemetry, and process logcat for diagnostics",
-                "Comparte crash_log.txt, telemetria SDR y registros para diagnostico"
+                "Clears local detection cache and triggers clean resync while preserving seat trust and preferences",
+                "Limpia el cache local de detecciones y resincroniza conservando tu asiento y preferencias"
             ),
-            buttonLabel = T("Export", "Exportar"),
-            keywords = "crash log debug export exportar diagnostics share bug report"
+            buttonLabel = T("Clear", "Limpiar"),
+            keywords = "clear cache reset database resync limpiar"
         ) { _ ->
-            exportCrashAndDebugLogs()
+            confirmClearCache()
         }
+
+        addInfoRow(
+            section = secSystem,
+            titleText = T("Version & Build Info", "Informacion de Version y Compilacion"),
+            subtitleText = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.RELEASE_CHANNEL}",
+            keywords = "version build info release channel about"
+        )
 
         searchBox.doAfterTextChanged { editable ->
             val q = editable?.toString()?.trim()?.lowercase().orEmpty()
@@ -650,6 +734,14 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        removeHealthListener = SensorHealthSupervisor.addListener {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    sensorHealthSubView?.text = formatSensorHealthSubtitle()
+                }
+            }
+        }
+
         KokohoLocale.translateViewTree(this, root)
         setContentView(root)
 
@@ -664,26 +756,49 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun cautionRowSubtitle(level: Prefs.FlightCautionLevel): String {
-        val rMi = Prefs.cautionRadiusMilesFloat(this)
-        val rStr = if (kotlin.math.abs(rMi - kotlin.math.round(rMi)) < 0.01f) "${kotlin.math.round(rMi).toInt()} mi" else String.format(java.util.Locale.US, "%.1f mi", rMi)
-        return when (level) {
-            Prefs.FlightCautionLevel.PARANOID -> KokohoLocale.t(
-                this,
-                "Paranoid: alerts and shows Low+ single-signal detections, drones, and flights within $rStr Radius",
-                "Paranoico: alerta y muestra detecciones de nivel Bajo+, drones y vuelos dentro de $rStr"
+    override fun onDestroy() {
+        removeHealthListener?.invoke()
+        removeHealthListener = null
+        super.onDestroy()
+    }
+
+    private fun formatSensorHealthSubtitle(): String {
+        val snap = SensorHealthSupervisor.snapshot()
+        val base = snap.compactSummary(this)
+        val hint = SensorHealthSupervisor.wifiThrottleHintLocalized(this)
+        return if (hint != null) "$base\n$hint" else base
+    }
+
+    private fun formatDetectionLogSubtitle(): String {
+        val count = KokohoEntityLedger.allPersisted(this).size
+        return KokohoLocale.t(
+            this,
+            "$count persisted detections in kokoho_v2.db · tap to view and inspect details",
+            "$count detecciones guardadas en kokoho_v2.db · toca para ver detalles"
+        )
+    }
+
+    private fun confirmClearCache() {
+        KokohoJourneyUi.showActionSheetModal(
+            this,
+            KokohoLocale.t(this, "Clear Local Cache?", "Limpiar Cache Local?"),
+            listOf(
+                KokohoJourneyUi.SubjourneyMenuItem(
+                    KokohoLocale.t(this, "Clear Local Detection Cache (Keep Trust & Settings)", "Limpiar Cache de Detecciones (Conservar Asiento y Ajustes)")
+                ) {
+                    KokohoEntityLedger.clearAll(this, synchronous = false)
+                    KokohoPostureEngine.clearLocalState()
+                    KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
+                    StatusWidget.updateAll(this, force = true)
+                    detectionLogSubView?.text = formatDetectionLogSubtitle()
+                    Toast.makeText(
+                        this,
+                        KokohoLocale.t(this, "Local detection cache cleared", "Cache local de detecciones limpiado"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             )
-            Prefs.FlightCautionLevel.ATTENTIVE -> KokohoLocale.t(
-                this,
-                "Attentive (Default): alerts and shows Medium+ corroborated detections and agencies within $rStr Radius",
-                "Atento (Por defecto): alerta y muestra detecciones corroboradas y agencias dentro de $rStr"
-            )
-            Prefs.FlightCautionLevel.CASUAL -> KokohoLocale.t(
-                this,
-                "Casual: alerts only on Confirmed reports within $rStr Radius; Medium+ detections still appear quietly on Map",
-                "Casual: alerta solo en reportes Confirmados dentro de $rStr; detecciones moderadas siguen visibles en el Mapa"
-            )
-        }
+        )
     }
 
     override fun onResume() {
@@ -692,6 +807,7 @@ class SettingsActivity : AppCompatActivity() {
             recreate()
             return
         }
+        seatStatusSubView?.text = seatStatusSummary(this)
         bgPermSubView?.text = if (Permissions.hasBackgroundLocation(this)) {
             KokohoLocale.t(this, "Granted: unthrottled background Wi-Fi & BLE scanning active", "Concedido: escaneo Wi-Fi y BLE continuo en segundo plano activo")
         } else {
@@ -703,15 +819,26 @@ class SettingsActivity : AppCompatActivity() {
             KokohoLocale.t(this, "Recommended: exempt Kokoho from battery throttling for continuous RTL-SDR & BLE sweeps", "Recomendado: exime a Kokoho del ahorro de bateria para barridos continuos de radio y BLE")
         }
         screenAwakeSubView?.text = screenModeSubtitle(this, Prefs.screenMode(this))
-        cautionSubView?.text = cautionRowSubtitle(Prefs.cautionLevel(this))
+        sensorHealthSubView?.text = formatSensorHealthSubtitle()
+        detectionLogSubView?.text = formatDetectionLogSubtitle()
     }
 
-    private fun exportCrashAndDebugLogs() {
+    internal fun buildDiagnosticExportText(): String {
         val sb = StringBuilder()
         sb.appendLine("=== KOKOHO DIAGNOSTIC & CRASH LOG EXPORT ===")
-        sb.appendLine("Version: ${org.tucsoncommunity.kokoho.BuildConfig.VERSION_NAME} (${org.tucsoncommunity.kokoho.BuildConfig.VERSION_CODE})")
+        sb.appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) [${BuildConfig.RELEASE_CHANNEL}]")
         sb.appendLine("Timestamp: ${java.util.Date()}")
         sb.appendLine()
+
+        sb.appendLine("--- Sensor Health Summary ---")
+        sb.appendLine(SensorHealthSupervisor.formatDiagnosticReport())
+        sb.appendLine()
+
+        if (BuildConfig.DEBUG) {
+            sb.appendLine("--- ScanScheduler Telemetry (DEBUG) ---")
+            sb.appendLine(ScanSchedulerTelemetry.formatReport())
+            sb.appendLine()
+        }
 
         val crashFile = java.io.File(filesDir, "crash_log.txt")
         sb.appendLine("--- crash_log.txt ---")
@@ -734,8 +861,12 @@ class SettingsActivity : AppCompatActivity() {
             val logText = proc.inputStream.bufferedReader().use { it.readText() }
             sb.appendLine(logText.takeLast(32_000))
         }
+        return sb.toString()
+    }
 
-        val fullReport = sb.toString()
+    private fun exportCrashAndDebugLogs() {
+        val crashFile = java.io.File(filesDir, "crash_log.txt")
+        val fullReport = buildDiagnosticExportText()
         KokohoJourneyUi.showActionSheetModal(
             this,
             "Crash & Debug Logs",

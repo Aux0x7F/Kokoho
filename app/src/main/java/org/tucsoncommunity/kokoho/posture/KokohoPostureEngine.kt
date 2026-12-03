@@ -9313,6 +9313,7 @@ object KokohoPostureEngine {
         _snapshotFlow.value = snapshot
         if (ScanForegroundService.isRunning) {
             KokohoAlertDriver.onPostureEvaluated(context, snapshot, nowMs)
+            runCatching { org.tucsoncommunity.kokoho.ui.StatusWidget.updateAll(context, snapshotOverride = snapshot) }
         }
 
         val appCtx = context.applicationContext ?: context

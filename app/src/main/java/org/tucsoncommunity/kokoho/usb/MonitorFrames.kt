@@ -495,6 +495,15 @@ class MonitorFrames {
             else -> 0
         }
 
+        /** Inverse of [frequencyOf]: channel number from MHz, or 0 when unknown. */
+        fun channelOf(freqMhz: Int): Int = when (freqMhz) {
+            in 2412..2472 -> (freqMhz - 2407) / 5
+            2484 -> 14
+            in 5160..5885 -> (freqMhz - 5000) / 5
+            in 5955..7115 -> freqMhz
+            else -> 0
+        }
+
         private fun mac(b: ByteArray, at: Int) = (at until at + 6).joinToString(":") { "%02x".format(b[it].toInt() and 0xff) }
 
         /** Not broadcast, empty or a multicast group address. */

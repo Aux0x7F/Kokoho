@@ -197,18 +197,19 @@ class KokohoV140Next8FixesTest {
         Prefs.setSdrP25(ctx, false)
         assertFalse(Prefs.sdrP25(ctx))
 
-        // 2. USB Wi-Fi DFS-free 22-channel mobile hop cycle & 180 ms 5 GHz dwell
+        // 2. USB Wi-Fi US-legal DFS-free 20-channel mobile hop cycle (zero ch 12/13/14) & fast 180-220 ms dwell
         val mobileHop = Rtl8822buMonitor.hopCycle(0).toList()
-        assertEquals(22, mobileHop.size)
+        assertEquals(20, mobileHop.size)
+        assertTrue("No non-US channels 12..14 allowed in mobile hop cycle", mobileHop.none { it in 12..14 })
         assertTrue("No DFS radar channels 52..144 allowed in mobile hop cycle", mobileHop.none { it in 52..144 })
         assertEquals(
             listOf(36, 40, 44, 48, 149, 153, 157, 161, 165),
             mobileHop.filter { it > 14 }
         )
-        assertEquals(125L, Rtl8814auMonitor.dwellMsForChannel(1))
-        assertEquals(125L, Rtl8814auMonitor.dwellMsForChannel(11))
-        assertEquals(180L, Rtl8814auMonitor.dwellMsForChannel(36))
-        assertEquals(180L, Rtl8814auMonitor.dwellMsForChannel(149))
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(1) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(11) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(36) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(149) in 180L..220L)
 
         // 3. 180-deg ALL_WAYS default rotation
         mainPrefs.edit().clear().commit()

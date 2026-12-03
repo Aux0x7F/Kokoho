@@ -69,7 +69,6 @@ class ScanForegroundService : Service() {
         private const val RADAR_HOLD_MS = 120_000L
         /** A watched talkgroup's call: the user asked for it, like a watched frequency. */
         const val P25_CONFIDENCE = 70
-        private const val PAGER_ALERT_GAP_MS = 60_000L
         /** A talkgroup's radio heard on the site's input, [snr] dB above the noise ([min]: the radio threshold): near you. */
         fun p25InputConfidence(snr: Int, min: Int) = if (snr >= min + 10) 75 else 60
         /** A talkgroup much busier than usual: probable, not certain (an event, a shift change, a drill). */
@@ -452,6 +451,10 @@ class ScanForegroundService : Service() {
             }
         }
         if (it.hasAccuracy()) { gpsAt = sysNow; gpsAccuracyM = it.accuracy }
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onGpsFix(
+            accuracyM = if (it.hasAccuracy()) it.accuracy else null,
+            nowMs = sysNow
+        )
         org.tucsoncommunity.kokoho.ui.MapGps.offer(it)
         org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.onLocation(it, fixWallMs)
         if (it.hasSpeed() && isRunning && wifiWanted()) {
@@ -506,6 +509,7 @@ class ScanForegroundService : Service() {
             val t = System.currentTimeMillis()
             lastBleResultAt = t
             bleResults.incrementAndGet()
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleResult(t)
             bleWatchdogRestartAt?.let {
                 onRecovered("Bluetooth", it, t)
                 bleWatchdogRestartAt = null
@@ -613,11 +617,21 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.sdr.SdrRadio.location = { (lastLocation ?: lastFix)?.let { it.latitude to it.longitude } }
         org.tucsoncommunity.kokoho.sdr.SdrRadio.onAircraft = { planes, unlocated -> onlineWatch.localAircraft(planes, unlocated) }
         org.tucsoncommunity.kokoho.sdr.SdrRadio.onTpms = { reading, snrDb -> pipeline.post { onTpmsReading(reading, snrDb) } }
+        org.tucsoncommunity.kokoho.sdr.SdrRadio.kinematicProvider = {
+            val speedMps = ((lastLocation ?: lastFix)?.takeIf { it.hasSpeed() }?.speed ?: 0f).toDouble()
+            org.tucsoncommunity.kokoho.capture.KinematicContext.fromSpeedMps(
+                speedMps = speedMps,
+                hasVerifiedAgentTpmsWatchlist = org.tucsoncommunity.kokoho.posture.KokohoSignatures.hasVerifiedAgentTpms(this)
+            )
+        }
+        org.tucsoncommunity.kokoho.sdr.SdrRadio.hubAdsbOnlineProvider = { nowMs ->
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.isAdsbFeedOnline(nowMs)
+        }
         org.tucsoncommunity.kokoho.sdr.SdrRadio.shouldOpportunisticTpmsProbe = {
             Prefs.categoryEnabled(this, Category.RADIO) && (
-                ((lastLocation ?: lastFix)?.let { if (it.hasSpeed()) it.speed else 0f } ?: 0f) >= 4.5f ||
-                    org.tucsoncommunity.kokoho.posture.KokohoSignatures.hasVerifiedAgentTpms(this) ||
-                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasActiveGroundOrVehicleDetection(this)
+                ((lastLocation ?: lastFix)?.let { if (it.hasSpeed()) it.speed else 0f } ?: 0f) >= 4.5f &&
+                    (org.tucsoncommunity.kokoho.posture.KokohoSignatures.hasVerifiedAgentTpms(this) ||
+                        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.hasActiveGroundOrVehicleDetection(this))
                 )
         }
         if (sdrModes.isNotEmpty() || radioOn) {
@@ -776,6 +790,7 @@ class ScanForegroundService : Service() {
         val watched = bleWatched()
         bleStartedWith = bleSettingsKey()
         bleEngine.start(bleMode(), watched, bleEased())
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
         bleRestartJob?.cancel()
         bleRestartJob = serviceScope.launch {
             while (isActive) {
@@ -784,6 +799,7 @@ class ScanForegroundService : Service() {
                 delay(1_000)
                 bleStartedAt = System.currentTimeMillis()
                 bleEngine.start(bleMode(), watched, bleEased())
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
             }
         }
     }
@@ -791,6 +807,7 @@ class ScanForegroundService : Service() {
     private fun stopBle() {
         bleRestartJob?.cancel()
         bleEngine.stop()
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStopped()
     }
 
     private fun startWifiPolling() {
@@ -820,6 +837,7 @@ class ScanForegroundService : Service() {
     private fun stopWifiPolling() {
         wifiPollJob?.cancel()
         wifiEngine.stop()
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiStopped()
     }
 
     /**
@@ -968,11 +986,18 @@ class ScanForegroundService : Service() {
             }
         }
         if (via == null && (remoteId != null || org.tucsoncommunity.kokoho.usb.UsbWifi.isDronePriorityOui(mac))) {
+            val hasPos = remoteId?.hasPosition == true
+            val hasBasicId = !remoteId?.uasId.isNullOrBlank()
             org.tucsoncommunity.kokoho.usb.UsbWifi.noteDroneActivity(
                 mac = mac,
-                hasPosition = remoteId?.hasPosition == true,
+                hasPosition = hasPos,
                 nowMs = now
             )
+            if (hasPos && hasBasicId) {
+                org.tucsoncommunity.kokoho.usb.UsbWifi.onDroneRidDecoded(6, now)
+            } else {
+                org.tucsoncommunity.kokoho.usb.UsbWifi.requestDroneRidHold(6, now)
+            }
         }
 
         // Layer 1 Unfiltered Evidence Ring vs Layer 2 Alert Candidate Gate:
@@ -1155,6 +1180,22 @@ class ScanForegroundService : Service() {
         val now = System.currentTimeMillis()
         val mac = org.tucsoncommunity.kokoho.util.MacUtil.normalize(m.mac)
         org.tucsoncommunity.kokoho.usb.HeardBy.usb.mark(mac, now)
+        if (!m.ssid.isNullOrBlank()) {
+            org.tucsoncommunity.kokoho.usb.UsbWifi.onWifiSsidCaptured(mac, now)
+        } else if (m.isAccessPoint) {
+            val ch = org.tucsoncommunity.kokoho.usb.MonitorFrames.channelOf(m.frequencyMhz)
+            if (ch > 0 && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isRelevantBleOrWifiCandidate(
+                    mac = mac,
+                    nameOrSsid = null,
+                    vendor = VendorDb.macVendor(mac),
+                    hasRemoteId = false,
+                    isBleTrackerPayload = false,
+                    advert = null
+                )
+            ) {
+                org.tucsoncommunity.kokoho.usb.UsbWifi.requestSsidMicroPark(mac, ch, now)
+            }
+        }
         noteProbes(mac, m.probedSsids, m.rssi, now, m.wps, m.fingerprint, m.hiddenNetwork, m.probeSkeleton, m.probeTraits)
         val a = Advert(
             // A client has no network name; its WPS device name or model says what it is.
@@ -1448,7 +1489,16 @@ class ScanForegroundService : Service() {
             // A quiet area isn't a stuck scanner: back off while restarts bring nothing.
             if (bleWatchdogRestartAt != null) bleSilenceMs = (bleSilenceMs * 2).coerceAtMost(MAX_SILENCE_MS)
             bleWatchdogRestartAt = now
-            android.os.Handler(Looper.getMainLooper()).post { bleEngine.stop(); startBle() }
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.checkBleStall(
+                nowMs = now,
+                speedMps = lastFix?.takeIf { it.hasSpeed() }?.speed,
+                screenInteractive = interactive,
+                bleEnabled = true,
+                lastResultAtMs = lastBleResultAt,
+                startedAtMs = bleStartedAt
+            ) {
+                android.os.Handler(Looper.getMainLooper()).post { bleEngine.stop(); startBle() }
+            }
         }
         // Throttled rather than silent: results still trickle in, at a tenth of the usual rate.
         val count = bleResults.getAndSet(0)
@@ -1492,6 +1542,11 @@ class ScanForegroundService : Service() {
             wifiWatchdogRestartAt = now
             android.os.Handler(Looper.getMainLooper()).post { wifiEngine.stop(); startWifiPolling() }
         }
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.checkGpsFreshness(
+            nowMs = now,
+            staleAfterMs = maxOf(gpsStaleMs * 3L, 30_000L),
+            scanningActive = isRunning
+        )
     }
 
     /**
@@ -1619,6 +1674,7 @@ class ScanForegroundService : Service() {
             nowMs = now
         )
         if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isOwnVehicleTpms(this, reading.canonicalFacetKey)) return
+        org.tucsoncommunity.kokoho.sdr.SdrRadio.recordNonOwnTpmsWheel(reading.canonicalFacetKey, now)
         if (!org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.shouldCollectNonOwnTpms(activeGround, now)) return
 
         org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(reading, snrDb, now, geo?.lat, geo?.lon)
@@ -1926,6 +1982,7 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.usb.UsbBluetooth.stop(this)
         org.tucsoncommunity.kokoho.sdr.SdrRadio.stop(this)
         org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onAllStopped()
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onScanningStopped()
         // Its hooks point into this service: cleared, so a stopped scan isn't kept in memory by them.
         org.tucsoncommunity.kokoho.sdr.SdrRadio.onAircraft = null
         org.tucsoncommunity.kokoho.sdr.SdrRadio.location = null

@@ -162,7 +162,8 @@ class Mt7921uDriverTest {
 
     @Test
     fun hopsCoverAllThreeBands() {
-        assertEquals(13 + 25 + 15, m.HOP.size)
+        assertEquals(11 + 25 + 15, m.HOP.size)
+        assertTrue(m.HOP.none { it.first == 0 && it.second in 12..14 })
         assertEquals("6 GHz: the preferred scanning channels", (0 until 15).map { 5 + 16 * it }, m.HOP.filter { it.first == 2 }.map { it.second })
     }
 
@@ -170,7 +171,7 @@ class Mt7921uDriverTest {
     fun sixGhzRotatesUnlessSomethingWasHeardThere() {
         val rounds = (0 until 3).map { r -> m.roundPlan(r, emptySet()) }
         for (plan in rounds) {
-            assertEquals("all of 2.4 GHz and the common 5 GHz channels every round", 13 + 9, plan.count { it.first != 2 && !m.isDfs(it) })
+            assertEquals("all of US 2.4 GHz (1-11) and the common 5 GHz channels every round", 11 + 9, plan.count { it.first != 2 && !m.isDfs(it) })
             assertTrue("a third of the 16 radar channels per round", plan.count { m.isDfs(it) } in 5..6)
             assertEquals("a third of 6 GHz per round", 5, plan.count { it.first == 2 })
         }

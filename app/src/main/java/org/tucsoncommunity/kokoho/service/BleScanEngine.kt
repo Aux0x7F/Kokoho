@@ -87,6 +87,9 @@ class BleScanEngine(
         // Already started: the scan is running (two starts crossed); nothing failed.
         if (code == ScanCallback.SCAN_FAILED_ALREADY_STARTED) return
         Log.w(TAG, "BLE scan failed: $code (filtered: $filtered)")
+        if (!filtered) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleScanFailed(code, reason(code))
+        }
         if (failLogs++ < MAX_FAIL_LOGS) HwLogs.phone.log("Bluetooth: Android refused the ${if (filtered) "screen-off" else "main"} scan " +
             "(code $code: ${reason(code)}), extended $extended, passive $passive")
         val l = last
