@@ -348,7 +348,7 @@ object KokohoDatabaseV2 {
     private fun hasPendingEpistemicRebuildDetections(app: Context): Boolean {
         val kFile = app.getDatabasePath("kokoho.db")
         if (!kFile.isFile || kFile.length() == 0L) return false
-        val sigPrefs = app.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE)
+        val sigPrefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(app)
         if (sigPrefs.getBoolean(KokohoPostureEngine.MIGRATION_V1446_EPISTEMIC_REBUILD, false)) return false
         return runCatching {
             SQLiteDatabase.openDatabase(kFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { rdb ->
@@ -360,9 +360,11 @@ object KokohoDatabaseV2 {
 
     private fun hasUnmigratedLegacyFiles(app: Context, v2Db: SQLiteDatabase? = null): Boolean {
         if (File(app.filesDir, LEGACY_WITNESS_FILE).isFile) return true
-        val sigPrefs = app.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE)
+        val sigPrefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(app)
         if (!sigPrefs.getString("witness_reports_json", null).isNullOrBlank()) return true
         if (!sigPrefs.getString("witness_reports_json_v1", null).isNullOrBlank()) return true
+        if (!org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.readLegacyString(app, "kokoho_agency_prefs", "witness_reports_json").isNullOrBlank()) return true
+        if (!org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.readLegacyString(app, "kokoho_agency_prefs", "witness_reports_json_v1").isNullOrBlank()) return true
         val alreadyMigrated = v2Db != null && readSchemaMeta(v2Db, "migrated_from_v1") == "1"
         for (name in LEGACY_DB_NAMES) {
             if (!app.getDatabasePath(name).isFile) continue
@@ -607,12 +609,17 @@ object KokohoDatabaseV2 {
                     witnessJsonSources += it
                 }
             }
-            val sigPrefs = app.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE)
+            val sigPrefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(app)
             for (legacyKey in listOf("witness_reports_json", "witness_reports_json_v1")) {
                 sigPrefs.getString(legacyKey, null)?.takeIf { it.isNotBlank() }?.let {
                     witnessJsonSources += it
                     sigPrefs.edit().remove(legacyKey).commit()
                 }
+                org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.readLegacyString(app, "kokoho_agency_prefs", legacyKey)
+                    ?.takeIf { it.isNotBlank() }?.let {
+                        if (it !in witnessJsonSources) witnessJsonSources += it
+                        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.purgeLegacyKeys(app, "kokoho_agency_prefs", listOf(legacyKey))
+                    }
             }
             for (rawJson in witnessJsonSources) {
                 runCatching {
@@ -695,8 +702,9 @@ object KokohoDatabaseV2 {
             }
 
             // 5. Migrate FalseAlerts SharedPreferences -> entity_mutes_watches
-            val faPrefs = app.getSharedPreferences("false_alerts", Context.MODE_PRIVATE)
-            val faRaw = faPrefs.getString("entries", null)
+            val faKey = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_FALSE_ALERTS + "entries"
+            val faRaw = sigPrefs.getString(faKey, null)
+                ?: org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.readLegacyString(app, "false_alerts", "entries")
             if (!faRaw.isNullOrBlank()) {
                 runCatching {
                     val listType = object : TypeToken<List<FalseAlerts.Entry>>() {}.type
@@ -720,7 +728,8 @@ object KokohoDatabaseV2 {
                         )
                         importedMutes++
                     }
-                    faPrefs.edit().remove("entries").apply()
+                    sigPrefs.edit().remove(faKey).apply()
+                    org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.purgeLegacyKeys(app, "false_alerts", listOf("entries"))
                 }
             }
 

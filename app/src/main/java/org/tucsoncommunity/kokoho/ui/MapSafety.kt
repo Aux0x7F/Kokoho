@@ -20,11 +20,10 @@ internal object MapSafety {
     /** What [recover] did. */
     enum class Recovery { NONE, OPENGL, MAP_OFF }
 
-    private const val FILE = "map_safety"
-    private const val ARMED = "armed_at"
-    private const val PROVIDER = "armed_provider"
-    private const val CRASHES = "crashes"
-    private const val OPENGL = "opengl"
+    private const val ARMED = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY + "armed_at"
+    private const val PROVIDER = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY + "armed_provider"
+    private const val CRASHES = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY + "crashes"
+    private const val OPENGL = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY + "opengl"
 
     /** How long after the map says it is ready its start-up counts as survived. */
     const val SETTLE_MS = 3_000L
@@ -32,7 +31,7 @@ internal object MapSafety {
     /** A map is starting in this very process (so the mark on disk is ours, not a crash's). */
     @Volatile internal var live = false
 
-    private fun sp(context: Context) = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private fun sp(context: Context) = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
 
     /** Marks the map's start-up (synchronously: it must be on disk before a native crash can end the process). */
     fun arm(context: Context, provider: MapEngine.Provider, now: Long = System.currentTimeMillis()) {

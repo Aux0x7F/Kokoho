@@ -33,33 +33,71 @@ object SettingsBackup {
         THEMES("Custom themes (with their banners and fonts)")
     }
 
-    /** The preference files that are backed up, and for each the keys it never includes (all of them when [only] is set). */
-    private class Part(val file: String, val section: Section, val skip: Set<String> = emptySet(), val only: Set<String>? = null)
+    /** The preference sections that are backed up from canonical `kokoho_settings_prefs`, preserving the v1 JSON format. */
+    private class Part(
+        val file: String,
+        val section: Section,
+        val skip: Set<String> = emptySet(),
+        val only: Set<String>? = null,
+        val prefix: String = ""
+    )
+
+    private val EXCLUDED_FROM_MAIN_SETTINGS_PREFIXES = listOf(
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_ALERT_LOG,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_ALERT_MUTES,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_DEVICE_NAMES,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_TRACKER_MUTES,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_TRUSTED_NETWORKS,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_TRUST_RULES,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_OUI_WATCHLIST,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CUSTOM_THEMES,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CRASH_LOG,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_FALSE_ALERTS,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_FLOATING_MAP,
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_THREAT_BUBBLE
+    )
+
+    private val PLACES_KEYS = setOf("nav_home", "nav_work", "nav_favorites")
 
     private val parts = listOf(
         Part("rf_sentinel_prefs", Section.SETTINGS, skip = setOf(
             // Short-lived state and where you were.
             "alerts_snoozed_until", "tracker_follow_paused_until", "last_update_check", "map_center", "map_zoom", "deflock_updated", "started_by_car", "recording_by_car",
             // Acknowledgements that must be given again, and folder access that does not carry over.
-            "waze_accepted", "waze_direct_accepted", "live_export", "live_export_tree")),
-        Part("nav_places", Section.PLACES, only = setOf("nav_home", "nav_work", "nav_favorites")),
-        Part("oui_watchlist_prefs", Section.WATCHLIST),
-        Part("floating_map", Section.FLOATING),
-        Part("threat_bubble", Section.FLOATING)
+            "waze_accepted", "waze_direct_accepted", "live_export", "live_export_tree",
+            // Non-backup nav_places keys when present in unified settings.
+            "recent_destinations") + PLACES_KEYS),
+        Part("nav_places", Section.PLACES, only = PLACES_KEYS),
+        Part("oui_watchlist_prefs", Section.WATCHLIST, prefix = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_OUI_WATCHLIST),
+        Part("floating_map", Section.FLOATING, prefix = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_FLOATING_MAP),
+        Part("threat_bubble", Section.FLOATING, prefix = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_THREAT_BUBBLE)
     )
 
     private const val THEMES = "customThemes"
 
-    private fun wanted(p: Part, key: String) = (p.only?.contains(key) ?: true) && key !in p.skip
+    private fun wanted(p: Part, backupKey: String): Boolean {
+        if (org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.isInternalMigrationKey(backupKey)) return false
+        if (p.prefix.isEmpty() && p.only == null && EXCLUDED_FROM_MAIN_SETTINGS_PREFIXES.any { backupKey.startsWith(it) }) return false
+        return (p.only?.contains(backupKey) ?: true) && backupKey !in p.skip
+    }
 
     /** The backup file's text. */
     fun create(context: Context, now: Long = System.currentTimeMillis()): String {
+        val allSettings = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).all
         val files = JSONObject()
         for (p in parts) {
             val out = JSONObject()
-            for ((k, v) in context.getSharedPreferences(p.file, Context.MODE_PRIVATE).all) {
-                if (!wanted(p, k) || v == null) continue
-                out.put(k, when (v) {
+            for ((rawKey, v) in allSettings) {
+                if (v == null) continue
+                val backupKey = if (p.prefix.isNotEmpty()) {
+                    if (!rawKey.startsWith(p.prefix)) continue
+                    rawKey.removePrefix(p.prefix)
+                } else {
+                    rawKey
+                }
+                if (!wanted(p, backupKey)) continue
+                out.put(backupKey, when (v) {
                     is Boolean -> JSONObject().put("t", "b").put("v", v)
                     is Int -> JSONObject().put("t", "i").put("v", v)
                     is Long -> JSONObject().put("t", "l").put("v", v)
@@ -161,19 +199,28 @@ object SettingsBackup {
             try { CustomThemes.parseBackup(o.themes) } catch (e: CustomThemes.BadThemeFile) { return Result.Refused("The backup is damaged (a theme: ${e.message})") }
         } else null
         var count = 0
+        val sp = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         for (p in parts) {
             val values = plan[p.file] ?: continue
-            val sp = context.getSharedPreferences(p.file, Context.MODE_PRIVATE)
             val e = sp.edit()
-            for (k in sp.all.keys) if (wanted(p, k)) e.remove(k)
-            for ((k, v) in values) {
+            for (rawKey in sp.all.keys) {
+                val backupKey = if (p.prefix.isNotEmpty()) {
+                    if (!rawKey.startsWith(p.prefix)) continue
+                    rawKey.removePrefix(p.prefix)
+                } else {
+                    rawKey
+                }
+                if (wanted(p, backupKey)) e.remove(rawKey)
+            }
+            for ((backupKey, v) in values) {
+                val destKey = if (p.prefix.isNotEmpty()) p.prefix + backupKey else backupKey
                 when (v) {
-                    is Boolean -> e.putBoolean(k, v)
-                    is Int -> e.putInt(k, v)
-                    is Long -> e.putLong(k, v)
-                    is Float -> e.putFloat(k, v)
-                    is String -> e.putString(k, v)
-                    is Set<*> -> e.putStringSet(k, v.map { it.toString() }.toSet())
+                    is Boolean -> e.putBoolean(destKey, v)
+                    is Int -> e.putInt(destKey, v)
+                    is Long -> e.putLong(destKey, v)
+                    is Float -> e.putFloat(destKey, v)
+                    is String -> e.putString(destKey, v)
+                    is Set<*> -> e.putStringSet(destKey, v.map { it.toString() }.toSet())
                 }
                 count++
             }

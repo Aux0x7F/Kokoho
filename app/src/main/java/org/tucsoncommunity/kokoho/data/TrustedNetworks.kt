@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 
 /**
  * WiFi networks trusted by name (Whitelist > Network names): every access point whose SSID matches a rule
@@ -31,8 +32,7 @@ object TrustedNetworks {
         }
     }
 
-    private const val PREFS = "trusted_networks"
-    private const val KEY = "rules"
+    private const val KEY = KokohoPrefsStore.PREFIX_TRUSTED_NETWORKS + "rules"
     private val gson = Gson()
     private val type = object : TypeToken<List<Rule>>() {}.type
 
@@ -63,7 +63,7 @@ object TrustedNetworks {
 
     fun load(context: Context) {
         rules = runCatching {
-            gson.fromJson<List<Rule>>(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null), type)
+            gson.fromJson<List<Rule>>(KokohoPrefsStore.settings(context).getString(KEY, null), type)
         }.getOrNull().orEmpty()
         recheck()
     }
@@ -80,7 +80,7 @@ object TrustedNetworks {
 
     private fun write(context: Context, list: List<Rule>) {
         rules = list.sortedBy { it.text.lowercase() }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, gson.toJson(rules)).apply()
+        KokohoPrefsStore.settings(context).edit().putString(KEY, gson.toJson(rules)).apply()
         recheck()
     }
 

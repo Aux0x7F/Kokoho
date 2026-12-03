@@ -31,8 +31,7 @@ class CustomThemeTest {
     private val ctx get() = ApplicationProvider.getApplicationContext<Context>()
 
     @Before fun clean() {
-        ctx.getSharedPreferences("custom_themes", Context.MODE_PRIVATE).edit().clear().commit()
-        ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         java.io.File(ctx.filesDir, "custom_themes").deleteRecursively()
     }
 

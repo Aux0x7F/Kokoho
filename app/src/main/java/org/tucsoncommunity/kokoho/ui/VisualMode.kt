@@ -25,14 +25,13 @@ object VisualMode {
         TRIPS("trips", "Recorded traces")
     }
 
-    private const val PREFS = "rf_sentinel_prefs"
     private const val MENU_ID = 0x7653
 
     fun on(context: Context, screen: Screen): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("visual_" + screen.key, true)
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).getBoolean("visual_" + screen.key, true)
 
     fun set(context: Context, screen: Screen, on: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("visual_" + screen.key, on).apply()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).edit().putBoolean("visual_" + screen.key, on).apply()
 
     /** The top bar's list / visual button: shows the style you'd switch to. */
     fun addMenu(menu: Menu, context: Context, screen: Screen) {

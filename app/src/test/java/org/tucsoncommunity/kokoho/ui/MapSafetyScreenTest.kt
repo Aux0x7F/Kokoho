@@ -27,7 +27,7 @@ class MapSafetyScreenTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
-        ctx.getSharedPreferences("map_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         MapSafety.live = false
         Prefs.setViewPanes(ctx, setOf("map", "list"))
     }

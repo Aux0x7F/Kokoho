@@ -6,6 +6,7 @@ import com.google.gson.reflect.TypeToken
 import org.tucsoncommunity.kokoho.detect.Category
 import org.tucsoncommunity.kokoho.detect.Hit
 import org.tucsoncommunity.kokoho.detect.Tier
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 
 /**
  * The alerts Kokoho raised recently (devices, known cameras, cell warnings),
@@ -35,8 +36,7 @@ object AlertLog {
         val tierEnum: Tier? get() = runCatching { Tier.valueOf(tier) }.getOrNull()
     }
 
-    private const val PREFS = "alert_log"
-    private const val KEY = "entries"
+    private const val KEY = KokohoPrefsStore.PREFIX_ALERT_LOG + "entries"
     const val MAX = 40
 
     private val gson = Gson()
@@ -51,7 +51,7 @@ object AlertLog {
     private fun list(context: Context?): MutableList<Entry> {
         entries?.let { return it }
         val loaded: List<Entry> = context?.let { c ->
-            val p = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val p = KokohoPrefsStore.settings(c)
             val raw = p.getString(KEY, null)
             // The next save overwrites a list that wouldn't load: a copy keeps what it held.
             runCatching { raw?.let { gson.fromJson<List<Entry>>(it, listType) } }
@@ -102,7 +102,7 @@ object AlertLog {
 
     private fun save(context: Context, l: List<Entry>) {
         runCatching {
-            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            KokohoPrefsStore.settings(context)
                 .edit().putString(KEY, gson.toJson(l)).apply()
         }
     }

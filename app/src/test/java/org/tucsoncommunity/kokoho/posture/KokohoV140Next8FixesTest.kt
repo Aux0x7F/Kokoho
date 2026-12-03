@@ -60,6 +60,7 @@ class KokohoV140Next8FixesTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("kokoho_hub_prefs", Context.MODE_PRIVATE).edit().clear().commit()
@@ -173,7 +174,7 @@ class KokohoV140Next8FixesTest {
     @Test
     fun suite2SdrP25DefaultOffMigrationUsb5GhzHopRotationAndProvenance() {
         // 1. P25Hunt Default OFF + one-time migration clearing stale default-on sdr_p25
-        val mainPrefs = ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE)
+        val mainPrefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
         mainPrefs.edit()
             .putBoolean("sdr_p25", true)
             .remove(Prefs.KEY_SDR_P25_DEFAULT_OFF_V1408)

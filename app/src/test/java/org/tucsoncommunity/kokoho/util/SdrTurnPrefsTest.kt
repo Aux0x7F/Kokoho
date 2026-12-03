@@ -21,7 +21,7 @@ class SdrTurnPrefsTest {
     fun eachScanStartsFromTheOldSharedTime() {
         Mode.entries.forEach { assertEquals(60, Prefs.sdrTurnS(ctx, it)) }
         // Saved by an older version: one time for all.
-        ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().putInt("sdr_turn_s", 120).commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().putInt("sdr_turn_s", 120).commit()
         Mode.entries.forEach { assertEquals(120, Prefs.sdrTurnS(ctx, it)) }
         Prefs.setSdrTurnS(ctx, Mode.ADSB, 30)
         Prefs.setSdrTurnS(ctx, Mode.P25, 999)

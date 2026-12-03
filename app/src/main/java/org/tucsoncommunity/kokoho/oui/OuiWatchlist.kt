@@ -7,6 +7,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import org.tucsoncommunity.kokoho.data.AlertKind
 import org.tucsoncommunity.kokoho.detect.Hit
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import org.tucsoncommunity.kokoho.util.MacUtil
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -21,9 +22,8 @@ import java.io.InputStreamReader
  */
 object OuiWatchlist {
 
-    private const val PREFS = "oui_watchlist_prefs"
-    private const val KEY_CUSTOM = "custom_entries"
-    private const val KEY_ENABLED_PRESETS = "enabled_presets"
+    private const val KEY_CUSTOM = KokohoPrefsStore.PREFIX_OUI_WATCHLIST + "custom_entries"
+    private const val KEY_ENABLED_PRESETS = KokohoPrefsStore.PREFIX_OUI_WATCHLIST + "enabled_presets"
     private val DEFAULT_PRESETS = setOf("global", "us")
 
     private val gson = Gson()
@@ -128,7 +128,7 @@ object OuiWatchlist {
     }
 
     private fun readCustom(context: Context): List<OuiEntry> {
-        val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val json = KokohoPrefsStore.settings(context)
             .getString(KEY_CUSTOM, null) ?: return emptyList()
         return try {
             sanitize(gson.fromJson(json, listType))
@@ -138,7 +138,7 @@ object OuiWatchlist {
     }
 
     private fun writeCustom(context: Context, entries: List<OuiEntry>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        KokohoPrefsStore.settings(context).edit {
             putString(KEY_CUSTOM, gson.toJson(entries))
         }
     }
@@ -146,13 +146,13 @@ object OuiWatchlist {
     fun defaultPresets(@Suppress("UNUSED_PARAMETER") setupDone: Boolean) = DEFAULT_PRESETS
 
     fun getEnabledPresets(context: Context): Set<String> {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.settings(context)
         val set = prefs.getStringSet(KEY_ENABLED_PRESETS, DEFAULT_PRESETS) ?: DEFAULT_PRESETS
         return set.filter { it in availablePresets }.toSet().ifEmpty { DEFAULT_PRESETS }
     }
 
     fun setEnabledPresets(context: Context, presets: Set<String>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        KokohoPrefsStore.settings(context).edit {
             putStringSet(KEY_ENABLED_PRESETS, presets)
         }
         load(context)

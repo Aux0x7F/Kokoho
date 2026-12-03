@@ -16,7 +16,9 @@ import javax.crypto.spec.GCMParameterSpec
  */
 object SecureStore {
     private const val ALIAS = "kokoho_secrets"
-    private const val PREFS = "secure_store"
+
+    private fun prefKey(name: String): String =
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_SECURE_STORE + name
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -33,17 +35,18 @@ object SecureStore {
     }
 
     fun put(context: Context, name: String, value: String?) {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (value.isNullOrBlank()) { sp.edit().remove(name).apply(); return }
+        val sp = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.trust(context)
+        val k = prefKey(name)
+        if (value.isNullOrBlank()) { sp.edit().remove(k).apply(); return }
         runCatching {
             val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
             val data = c.iv + c.doFinal(value.trim().toByteArray())
-            sp.edit().putString(name, Base64.encodeToString(data, Base64.NO_WRAP)).apply()
+            sp.edit().putString(k, Base64.encodeToString(data, Base64.NO_WRAP)).apply()
         }
     }
 
     fun get(context: Context, name: String): String? = runCatching {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(name, null) ?: return null
+        val raw = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.trust(context).getString(prefKey(name), null) ?: return null
         val data = Base64.decode(raw, Base64.NO_WRAP)
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, 12))

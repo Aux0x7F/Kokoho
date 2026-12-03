@@ -27,7 +27,6 @@ import kotlin.math.sqrt
  * and lockscreen/notification-bar Know Your Rights alerts.
  */
 object PanicAlertManager {
-    private const val PREFS = "kokoho_panic_prefs"
     private const val KEY_ORIGINATED_ID = "originated_panic_id"
     private const val KEY_ORIGINATOR_TOKEN = "originator_token"
     private const val KEY_VOTER_ID = "panic_voter_id"
@@ -57,7 +56,7 @@ object PanicAlertManager {
     private var lastNotifiedKey: String = ""
 
     fun getOrCreateVoterId(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         val existing = prefs.getString(KEY_VOTER_ID, null)
         if (!existing.isNullOrBlank()) return existing
         val created = "dev-${UUID.randomUUID()}"
@@ -66,25 +65,25 @@ object PanicAlertManager {
     }
 
     fun isOriginatorOf(context: Context, panicId: String): Boolean {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         return prefs.getString(KEY_ORIGINATED_ID, null) == panicId
     }
 
     fun originatorToken(context: Context): String {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
             .getString(KEY_ORIGINATOR_TOKEN, "")
             .orEmpty()
     }
 
     fun hasVotedAllClear(context: Context, panicId: String): Boolean {
-        val set = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val set = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
             .getStringSet(KEY_VOTED_IDS, emptySet())
             .orEmpty()
         return set.contains(panicId)
     }
 
     private fun markVotedAllClear(context: Context, panicId: String) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         val next = prefs.getStringSet(KEY_VOTED_IDS, emptySet()).orEmpty().toMutableSet()
         next.add(panicId)
         prefs.edit { putStringSet(KEY_VOTED_IDS, next) }
@@ -92,7 +91,7 @@ object PanicAlertManager {
 
     fun isFalseAlarmDismissed(context: Context, panicId: String): Boolean {
         if (panicId.isBlank()) return false
-        val set = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val set = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
             .getStringSet(KEY_DISMISSED_FA_IDS, emptySet())
             .orEmpty()
         return set.contains(panicId)
@@ -100,7 +99,7 @@ object PanicAlertManager {
 
     fun dismissFalseAlarm(context: Context, panicId: String) {
         if (panicId.isBlank()) return
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         val next = prefs.getStringSet(KEY_DISMISSED_FA_IDS, emptySet()).orEmpty().toMutableSet()
         next.add(panicId)
         prefs.edit { putStringSet(KEY_DISMISSED_FA_IDS, next) }
@@ -153,7 +152,7 @@ object PanicAlertManager {
         val (rLat, rLon) = randomizeWithin25Ft(lat, lon)
         val panicId = "panic-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
         val token = UUID.randomUUID().toString()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).edit {
             putString(KEY_ORIGINATED_ID, panicId)
             putString(KEY_ORIGINATOR_TOKEN, token)
         }

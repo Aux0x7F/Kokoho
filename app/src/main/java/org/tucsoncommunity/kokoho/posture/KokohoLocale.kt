@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.tucsoncommunity.kokoho.R
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -14,7 +15,6 @@ import kotlin.math.roundToInt
  * Defaults to system locale and Imperial units unless overridden in Settings.
  */
 object KokohoLocale {
-    private const val PREFS = "kokoho_locale_prefs"
     private const val KEY_LOCALE = "locale_override" // "en" | "es" | "" (system)
     private const val KEY_METRIC = "use_metric_units"
 
@@ -25,7 +25,7 @@ object KokohoLocale {
     val localeFlow: StateFlow<String> = _localeFlow.asStateFlow()
 
     fun getLocaleCode(context: Context): String {
-        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = KokohoPrefsStore.settings(context)
             .getString(KEY_LOCALE, "")
             .orEmpty()
             .trim()
@@ -45,7 +45,7 @@ object KokohoLocale {
             "en" -> "en"
             else -> ""
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        KokohoPrefsStore.settings(context).edit {
             putString(KEY_LOCALE, clean)
         }
         val resolved = if (clean == "en" || clean == "es") clean else systemLocaleCode()
@@ -56,7 +56,7 @@ object KokohoLocale {
 
     fun setMetric(context: Context, metric: Boolean) {
         KokohoSignatures.setImperialUnits(context, !metric)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        KokohoPrefsStore.settings(context).edit {
             putBoolean(KEY_METRIC, metric)
         }
     }

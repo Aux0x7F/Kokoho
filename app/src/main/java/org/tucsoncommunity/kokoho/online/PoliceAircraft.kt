@@ -941,7 +941,6 @@ object PoliceAircraft {
         val updatedAtMs: Long
     )
 
-    private const val LANDED_PREFS = "kokoho_landed_air"
     private const val KEY_LANDED_JSON = "landed_spots_json"
     private const val TRAIL_MAX_AGE_MS = 24 * 60 * 60_000L
     private const val GROUNDED_RECENT_MS = 15 * 60_000L
@@ -1228,8 +1227,7 @@ object PoliceAircraft {
         synchronized(this) {
             if (landedSpotsLoaded) return
             runCatching {
-                val raw = context.getSharedPreferences(LANDED_PREFS, Context.MODE_PRIVATE)
-                    .getString(KEY_LANDED_JSON, null)
+                val raw = org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.readMeta(context, KEY_LANDED_JSON)
                 if (!raw.isNullOrBlank()) {
                     val arr = com.google.gson.JsonParser.parseString(raw).asJsonArray
                     for (el in arr) {
@@ -1268,8 +1266,7 @@ object PoliceAircraft {
             }
             arr.add(o)
         }
-        context.getSharedPreferences(LANDED_PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_LANDED_JSON, arr.toString()).apply()
+        org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2.writeMeta(context, KEY_LANDED_JSON, arr.toString())
     }
 
     fun markGroundedAndRecordLanding(

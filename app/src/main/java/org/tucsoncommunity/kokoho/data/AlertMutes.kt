@@ -3,6 +3,7 @@ package org.tucsoncommunity.kokoho.data
 import android.content.Context
 import androidx.core.content.edit
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -35,8 +36,7 @@ enum class AlertKind(val label: String) {
  */
 object AlertMutes {
 
-    private const val PREFS = "alert_mutes"
-    private const val KEY = "mutes"
+    private const val KEY = KokohoPrefsStore.PREFIX_ALERT_MUTES + "mutes"
     /** Muted until you unmute it. */
     const val FOREVER = Long.MAX_VALUE
     const val TAP_MS = 30 * 60_000L
@@ -49,7 +49,7 @@ object AlertMutes {
         synchronized(this) {
             if (loaded) return
             runCatching {
-                val o = JSONObject(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: "{}")
+                val o = JSONObject(KokohoPrefsStore.settings(context).getString(KEY, null) ?: "{}")
                 val now = System.currentTimeMillis()
                 o.keys().forEach { mac -> o.optLong(mac).takeIf { it > now }?.let { until[mac] = it } }
             }
@@ -61,7 +61,7 @@ object AlertMutes {
         val now = System.currentTimeMillis()
         val o = JSONObject()
         until.forEach { (mac, t) -> if (t > now) o.put(mac, t) }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY, o.toString()) }
+        KokohoPrefsStore.settings(context).edit { putString(KEY, o.toString()) }
     }
 
     /** When [mac]'s mute ends ([FOREVER] for never), or null when it isn't muted. Its earlier address counts too. */

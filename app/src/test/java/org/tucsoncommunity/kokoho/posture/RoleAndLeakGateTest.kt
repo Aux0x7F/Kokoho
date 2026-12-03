@@ -79,7 +79,7 @@ class RoleAndLeakGateTest {
         KokohoHubClient.clearAllOnRevocation(ctx)
         KokohoHubClient.setHubUrl(ctx, KokohoHubClient.DEFAULT_HUB_URL)
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
-        ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         DeviceTrustManager.clearTrustListenersForTest()
     }
@@ -600,8 +600,8 @@ class RoleAndLeakGateTest {
         KokohoHubClient.setHubUrl(ctx, hubUrl)
         VpnGeoGate.testOverrideVerdict = VpnGeoGate.Verdict.ALLOWED
 
-        // Seed a local userPersons entry in kokoho_agency_prefs to verify it cannot bypass the leak gate
-        ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE).edit()
+        // Seed a local userPersons entry in canonical settings prefs to verify it cannot bypass the leak gate
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit()
             .putString(
                 "kokoho_user_persons_json",
                 """[{"personId":"user-leak-1","fullName":"Local Leak Agent","title":"Agent","agencyCode":"DHS_HSI","locationId":"loc:sector-annex-1"}]"""

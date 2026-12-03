@@ -20,7 +20,16 @@ import org.robolectric.annotation.Config
 class SettingsBackupTest {
 
     private val ctx get() = ApplicationProvider.getApplicationContext<Context>()
-    private fun sp(file: String) = ctx.getSharedPreferences(file, Context.MODE_PRIVATE)
+    private fun sp(file: String) = when (file) {
+        "secure_store" -> org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.trust(ctx)
+        else -> org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
+    }
+    private fun keyFor(file: String, key: String) = when (file) {
+        "oui_watchlist_prefs" -> org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_OUI_WATCHLIST + key
+        "tracker_mutes" -> org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_TRACKER_MUTES + key
+        "secure_store" -> org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_SECURE_STORE + key
+        else -> key
+    }
 
     @Test
     fun aBackupRestoresEveryKindOfSettingAndLeavesTheRest() {
@@ -28,15 +37,15 @@ class SettingsBackupTest {
         main.edit().putBoolean("map_3d", true).putInt("retention_days", 45).putFloat("map_default_zoom", 16.5f)
             .putString("map_marker_style", "taxi").putLong("scan_interval_ms", 4000L)
             .putStringSet("cat_x", setOf("a", "b"))
-            .putString("map_center", "1.0,2.0").putBoolean("waze_accepted", true).putLong("alerts_snoozed_until", 99L).commit()
-        sp("nav_places").edit().putString("nav_home", "HOME-JSON").putString("recent_destinations", "RECENT").commit()
-        sp("oui_watchlist_prefs").edit().putString("entries", "[rule]").commit()
+            .putString("map_center", "1.0,2.0").putBoolean("waze_accepted", true).putLong("alerts_snoozed_until", 99L)
+            .putString("nav_home", "HOME-JSON").putString("recent_destinations", "RECENT")
+            .putString(keyFor("oui_watchlist_prefs", "entries"), "[rule]").commit()
         val file = SettingsBackup.create(ctx, now = 1_000L)
 
         // Another state of the phone: everything changed, plus things that must survive.
         main.edit().clear().putBoolean("map_3d", false).putInt("retention_days", 7).putString("map_marker_style", "arrow")
-            .putBoolean("waze_accepted", false).putString("map_center", "9.0,9.0").putBoolean("stale_setting", true).commit()
-        sp("nav_places").edit().putString("nav_home", "OTHER").putString("recent_destinations", "OTHER-RECENT").commit()
+            .putBoolean("waze_accepted", false).putString("map_center", "9.0,9.0").putBoolean("stale_setting", true)
+            .putString("nav_home", "OTHER").putString("recent_destinations", "OTHER-RECENT").commit()
 
         val r = SettingsBackup.restore(ctx, file)
         assertTrue(r is SettingsBackup.Result.Restored)
@@ -44,21 +53,21 @@ class SettingsBackupTest {
         assertEquals(16.5f, main.getFloat("map_default_zoom", 0f), 0f); assertEquals("taxi", main.getString("map_marker_style", null))
         assertEquals(4000L, main.getLong("scan_interval_ms", 0L)); assertEquals(setOf("a", "b"), main.getStringSet("cat_x", null))
         assertFalse("a setting the backup does not have goes back to its default", main.contains("stale_setting"))
-        assertEquals("[rule]", sp("oui_watchlist_prefs").getString("entries", null))
-        assertEquals("HOME-JSON", sp("nav_places").getString("nav_home", null))
+        assertEquals("[rule]", main.getString(keyFor("oui_watchlist_prefs", "entries"), null))
+        assertEquals("HOME-JSON", main.getString("nav_home", null))
         // Never part of it: where the map was, acknowledgements, snoozes, recent places.
         assertEquals("9.0,9.0", main.getString("map_center", null))
         assertFalse("the risk acknowledgement stays as this phone has it", main.getBoolean("waze_accepted", true))
-        assertEquals("OTHER-RECENT", sp("nav_places").getString("recent_destinations", null))
+        assertEquals("OTHER-RECENT", main.getString("recent_destinations", null))
     }
 
     @Test
     fun theFileNeverCarriesSecretsOrState() {
         sp("rf_sentinel_prefs").edit().putString("map_center", "1.0,2.0").putBoolean("waze_direct_accepted", true).putString("live_export_tree", "content://x")
-            .putString("tracker_follow_paused_until", "5").putBoolean("sound_enabled", true).commit()
-        sp("secure_store").edit().putString("owninja_key", "SECRET-VALUE").commit()
-        sp("nav_places").edit().putString("recent_destinations", "RECENT").commit()
-        sp("tracker_mutes").edit().putString("mutes", "AA:BB").commit()
+            .putString("tracker_follow_paused_until", "5").putBoolean("sound_enabled", true)
+            .putString("recent_destinations", "RECENT")
+            .putString(keyFor("tracker_mutes", "mutes"), "AA:BB").commit()
+        sp("secure_store").edit().putString(keyFor("secure_store", "owninja_key"), "SECRET-VALUE").commit()
         val file = SettingsBackup.create(ctx)
         for (bad in listOf("SECRET-VALUE", "map_center", "waze_direct_accepted", "live_export_tree", "RECENT", "tracker_follow_paused_until", "AA:BB"))
             assertFalse("$bad is not in the backup", file.contains(bad))
@@ -85,20 +94,20 @@ class SettingsBackupTest {
     @Test
     fun aRestoreCanTakeJustSomeSections() {
         val main = sp("rf_sentinel_prefs")
-        main.edit().clear().putInt("retention_days", 45).commit()
-        sp("nav_places").edit().putString("nav_home", "HOME").commit()
-        sp("oui_watchlist_prefs").edit().putString("entries", "[rule]").commit()
+        main.edit().clear().putInt("retention_days", 45)
+            .putString("nav_home", "HOME")
+            .putString(keyFor("oui_watchlist_prefs", "entries"), "[rule]").commit()
         val file = SettingsBackup.create(ctx)
         val found = SettingsBackup.inspect(file) as SettingsBackup.Inspect.Ok
         assertEquals(listOf(SettingsBackup.Section.SETTINGS, SettingsBackup.Section.WATCHLIST, SettingsBackup.Section.PLACES, SettingsBackup.Section.FLOATING), found.sections)
-        main.edit().putInt("retention_days", 7).commit()
-        sp("nav_places").edit().putString("nav_home", "ELSEWHERE").commit()
-        sp("oui_watchlist_prefs").edit().putString("entries", "[mine]").commit()
+        main.edit().putInt("retention_days", 7)
+            .putString("nav_home", "ELSEWHERE")
+            .putString(keyFor("oui_watchlist_prefs", "entries"), "[mine]").commit()
 
         SettingsBackup.restore(ctx, file, setOf(SettingsBackup.Section.WATCHLIST, SettingsBackup.Section.PLACES))
         assertEquals("settings not ticked: untouched", 7, main.getInt("retention_days", 0))
-        assertEquals("[rule]", sp("oui_watchlist_prefs").getString("entries", null))
-        assertEquals("HOME", sp("nav_places").getString("nav_home", null))
+        assertEquals("[rule]", main.getString(keyFor("oui_watchlist_prefs", "entries"), null))
+        assertEquals("HOME", main.getString("nav_home", null))
     }
 
     @Test
@@ -106,9 +115,9 @@ class SettingsBackupTest {
         val pic = java.io.ByteArrayOutputStream().also { out ->
             android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
         }.toByteArray()
+        sp("rf_sentinel_prefs").edit().clear().putInt("retention_days", 45).commit()
         val t = org.tucsoncommunity.kokoho.ui.CustomThemes.setBanner(ctx, org.tucsoncommunity.kokoho.ui.CustomTheme(id = "tabc", name = "Mine", font = "mono", markerStyle = "suv", markerColor = "teal", markerSize = 1.2f), pic)!!
         org.tucsoncommunity.kokoho.ui.CustomThemes.save(ctx, t)
-        sp("rf_sentinel_prefs").edit().clear().putInt("retention_days", 45).commit()
         val file = SettingsBackup.create(ctx)
         val found = SettingsBackup.inspect(file) as SettingsBackup.Inspect.Ok
         assertTrue(SettingsBackup.Section.THEMES in found.sections); assertEquals(1, found.themes)

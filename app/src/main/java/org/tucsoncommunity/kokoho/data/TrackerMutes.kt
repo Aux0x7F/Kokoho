@@ -3,6 +3,7 @@ package org.tucsoncommunity.kokoho.data
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 
 /**
  * Trackers the user chose to ignore. AirTags and other Find My / Find Hub tags
@@ -90,8 +91,7 @@ object TrackerMutes {
     const val CARRY_WINDOW_MS = 5 * 60_000L
     const val RSSI_TOLERANCE_DB = 12
 
-    private const val PREFS = "tracker_mutes"
-    private const val KEY = "mutes"
+    private const val KEY = KokohoPrefsStore.PREFIX_TRACKER_MUTES + "mutes"
     private val gson = Gson()
     private val type = object : TypeToken<List<Mute>>() {}.type
     private val store = Store()
@@ -101,14 +101,14 @@ object TrackerMutes {
     private fun ensure(context: Context) {
         if (loaded) return
         store.mutes = runCatching {
-            gson.fromJson<List<Mute>>(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null), type)
+            gson.fromJson<List<Mute>>(KokohoPrefsStore.settings(context).getString(KEY, null), type)
         }.getOrNull().orEmpty()
         loaded = true
     }
 
     @Synchronized
     private fun save(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, gson.toJson(store.mutes)).apply()
+        KokohoPrefsStore.settings(context).edit().putString(KEY, gson.toJson(store.mutes)).apply()
     }
 
     /** Fast check for the UI (no disk access once loaded). */

@@ -69,7 +69,7 @@ class FlightCautionAndUiConsolidationTest {
 
     @Test
     fun singleConfigurableObserverRadiusDefaultsToOnePointFiveMilesWithoutSeparateCirclingOverride() {
-        context.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).edit().clear().commit()
         assertEquals(1.5f, Prefs.aircraftAlertMilesFloat(context), 0.001f)
         val defaultM = Prefs.aircraftAlertDistanceMeters(context, isCircling = false)
         val circlingM = Prefs.aircraftAlertDistanceMeters(context, isCircling = true)

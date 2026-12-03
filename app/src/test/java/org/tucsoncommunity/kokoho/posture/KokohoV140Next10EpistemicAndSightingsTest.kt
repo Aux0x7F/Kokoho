@@ -799,7 +799,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         staleCrash.writeText("2026-11-18T12:00:00Z  1.4.0-next.7 (1443)  Android 16\nOutOfMemoryError\n")
         assertTrue(staleCrash.exists())
 
-        val agencyPrefs = ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE)
+        val agencyPrefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
         KokohoSignatures.recordTpmsAgentCorroboration(
             context = ctx,
             reading = Tpms.Reading("HYUNDAI", "5140D671", 230.0, 28.0),

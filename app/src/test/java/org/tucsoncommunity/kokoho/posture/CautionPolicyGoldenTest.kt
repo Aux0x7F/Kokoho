@@ -24,7 +24,7 @@ class CautionPolicyGoldenTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
-        ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         KokohoAlertDriver.resetForTest()
     }
 
@@ -69,7 +69,7 @@ class CautionPolicyGoldenTest {
 
     @Test
     fun radiusDefaultAndLegacyMigrationPreserveExplicitPicks() {
-        val prefs = ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
         prefs.edit().clear().commit()
         assertEquals(1.5f, Prefs.cautionRadiusMilesFloat(ctx), 0.001f)
         assertEquals(Prefs.FlightCautionLevel.ATTENTIVE, Prefs.cautionLevel(ctx))

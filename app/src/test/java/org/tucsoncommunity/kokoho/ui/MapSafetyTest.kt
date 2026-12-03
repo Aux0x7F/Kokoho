@@ -29,7 +29,7 @@ class MapSafetyTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
-        ctx.getSharedPreferences("map_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         MapSafety.live = false
         Prefs.setViewPanes(ctx, setOf("map", "list"))
         vulkan(true)
@@ -129,8 +129,8 @@ class MapSafetyTest {
     @Test
     fun theMarkIsOnDiskBeforeTheMapStarts() {
         MapSafety.arm(ctx, MapEngine.Provider.OPENFREEMAP, now = 1234L)
-        val sp = ctx.getSharedPreferences("map_safety", Context.MODE_PRIVATE)
-        assertEquals(1234L, sp.getLong("armed_at", 0L))
-        assertEquals("OPENFREEMAP", sp.getString("armed_provider", null))
+        val sp = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
+        assertEquals(1234L, sp.getLong(org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY + "armed_at", 0L))
+        assertEquals("OPENFREEMAP", sp.getString(org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_MAP_SAFETY + "armed_provider", null))
     }
 }

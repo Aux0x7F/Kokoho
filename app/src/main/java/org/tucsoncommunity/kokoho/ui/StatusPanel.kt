@@ -22,7 +22,7 @@ class StatusPanel(private val context: Context) {
     class Hardware(val status: String, val counter: (() -> Long)? = null, val unit: String = "/s")
 
     private val dp = context.resources.displayMetrics.density
-    private val prefs = context.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE)
+    private val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
     private var folded: Boolean
         get() = prefs.getBoolean("status_hw_folded", true)
         set(v) { prefs.edit().putBoolean("status_hw_folded", v).apply() }

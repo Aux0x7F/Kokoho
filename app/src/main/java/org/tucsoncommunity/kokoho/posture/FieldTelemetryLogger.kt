@@ -38,7 +38,6 @@ import kotlin.math.sqrt
  * 5. User interaction events (opening details page, submitting witness reports for manual review).
  */
 object FieldTelemetryLogger {
-    private const val PREFS_NAME = "kokoho_field_telemetry_prefs"
     private const val KEY_ENABLED = "field_telemetry_enabled"
     private const val DIR_NAME = "field_telemetry"
     private const val MAX_STORAGE_BYTES = 250L * 1024L * 1024L // 250 MB retention on debug/dev
@@ -108,12 +107,12 @@ object FieldTelemetryLogger {
 
     fun isEnabled(context: Context): Boolean {
         if (!BuildConfig.DEBUG) return false
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         return prefs.getBoolean(KEY_ENABLED, true)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
             .edit()
             .putBoolean(KEY_ENABLED, enabled)
             .apply()

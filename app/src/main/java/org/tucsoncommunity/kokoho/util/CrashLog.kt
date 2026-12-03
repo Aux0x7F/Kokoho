@@ -59,7 +59,8 @@ object CrashLog {
         val old = if (f.exists()) f.readText() else ""
         f.writeText((old + entry).takeLast(MAX_BYTES))
         // commit(): the process is about to die.
-        if (prompt) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("unseen", true).commit()
+        if (prompt) org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).edit()
+            .putBoolean(org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CRASH_LOG + "unseen", true).commit()
     }
 
     /**
@@ -69,15 +70,16 @@ object CrashLog {
      */
     fun recordExits(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val seen = prefs.getLong("exits_seen", 0L)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
+        val exitsKey = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CRASH_LOG + "exits_seen"
+        val seen = prefs.getLong(exitsKey, 0L)
         val exits = runCatching {
             context.getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(null, 0, 0)
         }.getOrNull().orEmpty()
         val newest = exits.maxOfOrNull { it.timestamp } ?: return
         val since = maxOf(seen, System.currentTimeMillis() - 7 * 24 * 3_600_000L)
         val noted = exits.filter { it.timestamp > since && noteworthy(it.reason, it.importance) }.sortedBy { it.timestamp }
-        prefs.edit().putLong("exits_seen", maxOf(newest, seen)).apply()
+        prefs.edit().putLong(exitsKey, maxOf(newest, seen)).apply()
         if (noted.isNotEmpty()) append(context, noted.joinToString("") { exitEntry(it) })
         // Killed along with the phone's Bluetooth during an extended scan: counts against that scan.
         if (Prefs.bleExtendedRunning(context) && noted.any { it.reason == ApplicationExitInfo.REASON_DEPENDENCY_DIED })
@@ -149,9 +151,10 @@ object CrashLog {
 
     /** After a crash, once: offers to send the log. */
     fun offerAfterCrash(activity: AppCompatActivity) {
-        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("unseen", false)) return
-        prefs.edit().putBoolean("unseen", false).apply()
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(activity)
+        val unseenKey = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CRASH_LOG + "unseen"
+        if (!prefs.getBoolean(unseenKey, false)) return
+        prefs.edit().putBoolean(unseenKey, false).apply()
         if (!hasCrashes(activity)) return
         MaterialAlertDialogBuilder(activity)
             .setTitle("Kokoho closed unexpectedly")

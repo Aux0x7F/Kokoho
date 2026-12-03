@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import java.io.File
 import java.io.RandomAccessFile
 import java.math.BigInteger
@@ -309,25 +310,25 @@ object DeviceTrustManager {
     }
 
     fun enrollmentStatus(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        KokohoPrefsStore.trust(context)
             .getString(KEY_STATUS, "UNENROLLED") ?: "UNENROLLED"
 
     fun enrolledRole(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.trust(context)
         val norm = normalizeRoleToken(prefs.getString(KEY_ROLE, null))
         if (norm.isNotEmpty()) return norm
         return decodeRolesJson(prefs.getString(KEY_ROLES, null)).firstOrNull() ?: "RESPONDER"
     }
 
     fun enrolledRoles(context: Context): List<String> {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.trust(context)
         val decoded = decodeRolesJson(prefs.getString(KEY_ROLES, null))
         if (decoded.isNotEmpty()) return decoded
         return listOf(enrolledRole(context))
     }
 
     fun enrolledAffinityGroup(context: Context): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        KokohoPrefsStore.trust(context)
             .getString(KEY_AFFINITY_GROUP, null)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -383,7 +384,7 @@ object DeviceTrustManager {
     }
 
     fun enrolledLabel(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        KokohoPrefsStore.trust(context)
             .getString(KEY_LABEL, "") ?: ""
 
     fun currentSeatSlug(context: Context): String? =
@@ -402,7 +403,7 @@ object DeviceTrustManager {
     fun loadOrExtractSeatIdentity(context: Context): SeatIdentity? = synchronized(keyLock) {
         val app = context.applicationContext ?: context
         val seatFile = File(app.noBackupFilesDir, SEAT_FILE_NAME)
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.trust(app)
 
         val apkPath = runCatching { app.applicationInfo?.sourceDir }.getOrNull()
         if (!apkPath.isNullOrBlank()) {
@@ -1112,7 +1113,7 @@ object DeviceTrustManager {
                 }
             }
 
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
+            KokohoPrefsStore.trust(app).edit(commit = true) {
                 putString(KEY_STATUS, resolvedStatus)
                 remove(KEY_ROLE)
                 remove(KEY_ROLES)
@@ -1763,7 +1764,7 @@ object DeviceTrustManager {
 
             if (normStatus == "ENROLLED") {
                 committedEpoch = authMutationEpoch.incrementAndGet()
-                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
+                KokohoPrefsStore.trust(app).edit(commit = true) {
                     putString(KEY_STATUS, "ENROLLED")
                     putString(KEY_ROLE, primaryRole)
                     putString(KEY_ROLES, encodeRolesJson(nextRoles))
@@ -1782,7 +1783,7 @@ object DeviceTrustManager {
                 action = "REVOKED"
             } else {
                 committedEpoch = authMutationEpoch.incrementAndGet()
-                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
+                KokohoPrefsStore.trust(app).edit(commit = true) {
                     putString(KEY_STATUS, cleanStatus.ifEmpty { "UNENROLLED" })
                     if (rawRoleNorm.isNotEmpty() || rawRoles?.isNotEmpty() == true) {
                         putString(KEY_ROLE, primaryRole)
@@ -1873,7 +1874,7 @@ object DeviceTrustManager {
             priorSeatId = loadOrExtractSeatIdentity(app)?.seatId?.trim().orEmpty()
             getOrCreateSigningKeys()
             saveSeatIdentity(app, SeatIdentity(seatId = seatId, slug = slug, voucher = voucher))
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
+            KokohoPrefsStore.trust(app).edit(commit = true) {
                 putString(KEY_STATUS, "ENROLLED")
                 putString(KEY_ROLE, primaryRole)
                 putString(KEY_ROLES, encodeRolesJson(normRoles))
@@ -1918,7 +1919,7 @@ object DeviceTrustManager {
             authMutationEpoch.incrementAndGet()
             trustListeners.clear()
             runCatching { File(app.noBackupFilesDir, SEAT_FILE_NAME).delete() }
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) { clear() }
+            KokohoPrefsStore.trust(app).edit(commit = true) { clear() }
         }
         PriorityVault.destroyVaultKeyAndFiles(app)
         KokohoDirectory.purgeDecryptedCache(app)

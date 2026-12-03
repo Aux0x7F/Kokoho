@@ -6,9 +6,7 @@ import androidx.core.content.edit
 import org.tucsoncommunity.kokoho.detect.Category
 
 object Prefs {
-    private const val NAME = "rf_sentinel_prefs"
-
-    private fun sp(context: Context) = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    private fun sp(context: Context) = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
     private fun bool(c: Context, key: String, def: Boolean) = sp(c).getBoolean(key, def)
     private fun setBool(c: Context, key: String, v: Boolean) = sp(c).edit { putBoolean(key, v) }
     private fun int(c: Context, key: String, def: Int) = sp(c).getInt(key, def)
@@ -782,7 +780,7 @@ object Prefs {
         org.tucsoncommunity.kokoho.data.AlertKind.format(off)?.let { putString("p25_alerts_off", it) } ?: remove("p25_alerts_off")
     }
 
-    private fun sdrPrivate(context: Context) = context.getSharedPreferences("sdr_private", Context.MODE_PRIVATE)
+    private fun sdrPrivate(context: Context) = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
 
     /** SDR log names every frequency, aircraft and page it hears (never page text). Off: counts and levels only. */
     fun sdrLogAll(context: Context): Boolean = bool(context, "sdr_log_all", false)

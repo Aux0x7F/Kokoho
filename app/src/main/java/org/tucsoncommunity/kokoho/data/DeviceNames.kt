@@ -3,11 +3,11 @@ package org.tucsoncommunity.kokoho.data
 import android.content.Context
 import org.tucsoncommunity.kokoho.detect.AdvertFingerprint
 import org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 
 /** Your own names for devices (`kokoho_v2.db`), kept in memory so the list and map needn't read SQLite per device. */
 object DeviceNames {
-    private const val PREFS = "device_names"
-    private const val KEY_LOOKS = "looks"
+    private const val KEY_LOOKS = KokohoPrefsStore.PREFIX_DEVICE_NAMES + "looks"
 
     @Volatile private var names: Map<String, String> = emptyMap()
     /** Advert fingerprint hash ([AdvertFingerprint.hash]) of each named device -> its address, to spot it under a new address. */
@@ -29,7 +29,7 @@ object DeviceNames {
 
     suspend fun load(context: Context) {
         names = KokohoDatabaseV2.getAliases(context)
-        looks = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(KEY_LOOKS, null).orEmpty()
+        looks = KokohoPrefsStore.settings(context).getStringSet(KEY_LOOKS, null).orEmpty()
             .mapNotNull { e -> e.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
     }
 
@@ -43,7 +43,7 @@ object DeviceNames {
         names = if (clean != null) names + (mac to clean) else names - mac
         val kept = looks.filterValues { it != mac }
         looks = if (clean != null && fingerprint != null) kept + (AdvertFingerprint.hash(fingerprint) to mac) else kept
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        KokohoPrefsStore.settings(context).edit()
             .putStringSet(KEY_LOOKS, looks.map { "${it.key}=${it.value}" }.toSet()).apply()
     }
 

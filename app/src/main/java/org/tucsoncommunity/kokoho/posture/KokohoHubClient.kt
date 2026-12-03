@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -752,7 +753,7 @@ object KokohoHubClient {
     }
 
     fun hubUrl(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.settings(context)
         val saved = prefs.getString(KEY_HUB_URL, null)
         val hasCustom = prefs.getBoolean(KEY_HUB_URL_CUSTOM, false)
         return resolveHubUrl(saved, hasCustom, org.tucsoncommunity.kokoho.BuildConfig.DEBUG)
@@ -760,7 +761,7 @@ object KokohoHubClient {
 
     fun setHubUrl(context: Context, url: String) {
         val cleaned = url.trim().trimEnd('/')
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        KokohoPrefsStore.settings(context).edit {
             if (cleaned.isEmpty() || cleaned.equals(DEFAULT_HUB_URL, ignoreCase = true)) {
                 remove(KEY_HUB_URL)
                 putBoolean(KEY_HUB_URL_CUSTOM, false)
@@ -775,7 +776,7 @@ object KokohoHubClient {
         KokohoSignatures.isContributeObservationsEnabled(context)
 
     fun setSensorContributor(context: Context, enabled: Boolean, roomId: String, roomKey: String) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.settings(context)
         val existingSlot = prefs.getString(KEY_SENSOR_SLOT, null)
             ?: "owl-${java.util.UUID.randomUUID().toString().take(8)}"
         prefs.edit {
@@ -788,15 +789,15 @@ object KokohoHubClient {
     }
 
     fun roomId(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        KokohoPrefsStore.settings(context)
             .getString(KEY_ROOM_ID, "tucson-sector-1") ?: "tucson-sector-1"
 
     fun roomKey(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        KokohoPrefsStore.settings(context)
             .getString(KEY_ROOM_KEY, "") ?: ""
 
     private fun sensorSlot(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.settings(context)
         val existing = prefs.getString(KEY_SENSOR_SLOT, null)
         if (!existing.isNullOrBlank()) return existing
         val generated = "owl-${java.util.UUID.randomUUID().toString().take(8)}"
@@ -810,7 +811,7 @@ object KokohoHubClient {
      */
     fun purgeContributedObservations(context: Context) {
         val app = context.applicationContext
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = KokohoPrefsStore.settings(app)
         prefs.edit { remove(KEY_SENSOR_SLOT) }
     }
 
@@ -916,12 +917,13 @@ object KokohoHubClient {
         KinematicPrivacyGate.reset()
         val app = context.applicationContext ?: context
         KokohoSignatures.clearMilitaryOnRevocation(app)
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+        KokohoPrefsStore.settings(app).edit {
             remove(KEY_SYNCED_PLATES)
             remove("synced_plates_json")
             remove(KEY_LAST_AIRCRAFT_DELTA_MS)
             remove(KEY_LAST_CLUTTER_EPOCH)
         }
+        KokohoPrefsStore.purgeLegacyKeys(app, "kokoho_hub_prefs", listOf(KEY_SYNCED_PLATES, "synced_plates_json"))
     }
 
     internal fun parseAndApplyAircraftDeltaJson(body: String): Pair<Int, Long> {
@@ -988,7 +990,7 @@ object KokohoHubClient {
         val app = context.applicationContext ?: context
         scope.launch {
             val appliedCount = runCatching {
-                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val prefs = KokohoPrefsStore.settings(app)
                 val sinceMs = prefs.getLong(KEY_LAST_AIRCRAFT_DELTA_MS, 0L).coerceAtLeast(0L)
                 val resp = executePublicOrEnvelopedGet(app, "/v1/aircraft/delta?since_ms=$sinceMs")
                 if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
@@ -1032,7 +1034,7 @@ object KokohoHubClient {
         scope.launch {
             KokohoGraphBridge.ensureClutterSeedLoaded(app)
             val ok = runCatching {
-                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val prefs = KokohoPrefsStore.settings(app)
                 val sinceEpoch = prefs.getLong(KEY_LAST_CLUTTER_EPOCH, 0L).coerceAtLeast(0L)
                 val sectors = resolveCoarseSectorLocation(app)?.let { loc ->
                     KokohoGraphBridge.hexRes5DiskCsv(loc.latitude, loc.longitude, 25_000.0)
@@ -2091,7 +2093,7 @@ object KokohoHubClient {
     private val bugQueueLock = Any()
 
     fun pendingBugReports(context: Context): List<BugReportSubmission> = synchronized(bugQueueLock) {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = KokohoPrefsStore.settings(context)
             .getString(KEY_PENDING_BUGS, null) ?: return emptyList()
         return runCatching {
             val type = object : com.google.gson.reflect.TypeToken<List<BugReportSubmission>>() {}.type
@@ -2100,7 +2102,7 @@ object KokohoHubClient {
     }
 
     private fun savePendingBugReports(context: Context, list: List<BugReportSubmission>) = synchronized(bugQueueLock) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        KokohoPrefsStore.settings(context)
             .edit()
             .putString(KEY_PENDING_BUGS, gson.toJson(list.takeLast(50)))
             .apply()
@@ -2115,7 +2117,7 @@ object KokohoHubClient {
 
     fun clearPendingBugReportsForTest(context: Context) {
         synchronized(bugQueueLock) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_PENDING_BUGS).apply()
+            KokohoPrefsStore.settings(context).edit().remove(KEY_PENDING_BUGS).apply()
         }
     }
 

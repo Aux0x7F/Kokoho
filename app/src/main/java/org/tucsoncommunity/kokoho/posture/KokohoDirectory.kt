@@ -658,7 +658,7 @@ object KokohoDirectory {
     }
 
     private fun loadUserPersons(context: Context) {
-        val prefs = context.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE)
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         val raw = prefs.getString(USER_PERSONS_PREF, null) ?: return
         runCatching {
             val arr = org.json.JSONArray(raw)
@@ -710,7 +710,7 @@ object KokohoDirectory {
                     .put("managedByNameOrId", p.managedByNameOrId)
             )
         }
-        context.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE)
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
             .edit()
             .putString(USER_PERSONS_PREF, arr.toString())
             .apply()

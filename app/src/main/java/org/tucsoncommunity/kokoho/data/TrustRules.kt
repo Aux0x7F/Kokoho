@@ -5,6 +5,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import org.tucsoncommunity.kokoho.detect.Hit
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
+import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import org.tucsoncommunity.kokoho.util.MacUtil
 import java.util.concurrent.ConcurrentHashMap
 
@@ -59,8 +60,7 @@ object TrustRules {
     internal fun decide(rules: List<Rule>, old: Rule?, f: Facts): Rule? =
         rules.firstOrNull { matches(it, f) } ?: old?.takeIf { it in rules && !decidable(it, f) }
 
-    private const val PREFS = "trust_rules"
-    private const val KEY = "rules"
+    private const val KEY = KokohoPrefsStore.PREFIX_TRUST_RULES + "rules"
     private val gson = Gson()
     private val type = object : TypeToken<List<Rule>>() {}.type
 
@@ -94,7 +94,7 @@ object TrustRules {
 
     fun load(context: Context) {
         rules = runCatching {
-            gson.fromJson<List<Rule>>(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null), type)
+            gson.fromJson<List<Rule>>(KokohoPrefsStore.settings(context).getString(KEY, null), type)
         }.getOrNull().orEmpty().filter { (it.kind as Kind?) != null && it.text.isNotBlank() }
         recheck()
     }
@@ -109,7 +109,7 @@ object TrustRules {
 
     private fun write(context: Context, list: List<Rule>) {
         rules = list
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, gson.toJson(list)).apply()
+        KokohoPrefsStore.settings(context).edit().putString(KEY, gson.toJson(list)).apply()
         recheck()
     }
 

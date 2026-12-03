@@ -40,7 +40,7 @@ class UpsideDownTest {
         app.applyOrientation(activity)
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_USER, activity.requestedOrientation)
         // Someone who turned on the earlier "Upside down" switch keeps it.
-        activity.getSharedPreferences("rf_sentinel_prefs", 0).edit().putBoolean("upside_down", true).commit()
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(activity).edit().putBoolean("upside_down", true).commit()
         assertEquals(Prefs.Rotation.UPSIDE_DOWN, Prefs.rotation(activity))
     }
 }

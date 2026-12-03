@@ -62,7 +62,6 @@ object ThemeManager {
     /** The built-in themes, for the pickers (the custom ones are listed from [CustomThemes]). */
     val builtIn: List<AppTheme> get() = AppTheme.entries.filter { it != AppTheme.CUSTOM }
 
-    private const val PREFS = "rf_sentinel_prefs"
     private const val KEY = "app_theme"
     private const val CUSTOM_KEY = "custom_theme_id"
 
@@ -70,7 +69,7 @@ object ThemeManager {
     private val applied = WeakHashMap<Activity, String>()
 
     fun current(context: Context): AppTheme {
-        val t = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val t = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).getString(KEY, null)
             ?.let { runCatching { AppTheme.valueOf(it) }.getOrNull() } ?: AppTheme.SYSTEM
         // A custom theme that is gone (deleted, or a backup restored without it) is the default look again.
         return if (t == AppTheme.CUSTOM && custom(context) == null) AppTheme.SYSTEM else t
@@ -78,14 +77,14 @@ object ThemeManager {
 
     /** The custom theme in use, null when a built-in one is. */
     fun custom(context: Context): CustomTheme? {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val sp = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
         if (sp.getString(KEY, null) != AppTheme.CUSTOM.name) return null
         return CustomThemes.get(context, sp.getString(CUSTOM_KEY, null))
     }
 
     /** Uses the custom theme [id]. */
     fun setCustom(context: Context, id: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) { putString(KEY, AppTheme.CUSTOM.name); putString(CUSTOM_KEY, id) }
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).edit(commit = true) { putString(KEY, AppTheme.CUSTOM.name); putString(CUSTOM_KEY, id) }
         refresh(context)
     }
 
@@ -110,7 +109,7 @@ object ThemeManager {
     }
 
     fun set(context: Context, theme: AppTheme) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY, theme.name) }
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context).edit { putString(KEY, theme.name) }
         applyNightMode(theme, custom(context))
     }
 

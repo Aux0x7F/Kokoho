@@ -89,14 +89,13 @@ data class CustomTheme(
 
 /** The custom themes on this phone, and sharing them as files (a theme with its banner and font in one JSON file). */
 object CustomThemes {
-    private const val PREFS = "custom_themes"
-    private const val KEY = "list"
+    private const val KEY = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CUSTOM_THEMES + "list"
     const val MAX_THEMES = 30
     const val MAX_BANNER_BYTES = 4 * 1024 * 1024
     const val MAX_FONT_BYTES = 6 * 1024 * 1024
     const val FORMAT = 1
 
-    private fun sp(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun sp(c: Context) = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(c)
 
     fun all(c: Context): List<CustomTheme> = runCatching {
         val a = JSONArray(sp(c).getString(KEY, "[]"))
