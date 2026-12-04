@@ -68,6 +68,45 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_FOCUS_ENTITY_UUID = "kokoho_focus_entity_uuid"
         const val EXTRA_FOCUS_LAT = "kokoho_focus_lat"
         const val EXTRA_FOCUS_LON = "kokoho_focus_lon"
+
+        private val activeInstances = mutableListOf<java.lang.ref.WeakReference<MainActivity>>()
+
+        private fun registerInstance(activity: MainActivity) {
+            synchronized(activeInstances) {
+                activeInstances.removeAll { it.get() == null || it.get() === activity }
+                activeInstances.add(java.lang.ref.WeakReference(activity))
+            }
+        }
+
+        private fun unregisterInstance(activity: MainActivity) {
+            synchronized(activeInstances) {
+                activeInstances.removeAll { it.get() == null || it.get() === activity }
+            }
+        }
+
+        /**
+         * Finishes and removes all live [MainActivity] tasks when the user invokes the
+         * notification Stop action, exiting cleanly from Android recents.
+         */
+        fun finishAllTasksFromStop() {
+            val snapshot = synchronized(activeInstances) {
+                activeInstances.removeAll { it.get() == null }
+                activeInstances.mapNotNull { it.get() }
+            }
+            if (snapshot.isEmpty()) return
+            val action = Runnable {
+                for (act in snapshot) {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        runCatching { act.finishAndRemoveTask() }
+                    }
+                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                action.run()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post(action)
+            }
+        }
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -122,6 +161,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerInstance(this)
+        if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN) {
+            ScanForegroundService.clearExplicitUserStop()
+        }
         // Styled themes with a banner: the title bar sits over the banner's top, so the banner takes less room.
         val tucked = hasThemeHeader()
         if (tucked) supportRequestWindowFeature(androidx.appcompat.app.AppCompatDelegate.FEATURE_SUPPORT_ACTION_BAR_OVERLAY)
@@ -184,14 +227,22 @@ class MainActivity : AppCompatActivity() {
         binding.startStopButton.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) fitStartButton() }
         binding.startStopButton.setOnClickListener {
             it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-            if (ScanForegroundService.isRunning) stopScanning() else requestPermissionsAndStart()
+            if (ScanForegroundService.isRunning) {
+                stopScanning()
+            } else {
+                ScanForegroundService.clearExplicitUserStop()
+                requestPermissionsAndStart()
+            }
         }
         org.tucsoncommunity.kokoho.ui.ChipStyle.accent(this).let { (accent, onAccent) ->
             binding.emptyStartButton.backgroundTintList = android.content.res.ColorStateList.valueOf(accent)
             binding.emptyStartButton.setTextColor(onAccent)
             binding.emptyStartButton.iconTint = android.content.res.ColorStateList.valueOf(onAccent)
         }
-        binding.emptyStartButton.setOnClickListener { requestPermissionsAndStart() }
+        binding.emptyStartButton.setOnClickListener {
+            ScanForegroundService.clearExplicitUserStop()
+            requestPermissionsAndStart()
+        }
         styleViewToggle()
         // Any mix of list, radar and live map: one fills the screen, more share it.
         for ((pane, id) in paneButtons) if (pane in panes.panes) binding.viewToggle.check(id)
@@ -282,7 +333,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             org.tucsoncommunity.kokoho.util.CrashLog.offerAfterCrash(this)
             // Always-on scanning: automatically start foreground sensor scanning on launch
-            if (!demoMode && !ScanForegroundService.isRunning) {
+            if (!demoMode && !ScanForegroundService.isRunning && !ScanForegroundService.isExplicitlyStopped() && !isFinishing) {
                 requestPermissionsAndStart()
             }
         }
@@ -340,12 +391,22 @@ class MainActivity : AppCompatActivity() {
         org.tucsoncommunity.kokoho.ui.DeviceFilter.parse(Prefs.mapFilter(this)).let { f ->
             if (f != filter) filterChips[f]?.let { it.isChecked = true; scrollToChip(it) }
         }
-        if (!demoMode && !ScanForegroundService.isRunning && Permissions.missingRequired(this).isEmpty()) {
+        if (!demoMode &&
+            !ScanForegroundService.isRunning &&
+            !ScanForegroundService.isExplicitlyStopped() &&
+            !isFinishing &&
+            Permissions.missingRequired(this).isEmpty()
+        ) {
             startScanning()
         }
         updateStatus()
         // Check self-hosted Kokoho update endpoint on startup (no camera location popup).
         org.tucsoncommunity.kokoho.util.UpdateChecker.checkOnStartup(this)
+    }
+
+    override fun onDestroy() {
+        unregisterInstance(this)
+        super.onDestroy()
     }
 
 

@@ -194,15 +194,23 @@ object KokohoDroneClassifier {
         if (rid.isNullOrBlank()) return null
         val norm = rid.trim().filter { it.isLetterOrDigit() }.uppercase(Locale.US)
         if (norm.length < 6) return null
+
+        val catalogEntry = FaaRidCatalog.lookup(norm)
+        // Hub-synced FAA DOC catalog updates and broadcast modules take immediate priority.
+        if (catalogEntry != null && (catalogEntry.isHubSynced || catalogEntry.isBroadcastModule)) {
+            return catalogEntry.formatDisplayLabel()
+        }
+
         var bestPrefixLen = 0
-        var bestLabel: String? = null
+        var bestCuratedLabel: String? = null
         for ((prefix, label) in DRONE_RID_PREFIX_LABELS) {
             if (norm.startsWith(prefix) && prefix.length > bestPrefixLen) {
                 bestPrefixLen = prefix.length
-                bestLabel = label
+                bestCuratedLabel = label
             }
         }
-        if (bestLabel != null) return bestLabel
+        if (bestCuratedLabel != null) return bestCuratedLabel
+        if (catalogEntry != null) return catalogEntry.formatDisplayLabel()
         return DRONE_RID_MFR_LABELS[norm.take(4)]
     }
 
@@ -282,7 +290,14 @@ object KokohoDroneClassifier {
             low.contains("aerovironment") ||
             low.contains("shield ai") ||
             low.contains("black hornet") ||
-            low.contains("wingtra")
+            low.contains("wingtra") ||
+            low.contains("microdrones") ||
+            low.contains("md4-") ||
+            low.contains("m30t") ||
+            low.contains("m350") ||
+            low.contains("m300") ||
+            low.contains("if800") ||
+            low.contains("if1200")
     }
 
     internal fun isDroneAllowedByCautionPolicy(

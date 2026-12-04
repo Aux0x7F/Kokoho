@@ -13,7 +13,9 @@ $androidAssetsDir = Join-Path $AndroidRepo "app\src\main\assets"
 $catalogs = @(
     @{ Name = "kokoho_ontology.json"; CopyToHubStatic = $true },
     @{ Name = "kokoho_report_catalog.json"; CopyToHubStatic = $true },
-    @{ Name = "kokoho_signatures.json"; CopyToHubStatic = $true }
+    @{ Name = "kokoho_signatures.json"; CopyToHubStatic = $true },
+    @{ Name = "kokoho_aviation_rules.json"; CopyToHubStatic = $true },
+    @{ Name = "faa_rid_docs.json"; CopyToHubStatic = $false }
 )
 
 $drifted = @()

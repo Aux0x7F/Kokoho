@@ -271,15 +271,13 @@ class KokohoObjecthoodTest {
             )
         )
 
-        // 4. Named tactical/ISR contractors still classify as DHS_AMO, and circling checks remain intact
+        // 4. Named tactical/ISR contractors classify as DHS_AMO, while PMC operators (kokoho_aviation_rules.json) classify as MILITARY
         for (contractor in listOf(
             "OBRERO LEASING LLC",
             "PXW SERVICES LLC",
             "FVX RESEARCH INC",
             "DYNAMIC AVIATION GROUP INC",
-            "SIERRA NEVADA CORP",
             "LASAI AVIATION II LLC",
-            "TENAX AEROSPACE LLC",
             "STRAIGHT FLIGHT INC"
         )) {
             assertEquals(
@@ -287,6 +285,25 @@ class KokohoObjecthoodTest {
                 KokohoAgency.DHS_AMO,
                 KokohoSignatures.classifyAircraftAgency(
                     owner = contractor,
+                    registration = "N404KR",
+                    callsign = "N404KR",
+                    hitLabel = null,
+                    type = "PC12",
+                    hex = "a4bc12",
+                    speedKt = 135.0,
+                    isCircling = false
+                )
+            )
+        }
+        for (pmc in listOf(
+            "SIERRA NEVADA CORP",
+            "TENAX AEROSPACE LLC"
+        )) {
+            assertEquals(
+                "Declarative PMC policy operator $pmc must classify as MILITARY",
+                KokohoAgency.MILITARY,
+                KokohoSignatures.classifyAircraftAgency(
+                    owner = pmc,
                     registration = "N404KR",
                     callsign = "N404KR",
                     hitLabel = null,

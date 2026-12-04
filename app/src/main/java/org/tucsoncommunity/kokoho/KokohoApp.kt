@@ -143,5 +143,9 @@ class KokohoApp : Application() {
             runCatching { VendorDb.load { assets.open(it) } }
                 .onFailure { Log.e("KokohoApp", "Vendor database failed to load", it) }
         }
+        appScope.launch(Dispatchers.IO) {
+            runCatching { org.tucsoncommunity.kokoho.posture.KokohoAviationRules.ensureLoaded(this@KokohoApp) }
+            runCatching { org.tucsoncommunity.kokoho.posture.FaaRidCatalog.ensureLoaded(this@KokohoApp) }
+        }
     }
 }

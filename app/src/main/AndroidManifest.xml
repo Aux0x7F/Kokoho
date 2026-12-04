@@ -139,6 +139,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".receiver.StopAppReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".util.UpdateStatusReceiver"
             android:exported="false" />
 

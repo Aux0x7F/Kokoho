@@ -138,6 +138,17 @@ object PoliceAircraft {
     }
 
     fun isGliderOrExcludedTrainer(p: Plane): Boolean {
+        val policyDecision = org.tucsoncommunity.kokoho.posture.KokohoAviationRules.evaluate(
+            hex = p.hex,
+            registration = p.registration,
+            callsign = p.callsign,
+            owner = p.owner,
+            type = p.type
+        )
+        if (policyDecision != null) {
+            if (policyDecision.isBenign) return true
+            return false
+        }
         if (p.category.equals("B1", ignoreCase = true)) return true
         val combined = listOfNotNull(p.type, p.callsign, p.owner, p.registration).joinToString(" ")
         if (GLIDER_OR_TRAINER_REGEX.containsMatchIn(combined)) return true
@@ -669,6 +680,34 @@ object PoliceAircraft {
         feedbackMuted: Boolean = false,
         polylineMinDistM: Double? = null
     ): FlightSuspicionAssessment {
+        val policyDecision = org.tucsoncommunity.kokoho.posture.KokohoAviationRules.evaluate(
+            hex = hex,
+            registration = registration,
+            callsign = callsign,
+            owner = owner,
+            type = type,
+            label = label,
+            lat = aircraftLat,
+            lon = aircraftLon
+        )
+        if (policyDecision?.isBenign == true) {
+            return FlightSuspicionAssessment(
+                totalScore = -0.60,
+                wIdentity = -0.60,
+                wOrbit = 0.0,
+                wTrajectory = 0.0,
+                wRfSide = 0.0,
+                wFeedback = 0.0,
+                bCaution = 0.0,
+                orbit = orbit,
+                cpa = null,
+                cautionLevel = cautionLevel,
+                observerRadiusM = observerRadiusM,
+                qualifiesForVisibility = false,
+                qualifiesForAlert = false
+            )
+        }
+        val suppressPmcAlerts = policyDecision?.isPmc == true && policyDecision.suppressCirclingAndSuspicious
         val wIdentity = org.tucsoncommunity.kokoho.posture.KokohoSignatures.flightIdentitySuspicionWeight(
             owner = owner,
             registration = registration,
@@ -790,7 +829,7 @@ object PoliceAircraft {
             cautionLevel = cautionLevel,
             observerRadiusM = observerRadiusM,
             qualifiesForVisibility = visOk,
-            qualifiesForAlert = alertOk
+            qualifiesForAlert = if (suppressPmcAlerts) false else alertOk
         )
     }
 

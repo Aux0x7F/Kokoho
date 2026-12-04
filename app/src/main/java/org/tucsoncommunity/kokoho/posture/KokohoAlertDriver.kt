@@ -105,6 +105,9 @@ object KokohoAlertDriver {
             if (!isAirborneOrDroneFresh(threat, nowMs)) continue
             if (requireMapPresence && threat.uuid !in mapUuidSet) continue
             if (!isAgencyAllowed(threat)) continue
+            if (KokohoAviationRules.isPmc(hex = threat.aircraftHex, label = "${threat.label} ${threat.recurrenceSummary}")) {
+                continue
+            }
             if (cautionLevel != null) {
                 val policyDecision = if (threat.isAircraft) {
                     CautionPolicy.evaluateFlight(

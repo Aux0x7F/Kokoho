@@ -129,6 +129,7 @@ object KokohoRadioAndAircraftSignatures {
 
     fun isMilitaryOrPmcLabelOrCategory(category: String?, label: String?): Boolean {
         if (KokohoAgency.fromCode(category) == KokohoAgency.MILITARY) return true
+        if (KokohoAviationRules.isPmc(label = label)) return true
         val up = label?.trim()?.uppercase().orEmpty()
         if (up.isEmpty()) return false
         return PRIVATE_MILITARY_CONTRACTOR_AIR_REGEX.containsMatchIn(up) ||
@@ -152,6 +153,26 @@ object KokohoRadioAndAircraftSignatures {
         label: String?,
         agency: KokohoAgency?
     ): Double {
+        val ref = KokohoReferenceTables.lookupAircraft(hex)
+            ?: KokohoReferenceTables.lookupAgencyAircraftByRegistration(registration)
+        val policyDecision = KokohoAviationRules.evaluate(
+            hex = hex,
+            registration = registration ?: ref?.registration,
+            callsign = callsign,
+            owner = owner ?: ref?.owner,
+            type = type ?: ref?.icaoType,
+            label = label
+        )
+        if (policyDecision != null) {
+            return when (policyDecision.kind) {
+                KokohoAviationRules.VerdictKind.BENIGN_FLIGHT_SCHOOL,
+                KokohoAviationRules.VerdictKind.BENIGN_COMMERCIAL_UTILITY -> -0.60
+                KokohoAviationRules.VerdictKind.DEDICATED_FEDERAL_AIRLINER,
+                KokohoAviationRules.VerdictKind.ICE_AIR_CONFIRMED -> 1.00
+                KokohoAviationRules.VerdictKind.ICE_AIR_VERIFY -> 0.55
+                KokohoAviationRules.VerdictKind.PMC -> 0.80
+            }
+        }
         if (agency != null && agency != KokohoAgency.SUSPICIOUS && agency != KokohoAgency.UNKNOWN) {
             // Check whether DHS_AMO was assigned purely from unattributed circling without an explicit agency/shell match
             val lblUp = label.orEmpty().uppercase()
@@ -160,8 +181,6 @@ object KokohoRadioAndAircraftSignatures {
                 return if (agency == KokohoAgency.MILITARY) 0.80 else 1.00
             }
         }
-        val ref = KokohoReferenceTables.lookupAircraft(hex)
-            ?: KokohoReferenceTables.lookupAgencyAircraftByRegistration(registration)
         if (ref != null && ref.isExplicitLeOrGov) return 1.00
 
         val ownerUp = (owner ?: ref?.owner).orEmpty().trim().uppercase()
@@ -277,6 +296,20 @@ object KokohoRadioAndAircraftSignatures {
         val agencyTailRef = KokohoReferenceTables.lookupAgencyAircraftByRegistration(registration)
             ?: KokohoReferenceTables.lookupAgencyAircraftByRegistration(callsign?.takeIf { registration.isNullOrBlank() })
         val ref = if (hexRef != null && hexRef.isExplicitLeOrGov) hexRef else (agencyTailRef ?: hexRef)
+        val policyDecision = KokohoAviationRules.evaluate(
+            hex = hex,
+            registration = registration ?: ref?.registration,
+            callsign = callsign,
+            owner = owner ?: ref?.owner,
+            type = type ?: ref?.icaoType,
+            label = hitLabel,
+            lat = lat,
+            lon = lon
+        )
+        if (policyDecision != null) {
+            if (policyDecision.isBenign) return null
+            if (policyDecision.agency != null) return policyDecision.agency
+        }
         val combined = listOfNotNull(
             owner,
             ref?.owner?.takeIf { owner.isNullOrBlank() },

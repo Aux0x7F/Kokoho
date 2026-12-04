@@ -298,7 +298,7 @@ object KokohoOntologyCatalog {
                         OrgUnitNode("DOD_ARMY", "Army", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
                         OrgUnitNode("DOD_USAF", "Air Force", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
                         OrgUnitNode("DOD_USN", "Navy / USMC", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_PMC", "Private Military Contractor", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false)
+                        OrgUnitNode("DOD_PMC", "Private Military Contractors", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = true)
                     )
                 )
             )

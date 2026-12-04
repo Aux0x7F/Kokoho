@@ -184,9 +184,17 @@ object KokohoAircraftEvaluator {
         context: Context,
         threat: EvaluatedThreat
     ): Boolean {
+        val combinedLabel = "${threat.label} ${threat.recurrenceSummary}"
+        if (KokohoAviationRules.isBenign(hex = threat.aircraftHex, label = combinedLabel)) {
+            return false
+        }
         val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
+        val isPmc = KokohoAviationRules.isPmc(hex = threat.aircraftHex, label = combinedLabel)
+        if (isPmc && (!milAllowed || !DeviceTrustManager.hasIntelligenceAccess(context))) {
+            return false
+        }
         if (!milAllowed && (threat.agency == KokohoAgency.MILITARY ||
-                KokohoSignatures.isMilitaryOrPmcLabelOrCategory(threat.agency.id, "${threat.label} ${threat.recurrenceSummary}"))) {
+                KokohoSignatures.isMilitaryOrPmcLabelOrCategory(threat.agency.id, combinedLabel))) {
             return false
         }
         val facetKeys = threat.evidenceSources.map { it.facetKey }
@@ -225,14 +233,21 @@ object KokohoAircraftEvaluator {
     ): Boolean {
         val ag = KokohoAgency.fromCode(track.category) ?: KokohoAgency.DHS_AMO
         if (ag == KokohoAgency.DRONE) return true
-        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
-        if (!milAllowed && (ag == KokohoAgency.MILITARY || KokohoSignatures.isMilitaryOrPmcLabelOrCategory(track.category, track.label))) {
-            return false
-        }
         val primaryFacet = KokohoHubClient.primaryFacetForEntity(track.entityUuid)
         val hexUpper = primaryFacet?.let { s ->
             val cand = s.substringAfterLast(':').trim().removePrefix("~").uppercase(Locale.US)
             cand.takeIf { it.length == 6 && it.all { c -> c.isDigit() || c in 'A'..'F' } }
+        }
+        if (KokohoAviationRules.isBenign(hex = hexUpper, label = track.label)) {
+            return false
+        }
+        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
+        val isPmc = KokohoAviationRules.isPmc(hex = hexUpper, label = track.label)
+        if (isPmc && (!milAllowed || !DeviceTrustManager.hasIntelligenceAccess(context))) {
+            return false
+        }
+        if (!milAllowed && (ag == KokohoAgency.MILITARY || KokohoSignatures.isMilitaryOrPmcLabelOrCategory(track.category, track.label))) {
+            return false
         }
         if (KokohoSignatures.isEntityFeedbackMuted(context, track.entityUuid, hexUpper, listOfNotNull(primaryFacet))) {
             return false
@@ -307,6 +322,7 @@ object KokohoAircraftEvaluator {
     ) {
         val enabledAirAgencies = KokohoSignatures.getEnabledAircraftAgencies(context)
         val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
+        val intelAllowed = DeviceTrustManager.hasIntelligenceAccess(context)
         val cautionLevel = org.tucsoncommunity.kokoho.util.Prefs.flightCautionLevel(context)
         val observerRadiusM = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context)
         val locatedHexes = HashSet<String>()
@@ -319,6 +335,21 @@ object KokohoAircraftEvaluator {
                 !(abs(p.lat) < 1e-4 && abs(p.lon) < 1e-4) &&
                 hit?.label?.startsWith("Police aircraft in radio range", ignoreCase = true) != true
             val hexUpper = p.hex.trim().removePrefix("~").uppercase(Locale.US)
+            val policyDecision = KokohoAviationRules.evaluate(
+                hex = hexUpper,
+                registration = p.registration,
+                callsign = p.callsign,
+                owner = p.owner,
+                type = p.type,
+                label = hit?.label,
+                lat = p.lat.takeIf { hasExactGps },
+                lon = p.lon.takeIf { hasExactGps }
+            )
+            if (policyDecision?.isBenign == true) continue
+            val isPmc = policyDecision?.isPmc == true
+            if (isPmc && (!milAllowed || (policyDecision?.requiresIntelligence == true && !intelAllowed))) {
+                continue
+            }
             val orbitEval = if (hasExactGps) {
                 synchronized(PoliceAircraft.sharedOrbitTracker) {
                     PoliceAircraft.sharedOrbitTracker.peekOrbit(hexUpper, nowMs)
@@ -337,12 +368,14 @@ object KokohoAircraftEvaluator {
             } else {
                 PoliceAircraft.OrbitEvaluation()
             }
-            val isCircling = hasExactGps && (
+            val rawIsCircling = hasExactGps && (
                 orbitEval.isSustainedCircling ||
                     (orbitEval.recentSustainedOrbitScore >= 0.65 &&
                         orbitEval.pattern != PoliceAircraft.OrbitPattern.FLIGHT_TRAINING &&
                         orbitEval.pattern != PoliceAircraft.OrbitPattern.GRID_SURVEY)
                 )
+            val suppressPmcAlerts = isPmc && policyDecision?.suppressCirclingAndSuspicious == true
+            val isCircling = if (suppressPmcAlerts) false else rawIsCircling
             val agency = KokohoSignatures.classifyAircraftAgency(
                 owner = p.owner,
                 registration = p.registration,
@@ -354,7 +387,7 @@ object KokohoAircraftEvaluator {
                 isCircling = isCircling,
                 lat = p.lat.takeIf { hasExactGps },
                 lon = p.lon.takeIf { hasExactGps }
-            ) ?: if (cautionLevel == org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID && orbitEval.pattern == PoliceAircraft.OrbitPattern.TENTATIVE_LOITER) {
+            ) ?: if (!suppressPmcAlerts && cautionLevel == org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID && orbitEval.pattern == PoliceAircraft.OrbitPattern.TENTATIVE_LOITER) {
                 KokohoAgency.SUSPICIOUS
             } else {
                 continue
@@ -399,11 +432,11 @@ object KokohoAircraftEvaluator {
                 else -> 9_999
             }
             val uncertM = if (!hasExactGps) 2_400 else if (p.nonIcaoTisb) 60 else 25
-            val isUnattributedCircling = isCircling && (hit?.label == PoliceAircraft.CIRCLING || agency == KokohoAgency.SUSPICIOUS)
+            val isUnattributedCircling = !suppressPmcAlerts && isCircling && (hit?.label == PoliceAircraft.CIRCLING || agency == KokohoAgency.SUSPICIOUS)
             val airAlertMaxM = observerRadiusM.toInt()
             val airRedM = minOf(1_609, (airAlertMaxM / 2).coerceAtLeast(805))
             val posture = when {
-                !hasExactGps || userLoc == null || fbMuted -> PostureColor.YELLOW
+                suppressPmcAlerts || !hasExactGps || userLoc == null || fbMuted -> PostureColor.YELLOW
                 distM <= airRedM && assessment.qualifiesForAlert -> PostureColor.RED
                 (distM <= airAlertMaxM || assessment.cpa?.closingIntoObserverZone == true) && assessment.qualifiesForAlert -> PostureColor.ORANGE
                 else -> PostureColor.YELLOW
@@ -462,11 +495,21 @@ object KokohoAircraftEvaluator {
                 else -> "ADS-B Aircraft ($identStr)"
             }
 
+            val policyLabel = policyDecision?.formattedLabel()
+            val effectiveThreatLabel = policyLabel ?: agency.friendlyLabel
+            val effectiveThreatLevel = policyDecision?.threatLevel
+                ?: deriveFallbackThreatLevel(
+                    agency = agency,
+                    label = effectiveThreatLabel,
+                    isConfirmed = false,
+                    isCircling = isCircling,
+                    isCombGrid = !suppressPmcAlerts && orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY
+                )
             val threat = EvaluatedThreat(
                 uuid = uuid,
                 trackUuid = uuid,
                 agency = agency,
-                label = agency.friendlyLabel,
+                label = effectiveThreatLabel,
                 posture = posture,
                 overallConfidence = combinedConf,
                 classificationConfidence = classConf,
@@ -480,7 +523,7 @@ object KokohoAircraftEvaluator {
                     EvidenceBadge(
                         kind = if (hasExactGps) (if (p.nonIcaoTisb) "TISB_AIR" else "ADSB_AIR") else "MODE_S_AIR",
                         facetKey = facetKey,
-                        detail = "${hit?.label ?: agency.friendlyLabel} ($identStr$feedModeSuffix$altSuffix)",
+                        detail = "${policyLabel ?: hit?.label ?: agency.friendlyLabel} ($identStr$feedModeSuffix$altSuffix)",
                         weight = if (isUnattributedCircling) 0.55 else if (hasExactGps) 0.95 else 0.78,
                         lastSeenMs = seenAtMs
                     )
@@ -499,13 +542,14 @@ object KokohoAircraftEvaluator {
                 hardwareIdentifier = identStr,
                 shouldPersistLedger = false,
                 orbitActive = if (isCircling) orbitEval.isSustainedCircling else null,
-                orbitCenterLat = orbitEval.orbitCenterLat,
-                orbitCenterLon = orbitEval.orbitCenterLon,
+                orbitCenterLat = if (suppressPmcAlerts) null else orbitEval.orbitCenterLat,
+                orbitCenterLon = if (suppressPmcAlerts) null else orbitEval.orbitCenterLon,
                 aircraftSpeedMps = velMps,
-                isCombGrid = orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY,
+                isCombGrid = !suppressPmcAlerts && orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY,
                 flightPhase = phaseAssessment?.phase,
                 altAglFt = phaseAssessment?.altAglFt,
-                behaviorSummary = phaseAssessment?.behaviorSummary(KokohoLocale.isSpanish(context))
+                behaviorSummary = phaseAssessment?.behaviorSummary(KokohoLocale.isSpanish(context)),
+                threatLevel = effectiveThreatLevel
             )
             upsertAndFuseThreat(evaluated, threat)
             if (hasExactGps) {
@@ -554,6 +598,16 @@ object KokohoAircraftEvaluator {
                 val hexUpper = p.hex.uppercase()
                 if (hexUpper in locatedHexes || hexUpper in grounded) continue
                 if (PoliceAircraft.isGroundedOrParked(p) || PoliceAircraft.isGliderOrExcludedTrainer(p)) continue
+                val unlocPolicy = KokohoAviationRules.evaluate(
+                    hex = hexUpper,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    owner = p.owner,
+                    type = p.type,
+                    label = hit?.label
+                )
+                if (unlocPolicy?.isBenign == true) continue
+                if (unlocPolicy?.isPmc == true && (!milAllowed || (unlocPolicy.requiresIntelligence && !intelAllowed))) continue
                 val agency = KokohoSignatures.classifyAircraftAgency(
                     owner = p.owner,
                     registration = p.registration,

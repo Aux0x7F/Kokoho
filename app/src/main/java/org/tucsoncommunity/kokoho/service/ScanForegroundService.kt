@@ -302,6 +302,40 @@ class ScanForegroundService : Service() {
         var isRunning = false
             @VisibleForTesting internal set
 
+        /** True after the user explicitly tapped Stop (notification or full stop) until a fresh launch or manual Start. */
+        @Volatile
+        private var explicitUserStop = false
+
+        fun isExplicitlyStopped(): Boolean = explicitUserStop
+
+        fun clearExplicitUserStop() {
+            explicitUserStop = false
+        }
+
+        /**
+         * Clean full shutdown triggered by the notification Stop action or [ACTION_STOP]:
+         * blocks zombie notification re-posting, cancels the foreground notification, stops
+         * scanning and Hub background SSE sync, and finishes the MainActivity task.
+         */
+        fun requestFullAppStop(context: Context) {
+            val app = context.applicationContext ?: context
+            explicitUserStop = true
+            isRunning = false
+            runCatching {
+                app.getSystemService(android.app.NotificationManager::class.java)
+                    ?.cancel(NotificationHelper.SERVICE_NOTIFICATION_ID)
+            }
+            runCatching {
+                app.stopService(Intent(app, ScanForegroundService::class.java))
+            }
+            runCatching {
+                org.tucsoncommunity.kokoho.runtime.KokohoRuntime.detachFromService(app)
+            }
+            runCatching {
+                org.tucsoncommunity.kokoho.MainActivity.finishAllTasksFromStop()
+            }
+        }
+
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, ScanForegroundService::class.java))
         }
@@ -538,6 +572,8 @@ class ScanForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            requestFullAppStop(this)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -1979,6 +2015,12 @@ class ScanForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        runCatching {
+            getSystemService(android.app.NotificationManager::class.java)
+                ?.cancel(NotificationHelper.SERVICE_NOTIFICATION_ID)
+        }
         org.tucsoncommunity.kokoho.ui.LiveRead.reset()
         org.tucsoncommunity.kokoho.usb.DeauthWatch.onAttack = null
         org.tucsoncommunity.kokoho.usb.DeauthWatch.clear()

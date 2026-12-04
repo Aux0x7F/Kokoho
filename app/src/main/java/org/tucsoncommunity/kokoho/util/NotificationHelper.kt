@@ -58,11 +58,21 @@ object NotificationHelper {
     private fun stopServiceIntent(context: Context): PendingIntent {
         cachedStopServicePi?.let { return it }
         val app = context.applicationContext
-        return PendingIntent.getService(
+        return PendingIntent.getBroadcast(
             app, 1,
-            Intent(app, ScanForegroundService::class.java).setAction(ScanForegroundService.ACTION_STOP),
+            Intent(app, org.tucsoncommunity.kokoho.receiver.StopAppReceiver::class.java)
+                .setAction(ScanForegroundService.ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         ).also { cachedStopServicePi = it }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetForTest() {
+        cachedOpenAppPi = null
+        cachedStopServicePi = null
+        lastNotifiedSignature = null
+        lastNotifyAtMs = 0L
+        legacyCleanedOnce = false
     }
 
     @JvmOverloads
@@ -134,6 +144,7 @@ object NotificationHelper {
         precomputedSnapshot: org.tucsoncommunity.kokoho.posture.PostureSnapshot? = null,
         force: Boolean = false
     ) {
+        if (!ScanForegroundService.isRunning || ScanForegroundService.isExplicitlyStopped()) return
         try {
             val now = System.currentTimeMillis()
             val discreet = Prefs.discreetMode(context)

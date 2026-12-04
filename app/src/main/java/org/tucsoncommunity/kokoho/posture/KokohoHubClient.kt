@@ -1008,6 +1008,60 @@ object KokohoHubClient {
         }
     }
 
+    private const val DRONE_RID_CATALOG_SYNC_INTERVAL_MS = 6L * 3_600_000L
+
+    /**
+     * Synchronizes FAA Remote ID Declaration of Compliance catalog updates from Hub
+     * (`GET /v1/drone/rid/catalog`) using `If-None-Match` ETag revalidation and merges
+     * any new or updated entries into [FaaRidCatalog].
+     */
+    fun syncDroneRidCatalog(
+        context: Context,
+        force: Boolean = false,
+        onComplete: ((Int) -> Unit)? = null
+    ) {
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val mergedCount = syncDroneRidCatalogBlocking(app, force = force)
+            if (onComplete != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onComplete(mergedCount) }
+            }
+        }
+    }
+
+    internal fun syncDroneRidCatalogBlocking(
+        context: Context,
+        force: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        val app = context.applicationContext ?: context
+        FaaRidCatalog.ensureLoaded(app)
+        val lastSynced = FaaRidCatalog.lastSyncedAtMs(app)
+        if (!force && lastSynced > 0L && (nowMs - lastSynced) in 0L until DRONE_RID_CATALOG_SYNC_INTERVAL_MS) {
+            return 0
+        }
+        return runCatching {
+            val savedEtag = FaaRidCatalog.savedEtag(app)
+            val headers = if (!savedEtag.isNullOrBlank()) {
+                mapOf("If-None-Match" to savedEtag)
+            } else {
+                emptyMap()
+            }
+            val resp = executePublicOrEnvelopedGet(app, "/v1/drone/rid/catalog", extraHeaders = headers)
+                ?: return@runCatching 0
+            when {
+                resp.code == 304 -> {
+                    FaaRidCatalog.markSyncNotModified(app, etag = resp.etag ?: savedEtag, nowMs = nowMs)
+                    0
+                }
+                resp.code in 200..299 && !resp.body.isNullOrBlank() -> {
+                    FaaRidCatalog.mergeCatalogJson(app, resp.body, etag = resp.etag, nowMs = nowMs)
+                }
+                else -> 0
+            }
+        }.getOrDefault(0)
+    }
+
     internal fun ingestClutterResponseBody(body: String): Pair<Boolean, Long> {
         if (body.isBlank()) return false to 0L
         return runCatching {
@@ -1266,6 +1320,7 @@ object KokohoHubClient {
                 PriorityVault.syncAllAsync(app)
                 KokohoGraphBridge.ensureClutterSeedLoaded(app)
                 syncAircraftDelta(app)
+                syncDroneRidCatalog(app)
                 syncClutter(app)
                 syncHistoricalEntities(app)
                 syncWitnessReports(app)
@@ -1274,6 +1329,7 @@ object KokohoHubClient {
                 PriorityVault.syncP1PlatesAsync(app)
                 KokohoGraphBridge.ensureClutterSeedLoaded(app)
                 syncAircraftDelta(app)
+                syncDroneRidCatalog(app)
                 syncClutter(app)
                 syncHistoricalEntities(app)
                 refreshActivePanicsAsync(app)
