@@ -123,8 +123,19 @@ object KokohoOntologyCatalog {
         ontologyThreatLeaningMap = null
     }
 
-    @Synchronized
+    /**
+     * Lock-free fast path after initial load: avoids acquiring a synchronized monitor or reading
+     * SharedPreferences on every lookup inside tight evaluation/rendering loops.
+     */
     fun ensureLoaded(context: Context) {
+        if (loaded && KokohoWitnessStore.witnessCacheLoaded && ontologyThreatLeaningMap != null) {
+            return
+        }
+        ensureLoadedSlow(context)
+    }
+
+    @Synchronized
+    private fun ensureLoadedSlow(context: Context) {
         Units.imperial = isImperialUnits(context)
         ensureOntologyThreatLeaningMap(context)
         if (loaded) {

@@ -573,7 +573,20 @@ class MapFragment : Fragment() {
                         if (snap.evaluatedAtMs > 0L) {
                             lastEvaluatedMapSnap = snap
                             needsImmediateCachedRender = false
-                            applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), snap)
+                            val (cands, selTrk, selEnt) = rf?.trackProjectionInputs() ?: Triple(emptyList(), null, null)
+                            val appCtx = act.applicationContext
+                            val (devices, projected) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                DeviceRegistry.snapshot() to org.tucsoncommunity.kokoho.posture.MapTrackProjector.projectTracks(
+                                    context = appCtx,
+                                    snap = snap,
+                                    cachedTracks = cands,
+                                    selectedTrackUuid = selTrk,
+                                    selectedEntityId = selEnt,
+                                    nowMs = snap.evaluatedAtMs
+                                )
+                            }
+                            if (!alive || _binding == null) return@collect
+                            applyLiveSnapshotOnMain(devices, snap, projected)
                         }
                     }
                 }
@@ -583,7 +596,20 @@ class MapFragment : Fragment() {
                         val snap = lastEvaluatedMapSnap
                             ?: org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
                             ?: return@collect
-                        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), snap)
+                        val (cands, selTrk, selEnt) = rf?.trackProjectionInputs() ?: Triple(emptyList(), null, null)
+                        val appCtx = act.applicationContext
+                        val (devices, projected) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            DeviceRegistry.snapshot() to org.tucsoncommunity.kokoho.posture.MapTrackProjector.projectTracks(
+                                context = appCtx,
+                                snap = snap,
+                                cachedTracks = cands,
+                                selectedTrackUuid = selTrk,
+                                selectedEntityId = selEnt,
+                                nowMs = snap.evaluatedAtMs
+                            )
+                        }
+                        if (!alive || _binding == null) return@collect
+                        applyLiveSnapshotOnMain(devices, snap, projected)
                     }
                 }
                 launch {
@@ -592,7 +618,11 @@ class MapFragment : Fragment() {
                         val snap = lastEvaluatedMapSnap
                             ?: org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
                             ?: return@collect
-                        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), snap)
+                        applyLiveSnapshotOnMain(
+                            DeviceRegistry.snapshot(),
+                            snap,
+                            org.tucsoncommunity.kokoho.posture.MapTrackProjector.latestProjectedTracks
+                        )
                     }
                 }
             }
@@ -2355,7 +2385,11 @@ class MapFragment : Fragment() {
         val fastSnap = lastEvaluatedMapSnap
             ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.peekImmediateMapSnapshot(act)
             ?: return false
-        applyLiveSnapshotOnMain(DeviceRegistry.snapshot(), fastSnap)
+        applyLiveSnapshotOnMain(
+            DeviceRegistry.snapshot(),
+            fastSnap,
+            org.tucsoncommunity.kokoho.posture.MapTrackProjector.latestProjectedTracks
+        )
         return true
     }
 
@@ -2375,27 +2409,37 @@ class MapFragment : Fragment() {
                 liveRenderPending = false
                 if (!alive) return@launch
                 val appCtx = act.applicationContext
-                val (devices, snap) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val (cands, selTrk, selEnt) = rf?.trackProjectionInputs() ?: Triple(emptyList(), null, null)
+                val (devices, snap, projected) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     org.tucsoncommunity.kokoho.posture.KokohoDirectory.ensureLoaded(appCtx)
                     val devs = DeviceRegistry.snapshot()
                     val s = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.evaluate(appCtx)
-                    devs to s
+                    val proj = org.tucsoncommunity.kokoho.posture.MapTrackProjector.projectTracks(
+                        context = appCtx,
+                        snap = s,
+                        cachedTracks = cands,
+                        selectedTrackUuid = selTrk,
+                        selectedEntityId = selEnt,
+                        nowMs = s.evaluatedAtMs
+                    )
+                    Triple(devs, s, proj)
                 }
                 if (!alive || _binding == null) return@launch
                 lastEvaluatedMapSnap = snap
                 needsImmediateCachedRender = false
-                applyLiveSnapshotOnMain(devices, snap)
+                applyLiveSnapshotOnMain(devices, snap, projected)
             } while (liveRenderPending && alive)
         }
     }
 
     private fun applyLiveSnapshotOnMain(
         devices: List<DeviceRegistry.Snapshot>,
-        snap: org.tucsoncommunity.kokoho.posture.PostureSnapshot
+        snap: org.tucsoncommunity.kokoho.posture.PostureSnapshot,
+        projectedTracks: org.tucsoncommunity.kokoho.posture.MapTrackProjector.ProjectedMapTracks? = null
     ) {
         if (!alive || _binding == null) return
         var drawn = emptyList<MapPin>()
-        rf?.let { r -> r.safe("live") { drawn = r.drawLive(devices, snap) } }
+        rf?.let { r -> r.safe("live") { drawn = r.drawLive(devices, snap, projectedTracks) } }
         updateFilterCounts(devices)
 
         val positioned = devices.count { it.place != null }

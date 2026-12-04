@@ -906,6 +906,15 @@ object KokohoEntityLedger {
         return memoryMirror[clean]
     }
 
+    /**
+     * One-shot hydration + read-only view of the in-memory ledger mirror so batch projectors
+     * (like [MapTrackProjector]) pay the `ensureDb` check once instead of per-track.
+     */
+    fun snapshotMemoryMirror(context: Context?): Map<String, EvaluatedThreat> {
+        if (context != null) ensureDb(context)
+        return memoryMirror
+    }
+
     fun remove(context: Context?, uuid: String) {
         val clean = KokohoSignatures.normalizeEntityId(uuid)
         memoryMirror.remove(clean)

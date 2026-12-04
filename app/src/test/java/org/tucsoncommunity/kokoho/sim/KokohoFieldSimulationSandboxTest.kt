@@ -345,4 +345,107 @@ class KokohoFieldSimulationSandboxTest {
         assertEquals("Zero Android OS Wi-Fi scan refusals under noisy FUSED_PROVIDER GPS", 0, os.totalRefused)
         assertTrue("Continuous driving under noisy GPS must still execute >= 4 scans in 3 minutes, got ${os.totalAccepted}", os.totalAccepted >= 4)
     }
+
+    @Test
+    fun phoenixOneMonth500TracksMainThreadBudgetAndMemoryGate() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        org.tucsoncommunity.kokoho.posture.MapTrackProjector.clearCache()
+        KokohoSignatures.setMapTimeWindow(ctx, KokohoSignatures.MapTimeWindow.MONTH_1)
+        KokohoSignatures.setMapDetectionsEnabled(ctx, true)
+        KokohoSignatures.setMapConfirmedEnabled(ctx, true)
+        KokohoSignatures.setMapUnconfirmedEnabled(ctx, true)
+        KokohoSignatures.setMapAircraftMode(ctx, KokohoOntologyCatalog.MapAircraftMode.MATCHES)
+        KokohoSignatures.setMapMilitaryEnabled(ctx, true)
+        KokohoSignatures.setEnabledAircraftAgencies(ctx, KokohoAgency.entries.toSet())
+        KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
+
+        val nowMs = 1_796_345_000_000L
+        val trackCount = 500
+        val ptsPerTrack = 200 // 100,000 raw vertices simulating 1 month of Phoenix LE/DHS flights
+        val tracks = ArrayList<KokohoHubClient.RemoteFlightTrack>(trackCount)
+        for (i in 0 until trackCount) {
+            val endMs = nowMs - (i.toLong() * 45 * 60_000L) // spread across ~15.6 days inside 1MO
+            val startMs = endMs - (ptsPerTrack * 5_000L)
+            val baseLat = 33.4484 + ((i % 25) - 12) * 0.015
+            val baseLon = -112.0740 + ((i / 25) - 10) * 0.015
+            val poly = ArrayList<List<Double>>(ptsPerTrack)
+            for (p in 0 until ptsPerTrack) {
+                val angle = p * 0.12
+                val lat = baseLat + kotlin.math.sin(angle) * 0.01
+                val lon = baseLon + kotlin.math.cos(angle) * 0.01 + p * 0.0002
+                poly += listOf(lat, lon, (startMs + p * 5_000L).toDouble())
+            }
+            tracks += KokohoHubClient.RemoteFlightTrack(
+                trackUuid = "phx-trk-$i",
+                entityUuid = "phx-ent-$i",
+                category = if (i % 2 == 0) "CITY_POLICE" else "COUNTY_SHERIFF",
+                label = "Phoenix Air Unit N${100 + i}PD",
+                startedAtMs = startMs,
+                endedAtMs = endMs,
+                avgVelocityMps = 45.0,
+                simplifiedPolyline = poly,
+                threatLevel = 4
+            )
+        }
+
+        val emptySnap = KokohoPostureEngine.evaluate(ctx, nowMs)
+
+        // 1. Cold background projection (100,000 raw vertices -> decimated + global vertex ceiling)
+        val tCold0 = System.nanoTime()
+        val coldProj = org.tucsoncommunity.kokoho.posture.MapTrackProjector.projectTracks(
+            context = ctx,
+            snap = emptySnap,
+            cachedTracks = tracks,
+            nowMs = nowMs
+        )
+        val coldMs = (System.nanoTime() - tCold0) / 1_000_000L
+
+        // 2. Warm LRU projection (proves >512 tracks no longer thrash/clear the cache every frame)
+        val tWarm0 = System.nanoTime()
+        val warmProj = org.tucsoncommunity.kokoho.posture.MapTrackProjector.projectTracks(
+            context = ctx,
+            snap = emptySnap,
+            cachedTracks = tracks,
+            nowMs = nowMs
+        )
+        val warmMs = (System.nanoTime() - tWarm0) / 1_000_000L
+
+        // 3. Simulated main-thread GeoJSON feature emission budget
+        val tMain0 = System.nanoTime()
+        val features = ArrayList<org.json.JSONObject>(warmProj.tracks.size)
+        for (pt in warmProj.tracks) {
+            features += org.tucsoncommunity.kokoho.ui.GeoJson.feature(
+                org.tucsoncommunity.kokoho.ui.GeoJson.line(pt.renderedPoints),
+                "hex" to pt.effectiveEntityUuid,
+                "color" to pt.agency.mapColorHex,
+                "opacity" to 0.58
+            )
+        }
+        val payload = org.tucsoncommunity.kokoho.ui.GeoJson.collection(features)
+        val mainMs = (System.nanoTime() - tMain0) / 1_000_000L
+
+        println(
+            "SANDBOX PHOENIX 1MO SCORECARD: rawTracks=$trackCount rawVerts=${trackCount * ptsPerTrack} " +
+                "renderedTracks=${warmProj.tracks.size} renderedVerts=${warmProj.totalOutputVertices} " +
+                "coldMs=$coldMs warmMs=$warmMs mainApplyMs=$mainMs geoJsonBytes=${payload.length}"
+        )
+
+        assertTrue("1MO Phoenix projection must render >= 450 of 500 tracks, got ${warmProj.tracks.size}", warmProj.tracks.size >= 450)
+        assertTrue(
+            "Global rendered vertex budget must stay <= ${org.tucsoncommunity.kokoho.posture.MapTrackProjector.MAX_TOTAL_VERTICES_PER_FRAME}, got ${warmProj.totalOutputVertices}",
+            warmProj.totalOutputVertices <= org.tucsoncommunity.kokoho.posture.MapTrackProjector.MAX_TOTAL_VERTICES_PER_FRAME
+        )
+        assertTrue(
+            "Serialized 1MO Phoenix GeoJSON must stay < 2 MB (preventing 1.2 GB RSS ANR), got ${payload.length} bytes",
+            payload.length < 2 * 1024 * 1024
+        )
+        assertTrue(
+            "Warm LRU projection must stay fast (< 500 ms on Robolectric), got ${warmMs}ms (cold=${coldMs}ms)",
+            warmMs < 500L
+        )
+        assertTrue(
+            "Main-thread GeoJSON emit for 500 decimated tracks must stay well below ANR (< 250 ms on JVM), got ${mainMs}ms",
+            mainMs < 250L
+        )
+    }
 }

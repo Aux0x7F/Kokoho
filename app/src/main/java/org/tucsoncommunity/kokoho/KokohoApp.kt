@@ -103,6 +103,15 @@ class KokohoApp : Application() {
         appScope.launch(Dispatchers.IO) { org.tucsoncommunity.kokoho.util.CrashLog.recordExits(this@KokohoApp) }
         val isRobolectric = android.os.Build.FINGERPRINT == null ||
             android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        if (BuildConfig.DEBUG && !isRobolectric) {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .penaltyLog()
+                    .build()
+            )
+        }
         if (!isRobolectric) {
             appScope.launch(Dispatchers.IO) {
                 runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.ensureEpistemicRebuildMigrationIfDue(this@KokohoApp) }
