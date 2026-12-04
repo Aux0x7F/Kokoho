@@ -29,6 +29,15 @@ object KinematicPrivacyGate {
     const val COOL_STATIONARY_RADIUS_M = 35.0
     const val COOL_STATIONARY_DURATION_MS = 3 * 60_000L
     const val SILENT_HOTSPOT_HOLD_MS = 90_000L
+    /** Max age before smoothed speed decays back to 0.0 m/s when GPS fixes stop arriving. */
+    const val SPEED_FRESHNESS_MAX_AGE_MS = 45_000L
+    /** Ground-vehicle plausibility ceiling (~123 mph) to reject cell/Wi-Fi teleport jumps. */
+    const val MAX_PLAUSIBLE_GROUND_SPEED_MPS = 55.0
+    /** Coarse accuracy ceiling above which delta-position jumps are ignored for speed estimation. */
+    const val MAX_DELTA_POS_ACCURACY_M = 80.0f
+    /** Max GNSS speed uncertainty (m/s) to trust raw Doppler speed directly. */
+    const val MAX_TRUSTED_DOPPLER_ACCURACY_MPS = 3.5f
+    private const val SPEED_EMA_ALPHA = 0.45
 
     private val lock = Any()
 
@@ -40,6 +49,11 @@ object KinematicPrivacyGate {
     var lastSpeedMps: Double = 0.0
         private set
 
+    @Volatile
+    var smoothedSpeedMps: Double = 0.0
+        private set
+
+    private var hasSmoothedSpeedSample: Boolean = false
     private var stationaryAnchorLat: Double? = null
     private var stationaryAnchorLon: Double? = null
     private var dwellAnchorLat: Double? = null
@@ -54,12 +68,19 @@ object KinematicPrivacyGate {
 
     fun onLocation(location: Location, nowMs: Long? = null): State {
         val ts = nowMs ?: location.time.takeIf { it > 0L } ?: System.currentTimeMillis()
-        val explicitSpeed = if (location.hasSpeed()) location.speed.toDouble() else null
+        val dopplerTrusted = location.hasSpeed() && (
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+                !location.hasSpeedAccuracy() ||
+                location.speedAccuracyMetersPerSecond <= MAX_TRUSTED_DOPPLER_ACCURACY_MPS
+            )
+        val explicitSpeed = if (dopplerTrusted) location.speed.toDouble() else null
+        val accuracyM = if (location.hasAccuracy()) location.accuracy else null
         return onLocation(
             lat = location.latitude,
             lon = location.longitude,
             speedMps = explicitSpeed,
-            timestampMs = ts
+            timestampMs = ts,
+            accuracyM = accuracyM
         )
     }
 
@@ -67,29 +88,48 @@ object KinematicPrivacyGate {
         lat: Double,
         lon: Double,
         speedMps: Double?,
-        timestampMs: Long
+        timestampMs: Long,
+        accuracyM: Float? = null
     ): State = synchronized(lock) {
         if (!lat.isFinite() || !lon.isFinite()) return state
 
+        val coarseAccuracy = accuracyM != null && accuracyM.isFinite() && accuracyM > MAX_DELTA_POS_ACCURACY_M
         val impliedSpeedMps = run {
             val pLat = prevFixLat
             val pLon = prevFixLon
             val pMs = prevFixMs
-            if (pLat != null && pLon != null && timestampMs > pMs) {
+            if (!coarseAccuracy && pLat != null && pLon != null && timestampMs > pMs) {
                 val dtSec = (timestampMs - pMs) / 1000.0
                 if (dtSec >= 0.25) {
-                    KokohoPostureEngine.haversineMeters(pLat, pLon, lat, lon) / dtSec
-                } else 0.0
-            } else 0.0
+                    val raw = KokohoPostureEngine.haversineMeters(pLat, pLon, lat, lon) / dtSec
+                    if (raw <= MAX_PLAUSIBLE_GROUND_SPEED_MPS) raw else null
+                } else null
+            } else null
         }
-        val effectiveSpeed = when {
-            speedMps != null && speedMps.isFinite() && speedMps >= 0.0 -> speedMps
-            else -> impliedSpeedMps
+        val explicitValid = speedMps != null &&
+            speedMps.isFinite() &&
+            speedMps >= 0.0 &&
+            speedMps <= MAX_PLAUSIBLE_GROUND_SPEED_MPS
+        val sampleSpeed: Double? = when {
+            explicitValid -> speedMps
+            impliedSpeedMps != null -> impliedSpeedMps
+            else -> null
         }
+        val effectiveSpeed = sampleSpeed ?: smoothedSpeedMps
         lastSpeedMps = effectiveSpeed
-        prevFixLat = lat
-        prevFixLon = lon
-        prevFixMs = timestampMs
+        if (sampleSpeed != null) {
+            smoothedSpeedMps = if (hasSmoothedSpeedSample) {
+                SPEED_EMA_ALPHA * sampleSpeed + (1.0 - SPEED_EMA_ALPHA) * smoothedSpeedMps
+            } else {
+                hasSmoothedSpeedSample = true
+                sampleSpeed
+            }
+        }
+        if (!coarseAccuracy || prevFixLat == null) {
+            prevFixLat = lat
+            prevFixLon = lon
+            prevFixMs = timestampMs
+        }
 
         when (state) {
             State.STATIONARY -> {
@@ -188,9 +228,21 @@ object KinematicPrivacyGate {
         isDebug: Boolean = BuildConfig.DEBUG
     ): Boolean = hasActiveGroundOrVehicleDetection || isDebug || state == State.MOVING || isSilentHotspotActive(nowMs)
 
+    /**
+     * Single-source smoothed ground speed (m/s) combining trusted GNSS Doppler speed and
+     * windowed delta-position fallback, decaying to 0.0 if no fresh fix arrived within 45 s.
+     */
+    fun effectiveSpeedMps(nowMs: Long = System.currentTimeMillis()): Double = synchronized(lock) {
+        if (!hasSmoothedSpeedSample || prevFixMs <= 0L) return 0.0
+        val ageMs = nowMs - prevFixMs
+        if (ageMs > SPEED_FRESHNESS_MAX_AGE_MS) 0.0 else smoothedSpeedMps
+    }
+
     fun reset() = synchronized(lock) {
         state = State.STATIONARY
         lastSpeedMps = 0.0
+        smoothedSpeedMps = 0.0
+        hasSmoothedSpeedSample = false
         stationaryAnchorLat = null
         stationaryAnchorLon = null
         dwellAnchorLat = null

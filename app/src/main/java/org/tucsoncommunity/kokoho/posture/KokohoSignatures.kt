@@ -12,6 +12,8 @@ object KokohoSignatures {
 
     const val MONITOR_ACTIVE_WINDOW_MS = 3 * 3_600_000L
     const val MONITOR_RED_MAX_AGE_MS = 30 * 60_000L
+    /** Manual mobile witness sightings expire off Monitor & Notification alerts after 60 minutes (still visible on Map). */
+    const val MONITOR_WITNESS_MAX_AGE_MS = 60 * 60_000L
 
     fun capMonitorPostureByAge(posture: PostureColor, ageMs: Long): PostureColor {
         if (ageMs > MONITOR_ACTIVE_WINDOW_MS) return PostureColor.GREEN
@@ -362,7 +364,11 @@ object KokohoSignatures {
     fun setMapUnconfirmedEnabled(context: Context, enabled: Boolean) = KokohoOntologyCatalog.setMapUnconfirmedEnabled(context, enabled)
     fun isMapDetectionsEnabled(context: Context): Boolean = KokohoOntologyCatalog.isMapDetectionsEnabled(context)
     fun setMapDetectionsEnabled(context: Context, enabled: Boolean) = KokohoOntologyCatalog.setMapDetectionsEnabled(context, enabled)
+    fun getMapAircraftMode(context: Context): KokohoOntologyCatalog.MapAircraftMode = KokohoOntologyCatalog.getMapAircraftMode(context)
+    fun setMapAircraftMode(context: Context, mode: KokohoOntologyCatalog.MapAircraftMode) = KokohoOntologyCatalog.setMapAircraftMode(context, mode)
+    fun cycleMapAircraftMode(context: Context): KokohoOntologyCatalog.MapAircraftMode = KokohoOntologyCatalog.cycleMapAircraftMode(context)
     fun isMapAircraftVisible(context: Context): Boolean = KokohoOntologyCatalog.isMapAircraftVisible(context)
+    fun isMapAllAircraftEnabled(context: Context): Boolean = KokohoOntologyCatalog.isMapAllAircraftEnabled(context)
     fun setMapAircraftVisible(context: Context, enabled: Boolean) = KokohoOntologyCatalog.setMapAircraftVisible(context, enabled)
     fun getMapConfirmationFilter(context: Context): MapConfirmationFilter = KokohoOntologyCatalog.getMapConfirmationFilter(context)
     fun setMapConfirmationFilter(context: Context, filter: MapConfirmationFilter) = KokohoOntologyCatalog.setMapConfirmationFilter(context, filter)

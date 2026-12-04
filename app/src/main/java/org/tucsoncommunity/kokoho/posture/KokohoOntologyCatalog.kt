@@ -696,6 +696,28 @@ object KokohoOntologyCatalog {
     private const val KEY_MAP_UNCONFIRMED_ENABLED = "map_toggle_unconfirmed_v1"
     private const val KEY_MAP_DETECTIONS_ENABLED = "map_toggle_detections_v1"
     private const val KEY_MAP_AIRCRAFT_VISIBLE = "map_toggle_aircraft_v1"
+    private const val KEY_MAP_AIRCRAFT_MODE = "map_aircraft_mode_v2"
+
+    enum class MapAircraftMode(val id: String) {
+        OFF("OFF"),
+        MATCHES("MATCHES"),
+        ALL("ALL");
+
+        fun next(): MapAircraftMode = when (this) {
+            OFF -> MATCHES
+            MATCHES -> ALL
+            ALL -> OFF
+        }
+
+        companion object {
+            fun fromId(raw: String?): MapAircraftMode? = when (raw?.trim()?.uppercase(java.util.Locale.US)) {
+                "OFF" -> OFF
+                "MATCHES" -> MATCHES
+                "ALL" -> ALL
+                else -> null
+            }
+        }
+    }
 
     fun isMapConfirmedEnabled(context: Context): Boolean =
         KokohoPrefsStore.settings(context).getBoolean(KEY_MAP_CONFIRMED_ENABLED, true)
@@ -724,14 +746,35 @@ object KokohoOntologyCatalog {
         }
     }
 
+    /** 3-state map aircraft visibility mode: OFF -> MATCHES (attributed/tactical only) -> ALL (includes unmarked nearby aircraft). */
+    fun getMapAircraftMode(context: Context): MapAircraftMode {
+        val sp = KokohoPrefsStore.settings(context)
+        MapAircraftMode.fromId(sp.getString(KEY_MAP_AIRCRAFT_MODE, null))?.let { return it }
+        return if (sp.getBoolean(KEY_MAP_AIRCRAFT_VISIBLE, true)) MapAircraftMode.MATCHES else MapAircraftMode.OFF
+    }
+
+    fun setMapAircraftMode(context: Context, mode: MapAircraftMode) {
+        KokohoPrefsStore.settings(context).edit {
+            putString(KEY_MAP_AIRCRAFT_MODE, mode.id)
+            putBoolean(KEY_MAP_AIRCRAFT_VISIBLE, mode != MapAircraftMode.OFF)
+        }
+    }
+
+    fun cycleMapAircraftMode(context: Context): MapAircraftMode {
+        val next = getMapAircraftMode(context).next()
+        setMapAircraftMode(context, next)
+        return next
+    }
+
     /** Visibility-only quick toggle for manned aircraft on the Map (strictly downstream of Filters; never affects Monitor alerts or Drones). */
     fun isMapAircraftVisible(context: Context): Boolean =
-        KokohoPrefsStore.settings(context).getBoolean(KEY_MAP_AIRCRAFT_VISIBLE, true)
+        getMapAircraftMode(context) != MapAircraftMode.OFF
+
+    fun isMapAllAircraftEnabled(context: Context): Boolean =
+        getMapAircraftMode(context) == MapAircraftMode.ALL
 
     fun setMapAircraftVisible(context: Context, enabled: Boolean) {
-        KokohoPrefsStore.settings(context).edit {
-            putBoolean(KEY_MAP_AIRCRAFT_VISIBLE, enabled)
-        }
+        setMapAircraftMode(context, if (enabled) MapAircraftMode.MATCHES else MapAircraftMode.OFF)
     }
 
     fun getMapConfirmationFilter(context: Context): MapConfirmationFilter {

@@ -44,11 +44,18 @@ class WifiScanEngine(
                 val nowUs = SystemClock.elapsedRealtime() * 1000
                 // Every band, always: the WiFi bands setting is for external adapters only.
                 // And only once each: a broadcast without a new scan carries the same results again.
-                val fresh = wifiManager.scanResults.filter { nowUs - it.timestamp <= MAX_RESULT_AGE_US && it.timestamp > newestUs }
+                val allResults = wifiManager.scanResults
+                val fresh = allResults.filter { nowUs - it.timestamp <= MAX_RESULT_AGE_US && it.timestamp > newestUs }
                 if (fresh.isNotEmpty()) {
                     newestUs = fresh.maxOf { it.timestamp }
                     PassByWifiScanScheduler.onPassiveBroadcastIngested(fresh.size)
                     org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiResultsReceived(fresh.size)
+                    org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.recordRawWifiScanBatch(
+                        context = context,
+                        totalResults = allResults.size,
+                        freshResults = fresh.size,
+                        speedMps = ScanForegroundService.lastFix?.takeIf { it.hasSpeed() }?.speed?.toDouble()
+                    )
                     onResults(fresh)
                 }
             } catch (e: SecurityException) {

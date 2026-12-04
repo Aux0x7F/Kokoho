@@ -356,15 +356,28 @@ class RadioWatch(
         fun covers(band: Band, centerHz: Long) =
             band.startHz <= centerHz + USABLE_HZ.toLong() && band.endHz >= centerHz - USABLE_HZ.toLong()
 
-        /** North American (FCC) public-safety land-mobile bands. */
+        /**
+         * North American (FCC/NTIA) tactical public-safety & federal bands only.
+         * Purely commercial/business/GMRS/FRS VHF (`150.8-154.2`, `156.0-162.0 MHz`) and
+         * commercial UHF (`450-458`, `459-460`, `460.65-465`, `465.65-470 MHz`) are excluded
+         * so SDR sweep duty cycle stays concentrated on tactical bands (~40% faster sweep).
+         */
         val BANDS = listOf(
             Band("700 MHz public-safety radio band", 799_000_000L, 805_000_000L, Kind.PUBLIC_SAFETY_MOBILE),
             // 806-814 MHz: public-safety radios after the 800 MHz rebanding; LTE phones start at 814.
             Band("800 MHz public-safety radio band", 806_000_000L, 813_900_000L, Kind.PUBLIC_SAFETY_MOBILE),
-            Band("VHF land-mobile band", 150_800_000L, 174_000_000L, Kind.SHARED),
+            // Narrow VHF public-safety tactical (VLAW31 155.475, AZDPS-VHF 154.920, PCSD-VHF 155.700, VFIRE21 154.280, SAR 155.160)
+            // Fits inside 1 single 1.6 MHz SDR chunk with zero commercial/marine VHF spillover.
+            Band("VHF public-safety tactical band", 154_200_000L, 155_800_000L, Kind.SHARED),
+            // NTIA Federal VHF (DHS / CBP / ICE / HSI / AMO / DOJ)
+            Band("Federal VHF radio band", 162_000_000L, 174_000_000L, Kind.PUBLIC_SAFETY_MOBILE),
             // NTIA Federal UHF (FPS / ERO / DHS): direct simplex & vehicle mobiles
             Band("Federal UHF radio band", 406_100_000L, 420_000_000L, Kind.PUBLIC_SAFETY_MOBILE),
-            Band("UHF land-mobile band", 450_000_000L, 470_000_000L, Kind.SHARED)
+            // Narrow UHF public-safety mobile uplinks (458-459 MHz, 465.0-465.65 MHz incl. AZDPS-EXT 465.325)
+            Band("UHF public-safety mobile band (458 MHz)", 458_000_000L, 459_000_000L, Kind.PUBLIC_SAFETY_MOBILE),
+            Band("UHF public-safety mobile band (465 MHz)", 465_000_000L, 465_650_000L, Kind.PUBLIC_SAFETY_MOBILE),
+            // Narrow UHF public-safety police/fire tactical (460.0-460.65 MHz, zero commercial 461-464 business band)
+            Band("UHF public-safety tactical band (460 MHz)", 460_000_000L, 460_650_000L, Kind.SHARED)
         )
 
         /** Walkie-talkie channels: MURS, FRS / GMRS. */

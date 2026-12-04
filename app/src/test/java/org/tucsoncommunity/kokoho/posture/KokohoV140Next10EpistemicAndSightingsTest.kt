@@ -63,6 +63,8 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         SdrRadio.clearPriorityP25CacheForTest()
         KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
+        KokohoSignatures.invalidateSignatureMemoCaches()
+        org.tucsoncommunity.kokoho.detect.FixedRouter.load(emptyList())
         KokohoSignatures.clearTpmsStateForTest(ctx)
         KokohoSignatures.ensureLoaded(ctx)
         KokohoPostureEngine.clearLocalState()
@@ -130,7 +132,10 @@ class KokohoV140Next10EpistemicAndSightingsTest {
     @Test
     fun suite1PriorityIdentifyP25RepeatCooldownDm408ExclusionAndRfProximityRamp() {
         assertTrue(BuildConfig.VERSION_CODE >= 1447)
-        assertTrue(BuildConfig.VERSION_NAME.startsWith("1.4."))
+        assertTrue(
+            "Version name must be 1.4.x or newer, got ${BuildConfig.VERSION_NAME}",
+            BuildConfig.VERSION_NAME.startsWith("1.4.") || BuildConfig.VERSION_NAME.startsWith("1.5.")
+        )
         assertFalse("Trunked P25Hunt must remain OFF by default", Prefs.sdrP25(ctx))
 
         val now = 1_796_500_000_000L

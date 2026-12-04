@@ -434,8 +434,11 @@ object SdrRadio {
     @Volatile var shouldOpportunisticTpmsProbe: (() -> Boolean)? = null
     /** Live kinematic and TPMS watchlist context for [org.tucsoncommunity.kokoho.capture.ScanScheduler]. */
     @Volatile var kinematicProvider: (() -> org.tucsoncommunity.kokoho.capture.KinematicContext)? = null
-    /** Live Hub ADS-B feed liveness check (conditional 1090 MHz ADS-B patrol runs ONLY when offline/stale > 30 s). */
+    /** Live Hub ADS-B feed liveness check (intermittent 1090 MHz ADS-B still runs online and accelerates when stale or in All-Aircraft mode). */
     @Volatile var hubAdsbOnlineProvider: ((Long) -> Boolean)? = null
+    /** Live All-Aircraft map mode check (accelerates local 1090 MHz ADS-B slices when enabled). */
+    @Volatile var allAircraftModeProvider: (() -> Boolean)? = null
+    @Volatile private var lastIntermittentAdsbSliceMs = 0L
 
     private val schedulerLock = Any()
     private var schedulerState = org.tucsoncommunity.kokoho.capture.ScanScheduler.SchedulerState()
@@ -898,12 +901,9 @@ object SdrRadio {
             if (reapply) { applyDeviceSettings(sdr, start = false); tuned = true }
             if (tuneHz != null) { runTuned(sdr, name); tuned = true; continue }
             val nowMs = System.currentTimeMillis()
-            // Conditional 1090 MHz ADS-B patrol: skip ADS-B turn when Hub ADS-B feed is live & fresh (<= 30s) and SWEEP is active.
-            val effectiveActive = if (Mode.SWEEP in active && Mode.ADSB in active && isHubAdsbOnline(nowMs)) {
-                active - Mode.ADSB
-            } else {
-                active
-            }
+            // Keep Mode.ADSB active whenever explicitly enabled; when SWEEP runs solo, intermittent
+            // 1090 MHz slices inside runSweep still capture local overhead/unmarked aircraft.
+            val effectiveActive = active
             val (m, after) = pickTurn(false, mode, tuned, resume, effectiveActive)
             resume = after
             tuned = false
@@ -1301,8 +1301,46 @@ object SdrRadio {
             if (watch.sweeps >= 4 && maybeRunSparingTpmsSlice(sdr, name)) {
                 sweepStart = System.currentTimeMillis()
             }
+            if (watch.sweeps >= 4 && maybeRunIntermittentAdsbSlice(sdr, name)) {
+                sweepStart = System.currentTimeMillis()
+            }
         }
         org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: radio sweep stopped after ${watch.sweeps} sweeps")
+    }
+
+    private fun maybeRunIntermittentAdsbSlice(sdr: SdrDevice, name: String): Boolean {
+        val cb = onAircraft ?: return false
+        if (Mode.SWEEP !in active || halted || sdr.lost || !keeps(Mode.SWEEP)) return false
+        val now = System.currentTimeMillis()
+        val hubOnline = isHubAdsbOnline(now)
+        val allAirMode = allAircraftModeProvider?.invoke() == true
+        val (intervalMs, dwellMs) = when {
+            !hubOnline -> 15_000L to 3_000L
+            allAirMode -> 12_000L to 2_800L
+            else -> 25_000L to 2_200L
+        }
+        if (lastIntermittentAdsbSliceMs > 0L && now - lastIntermittentAdsbSliceMs < intervalMs) {
+            return false
+        }
+        lastIntermittentAdsbSliceMs = now
+        val decoded = org.tucsoncommunity.kokoho.capture.SdrSliceExecutor.runAdsbSlice(
+            sdr = sdr,
+            deviceName = name,
+            deviceLabel = deviceLabel,
+            dwellMs = dwellMs,
+            tracker = adsbTracker,
+            gain = adsbGain,
+            sweepSampleRate = SAMPLE_RATE,
+            sweepGainTenths = GAIN_TENTHS_DB,
+            streamXferBytes = STREAM_XFER,
+            shouldContinue = { !halted && !sdr.lost && keeps(Mode.SWEEP) },
+            isDeviceGone = { gone(name) },
+            location = location,
+            onAircraft = cb,
+            logAll = logAll
+        )
+        adsbMessages += decoded
+        return true
     }
 
     private fun maybeRunSparingTpmsSlice(sdr: SdrDevice, name: String): Boolean {

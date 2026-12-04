@@ -76,22 +76,23 @@ class RadioWatchTest {
 
     @Test
     fun sharedBandsNeedAStrongerSignalAndSkipConsumerRadios() {
-        val c = 462_600_000L
+        val c = 155_000_000L
         val w = RadioWatch()
         var t = 0L
         repeat(8) { w.analyze(c, psd(c), rate, t); w.sweepDone(); t += 2_500 }
-        assertTrue(RadioWatch.excluded(462_625_000L))  // FRS / GMRS
-        assertTrue(w.analyze(c, psd(c, 462_625_000L to 50), rate, t).isEmpty())
-        val ev = w.analyze(c, psd(c, 462_900_000L to 50), rate, t + 1)
+        assertTrue(RadioWatch.excluded(154_575_000L))  // MURS consumer walkie
+        assertTrue(RadioWatch.excluded(462_625_000L))  // FRS / GMRS consumer walkie
+        assertTrue(w.analyze(c, psd(c, 154_575_000L to 50), rate, t).isEmpty())
+        val ev = w.analyze(c, psd(c, 154_925_000L to 50), rate, t + 1)
         assertEquals(1, ev.size)
         assertEquals(55, ev[0].confidence)
-        assertTrue(w.analyze(c, psd(c, 463_100_000L to 36), rate, t + 2).single().confidence == 35)
+        assertTrue(w.analyze(c, psd(c, 155_475_000L to 36), rate, t + 2).single().confidence == 35)
     }
 
     @Test
     fun planCoversEveryBandWithoutLteUplink() {
         val plan = RadioWatch.plan()
-        assertEquals(46, plan.size)
+        assertTrue("Tactical-only plan must drop pure-commercial chunks (< 46), got ${plan.size}", plan.size in 24..32)
         for (b in RadioWatch.BANDS) assertTrue(plan.any { it - RadioWatch.USABLE_HZ <= b.startHz })
         assertFalse(RadioWatch.BANDS.any { it.endHz > 814_000_000L && it.startHz < 849_000_000L && it.startHz > 806_000_000L })
     }

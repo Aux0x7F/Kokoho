@@ -985,8 +985,13 @@ object KokohoHardwareSignatures {
         if (hasAxonUuid || (allowMfgOnly && BLE_COMPANY_TASER_AXON in advert.manufacturerData.keys)) {
             return BleTacticalKind.AXON_BODYCAM
         }
-        // Never classify random static BLE addresses ((firstByte & 0xC0) == 0xC0, e.g. FC:81:DF:4F:D7:CF) as hw:kit:radio:*
-        if (!isRandomStaticBle && (hasMotoUuid || (!advert.randomBle && BLE_COMPANY_MOTOROLA_SOLUTIONS in advert.manufacturerData.keys))) {
+        val hasExplicitMotoName = cleanName.isNotEmpty() &&
+            Regex("(?i)(?:MOTOROLA|APX|MOTO\\s*TRBO|XPR|SRX)").containsMatchIn(cleanName)
+        // Block unnamed random-static BLE addresses ((firstByte & 0xC0) == 0xC0, e.g. FC:81:DF:4F:D7:CF) from
+        // classifying as hw:kit:radio:*, while preserving named Motorola/APX radios broadcasting SIG UUIDs 0xFD8E/0xFE04.
+        if ((hasMotoUuid && (!isRandomStaticBle || hasExplicitMotoName)) ||
+            (!isRandomStaticBle && !advert.randomBle && BLE_COMPANY_MOTOROLA_SOLUTIONS in advert.manufacturerData.keys)
+        ) {
             return BleTacticalKind.MOTOROLA_RADIO
         }
         if (hasZebraUuid || (allowMfgOnly && BLE_COMPANY_ZEBRA in advert.manufacturerData.keys)) {

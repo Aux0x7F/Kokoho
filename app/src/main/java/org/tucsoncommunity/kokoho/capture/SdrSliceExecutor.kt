@@ -1,6 +1,9 @@
 package org.tucsoncommunity.kokoho.capture
 
+import org.tucsoncommunity.kokoho.online.PoliceAircraft
 import org.tucsoncommunity.kokoho.sdr.AdsbGain
+import org.tucsoncommunity.kokoho.sdr.AdsbTracker
+import org.tucsoncommunity.kokoho.sdr.ModeS
 import org.tucsoncommunity.kokoho.sdr.P25Hunt
 import org.tucsoncommunity.kokoho.sdr.SdrDevice
 import org.tucsoncommunity.kokoho.sdr.Tpms
@@ -135,5 +138,105 @@ object SdrSliceExecutor {
             )
         }
         return bursts to frames
+    }
+
+    /**
+     * Executes a single bounded 1090 MHz ADS-B / Mode-S receive slice interleaved inside the SDR sweep
+     * loop, with serialized entry/exit sample-rate and buffer flushes so low-altitude and unmarked
+     * overhead aircraft are captured locally even when the Hub SSE stream is online.
+     */
+    fun runAdsbSlice(
+        sdr: SdrDevice,
+        deviceName: String,
+        deviceLabel: String,
+        dwellMs: Long,
+        tracker: AdsbTracker,
+        gain: AdsbGain,
+        sweepSampleRate: Int,
+        sweepGainTenths: Int,
+        streamXferBytes: Int,
+        shouldContinue: () -> Boolean,
+        isDeviceGone: () -> Boolean,
+        location: (() -> Pair<Double, Double>?)?,
+        onAircraft: ((List<PoliceAircraft.Plane>, List<String>) -> Unit)?,
+        logAll: Boolean = false
+    ): Int {
+        val streamBuf = ByteArray(streamXferBytes)
+        val mag = IntArray(streamXferBytes / 2 + 2 * ModeS.OVERLAP)
+        var have = 0
+        val demod = ModeS.Demod()
+        val frames = ArrayList<ModeS.Frame>()
+        var decodedFrames = 0
+        var consecutiveStalls = 0
+        try {
+            val locked = retuneCleanly(
+                sdr = sdr,
+                targetHz = ModeS.FREQ_HZ,
+                targetSampleRate = ModeS.SAMPLE_RATE,
+                targetGainTenths = gain.tenths,
+                discardBuf = ByteArray(16_384)
+            )
+            if (!locked) return 0
+
+            val until = System.currentTimeMillis() + dwellMs
+            var fails = 0
+            while (shouldContinue() && !sdr.lost && System.currentTimeMillis() < until) {
+                val n = sdr.read(streamBuf)
+                if (n <= 0) {
+                    if (++fails >= STALL_RESET_READS) {
+                        if (isDeviceGone()) break
+                        consecutiveStalls++
+                        SensorHealthSupervisor.onUsbSdrStallRecovery(deviceName, consecutiveStalls)
+                        sdr.resetBuffer()
+                        fails = 0
+                    }
+                    continue
+                }
+                fails = 0
+                SensorHealthSupervisor.onUsbSdrActivity(deviceName)
+                ModeS.magnitudes(streamBuf, n / 2, mag, have)
+                val total = have + n / 2
+                if (total < 2 * ModeS.OVERLAP) {
+                    have = total
+                    continue
+                }
+                frames.clear()
+                demod.scan(mag, total, frames, gain.quiet)
+                val now = System.currentTimeMillis()
+                val near = location?.invoke()
+                for (f in frames) {
+                    tracker.add(f, now, near?.first, near?.second)
+                    decodedFrames++
+                }
+                System.arraycopy(mag, total - ModeS.OVERLAP, mag, 0, ModeS.OVERLAP)
+                have = ModeS.OVERLAP
+            }
+            val pushNow = System.currentTimeMillis()
+            tracker.prune(pushNow)
+            val located = tracker.located(pushNow)
+            val unlocated = tracker.unlocated(pushNow)
+            PoliceAircraft.localUnlocatedFrames = tracker.unlocatedPlanes(pushNow)
+                .associateBy { it.hex.lowercase(java.util.Locale.US) }
+            if (located.isNotEmpty() || unlocated.isNotEmpty()) {
+                onAircraft?.invoke(located, unlocated)
+            }
+            if (decodedFrames > 0 || logAll) {
+                HwLogs.sdr.log(
+                    "$deviceLabel: ADS-B slice 1090 MHz (%d ms): %d frames, %d located, %d unlocated"
+                        .format(java.util.Locale.US, dwellMs, decodedFrames, located.size, unlocated.size)
+                )
+            }
+        } finally {
+            if (!sdr.lost) {
+                runCatching {
+                    if (sdr.sampleRate != sweepSampleRate) {
+                        sdr.setSampleRate(sweepSampleRate)
+                    }
+                    sdr.setGain(sweepGainTenths)
+                    sdr.resetBuffer()
+                }
+            }
+        }
+        return decodedFrames
     }
 }

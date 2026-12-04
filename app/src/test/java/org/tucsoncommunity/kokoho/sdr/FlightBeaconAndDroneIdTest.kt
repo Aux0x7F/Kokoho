@@ -42,7 +42,9 @@ class FlightBeaconAndDroneIdTest {
         val app = ApplicationProvider.getApplicationContext<android.content.Context>()
         KokohoReferenceTables.ensureLoaded(app)
         KokohoSignatures.ensureLoaded(app)
-        KokohoPostureEngine.clearRamOnlyForTest()
+        KokohoPostureEngine.clearLocalState()
+        org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearCachedObjects()
+        DeviceRegistry.clear()
         PoliceAircraft.clearAirborneTrailsForTest()
         PoliceAircraft.local = emptyList()
         PoliceAircraft.localAt = 0L

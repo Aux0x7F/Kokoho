@@ -1331,6 +1331,7 @@ object KokohoJourneyUi {
         BELL_ALARM,
         EYE_VISIBILITY,
         AIRCRAFT,
+        AIRCRAFT_ALL,
         WIFI_SIGNAL,
         TOOLBOX,
         GEAR_SETTINGS,
@@ -1473,26 +1474,66 @@ object KokohoJourneyUi {
                     canvas.drawCircle(cx, cy, w * 0.11f, fillPaint)
                 }
                 VectorIconKind.AIRCRAFT -> {
-                    val p = Path().apply {
-                        moveTo(cx, t + h * 0.14f)
-                        lineTo(cx + w * 0.08f, t + h * 0.40f)
-                        lineTo(l + w * 0.84f, t + h * 0.56f)
-                        lineTo(l + w * 0.84f, t + h * 0.64f)
-                        lineTo(cx + w * 0.08f, t + h * 0.55f)
-                        lineTo(cx + w * 0.07f, t + h * 0.74f)
-                        lineTo(cx + w * 0.22f, t + h * 0.82f)
-                        lineTo(cx + w * 0.22f, t + h * 0.87f)
-                        lineTo(cx, t + h * 0.82f)
-                        lineTo(cx - w * 0.22f, t + h * 0.87f)
-                        lineTo(cx - w * 0.22f, t + h * 0.82f)
-                        lineTo(cx - w * 0.07f, t + h * 0.74f)
-                        lineTo(cx - w * 0.08f, t + h * 0.55f)
-                        lineTo(l + w * 0.16f, t + h * 0.64f)
-                        lineTo(l + w * 0.16f, t + h * 0.56f)
-                        lineTo(cx - w * 0.08f, t + h * 0.40f)
-                        close()
+                    fun drawPlane(px: Float, py: Float, pw: Float, ph: Float) {
+                        val pcx = px + pw * 0.5f
+                        val p = Path().apply {
+                            moveTo(pcx, py + ph * 0.14f)
+                            lineTo(pcx + pw * 0.08f, py + ph * 0.40f)
+                            lineTo(px + pw * 0.84f, py + ph * 0.56f)
+                            lineTo(px + pw * 0.84f, py + ph * 0.64f)
+                            lineTo(pcx + pw * 0.08f, py + ph * 0.55f)
+                            lineTo(pcx + pw * 0.07f, py + ph * 0.74f)
+                            lineTo(pcx + pw * 0.22f, py + ph * 0.82f)
+                            lineTo(pcx + pw * 0.22f, py + ph * 0.87f)
+                            lineTo(pcx, py + ph * 0.82f)
+                            lineTo(pcx - pw * 0.22f, py + ph * 0.87f)
+                            lineTo(pcx - pw * 0.22f, py + ph * 0.82f)
+                            lineTo(pcx - pw * 0.07f, py + ph * 0.74f)
+                            lineTo(pcx - pw * 0.08f, py + ph * 0.55f)
+                            lineTo(px + pw * 0.16f, py + ph * 0.64f)
+                            lineTo(px + pw * 0.16f, py + ph * 0.56f)
+                            lineTo(pcx - pw * 0.08f, py + ph * 0.40f)
+                            close()
+                        }
+                        canvas.drawPath(p, fillPaint)
                     }
-                    canvas.drawPath(p, fillPaint)
+                    drawPlane(l, t, w, h)
+                }
+                VectorIconKind.AIRCRAFT_ALL -> {
+                    // 4 quarter-sized airplane silhouettes arranged 2x2 inside the same icon bounds ("All Aircraft")
+                    val qw = w * 0.48f
+                    val qh = h * 0.48f
+                    val offsets = arrayOf(
+                        0.02f to 0.02f,
+                        0.50f to 0.02f,
+                        0.02f to 0.50f,
+                        0.50f to 0.50f
+                    )
+                    for ((ox, oy) in offsets) {
+                        val px = l + w * ox
+                        val py = t + h * oy
+                        val pcx = px + qw * 0.5f
+                        val p = Path().apply {
+                            moveTo(pcx, py + qh * 0.10f)
+                            lineTo(pcx + qw * 0.10f, py + qh * 0.39f)
+                            lineTo(px + qw * 0.88f, py + qh * 0.56f)
+                            lineTo(px + qw * 0.88f, py + qh * 0.66f)
+                            lineTo(pcx + qw * 0.10f, py + qh * 0.56f)
+                            lineTo(pcx + qw * 0.09f, py + qh * 0.76f)
+                            lineTo(pcx + qw * 0.25f, py + qh * 0.85f)
+                            lineTo(pcx + qw * 0.25f, py + qh * 0.91f)
+                            lineTo(pcx, py + qh * 0.85f)
+                            lineTo(pcx - qw * 0.25f, py + qh * 0.91f)
+                            lineTo(pcx - qw * 0.25f, py + qh * 0.85f)
+                            lineTo(pcx - qw * 0.09f, py + qh * 0.76f)
+                            lineTo(pcx - qw * 0.10f, py + qh * 0.56f)
+                            lineTo(px + qw * 0.12f, py + qh * 0.66f)
+                            lineTo(px + qw * 0.12f, py + qh * 0.56f)
+                            lineTo(pcx - qw * 0.10f, py + qh * 0.39f)
+                            close()
+                        }
+                        canvas.drawPath(p, fillPaint)
+                    }
                 }
                 VectorIconKind.WIFI_SIGNAL -> {
                     canvas.drawArc(RectF(cx - w * 0.38f, cy - h * 0.28f, cx + w * 0.38f, cy + h * 0.48f), 225f, 90f, false, paint)

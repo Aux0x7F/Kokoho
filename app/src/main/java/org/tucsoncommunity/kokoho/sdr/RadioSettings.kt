@@ -10,11 +10,16 @@ import org.tucsoncommunity.kokoho.util.Prefs
  */
 object RadioSettings {
 
-    /** Built-in bands, by Settings key. */
+    /** Built-in tactical bands, by Settings key (one key can govern multiple tactical sub-slices). */
     val BUILT_IN = listOf(
-        "700" to RadioWatch.BANDS[0], "800" to RadioWatch.BANDS[1],
-        "vhf" to RadioWatch.BANDS[2], "fed_uhf" to RadioWatch.BANDS[3],
-        "uhf" to RadioWatch.BANDS[4]
+        "700" to RadioWatch.BANDS[0],
+        "800" to RadioWatch.BANDS[1],
+        "vhf" to RadioWatch.BANDS[2],
+        "vhf" to RadioWatch.BANDS[3],
+        "fed_uhf" to RadioWatch.BANDS[4],
+        "uhf" to RadioWatch.BANDS[5],
+        "uhf" to RadioWatch.BANDS[6],
+        "uhf" to RadioWatch.BANDS[7]
     )
 
     /** The RTL-SDR tunes about 24 - 1766 MHz; more than this much custom spectrum makes a sweep crawl. */

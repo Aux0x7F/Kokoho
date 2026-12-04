@@ -41,6 +41,8 @@ class Slice23AndroidDataRecoveryTest {
         KokohoDatabaseV2.deleteLegacyV1Artifacts(ctx, forceAll = true)
         ctx.getDatabasePath(KokohoDatabaseV2.DB_FILE_NAME).let { SQLiteDatabase.deleteDatabase(it) }
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
+        KokohoSignatures.invalidateSignatureMemoCaches()
+        KokohoSignatures.ensureLoaded(ctx)
         KokohoPostureEngine.clearLocalState()
         KokohoHubClient.clearCachedObjects()
         PriorityVault.destroyVaultKeyAndFiles(ctx)

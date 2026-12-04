@@ -104,8 +104,7 @@ object ScanScheduler {
                 }
             }
             is ScanCue.UnlocatedAdsbTargetCue -> {
-                // Only runs when local offline ADS-B is active (Hub ADS-B offline/stale > 30s).
-                if (sensorHealth.sdrCount > 0 && !sensorHealth.isHubAdsbOnline(nowMs, table.sdr.hubAdsbStaleThresholdMs)) {
+                if (sensorHealth.sdrCount > 0) {
                     table.leases.unlocatedAdsbCprHold
                 } else {
                     null
@@ -547,17 +546,29 @@ object ScanScheduler {
             )
         }
 
-        // Conditional 1090 MHz ADS-B patrol slot ONLY when Hub ADS-B feed is offline/stale (> 30s).
+        // Intermittent 1090 MHz ADS-B patrol slot:
+        // Runs periodically EVEN when Hub SSE is online so local SDR catches low-altitude / unmarked overhead rotorcraft
+        // that remote feeders miss or Hub filters out; accelerates when All-Aircraft mode or Hub-offline is active.
         val hubAdsbOnline = sensorHealth.isHubAdsbOnline(nowMs, table.sdr.hubAdsbStaleThresholdMs)
-        if (!hubAdsbOnline &&
-            (cur.lastAdsbPatrolMs == 0L || nowMs - cur.lastAdsbPatrolMs >= table.sdr.adsbOfflinePatrolIntervalMs) &&
-            table.sdr.adsbOfflinePatrolDwellMs <= (remainingSlaBudgetMs - SdrBandId.UPLINK_799_815.patrolDwellMs).coerceAtLeast(0L)
+        val (adsbIntervalMs, adsbDwellMs) = when {
+            !hubAdsbOnline -> table.sdr.adsbOfflinePatrolIntervalMs to table.sdr.adsbOfflinePatrolDwellMs
+            sensorHealth.allAircraftMapMode -> table.sdr.adsbAllAircraftPatrolIntervalMs to table.sdr.adsbAllAircraftPatrolDwellMs
+            else -> table.sdr.adsbOnlinePatrolIntervalMs to table.sdr.adsbOnlinePatrolDwellMs
+        }
+        val adsbEligibleByInterval = if (!hubAdsbOnline) {
+            cur.lastAdsbPatrolMs == 0L || nowMs - cur.lastAdsbPatrolMs >= adsbIntervalMs
+        } else {
+            cur.lastAdsbPatrolMs > 0L && nowMs - cur.lastAdsbPatrolMs >= adsbIntervalMs ||
+                (cur.lastAdsbPatrolMs == 0L && cur.sdrPatrolStep >= 6)
+        }
+        if (adsbEligibleByInterval &&
+            adsbDwellMs <= (remainingSlaBudgetMs - SdrBandId.UPLINK_799_815.patrolDwellMs).coerceAtLeast(0L)
         ) {
             cur = cur.copy(lastAdsbPatrolMs = nowMs)
             return Triple(
                 ScanCommand.SdrAdsbListen(
                     freqHz = table.sdr.adsbFreqHz,
-                    dwellMs = table.sdr.adsbOfflinePatrolDwellMs,
+                    dwellMs = adsbDwellMs,
                     leaseKey = null,
                     flushBufferOnBoundary = true
                 ),
@@ -568,7 +579,7 @@ object ScanScheduler {
 
         // Default weighted tactical patrol cycle:
         // Tier 1 prioritized (799-815 MHz mobile uplinks, 162-174 MHz VHF fed, 406-420 MHz UHF fed),
-        // with Tier 2 regional public safety (769-775 MHz, 450-470 MHz) interleaved at lower weight.
+        // with Tier 2 regional public safety (769-775 MHz, 458-465 MHz PS UHF) interleaved at lower weight.
         val patrolRing = listOf(
             SdrBandId.UPLINK_799_815,
             SdrBandId.VHF_FEDERAL_162_174,
@@ -581,7 +592,7 @@ object ScanScheduler {
             SdrBandId.UPLINK_799_815,
             SdrBandId.UHF_FEDERAL_406_420,
             SdrBandId.UPLINK_799_815,
-            SdrBandId.UHF_SHARED_450_470
+            SdrBandId.UHF_PS_MOBILE_458_465
         )
         val band = patrolRing[(cur.sdrPatrolStep and 0x7fffffff) % patrolRing.size]
         cur = cur.copy(

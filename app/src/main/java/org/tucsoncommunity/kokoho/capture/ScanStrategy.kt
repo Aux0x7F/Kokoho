@@ -102,7 +102,7 @@ enum class SdrBandId(
     VHF_FEDERAL_162_174("162-174 MHz Federal VHF", 162_000_000L, 174_000_000L, tier = 1, patrolDwellMs = 280L),
     UHF_FEDERAL_406_420("406-420 MHz Federal UHF", 406_000_000L, 420_000_000L, tier = 1, patrolDwellMs = 280L),
     REGIONAL_PS_769_775("769-775 MHz Regional PS", 769_000_000L, 775_000_000L, tier = 2, patrolDwellMs = 220L),
-    UHF_SHARED_450_470("450-470 MHz Regional UHF", 450_000_000L, 470_000_000L, tier = 2, patrolDwellMs = 220L)
+    UHF_PS_MOBILE_458_465("458-465 MHz Public Safety UHF", 458_000_000L, 465_650_000L, tier = 2, patrolDwellMs = 180L)
 }
 
 data class SdrPatrolPolicy(
@@ -116,14 +116,18 @@ data class SdrPatrolPolicy(
         SdrBandId.VHF_FEDERAL_162_174,
         SdrBandId.UHF_FEDERAL_406_420
     ),
-    /** Tier 2 regional public safety bands (visited at lower weight). */
+    /** Tier 2 regional public safety bands (visited at lower weight; commercial UHF excluded). */
     val tier2Bands: List<SdrBandId> = listOf(
         SdrBandId.REGIONAL_PS_769_775,
-        SdrBandId.UHF_SHARED_450_470
+        SdrBandId.UHF_PS_MOBILE_458_465
     ),
-    /** Conditional 1090 MHz ADS-B settings (ONLY runs when Hub ADS-B feed is offline/stale > 30s). */
+    /** Intermittent 1090 MHz ADS-B settings: runs periodically even when Hub SSE is online to catch low-altitude / unmarked overhead rotorcraft. */
     val adsbFreqHz: Long = 1_090_000_000L,
     val hubAdsbStaleThresholdMs: Long = 30_000L,
+    val adsbOnlinePatrolDwellMs: Long = 1_400L,
+    val adsbOnlinePatrolIntervalMs: Long = 25_000L,
+    val adsbAllAircraftPatrolDwellMs: Long = 1_600L,
+    val adsbAllAircraftPatrolIntervalMs: Long = 12_000L,
     val adsbOfflinePatrolDwellMs: Long = 1_500L,
     val adsbOfflinePatrolIntervalMs: Long = 15_000L,
     /** Mathematically honest TPMS policy. */
@@ -244,7 +248,8 @@ data class SensorContext(
     val sdrCount: Int = 0,
     val hubAdsbLastSeenMs: Long = 0L,
     val nowMsHint: Long = 0L,
-    val hubAdsbOnlineOverride: Boolean? = null
+    val hubAdsbOnlineOverride: Boolean? = null,
+    val allAircraftMapMode: Boolean = false
 ) {
     fun isHubAdsbOnline(nowMs: Long, staleThresholdMs: Long = 30_000L): Boolean {
         hubAdsbOnlineOverride?.let { return it }

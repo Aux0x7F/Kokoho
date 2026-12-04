@@ -137,6 +137,37 @@ object FieldTelemetryLogger {
     }
 
     /**
+     * Records compact pre-filter Wi-Fi scan timing & raw AP batch metadata (debug builds only)
+     * so field drives can be replayed through the Field Simulation Sandbox to measure real
+     * Android throttle gaps and pre-filter capture coverage without bloating logs.
+     */
+    @Volatile
+    private var lastRawWifiBatchAtMs: Long = 0L
+
+    fun recordRawWifiScanBatch(
+        context: Context,
+        totalResults: Int,
+        freshResults: Int,
+        speedMps: Double?,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (!isEnabled(context)) return
+        val prev = lastRawWifiBatchAtMs
+        lastRawWifiBatchAtMs = nowMs
+        val gapMs = if (prev > 0L) (nowMs - prev).coerceAtLeast(0L) else 0L
+        val row = JSONObject().apply {
+            put("type", "RAW_WIFI_BATCH")
+            put("session_id", sessionId)
+            put("ts_ms", nowMs)
+            put("total_results", totalResults)
+            put("fresh_results", freshResults)
+            put("gap_ms", gapMs)
+            if (speedMps != null && speedMps.isFinite()) put("speed_mps", speedMps)
+        }
+        appendJsonLineAsync(context, row)
+    }
+
+    /**
      * Records a raw SDR radio peak (both cataloged and uncataloged) so field drives preserve
      * complete RF spectrum evidence without fabricating user-visible false positives.
      */

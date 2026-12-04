@@ -684,9 +684,16 @@ object KokohoSnapshotPublisher {
                         return@filter false
                     }
                     val localHeardAt = lastHeardByLocalHardwareAtMs[t.uuid] ?: 0L
+                    val hasWitnessEvidence = t.evidenceSources.any { it.kind.equals("WITNESS_REPORT", ignoreCase = true) }
+                    val isWitnessOnlyGround = hasWitnessEvidence &&
+                        !t.whatCode.equals("FACILITY", ignoreCase = true) &&
+                        (localHeardAt <= 0L || (nowMs - localHeardAt) > KokohoSignatures.MONITOR_WITNESS_MAX_AGE_MS)
+                    if (isWitnessOnlyGround && (nowMs - t.updatedAtMs) > KokohoSignatures.MONITOR_WITNESS_MAX_AGE_MS) {
+                        return@filter false
+                    }
                     val isConfirmedForMonitor = t.threatLevel >= CautionPolicy.THREAT_VERY_HIGH ||
                         KokohoSignatures.isThreatConfirmedForMap(context, t) ||
-                        t.evidenceSources.any { it.kind.equals("WITNESS_REPORT", ignoreCase = true) }
+                        hasWitnessEvidence
                     if (!isConfirmedForMonitor &&
                         localHeardAt > 0L &&
                         (nowMs - t.updatedAtMs) > MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS

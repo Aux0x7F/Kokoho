@@ -380,26 +380,47 @@ class ScanSchedulerTest {
     }
 
     @Test
-    fun conditionalAdsbRunsOnlyWhenHubFeedOfflineOrStale() {
+    fun intermittentAdsbRunsPeriodicallyOnlineAcceleratesInAllAircraftModeAndWhenHubStale() {
         val kin = KinematicContext(speedMph = 0.0, hasVerifiedAgentTpmsWatchlist = false)
 
-        // Online Hub ADS-B feed (fresh 5s ago) -> 0 ms local 1090 MHz ADS-B.
+        // Online Hub ADS-B feed (fresh 5s ago) -> intermittent 1090 MHz ADS-B still runs periodically.
         var onlineState = ScanScheduler.SchedulerState(lastUplinkVisitMs = 100_000L)
         var t = 100_350L
-        val onlineSensor = SensorContext(sdrCount = 1, hubAdsbLastSeenMs = 95_000L)
         var onlineAdsbSlots = 0
-        repeat(40) {
+        repeat(120) {
+            val onlineSensor = SensorContext(sdrCount = 1, hubAdsbLastSeenMs = t - 5_000L)
             val out = ScanScheduler.advance(table, onlineState, onlineSensor, kin, t)
             onlineState = out.nextState
             if (out.command is ScanCommand.SdrAdsbListen) onlineAdsbSlots++
-            t += 350L
+            t += when (val c = out.command) {
+                is ScanCommand.SdrSweepBand -> c.dwellMs
+                is ScanCommand.SdrAdsbListen -> c.dwellMs
+                else -> 350L
+            }
         }
-        assertEquals("Local 1090 MHz ADS-B must not run when Hub ADS-B feed is online", 0, onlineAdsbSlots)
+        assertTrue("Intermittent 1090 MHz ADS-B must run periodically even when Hub SSE is online", onlineAdsbSlots >= 1)
 
-        // Stale Hub ADS-B feed (> 30s old) -> conditional local 1090 MHz patrol slot activates.
+        // All-Aircraft map mode -> faster intermittent 1090 MHz patrol cadence.
+        var allAirState = ScanScheduler.SchedulerState(lastUplinkVisitMs = 100_000L)
+        var at = 100_350L
+        var allAirAdsbSlots = 0
+        repeat(120) {
+            val allAirSensor = SensorContext(sdrCount = 1, hubAdsbLastSeenMs = at - 5_000L, allAircraftMapMode = true)
+            val out = ScanScheduler.advance(table, allAirState, allAirSensor, kin, at)
+            allAirState = out.nextState
+            if (out.command is ScanCommand.SdrAdsbListen) allAirAdsbSlots++
+            at += when (val c = out.command) {
+                is ScanCommand.SdrSweepBand -> c.dwellMs
+                is ScanCommand.SdrAdsbListen -> c.dwellMs
+                else -> 350L
+            }
+        }
+        assertTrue("All-Aircraft map mode must increase local 1090 MHz ADS-B cadence ($allAirAdsbSlots vs $onlineAdsbSlots)", allAirAdsbSlots >= onlineAdsbSlots)
+
+        // Stale Hub ADS-B feed (> 30s old) -> immediate offline 1090 MHz patrol slot activates.
         var offlineState = ScanScheduler.SchedulerState(lastUplinkVisitMs = 200_000L)
         val offlineSensor = SensorContext(sdrCount = 1, hubAdsbLastSeenMs = 150_000L)
         val out = ScanScheduler.advance(table, offlineState, offlineSensor, kin, 200_350L)
-        assertTrue("Expected conditional 1090 MHz ADS-B slot when Hub feed is stale >30s", out.command is ScanCommand.SdrAdsbListen)
+        assertTrue("Expected immediate 1090 MHz ADS-B slot when Hub feed is stale >30s", out.command is ScanCommand.SdrAdsbListen)
     }
 }

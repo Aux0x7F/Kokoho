@@ -518,12 +518,19 @@ class Slice45UiAndSensorsTest {
             assertNull(bar.row.findViewWithTag("map_opt_caution"))
             assertNull(bar.row.findViewWithTag("map_caution_options_pill"))
 
-            // 2. Toggling aircraft quick-toggle leaves enabled_aircraft_agencies untouched
+            // 2. Cycling 3-state aircraft quick-toggle (MATCHES -> ALL -> OFF -> MATCHES) leaves enabled_aircraft_agencies untouched
             val agenciesBefore = KokohoSignatures.getEnabledAircraftAgencies(act)
+            assertEquals(KokohoOntologyCatalog.MapAircraftMode.MATCHES, KokohoSignatures.getMapAircraftMode(act))
             bar.aircraftToggleBtn.performClick()
+            assertEquals(KokohoOntologyCatalog.MapAircraftMode.ALL, KokohoSignatures.getMapAircraftMode(act))
+            assertTrue(KokohoSignatures.isMapAircraftVisible(act))
+            assertEquals(agenciesBefore, KokohoSignatures.getEnabledAircraftAgencies(act))
+            bar.aircraftToggleBtn.performClick()
+            assertEquals(KokohoOntologyCatalog.MapAircraftMode.OFF, KokohoSignatures.getMapAircraftMode(act))
             assertFalse(KokohoSignatures.isMapAircraftVisible(act))
             assertEquals(agenciesBefore, KokohoSignatures.getEnabledAircraftAgencies(act))
             bar.aircraftToggleBtn.performClick()
+            assertEquals(KokohoOntologyCatalog.MapAircraftMode.MATCHES, KokohoSignatures.getMapAircraftMode(act))
             assertTrue(KokohoSignatures.isMapAircraftVisible(act))
 
             // 3. Caution Level still lives inside Filters (navigation menu)

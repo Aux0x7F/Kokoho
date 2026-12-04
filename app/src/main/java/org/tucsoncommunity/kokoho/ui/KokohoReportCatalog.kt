@@ -228,11 +228,74 @@ object KokohoReportCatalog {
             "atf" in has || "doj" in has -> "DOJ"
             "dhs" in has -> "DHS_INTEROP"
             "azdps" in has || "state police" in has -> "STATE_POLICE"
-            "pcsd" in has || "pcso" in has || "mcso" in has || "sheriff" in has -> "COUNTY_SHERIFF"
-            "tpd" in has || "police" in has || "local le" in has -> "CITY_POLICE"
+            "pcsd" in has || "pcso" in has || "mcso" in has || "sheriff" in has ||
+                "santa cruz sheriff" in has || "cochise sheriff" in has || "pinal sheriff" in has || "yavapai sheriff" in has ||
+                "sccso" in has || "ccso" in has || "ycso" in has -> "COUNTY_SHERIFF"
+            "tpd" in has || "police" in has || "local le" in has ||
+                "uapd" in has || "marana pd" in has || "oro valley pd" in has || "sahuarita pd" in has ||
+                "south tucson pd" in has || "nogales pd" in has || "sierra vista pd" in has ||
+                "benson pd" in has || "casa grande pd" in has || "phoenix pd" in has || "mesa pd" in has -> "CITY_POLICE"
             "federal" in has || "occupying force" in has -> "FEDERAL"
             else -> pills.last()
         }
+    }
+
+    /** Spelled-out agency names and regional synonyms so affiliation autofill matches both acronyms and full names. */
+    private val AFFILIATION_ALIASES: Map<String, List<String>> = mapOf(
+        "Occupying Force" to listOf("federal law enforcement", "federal agent", "feds"),
+        "Federal" to listOf("federal law enforcement", "federal agency", "us government"),
+        "DHS" to listOf("department of homeland security", "homeland security"),
+        "ICE" to listOf("immigration and customs enforcement", "immigration", "ero", "enforcement and removal operations"),
+        "CBP" to listOf("customs and border protection", "border patrol", "usbp", "u.s. border patrol"),
+        "HSI" to listOf("homeland security investigations"),
+        "AMO" to listOf("air and marine operations", "cbp air", "dhs air"),
+        "FPS" to listOf("federal protective service"),
+        "DOJ" to listOf("department of justice", "justice department"),
+        "FBI" to listOf("federal bureau of investigation"),
+        "DEA" to listOf("drug enforcement administration"),
+        "ATF" to listOf("bureau of alcohol tobacco firearms", "alcohol tobacco firearms"),
+        "USMS" to listOf("u.s. marshals", "us marshals", "united states marshals", "marshals service"),
+        "Local LE" to listOf("local law enforcement", "local police", "county sheriff", "municipal police"),
+        "State Police" to listOf("highway patrol", "state trooper", "department of public safety"),
+        "AZDPS" to listOf("arizona department of public safety", "arizona dps", "highway patrol", "dps", "state trooper"),
+        "Sheriff" to listOf("county sheriff", "sheriff department", "sheriff's office", "sherrif"),
+        "PCSD" to listOf("pima county sheriff", "pima county sheriff's department", "pima sheriff", "pcso"),
+        "MCSO" to listOf("maricopa county sheriff", "maricopa county sheriff's office", "maricopa sheriff"),
+        "Santa Cruz Sheriff" to listOf("santa cruz county sheriff", "santa cruz county sherrif", "sccso", "nogales sheriff"),
+        "Cochise Sheriff" to listOf("cochise county sheriff", "cochise county sherrif", "ccso", "bisbee sheriff"),
+        "Pinal Sheriff" to listOf("pinal county sheriff", "pinal county sherrif", "florence sheriff"),
+        "Yavapai Sheriff" to listOf("yavapai county sheriff", "ycso"),
+        "Police" to listOf("city police", "police department", "municipal police", "pd"),
+        "TPD" to listOf("tucson police", "tucson police department", "tucson pd"),
+        "UAPD" to listOf("university of arizona police", "u of a police", "ua police"),
+        "Marana PD" to listOf("marana police", "marana police department", "mpd"),
+        "Oro Valley PD" to listOf("oro valley police", "oro valley police department", "ovpd"),
+        "Sahuarita PD" to listOf("sahuarita police", "sahuarita police department", "sppd"),
+        "South Tucson PD" to listOf("south tucson police", "south tucson police department", "stpd"),
+        "Nogales PD" to listOf("nogales police", "nogales police department", "npd"),
+        "Sierra Vista PD" to listOf("sierra vista police", "sierra vista police department", "svpd"),
+        "Benson PD" to listOf("benson police", "benson police department"),
+        "Casa Grande PD" to listOf("casa grande police", "casa grande police department"),
+        "Phoenix PD" to listOf("phoenix police", "phoenix police department"),
+        "Mesa PD" to listOf("mesa police", "mesa police department"),
+        "Firefighter/EMS" to listOf("fire department", "tucson fire", "ambulance", "paramedic", "emt", "search and rescue", "sar"),
+        "Military" to listOf("air force", "usaf", "army", "marines", "usmc", "navy", "national guard", "davis-monthan", "dmafb")
+    )
+
+    fun matchesAffiliationQuery(pill: String, rawQuery: String): Boolean {
+        val q = rawQuery.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return true
+        val normPill = pill.lowercase(Locale.US)
+        if (normPill.contains(q)) return true
+        val aliases = AFFILIATION_ALIASES[pill].orEmpty()
+        if (aliases.any { it.contains(q) }) return true
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.size <= 1) return false
+        val hay = buildString {
+            append(normPill)
+            aliases.forEach { append(' ').append(it) }
+        }
+        return tokens.all { hay.contains(it) }
     }
 
     fun pillsForAgencyCode(rawCode: String?): List<String> {
@@ -367,7 +430,12 @@ object KokohoReportCatalog {
             "Occupying Force" to listOf("Federal", "DHS", "DOJ", "ICE", "CBP", "HSI", "AMO", "FPS", "FBI", "DEA", "ATF", "USMS"),
             "DHS" to listOf("ICE", "CBP", "HSI", "AMO", "FPS"),
             "DOJ" to listOf("FBI", "DEA", "ATF", "USMS"),
-            "Local LE" to listOf("State Police", "AZDPS", "Sheriff", "PCSD", "MCSO", "Police", "TPD"),
+            "Local LE" to listOf(
+                "State Police", "AZDPS",
+                "Sheriff", "PCSD", "Santa Cruz Sheriff", "Cochise Sheriff", "Pinal Sheriff", "MCSO", "Yavapai Sheriff",
+                "Police", "TPD", "UAPD", "Marana PD", "Oro Valley PD", "Sahuarita PD", "South Tucson PD",
+                "Nogales PD", "Sierra Vista PD", "Benson PD", "Casa Grande PD", "Phoenix PD", "Mesa PD"
+            ),
             "Civilian" to emptyList(),
             "Commercial" to emptyList(),
             "Firefighter/EMS" to emptyList(),
@@ -415,9 +483,24 @@ object KokohoReportCatalog {
                 "AZDPS" to 1.0,
                 "Sheriff" to 1.0,
                 "PCSD" to 1.0,
+                "Santa Cruz Sheriff" to 1.0,
+                "Cochise Sheriff" to 1.0,
+                "Pinal Sheriff" to 1.0,
                 "MCSO" to 1.0,
+                "Yavapai Sheriff" to 1.0,
                 "Police" to 1.0,
-                "TPD" to 1.0
+                "TPD" to 1.0,
+                "UAPD" to 1.0,
+                "Marana PD" to 1.0,
+                "Oro Valley PD" to 1.0,
+                "Sahuarita PD" to 1.0,
+                "South Tucson PD" to 1.0,
+                "Nogales PD" to 1.0,
+                "Sierra Vista PD" to 1.0,
+                "Benson PD" to 1.0,
+                "Casa Grande PD" to 1.0,
+                "Phoenix PD" to 1.0,
+                "Mesa PD" to 1.0
             ),
             subjectKinds = listOf(
                 SubjectKindItem("VEHICLE", "Vehicle", "Vehiculo"),

@@ -403,10 +403,8 @@ object KokohoGraphIngestAdapter {
                     continue
                 }
                 val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
-                val isPortableRadio = !isRandomStaticBle && (
-                    bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                        (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
-                    )
+                val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                    (!isRandomStaticBle && !isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
                 val isPatrolMdt = !isPrinter && !isPortableRadio &&
                     KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
                 val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt && (

@@ -469,13 +469,22 @@ class Slice2FlightMapBackSyncTest {
         assertFalse("Unconfirmed toggle must be removed", allTexts.any { it == "?" || it.contains("Unconfirmed", ignoreCase = true) })
         assertFalse("Caution pill must be removed from map bar", allTexts.any { it.equals("Attentive", true) || it.equals("Paranoid", true) || it.equals("Casual", true) })
 
-        // Tapping Airplane icon toggles map-only aircraft visibility WITHOUT touching enabled aircraft agencies.
+        // Tapping Airplane icon cycles 3-state map aircraft mode (MATCHES -> ALL -> OFF -> MATCHES)
+        // WITHOUT touching enabled aircraft agencies.
         val airAgenciesBefore = KokohoSignatures.getEnabledAircraftAgencies(ctx)
+        assertEquals(KokohoOntologyCatalog.MapAircraftMode.MATCHES, KokohoSignatures.getMapAircraftMode(ctx))
         assertTrue(KokohoSignatures.isMapAircraftVisible(ctx))
         bar.aircraftToggleBtn.performClick()
+        assertEquals(KokohoOntologyCatalog.MapAircraftMode.ALL, KokohoSignatures.getMapAircraftMode(ctx))
+        assertTrue(KokohoSignatures.isMapAircraftVisible(ctx))
+        assertTrue(KokohoSignatures.isMapAllAircraftEnabled(ctx))
+        assertEquals("Aircraft map toggle must NEVER modify enabled_aircraft_agencies", airAgenciesBefore, KokohoSignatures.getEnabledAircraftAgencies(ctx))
+        bar.aircraftToggleBtn.performClick()
+        assertEquals(KokohoOntologyCatalog.MapAircraftMode.OFF, KokohoSignatures.getMapAircraftMode(ctx))
         assertFalse(KokohoSignatures.isMapAircraftVisible(ctx))
         assertEquals("Aircraft map toggle must NEVER modify enabled_aircraft_agencies", airAgenciesBefore, KokohoSignatures.getEnabledAircraftAgencies(ctx))
         bar.aircraftToggleBtn.performClick()
+        assertEquals(KokohoOntologyCatalog.MapAircraftMode.MATCHES, KokohoSignatures.getMapAircraftMode(ctx))
         assertTrue(KokohoSignatures.isMapAircraftVisible(ctx))
 
         // Tapping Wi-Fi icon toggles detections.

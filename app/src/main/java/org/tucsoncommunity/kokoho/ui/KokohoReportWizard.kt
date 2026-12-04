@@ -709,11 +709,11 @@ object KokohoReportWizard {
                 for ((parent, kids) in cat.affiliationHierarchy) {
                     pushCand(parent)
                     if (q.isNotEmpty()) {
-                        kids.filter { it.lowercase(Locale.US).contains(q) }.forEach(::pushCand)
+                        kids.filter { KokohoReportCatalog.matchesAffiliationQuery(it, q) }.forEach(::pushCand)
                     }
                 }
             }
-            val filtered = (if (q.isEmpty()) candidates else candidates.filter { it.lowercase(Locale.US).contains(q) }).take(12)
+            val filtered = (if (q.isEmpty()) candidates else candidates.filter { KokohoReportCatalog.matchesAffiliationQuery(it, q) }).take(12)
             populateWrapRows(
                 activity,
                 candidateAffContainer,

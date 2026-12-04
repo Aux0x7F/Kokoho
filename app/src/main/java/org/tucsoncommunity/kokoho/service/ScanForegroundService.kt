@@ -457,8 +457,9 @@ class ScanForegroundService : Service() {
         )
         org.tucsoncommunity.kokoho.ui.MapGps.offer(it)
         org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.onLocation(it, fixWallMs)
-        if (it.hasSpeed() && isRunning && wifiWanted()) {
-            PassByWifiScanScheduler.onSpeedSample(it.speed.toDouble(), sysNow) { wifiEngine.requestScan() }
+        if (isRunning && wifiWanted()) {
+            val smoothedSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(sysNow)
+            PassByWifiScanScheduler.onSpeedSample(smoothedSpeedMps, sysNow) { wifiEngine.requestScan() }
         }
         checkKnownAlpr(it)
     }
@@ -514,7 +515,8 @@ class ScanForegroundService : Service() {
             bleWatchdogRestartAt?.let {
                 onRecovered("Bluetooth", it, t)
                 bleWatchdogRestartAt = null
-                bleSilenceMs = computeBleSilenceThresholdMs(lastFix?.takeIf { fix -> fix.hasSpeed() }?.speed)
+                val smoothedSpeed = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(t).toFloat()
+                bleSilenceMs = computeBleSilenceThresholdMs(smoothedSpeed.takeIf { s -> s > 0f } ?: lastFix?.takeIf { fix -> fix.hasSpeed() }?.speed)
             }
             pipeline.post { AdvertFactory.fromBle(r)?.let(::processPhone) }
         }
@@ -627,6 +629,9 @@ class ScanForegroundService : Service() {
         }
         org.tucsoncommunity.kokoho.sdr.SdrRadio.hubAdsbOnlineProvider = { nowMs ->
             org.tucsoncommunity.kokoho.posture.KokohoHubClient.isAdsbFeedOnline(nowMs)
+        }
+        org.tucsoncommunity.kokoho.sdr.SdrRadio.allAircraftModeProvider = {
+            org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(this)
         }
         org.tucsoncommunity.kokoho.sdr.SdrRadio.shouldOpportunisticTpmsProbe = {
             Prefs.categoryEnabled(this, Category.RADIO) && (
@@ -819,7 +824,7 @@ class ScanForegroundService : Service() {
                 holdAwake()
                 val interval = Prefs.scanIntervalMs(this@ScanForegroundService)
                 val now = System.currentTimeMillis()
-                val curSpeedMps = ((lastLocation ?: lastFix)?.takeIf { it.hasSpeed() }?.speed ?: 0f).toDouble()
+                val curSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now)
                 org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = interval
                 org.tucsoncommunity.kokoho.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
                 if (PassByWifiScanScheduler.tryRoutinePoll(now, curSpeedMps) { wifiEngine.requestScan() }) {
@@ -1476,7 +1481,11 @@ class ScanForegroundService : Service() {
         val adapterOn = runCatching {
             (getSystemService(BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager).adapter?.isEnabled == true
         }.getOrDefault(false)
-        val baseBleSilenceMs = computeBleSilenceThresholdMs(lastFix?.takeIf { it.hasSpeed() }?.speed)
+        val nowBleCheck = System.currentTimeMillis()
+        val smoothedBleSpeed = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(nowBleCheck).toFloat()
+        val baseBleSilenceMs = computeBleSilenceThresholdMs(
+            smoothedBleSpeed.takeIf { it > 0f } ?: lastFix?.takeIf { it.hasSpeed() }?.speed
+        )
         if (bleWatchdogRestartAt == null) {
             bleSilenceMs = baseBleSilenceMs
         }

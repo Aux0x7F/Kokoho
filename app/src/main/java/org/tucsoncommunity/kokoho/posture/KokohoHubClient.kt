@@ -1962,6 +1962,86 @@ object KokohoHubClient {
         }
     }
 
+    data class AmbientAircraftRecord(
+        @SerializedName("hex") val hex: String = "",
+        @SerializedName("tail") val tail: String = "",
+        @SerializedName("callsign") val callsign: String = "",
+        @SerializedName("icao_type") val icaoType: String = "",
+        @SerializedName("make") val make: String = "",
+        @SerializedName("model") val model: String = "",
+        @SerializedName("owner") val owner: String = "",
+        @SerializedName("category") val category: String = "",
+        @SerializedName("is_helicopter") val isHelicopter: Boolean = false,
+        @SerializedName("lat") val lat: Double = Double.NaN,
+        @SerializedName("lon") val lon: Double = Double.NaN,
+        @SerializedName("alt_ft") val altFt: Double? = null,
+        @SerializedName("gs_kt") val gsKt: Double? = null,
+        @SerializedName("track_deg") val trackDeg: Double? = null,
+        @SerializedName("military") val military: Boolean = false,
+        @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L
+    )
+
+    private data class AmbientFlightsResponse(
+        @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
+        @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("count") val count: Int = 0,
+        @SerializedName("aircraft") val aircraft: List<AmbientAircraftRecord>? = null
+    )
+
+    @Volatile
+    private var latestAmbientAircraft: List<AmbientAircraftRecord> = emptyList()
+    @Volatile
+    private var latestAmbientUpdatedAtMs: Long = 0L
+    @Volatile
+    private var lastAmbientFetchAttemptAtMs: Long = 0L
+
+    fun cachedAmbientAircraft(nowMs: Long = System.currentTimeMillis()): List<AmbientAircraftRecord> {
+        if (latestAmbientUpdatedAtMs <= 0L || nowMs - latestAmbientUpdatedAtMs > 120_000L) {
+            return emptyList()
+        }
+        return latestAmbientAircraft
+    }
+
+    /** Fetches live nearby ambient (all/unmarked) aircraft from `/v1/flights/ambient` when All-Aircraft map mode is active. */
+    fun fetchAmbientAircraft(
+        context: Context,
+        lat: Double,
+        lon: Double,
+        radiusMi: Double = 35.0,
+        force: Boolean = false,
+        onResult: ((List<AmbientAircraftRecord>) -> Unit)? = null
+    ) {
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - lastAmbientFetchAttemptAtMs < 8_000L) {
+            onResult?.invoke(cachedAmbientAircraft(nowMs))
+            return
+        }
+        lastAmbientFetchAttemptAtMs = nowMs
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val records = runCatching {
+                val milAllowed = KokohoSignatures.isMapMilitaryEnabled(app)
+                val milPart = if (milAllowed) "&include_military=1" else ""
+                val reqPath = "/v1/flights/ambient?lat=${"%.5f".format(java.util.Locale.US, lat)}&lon=${"%.5f".format(java.util.Locale.US, lon)}&radius_mi=${"%.1f".format(java.util.Locale.US, radiusMi.coerceIn(1.0, 100.0))}$milPart"
+                val envResp = executePublicOrEnvelopedGet(app, reqPath)
+                if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
+                    val parsed = gson.fromJson(envResp.body, AmbientFlightsResponse::class.java)
+                    val list = parsed?.aircraft.orEmpty().filter { it.lat.isFinite() && it.lon.isFinite() }
+                    latestAmbientAircraft = list
+                    latestAmbientUpdatedAtMs = System.currentTimeMillis()
+                    list
+                } else {
+                    cachedAmbientAircraft()
+                }
+            }.getOrDefault(cachedAmbientAircraft())
+            if (onResult != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(records)
+                }
+            }
+        }
+    }
+
     private fun postPublicOrSeatedJsonBlocking(app: Context, path: String, plainJson: String): Boolean {
         if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
             val host = runCatching { URL(hubUrl(app)).host.lowercase(java.util.Locale.US) }.getOrNull()

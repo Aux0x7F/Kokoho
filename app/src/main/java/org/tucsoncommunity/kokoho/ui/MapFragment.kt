@@ -226,7 +226,8 @@ class MapFragment : Fragment() {
             fun refreshStyles() {
                 val satOn = Prefs.mapSatellite(context)
                 val heatOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapHeatOverlayEnabled(context)
-                val airOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(context)
+                val airMode = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapAircraftMode(context)
+                val airOn = airMode != org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.OFF
                 val detOn = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
                 val b3dOn = Prefs.mapBuildings3d(context) && !heatOn
                 val darkUi = KokohoJourneyUi.isDarkUi(context)
@@ -260,7 +261,11 @@ class MapFragment : Fragment() {
                 aircraftBtn.setImageDrawable(
                     KokohoJourneyUi.VectorIconDrawable(
                         context,
-                        KokohoJourneyUi.VectorIconKind.AIRCRAFT,
+                        if (airMode == org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.ALL) {
+                            KokohoJourneyUi.VectorIconKind.AIRCRAFT_ALL
+                        } else {
+                            KokohoJourneyUi.VectorIconKind.AIRCRAFT
+                        },
                         strokeColor = when {
                             airOn -> 0xFFFFFFFF.toInt()
                             darkUi -> 0xFF94A3B8.toInt()
@@ -268,7 +273,14 @@ class MapFragment : Fragment() {
                         }
                     )
                 )
-                val airDesc = if (airOn) "Aircraft visible on map (tap to hide)" else "Aircraft hidden on map (tap to show)"
+                val airDesc = when (airMode) {
+                    org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.OFF ->
+                        "Aircraft hidden on map (tap for matched aircraft)"
+                    org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.MATCHES ->
+                        "Matched aircraft only (tap for all nearby aircraft)"
+                    org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.ALL ->
+                        "All nearby aircraft visible (tap to hide)"
+                }
                 aircraftBtn.contentDescription = airDesc
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(aircraftBtn, airDesc)
 
@@ -313,10 +325,9 @@ class MapFragment : Fragment() {
                 onToggleHeat(next)
             }
             aircraftBtn.setOnClickListener {
-                val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(context)
-                org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapAircraftVisible(context, next)
+                val nextMode = org.tucsoncommunity.kokoho.posture.KokohoSignatures.cycleMapAircraftMode(context)
                 refreshStyles()
-                onToggleAircraft(next)
+                onToggleAircraft(nextMode != org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.OFF)
             }
             detBtn.setOnClickListener {
                 val next = !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapDetectionsEnabled(context)
@@ -978,6 +989,20 @@ class MapFragment : Fragment() {
                         selectOnMap(null)
                     } else if (!isDroneSel && rf?.hasSelectedNonDroneFlightTrack() == true) {
                         rf?.clearNonDroneFlightTrackSelection()
+                    }
+                } else if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(act)) {
+                    val cLat = lastFix?.latitude ?: map?.camera?.lat?.takeIf { kotlin.math.abs(it) > 1e-4 } ?: 32.2226
+                    val cLon = lastFix?.longitude ?: map?.camera?.lon?.takeIf { kotlin.math.abs(it) > 1e-4 } ?: -110.9747
+                    org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchAmbientAircraft(
+                        context = act,
+                        lat = cLat,
+                        lon = cLon,
+                        force = true
+                    ) {
+                        if (alive) {
+                            needsImmediateCachedRender = true
+                            renderLive()
+                        }
                     }
                 }
                 needsImmediateCachedRender = true

@@ -302,6 +302,7 @@ object KokohoPostureEngine {
         KokohoSightingsStore.clearAll()
         PostureAlertSubscriber.reset()
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
+        KokohoSignatures.invalidateSignatureMemoCaches()
         lastSharedAtByUuid.clear()
         lastRawReportByFacet.clear()
         lastPostureColor = PostureColor.GREEN
