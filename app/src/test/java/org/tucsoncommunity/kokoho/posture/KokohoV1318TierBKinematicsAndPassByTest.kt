@@ -632,7 +632,7 @@ class KokohoV1318TierBKinematicsAndPassByTest {
     fun exclusiveHeatToggleMaranaAvwLocationMilitaryPillGateAndCodebaseHygiene() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
 
-        // --- A. Verify loc:dhs:avw-staging (`Marana Staging (AVW)`, `DHS_CBP`, `32.409500`, `-111.218400`, `mtime=0`) ---
+        // --- A. Verify public_locations.tsv.gz hygiene (`mtime=0`, R6 dashes, zero intelligence-only DHS sites) ---
         val gzAssetFile = File("src/main/assets/reference/public_locations.tsv.gz").let {
             if (it.exists()) it else File("app/src/main/assets/reference/public_locations.tsv.gz")
         }
@@ -642,16 +642,14 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         val rawTsv = GZIPInputStream(gzBytes.inputStream()).bufferedReader(Charsets.UTF_8).readText()
         assertFalse(rawTsv.contains(Char(0x2014)))
         assertFalse(rawTsv.contains(Char(0x2013)))
+        assertFalse("public_locations.tsv.gz must not bundle loc:dhs:avw-staging", rawTsv.contains("loc:dhs:avw-staging"))
+        assertFalse("public_locations.tsv.gz must not bundle loc:dhs:unknown-cbp", rawTsv.contains("loc:dhs:unknown-cbp"))
+        assertFalse("public_locations.tsv.gz must not bundle loc:dhs:railyard", rawTsv.contains("loc:dhs:railyard"))
 
         KokohoDirectory.purgeDecryptedCache(ctx)
         KokohoDirectory.ensureLoaded(ctx)
-        val avw = KokohoDirectory.locationById(ctx, "loc:dhs:avw-staging")
-        assertNotNull("Expected loc:dhs:avw-staging in public_locations.tsv.gz", avw)
-        assertEquals("Marana Staging (AVW)", avw!!.title)
-        assertEquals("DHS_CBP", avw.agencyCode)
-        assertEquals(32.409500, avw.lat, 1e-6)
-        assertEquals(-111.218400, avw.lon, 1e-6)
-        assertEquals("FEDERAL", avw.locationGroup)
+        assertNull("Unauthenticated KokohoDirectory must not expose loc:dhs:avw-staging", KokohoDirectory.locationById(ctx, "loc:dhs:avw-staging"))
+        assertNotNull("Publicly listed loc:dhs:cbp-poe must remain in public_locations.tsv.gz", KokohoDirectory.locationById(ctx, "loc:dhs:cbp-poe"))
 
         // --- B. Verify Exclusive `Heat` Toggle (`Heat` OFF vs `Heat` ON) ---
         val actCtrl = Robolectric.buildActivity(AppCompatActivity::class.java).setup()

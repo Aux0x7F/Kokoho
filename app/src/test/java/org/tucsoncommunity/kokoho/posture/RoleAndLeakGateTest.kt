@@ -352,13 +352,24 @@ class RoleAndLeakGateTest {
         etag = "etag-p2-full",
         locations = listOf(
             PriorityVault.SyncedLocationDto(
-                locationId = "loc:sector-annex-1",
+                locationId = "loc:dhs:az-nogales-poe",
                 title = "Sector Annex Test Facility",
-                agencyCode = "DHS_HSI",
+                agencyCode = "DHS_CBP",
                 lat = 32.215,
                 lon = -110.965,
                 address = "100 Civic Plaza",
-                description = "Test synced sector facility",
+                description = "Test synced public federal facility",
+                locationGroup = "FEDERAL",
+                stateCode = "AZ"
+            ),
+            PriorityVault.SyncedLocationDto(
+                locationId = "loc:dhs:railyard",
+                title = "Railyard",
+                agencyCode = "DHS_CBP",
+                lat = 32.131454,
+                lon = -110.852371,
+                address = "6692 S Memorial Pl, Tucson, AZ",
+                description = "Operational DHS logistics yard",
                 locationGroup = "FEDERAL",
                 stateCode = "AZ"
             )
@@ -370,7 +381,7 @@ class RoleAndLeakGateTest {
                 title = "Supervisory Coordinator",
                 agencyCode = "DHS_HSI",
                 agencyDisplay = "HSI",
-                locationId = "loc:sector-annex-1",
+                locationId = "loc:dhs:az-nogales-poe",
                 suite = "Suite 400",
                 stateCode = "AZ"
             ),
@@ -380,7 +391,7 @@ class RoleAndLeakGateTest {
                 title = "Operations Specialist",
                 agencyCode = "DHS_HSI",
                 agencyDisplay = "HSI",
-                locationId = "loc:sector-annex-1",
+                locationId = "loc:dhs:az-nogales-poe",
                 suite = "Suite 410",
                 stateCode = "AZ",
                 managedBy = "p-supervisor-1"
@@ -391,7 +402,7 @@ class RoleAndLeakGateTest {
     private fun locationsOnlyP2Dto(): PriorityVault.DirectoryTierSyncDto = PriorityVault.DirectoryTierSyncDto(
         tier = "p2_sector_dir",
         etag = "etag-p2-loc-only",
-        locations = fullP2Dto().locations,
+        locations = fullP2Dto().locations.filterNot { it.locationId == "loc:dhs:railyard" },
         persons = emptyList()
     )
 
@@ -604,7 +615,7 @@ class RoleAndLeakGateTest {
         org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit()
             .putString(
                 "kokoho_user_persons_json",
-                """[{"personId":"user-leak-1","fullName":"Local Leak Agent","title":"Agent","agencyCode":"DHS_HSI","locationId":"loc:sector-annex-1"}]"""
+                """[{"personId":"user-leak-1","fullName":"Local Leak Agent","title":"Agent","agencyCode":"DHS_HSI","locationId":"loc:dhs:az-nogales-poe"}]"""
             )
             .commit()
 
@@ -615,10 +626,11 @@ class RoleAndLeakGateTest {
 
         assertFalse("Facility-only p2_sector_dir must NOT mark isDirectoryAvailable true", KokohoDirectory.isDirectoryAvailable)
         assertFalse(KokohoDirectory.isPersonnelDirectoryAvailable(ctx))
-        assertNotNull("Synced location must remain accessible to RESPONDER", KokohoDirectory.locationById(ctx, "loc:sector-annex-1"))
-        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
-        assertTrue(KokohoDirectory.stationedPersonnel(ctx, "loc:sector-annex-1").isEmpty())
-        assertTrue(KokohoDirectory.suggestTableFilterTokens(ctx, "loc:sector-annex-1", "Da", emptyList()).isEmpty())
+        assertNotNull("Synced public location must remain accessible to RESPONDER", KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe"))
+        assertNull("Intelligence-only DHS location must NOT be visible to RESPONDER", KokohoDirectory.locationById(ctx, "loc:dhs:railyard"))
+        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
+        assertTrue(KokohoDirectory.stationedPersonnel(ctx, "loc:dhs:az-nogales-poe").isEmpty())
+        assertTrue(KokohoDirectory.suggestTableFilterTokens(ctx, "loc:dhs:az-nogales-poe", "Da", emptyList()).isEmpty())
         assertTrue(KokohoDirectory.searchPersons(ctx, "Dana").isEmpty())
         assertTrue(KokohoDirectory.searchPersons(ctx, "Local Leak").isEmpty())
         assertTrue(KokohoDirectory.browsePersons(ctx).isEmpty())
@@ -637,7 +649,7 @@ class RoleAndLeakGateTest {
                 title = "Agent",
                 agencyCode = "DHS_ICE",
                 agencyDisplay = "ICE",
-                locationId = "loc:sector-annex-1"
+                locationId = "loc:dhs:az-nogales-poe"
             )
         )
         assertNull(KokohoDirectory.personById(ctx, "user-blocked-1"))
@@ -659,7 +671,7 @@ class RoleAndLeakGateTest {
         val responderRows = sv.getCurrentResults()
         assertTrue(responderRows.none { it.schema == KokohoSearchView.SchemaKind.PERSON })
         val annexRow = responderRows.firstOrNull {
-            it.schema == KokohoSearchView.SchemaKind.LOCATION && it.targetDetailKey == "loc:sector-annex-1"
+            it.schema == KokohoSearchView.SchemaKind.LOCATION && it.targetDetailKey == "loc:dhs:az-nogales-poe"
         }
         assertNotNull("Sector Annex location row must be visible to RESPONDER", annexRow)
         assertFalse(annexRow!!.metaLine.contains("stationed", ignoreCase = true))
@@ -681,7 +693,7 @@ class RoleAndLeakGateTest {
         // DeviceDetailActivity location & person views for RESPONDER
         val locDetailCtrl = Robolectric.buildActivity(
             DeviceDetailActivity::class.java,
-            Intent(ctx, DeviceDetailActivity::class.java).putExtra(DeviceDetailActivity.EXTRA_MAC, "loc:sector-annex-1")
+            Intent(ctx, DeviceDetailActivity::class.java).putExtra(DeviceDetailActivity.EXTRA_MAC, "loc:dhs:az-nogales-poe")
         ).setup()
         val locDetailAct = locDetailCtrl.get()
         val locTexts = collectAllTexts(locDetailAct.window.decorView)
@@ -710,7 +722,7 @@ class RoleAndLeakGateTest {
 
             assertTrue(KokohoDirectory.isDirectoryAvailable)
             assertTrue(KokohoDirectory.isPersonnelDirectoryAvailable(ctx))
-            assertEquals(3, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
+            assertEquals(3, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
 
             sv.refreshNowSynchronously()
             assertTrue(
@@ -727,7 +739,7 @@ class RoleAndLeakGateTest {
                 intelRows.any { it.schema == KokohoSearchView.SchemaKind.PERSON && it.title == "Dana Supervisor" }
             )
             val intelAnnex = intelRows.firstOrNull {
-                it.schema == KokohoSearchView.SchemaKind.LOCATION && it.targetDetailKey == "loc:sector-annex-1"
+                it.schema == KokohoSearchView.SchemaKind.LOCATION && it.targetDetailKey == "loc:dhs:az-nogales-poe"
             }
             assertNotNull(intelAnnex)
             assertTrue(intelAnnex!!.metaLine.contains("3 stationed"))
@@ -736,7 +748,7 @@ class RoleAndLeakGateTest {
         // DeviceDetailActivity unlocks for INTELLIGENCE/OWNER
         val intelLocCtrl = Robolectric.buildActivity(
             DeviceDetailActivity::class.java,
-            Intent(ctx, DeviceDetailActivity::class.java).putExtra(DeviceDetailActivity.EXTRA_MAC, "loc:sector-annex-1")
+            Intent(ctx, DeviceDetailActivity::class.java).putExtra(DeviceDetailActivity.EXTRA_MAC, "loc:dhs:az-nogales-poe")
         ).setup()
         val intelLocAct = intelLocCtrl.get()
         val intelLocTexts = collectAllTexts(intelLocAct.window.decorView)
@@ -823,7 +835,7 @@ class RoleAndLeakGateTest {
         assertEquals("", purgedMeta.p3Etag)
         assertTrue(purgedMeta.p1SinceMs > 0L)
         assertNull(KokohoDirectory.personById(ctx, "p-supervisor-1"))
-        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
+        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
 
         sv.refreshNowSynchronously()
         assertFalse("Person pill must be pruned on downgrade", sv.getActivePills().any { it.equals("Person", ignoreCase = true) })
@@ -839,14 +851,15 @@ class RoleAndLeakGateTest {
         assertEquals("etag-p3-empty", PriorityVault.readVaultMeta(ctx).p3Etag)
         val p2ResyncedBytes = File(PriorityVault.vaultDir(ctx), PriorityVault.P2_SECTOR_DIR_FILE).readBytes()
         assertFalse("Resynced p2_sector_dir.seal must not contain plaintext leak names", String(p2ResyncedBytes, Charsets.ISO_8859_1).contains("Dana Supervisor"))
-        assertNotNull("Facility locations must survive downgrade resync", KokohoDirectory.locationById(ctx, "loc:sector-annex-1"))
+        assertNotNull("Public facility locations must survive downgrade resync", KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe"))
+        assertNull("Intelligence-only DHS locations must be purged on downgrade resync", KokohoDirectory.locationById(ctx, "loc:dhs:railyard"))
         assertFalse("isDirectoryAvailable must remain false with empty persons", KokohoDirectory.isDirectoryAvailable)
         assertEquals(1, KokohoHubClient.syncedPlates(ctx).size)
 
         sv.refreshNowSynchronously()
         assertFalse(sv.getCurrentSuggestions().any { it.equals("Person", ignoreCase = true) })
         val postSyncAnnex = sv.getCurrentResults().firstOrNull {
-            it.schema == KokohoSearchView.SchemaKind.LOCATION && it.targetDetailKey == "loc:sector-annex-1"
+            it.schema == KokohoSearchView.SchemaKind.LOCATION && it.targetDetailKey == "loc:dhs:az-nogales-poe"
         }
         assertNotNull(postSyncAnnex)
         assertFalse(postSyncAnnex!!.metaLine.contains("stationed", ignoreCase = true))
@@ -949,7 +962,7 @@ class RoleAndLeakGateTest {
             File(PriorityVault.vaultDir(ctx), PriorityVault.P3_EXT_DIR_FILE).exists()
         )
         assertEquals("", PriorityVault.readVaultMeta(ctx).p3Etag)
-        assertNotNull(KokohoDirectory.locationById(ctx, "loc:sector-annex-1"))
+        assertNotNull(KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe"))
         assertNull(KokohoDirectory.personById(ctx, "p-regional-3"))
         assertNull(KokohoDirectory.personById(ctx, "p-supervisor-1"))
         assertFalse(KokohoDirectory.isDirectoryAvailable)
@@ -1207,7 +1220,7 @@ class RoleAndLeakGateTest {
             )
             assertNotNull(
                 "Synced facility location must remain accessible during p2->p3 window",
-                KokohoDirectory.locationById(ctx, "loc:sector-annex-1")
+                KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe")
             )
 
             releaseP3.countDown()
@@ -1218,7 +1231,7 @@ class RoleAndLeakGateTest {
             assertFalse(KokohoDirectory.isDirectoryAvailable)
             assertNull(KokohoDirectory.personById(ctx, "p-regional-3"))
             assertNull(KokohoDirectory.personById(ctx, "p-supervisor-1"))
-            assertNotNull(KokohoDirectory.locationById(ctx, "loc:sector-annex-1"))
+            assertNotNull(KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe"))
         } finally {
             releaseP3.countDown()
         }
@@ -1287,7 +1300,7 @@ class RoleAndLeakGateTest {
                 "p-regional-3 must not leak during 304 p2->p3 window with failed p1",
                 KokohoDirectory.personById(ctx, "p-regional-3")
             )
-            assertNotNull(KokohoDirectory.locationById(ctx, "loc:sector-annex-1"))
+            assertNotNull(KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe"))
 
             releaseP3.countDown()
             assertTrue(syncDone.await(5, TimeUnit.SECONDS))
@@ -1295,7 +1308,7 @@ class RoleAndLeakGateTest {
             assertEquals("", PriorityVault.readVaultMeta(ctx).p3Etag)
             assertFalse(KokohoDirectory.isDirectoryAvailable)
             assertNull(KokohoDirectory.personById(ctx, "p-regional-3"))
-            assertNotNull(KokohoDirectory.locationById(ctx, "loc:sector-annex-1"))
+            assertNotNull(KokohoDirectory.locationById(ctx, "loc:dhs:az-nogales-poe"))
         } finally {
             releaseP3.countDown()
         }
@@ -1322,13 +1335,13 @@ class RoleAndLeakGateTest {
                 title = "Field Liaison",
                 agencyCode = "DHS_HSI",
                 agencyDisplay = "HSI",
-                locationId = "loc:sector-annex-1"
+                locationId = "loc:dhs:az-nogales-poe"
             )
         )
         assertEquals("Local Field Witness", KokohoDirectory.personById(ctx, "user-local-1")?.fullName)
         assertTrue(KokohoDirectory.isPersonnelDirectoryAvailable(ctx))
         assertEquals(1, KokohoDirectory.searchPersons(ctx, "Local Field").size)
-        assertEquals(1, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
+        assertEquals(1, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
 
         // Screen off clears RAM and withholds userPersons even if ensureLoaded runs while screen is off
         ctx.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
@@ -1340,8 +1353,8 @@ class RoleAndLeakGateTest {
         assertFalse(KokohoDirectory.isPersonnelDirectoryAvailable(ctx))
         assertTrue(KokohoDirectory.searchPersons(ctx, "Local Field").isEmpty())
         assertTrue(KokohoDirectory.browsePersons(ctx).isEmpty())
-        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
-        assertTrue(KokohoDirectory.stationedPersonnel(ctx, "loc:sector-annex-1").isEmpty())
+        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
+        assertTrue(KokohoDirectory.stationedPersonnel(ctx, "loc:dhs:az-nogales-poe").isEmpty())
         assertFalse(KokohoDirectory.isDirectoryAvailable)
 
         // Screen on alone restores userPersons cleanly even with no .seal files on disk
@@ -1351,13 +1364,13 @@ class RoleAndLeakGateTest {
         assertEquals("Local Field Witness", KokohoDirectory.personById(ctx, "user-local-1")?.fullName)
         assertTrue(KokohoDirectory.isPersonnelDirectoryAvailable(ctx))
         assertEquals(1, KokohoDirectory.searchPersons(ctx, "Local Field").size)
-        assertEquals(1, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
+        assertEquals(1, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
 
         // Locked without ACTION_SCREEN_OFF also withholds userPersons and restores upon unlock
         PriorityVault.simulateDeviceLockedForTest = true
         assertNull(KokohoDirectory.personById(ctx, "user-local-1"))
         assertFalse(KokohoDirectory.isPersonnelDirectoryAvailable(ctx))
-        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:sector-annex-1"))
+        assertEquals(0, KokohoDirectory.stationedPersonnelCount(ctx, "loc:dhs:az-nogales-poe"))
 
         PriorityVault.simulateDeviceLockedForTest = false
         assertEquals("Local Field Witness", KokohoDirectory.personById(ctx, "user-local-1")?.fullName)

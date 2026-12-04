@@ -25,6 +25,50 @@ object KokohoDirectory {
     private const val LEGACY_EXTRACTED_DB_NAME = "directory.db"
     private const val USER_PERSONS_PREF = "kokoho_user_persons_json"
 
+    /**
+     * Canonical allowlist of publicly signposted federal offices, Ports of Entry,
+     * USCIS customer offices, public ICE detention/check-in offices, and officially
+     * listed Border Patrol stations. Must stay 1:1 with Hub `PUBLIC_FEDERAL_LOCATION_IDS`.
+     *
+     * Any other `FEDERAL` / `DHS_*` / `loc:dhs:*` location fails closed to `Intelligence` only.
+     */
+    internal val PUBLIC_FEDERAL_LOCATION_IDS: Set<String> = setOf(
+        "loc:dhs:cbp-poe",
+        "loc:dhs:cbp-inspection",
+        "loc:dhs:az-nogales-poe",
+        "loc:dhs:uscis",
+        "loc:dhs:az-phx-uscis",
+        "loc:dhs:az-eloy",
+        "loc:dhs:az-florence",
+        "loc:dhs:ice-fo",
+        "loc:dhs:az-phx-ice",
+        "loc:dhs:cbp-hq",
+        "loc:dhs:three-points",
+        "loc:dhs:az-ajo",
+        "loc:dhs:az-casagrande-bp",
+        "loc:dhs:az-douglas-bp",
+        "loc:dhs:az-naco-bp",
+        "loc:dhs:az-nogales-bp",
+        "loc:dhs:az-sonoita-bp",
+        "loc:dhs:az-wellton-bp",
+        "loc:dhs:az-willcox-bp",
+        "loc:dhs:az-yuma-hq",
+        "loc:florence-spc-ice",
+        "loc:florence-cadc-federal"
+    )
+
+    internal fun requiresIntelligence(loc: FacilityLocation): Boolean {
+        val grp = loc.locationGroup.trim()
+        val ag = loc.agencyCode.trim().uppercase(Locale.US)
+        val id = loc.id.trim().lowercase(Locale.US)
+        val isFederal = grp.equals("FEDERAL", ignoreCase = true) ||
+            id.startsWith("loc:dhs:") ||
+            ag.startsWith("DHS_") ||
+            ag in setOf("FEDERAL", "FBI", "DEA", "USMS", "DOJ")
+        if (!isFederal) return false
+        return id !in PUBLIC_FEDERAL_LOCATION_IDS
+    }
+
     private val BUILTIN_SUPPLEMENTAL_LOCATIONS: List<FacilityLocation> = listOf(
         FacilityLocation(
             id = "loc:florence-spc-ice",
@@ -311,6 +355,7 @@ object KokohoDirectory {
         hydratedRevision = currentRev
         if (vaultHydrated != null) {
             for (loc in vaultHydrated.locations) {
+                if (requiresIntelligence(loc) && (!allowIntel || screenLocked)) continue
                 mergedLocations[loc.id] = loc
             }
         }

@@ -863,22 +863,37 @@ class KokohoV1317PrivacyMapAndFieldFixesTest {
     }
 
     @Test
-    fun publicLocationsAssetIncludesUnknownCbpFacilityWithExactCoordinatesAndR6CleanDescriptions() {
+    fun publicLocationsAssetExcludesIntelligenceOnlyDhsSitesAndMaintainsR6CleanDescriptions() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         KokohoDirectory.purgeDecryptedCache(ctx)
         KokohoDirectory.ensureLoaded(ctx)
 
-        val unknownCbp = KokohoDirectory.locationById(ctx, "loc:dhs:unknown-cbp")
-        assertNotNull("Expected bundled public_locations.tsv.gz to contain loc:dhs:unknown-cbp", unknownCbp)
-        assertEquals("loc:dhs:unknown-cbp", unknownCbp!!.id)
-        assertEquals("Unknown CBP", unknownCbp.title)
-        assertEquals("DHS_CBP", unknownCbp.agencyCode)
-        assertEquals(KokohoAgency.DHS_CBP, unknownCbp.agency)
-        assertEquals(32.163639, unknownCbp.lat, 1e-6)
-        assertEquals(-110.895639, unknownCbp.lon, 1e-6)
-        assertEquals("FEDERAL", unknownCbp.locationGroup)
+        val privateIds = listOf(
+            "loc:dhs:unknown-cbp",
+            "loc:dhs:railyard",
+            "loc:dhs:mission-support",
+            "loc:dhs:avw-staging",
+            "loc:dhs:amo",
+            "loc:dhs:dea",
+            "loc:dhs:opr",
+            "loc:dhs:cbp-sector-support",
+            "loc:dhs:investigations"
+        )
+        for (pid in privateIds) {
+            assertNull(
+                "Bundled public_locations.tsv.gz must NOT include intelligence-only site $pid",
+                KokohoDirectory.locationById(ctx, pid)
+            )
+        }
+        val publicCbpHq = KokohoDirectory.locationById(ctx, "loc:dhs:cbp-hq")
+        assertNotNull("Publicly signposted loc:dhs:cbp-hq must remain available", publicCbpHq)
+        assertEquals(KokohoAgency.DHS_CBP, publicCbpHq!!.agency)
 
         for (loc in KokohoDirectory.allLocations(ctx)) {
+            assertFalse(
+                "Bundled public location ${loc.id} must not require Intelligence role",
+                KokohoDirectory.requiresIntelligence(loc)
+            )
             val hay = "${loc.title}\n${loc.address}\n${loc.description}"
             assertFalse("Location ${loc.id} contains em-dash", hay.contains(Char(0x2014)))
             assertFalse("Location ${loc.id} contains en-dash", hay.contains(Char(0x2013)))

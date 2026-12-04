@@ -696,20 +696,21 @@ class KokohoV130FieldReplayAndHygieneTest {
         val allLocs = KokohoDirectory.allLocations(ctx)
         assertTrue("Expected > 500 AZ public safety + federal locations, got ${allLocs.size}", allLocs.size > 500)
 
-        // Common public-safe locations present in BOTH public and internal builds with exact custom titles
+        // Publicly signposted federal locations present in public bundle
         val titles = allLocs.map { it.title }.toSet()
         for (expectedCommon in listOf(
             "CBP HQ",
             "ICE FO",
-            "Mission Support",
-            "AMO",
-            "Railyard",
             "Three Points CBP",
             "CBP Port of Entry",
             "CBP Inspection Area",
             "USCIS"
         )) {
             assertTrue("Expected exact custom location title '$expectedCommon' in ${BuildConfig.RELEASE_CHANNEL}", expectedCommon in titles)
+        }
+        // Non-public operational DHS sites must NOT be bundled in public_locations.tsv.gz
+        for (restrictedTitle in listOf("Mission Support", "AMO", "Railyard", "Unknown CBP", "Marana Staging (AVW)")) {
+            assertFalse("Restricted DHS site '$restrictedTitle' must not be in public bundle", restrictedTitle in titles)
         }
         assertFalse("Old 'Main CBP HQ' title must not appear (must be 'CBP HQ' without 'Main')", "Main CBP HQ" in titles)
         // Verify publicly listed Police Stations, Substations, and Fire Departments are included
@@ -718,16 +719,13 @@ class KokohoV130FieldReplayAndHygieneTest {
 
         if (BuildConfig.RELEASE_CHANNEL == "public") {
             assertFalse("Public build must not package extended SQLite directory", KokohoDirectory.isDirectoryAvailable)
-            assertTrue("Public build must label DEA publicly as 'DEA Tucson District Office'", "DEA Tucson District Office" in titles)
-            val amoPublic = allLocs.first { it.title == "AMO" }
-            assertFalse("Public AMO address must omit hangar building number", amoPublic.address.contains("1237"))
             assertEquals("Public build must return 0 packaged directory persons", 0, KokohoDirectory.searchPersons(ctx, "Agent").size)
         }
 
         // Real Production-Path Location Click Assertion (exercising DeviceDetailActivity.openLocation -> Shadow started Intent -> rendered DOM text!)
         val launcherAct = Robolectric.buildActivity(AppCompatActivity::class.java).setup().get()
         val sampleTargets = listOf(
-            allLocs.first { it.title == "AMO" },
+            allLocs.first { it.title == "ICE FO" },
             allLocs.first { it.title == "CBP HQ" },
             allLocs.first { it.locationGroup == "POLICE" },
             allLocs.first { it.locationGroup == "FIRE" }
