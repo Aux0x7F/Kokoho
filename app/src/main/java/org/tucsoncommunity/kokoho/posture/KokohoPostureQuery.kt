@@ -171,19 +171,30 @@ object KokohoPostureQuery {
         val mapThreats = byUuid.values
             .filter { t ->
                 if (KokohoSignatures.isEntityWhitelisted(context, t.uuid)) return@filter false
-                if (!milAllowed && (t.agency == KokohoAgency.MILITARY ||
-                        KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, "${t.label} ${t.recurrenceSummary}"))) {
-                    return@filter false
+                val combinedMilLabel = "${t.label} ${t.recurrenceSummary}"
+                val isMilitaryThreat = t.agency == KokohoAgency.MILITARY ||
+                    KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, combinedMilLabel)
+                val facetKeys = t.evidenceSources.map { it.facetKey }
+                if (isMilitaryThreat) {
+                    val branchFacets = if (!t.aircraftHex.isNullOrBlank()) facetKeys + "adsb:icao:${t.aircraftHex}" else facetKeys
+                    val milBranchVisible = if (t.isAircraft) {
+                        KokohoSignatures.isMilitaryAircraftVisible(context, combinedMilLabel, branchFacets, exactAgency = t.agency.id)
+                    } else {
+                        KokohoSignatures.isMilitaryEntityVisible(context, combinedMilLabel, branchFacets, exactAgency = t.agency.id)
+                    }
+                    if (!milAllowed || !milBranchVisible) return@filter false
                 }
                 val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
                 val withinWindow = ageMs <= mapVisibilityMs
                 withinWindow && when {
+                    isMilitaryThreat && t.isAircraft -> isAircraftAllowedOnMapByCautionPolicy(context, t)
+                    isMilitaryThreat -> true
                     t.isAircraft -> isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, mapVisible) &&
                         isAircraftAllowedOnMapByCautionPolicy(context, t)
                     t.isDrone -> KokohoAgency.DRONE in mapVisible &&
                         isDroneAllowedByCautionPolicy(context, t, forAlert = false) &&
-                        KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }) > -0.85
-                    t.agency == KokohoAgency.SUSPICIOUS -> (KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }) > -0.75) &&
+                        KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, facetKeys) > -0.85
+                    t.agency == KokohoAgency.SUSPICIOUS -> (KokohoSignatures.suspicionFeedbackWeight(context, t.uuid, t.aircraftHex, facetKeys) > -0.75) &&
                         (KokohoAgency.SUSPICIOUS in mapVisible || mapVisible.any { it.isDhs || it == KokohoAgency.FEDERAL })
                     else -> KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, mapVisible)
                 }

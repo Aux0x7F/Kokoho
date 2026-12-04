@@ -44,10 +44,68 @@ object KokohoOntologyCatalog {
     private const val KEY_MAP_HEAT_OVERLAY_ENABLED = "map_heat_overlay_enabled_v1"
     private const val KEY_MAP_CONFIRMATION_FILTER = "map_confirmation_filter_v1"
     private const val KEY_MAP_MILITARY_ENABLED = "map_military_enabled_v1"
+    private const val KEY_MIL_EYE_BRANCHES = "mil_eye_branches_v1"
+    private const val KEY_MIL_AIR_BRANCHES = "mil_air_branches_v1"
+    private const val KEY_MIL_ALARM_BRANCHES = "mil_alarm_branches_v1"
     private const val KEY_ADSB_ENABLED = "adsb_enabled"
     private const val KEY_DRONE_ENABLED = "drone_detection_enabled"
     private const val KEY_ENABLED_AIRCRAFT_AGENCIES = "enabled_aircraft_agencies"
     private const val ASSET_FILE = "kokoho_signatures.json"
+
+    val ALL_MILITARY_BRANCH_IDS: Set<String> = linkedSetOf(
+        "DOD_NG", "DOD_ARMY", "DOD_USAF", "DOD_USN", "DOD_PMC"
+    )
+    val ALERTABLE_MILITARY_BRANCH_IDS: Set<String> = linkedSetOf(
+        "DOD_NG", "DOD_ARMY", "DOD_USAF", "DOD_USN"
+    )
+
+    data class OntologyRfChannelRule(
+        val freqMinHz: Long,
+        val freqMaxHz: Long,
+        val who: String,
+        val branch: String? = null,
+        val shortOverride: String? = null,
+        val regionBbox: DoubleArray? = null,
+        val label: String = "",
+        val isRepeater: Boolean = false,
+        val isRepeaterCapable: Boolean = false
+    ) {
+        fun matchesFrequency(hz: Long, toleranceHz: Long = 2_500L): Boolean =
+            hz in (freqMinHz - toleranceHz)..(freqMaxHz + toleranceHz)
+
+        fun matchesRegion(lat: Double?, lon: Double?, allowNullForRepeater: Boolean = true): Boolean {
+            val bb = regionBbox ?: return true
+            if (bb.size < 4) return true
+            if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) {
+                return lat in bb[0]..bb[2] && lon in bb[1]..bb[3]
+            }
+            return allowNullForRepeater && isRepeater
+        }
+    }
+
+    private data class ParsedOntologyBundle(
+        val threatLeaning: Map<String, Boolean>,
+        val commercialDisconfirmKeywords: Set<String>,
+        val rfChannelRules: List<OntologyRfChannelRule>
+    )
+
+    private val FALLBACK_COMMERCIAL_DISCONFIRM_KEYWORDS: Set<String> = setOf(
+        "bsro-autel", "maxisys", "maxitpms", "maxicheck", "autel-obd", "firestone"
+    )
+
+    private val FALLBACK_MILITARY_RF_RULES: List<OntologyRfChannelRule> = listOf(
+        OntologyRfChannelRule(407_800_000L, 410_300_000L, "MILITARY", "DOD_USAF", null, null, "Davis-Monthan DoD Trunk", true, true),
+        OntologyRfChannelRule(406_150_000L, 407_799_000L, "MILITARY", "DOD_USAF", null, doubleArrayOf(31.8, -111.5, 32.6, -110.3), "Davis-Monthan AFB Base UHF", true, true),
+        OntologyRfChannelRule(415_150_000L, 419_300_000L, "MILITARY", "DOD_USAF", null, doubleArrayOf(31.8, -111.5, 32.6, -110.3), "Davis-Monthan DoD Trunk Input", false, true),
+        OntologyRfChannelRule(406_150_000L, 412_000_000L, "MILITARY", "DOD_ARMY", null, doubleArrayOf(31.2, -110.7, 32.0, -109.5), "Fort Huachuca / Libby AAF DoD UHF", true, true),
+        OntologyRfChannelRule(406_150_000L, 410_500_000L, "MILITARY", "DOD_USAF", null, doubleArrayOf(32.4, -113.6, 33.9, -111.5), "Luke AFB / Goldwater Range DoD UHF", true, true),
+        OntologyRfChannelRule(406_150_000L, 410_500_000L, "MILITARY", "DOD_USN", null, doubleArrayOf(32.3, -114.9, 33.5, -113.6), "MCAS Yuma / YPG DoD UHF", true, true),
+        OntologyRfChannelRule(163_410_000L, 163_465_000L, "MILITARY", "DOD_ARMY", null, doubleArrayOf(31.2, -110.7, 32.0, -109.5), "Fort Huachuca Range / Base VHF", true, true),
+        OntologyRfChannelRule(163_485_000L, 163_515_000L, "MILITARY", "DOD_NG", null, null, "DoD / National Guard Base & Fire VHF", true, true),
+        OntologyRfChannelRule(163_535_000L, 163_590_000L, "MILITARY", "DOD_NG", null, doubleArrayOf(32.1, -112.0, 33.1, -110.7), "AZ ARNG Silverbell / Range VHF", true, true),
+        OntologyRfChannelRule(165_085_000L, 165_115_000L, "MILITARY", "DOD_ARMY", null, null, "DoD Base / Corps of Engineers VHF", true, true),
+        OntologyRfChannelRule(173_585_000L, 173_590_000L, "MILITARY", "DOD_USAF", null, null, "DoD Airfield / Security VHF", true, true)
+    )
 
     @Volatile
     private var loaded = false
@@ -74,53 +132,161 @@ object KokohoOntologyCatalog {
     @Volatile
     private var ontologyThreatLeaningMap: Map<String, Boolean>? = null
 
-    private fun parseOntologyThreatLeaning(rawJson: String): Map<String, Boolean> {
-        if (rawJson.isBlank()) return emptyMap()
+    @Volatile
+    private var ontologyCommercialDisconfirmKeywords: Set<String>? = null
+
+    @Volatile
+    private var ontologyRfChannelRules: List<OntologyRfChannelRule>? = null
+
+    private fun parseOntologyBundle(rawJson: String): ParsedOntologyBundle? {
+        if (rawJson.isBlank()) return null
         return runCatching {
             val root = org.json.JSONObject(rawJson)
-            val arr = root.optJSONArray("who_nodes") ?: return emptyMap()
-            val out = HashMap<String, Boolean>(arr.length())
-            for (i in 0 until arr.length()) {
-                val node = arr.optJSONObject(i) ?: continue
-                val code = node.optString("code", "").trim().uppercase()
-                if (code.isNotEmpty()) {
-                    out[code] = if (code == "DHS_FPS") false else node.optBoolean("threat_leaning", false)
+            val whoArr = root.optJSONArray("who_nodes")
+            val threatMap = HashMap<String, Boolean>(whoArr?.length() ?: 0)
+            if (whoArr != null) {
+                for (i in 0 until whoArr.length()) {
+                    val node = whoArr.optJSONObject(i) ?: continue
+                    val code = node.optString("code", "").trim().uppercase(java.util.Locale.US)
+                    if (code.isNotEmpty()) {
+                        threatMap[code] = if (code == "DHS_FPS") false else node.optBoolean("threat_leaning", false)
+                    }
                 }
             }
-            out
-        }.getOrDefault(emptyMap())
+            val kwArr = root.optJSONArray("commercial_disconfirm_keywords")
+            val kwSet = LinkedHashSet<String>((kwArr?.length() ?: 0) + FALLBACK_COMMERCIAL_DISCONFIRM_KEYWORDS.size)
+            kwSet.addAll(FALLBACK_COMMERCIAL_DISCONFIRM_KEYWORDS)
+            if (kwArr != null) {
+                for (i in 0 until kwArr.length()) {
+                    val kw = kwArr.optString(i, "").trim().lowercase(java.util.Locale.US)
+                    if (kw.isNotEmpty()) kwSet.add(kw)
+                }
+            }
+            val rfArr = root.optJSONArray("rf_channel_rules")
+            val rfRules = ArrayList<OntologyRfChannelRule>(rfArr?.length() ?: 0)
+            if (rfArr != null) {
+                for (i in 0 until rfArr.length()) {
+                    val r = rfArr.optJSONObject(i) ?: continue
+                    val minMhz = r.optDouble("freq_mhz_min", Double.NaN)
+                    val maxMhz = r.optDouble("freq_mhz_max", Double.NaN)
+                    if (!minMhz.isFinite() || !maxMhz.isFinite() || minMhz <= 0.0 || maxMhz < minMhz) continue
+                    val bbArr = r.optJSONArray("region_bbox")
+                    val bbox = if (bbArr != null && bbArr.length() >= 4) {
+                        val b0 = bbArr.optDouble(0, Double.NaN)
+                        val b1 = bbArr.optDouble(1, Double.NaN)
+                        val b2 = bbArr.optDouble(2, Double.NaN)
+                        val b3 = bbArr.optDouble(3, Double.NaN)
+                        if (b0.isFinite() && b1.isFinite() && b2.isFinite() && b3.isFinite()) {
+                            doubleArrayOf(b0, b1, b2, b3)
+                        } else null
+                    } else null
+                    val who = r.optString("who", "").trim().uppercase(java.util.Locale.US)
+                    val branch = r.optString("branch", "").trim().uppercase(java.util.Locale.US).takeIf { it.isNotEmpty() }
+                    val shortOverride = r.optString("short_override", "").trim().takeIf { it.isNotEmpty() }
+                    val label = r.optString("label", "").trim()
+                    rfRules += OntologyRfChannelRule(
+                        freqMinHz = kotlin.math.round(minMhz * 1_000_000.0).toLong(),
+                        freqMaxHz = kotlin.math.round(maxMhz * 1_000_000.0).toLong(),
+                        who = who,
+                        branch = branch,
+                        shortOverride = shortOverride,
+                        regionBbox = bbox,
+                        label = label,
+                        isRepeater = r.optBoolean("is_repeater", false),
+                        isRepeaterCapable = r.optBoolean("is_repeater_capable", false)
+                    )
+                }
+            }
+            ParsedOntologyBundle(threatMap, kwSet, rfRules)
+        }.getOrNull()
+    }
+
+    private fun ensureOntologyBundleLoaded(context: Context? = null) {
+        if (ontologyThreatLeaningMap != null && ontologyCommercialDisconfirmKeywords != null && ontologyRfChannelRules != null) {
+            return
+        }
+        synchronized(this) {
+            if (ontologyThreatLeaningMap != null && ontologyCommercialDisconfirmKeywords != null && ontologyRfChannelRules != null) {
+                return
+            }
+            val effectiveCtx = context ?: org.tucsoncommunity.kokoho.KokohoApp.appContext
+            var parsed: ParsedOntologyBundle? = null
+            if (effectiveCtx != null) {
+                parsed = runCatching {
+                    effectiveCtx.assets.open(ONTOLOGY_ASSET_FILE).use { stream ->
+                        parseOntologyBundle(stream.bufferedReader(Charsets.UTF_8).readText())
+                    }
+                }.getOrNull()
+            }
+            if (parsed == null && KokohoGraphNative.ensureLoaded()) {
+                parsed = parseOntologyBundle(runCatching { KokohoGraphNative.nativeOntologyJson() }.getOrDefault(""))
+            }
+            if (parsed != null) {
+                if (parsed.threatLeaning.isNotEmpty()) ontologyThreatLeaningMap = parsed.threatLeaning
+                if (parsed.commercialDisconfirmKeywords.isNotEmpty()) ontologyCommercialDisconfirmKeywords = parsed.commercialDisconfirmKeywords
+                if (parsed.rfChannelRules.isNotEmpty()) ontologyRfChannelRules = parsed.rfChannelRules
+            }
+        }
     }
 
     private fun ensureOntologyThreatLeaningMap(context: Context? = null): Map<String, Boolean> {
-        ontologyThreatLeaningMap?.takeIf { it.isNotEmpty() }?.let { return it }
-        synchronized(this) {
-            ontologyThreatLeaningMap?.takeIf { it.isNotEmpty() }?.let { return it }
-            var parsed: Map<String, Boolean> = emptyMap()
-            if (context != null) {
-                parsed = runCatching {
-                    context.assets.open(ONTOLOGY_ASSET_FILE).use { stream ->
-                        parseOntologyThreatLeaning(stream.bufferedReader(Charsets.UTF_8).readText())
-                    }
-                }.getOrDefault(emptyMap())
-            }
-            if (parsed.isEmpty() && KokohoGraphNative.ensureLoaded()) {
-                parsed = parseOntologyThreatLeaning(runCatching { KokohoGraphNative.nativeOntologyJson() }.getOrDefault(""))
-            }
-            if (parsed.isNotEmpty()) {
-                ontologyThreatLeaningMap = parsed
-            }
-            return parsed
-        }
+        ensureOntologyBundleLoaded(context)
+        return ontologyThreatLeaningMap ?: emptyMap()
     }
 
     fun isOntologyThreatLeaning(agencyId: String, fallback: Boolean = false): Boolean {
         val map = ensureOntologyThreatLeaningMap(null)
-        return map[agencyId.trim().uppercase()] ?: fallback
+        return map[agencyId.trim().uppercase(java.util.Locale.US)] ?: fallback
     }
 
+    fun commercialDisconfirmKeywords(context: Context? = null): Set<String> {
+        ensureOntologyBundleLoaded(context)
+        return ontologyCommercialDisconfirmKeywords ?: FALLBACK_COMMERCIAL_DISCONFIRM_KEYWORDS
+    }
+
+    fun matchesCommercialDisconfirmKeyword(text: String?, context: Context? = null): Boolean {
+        val low = text?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        if (low.isEmpty()) return false
+        return commercialDisconfirmKeywords(context).any { kw -> kw.isNotEmpty() && low.contains(kw) }
+    }
+
+    fun ontologyRfChannelRules(context: Context? = null): List<OntologyRfChannelRule> {
+        ensureOntologyBundleLoaded(context)
+        return ontologyRfChannelRules ?: FALLBACK_MILITARY_RF_RULES
+    }
+
+    fun matchOntologyRfRule(
+        hz: Long,
+        lat: Double? = null,
+        lon: Double? = null,
+        toleranceHz: Long = 2_500L,
+        militaryOnly: Boolean = false,
+        context: Context? = null
+    ): OntologyRfChannelRule? {
+        val rules = ontologyRfChannelRules(context)
+        var bestRegional: OntologyRfChannelRule? = null
+        var bestGlobal: OntologyRfChannelRule? = null
+        for (rule in rules) {
+            if (militaryOnly && !rule.who.equals("MILITARY", ignoreCase = true)) continue
+            if (!rule.matchesFrequency(hz, toleranceHz)) continue
+            if (!rule.matchesRegion(lat, lon, allowNullForRepeater = true)) continue
+            if (rule.regionBbox != null) {
+                if (bestRegional == null || (!bestRegional.isRepeater && rule.isRepeater)) {
+                    bestRegional = rule
+                }
+            } else {
+                if (bestGlobal == null || (!bestGlobal.isRepeater && rule.isRepeater)) {
+                    bestGlobal = rule
+                }
+            }
+        }
+        return bestRegional ?: bestGlobal
+    }
 
     internal fun clearOntologyCacheInMemory() {
         ontologyThreatLeaningMap = null
+        ontologyCommercialDisconfirmKeywords = null
+        ontologyRfChannelRules = null
     }
 
     /**
@@ -289,15 +455,15 @@ object KokohoOntologyCatalog {
                 ),
                 OrgUnitNode(
                     id = "FED_MIL",
-                    genericLabel = "Military (Aircraft)",
+                    genericLabel = "Military",
                     agencies = setOf(KokohoAgency.MILITARY),
                     isMilitaryBranch = true,
-                    requiresIntelligence = false,
+                    requiresIntelligence = true,
                     children = listOf(
-                        OrgUnitNode("DOD_NG", "National Guard", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_ARMY", "Army", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_USAF", "Air Force", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
-                        OrgUnitNode("DOD_USN", "Navy / USMC", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = false),
+                        OrgUnitNode("DOD_NG", "National Guard", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = true),
+                        OrgUnitNode("DOD_ARMY", "Army", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = true),
+                        OrgUnitNode("DOD_USAF", "Air Force", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = true),
+                        OrgUnitNode("DOD_USN", "Navy / USMC", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = true),
                         OrgUnitNode("DOD_PMC", "Private Military Contractors", agencies = setOf(KokohoAgency.MILITARY), isMilitaryBranch = true, requiresIntelligence = true)
                     )
                 )
@@ -817,36 +983,269 @@ object KokohoOntologyCatalog {
         }
     }
 
+    private val MIL_NG_REGEX = Regex("\\b(NATIONAL GUARD|ARNG|AZ ANG|AZ ARNG|ANG|SILVERBELL)\\b")
+    private val MIL_USN_REGEX = Regex("\\b(NAVY|MARINE|MARINES|USMC|USN|MCAS)\\b")
+    private val MIL_ARMY_REGEX = Regex("\\b(ARMY|HUACHUCA|LIBBY AAF|CORPS OF ENGINEERS)\\b")
+    private val MIL_USAF_REGEX = Regex("\\b(AIR FORCE|USAF|DAVIS-MONTHAN|LUKE)\\b")
+
     /**
-     * Discreet Military airspace/corridor filter (`include_military=1`), strictly gated on
-     * `DeviceTrustManager.hasIntelligenceAccess(context)` (`INTELLIGENCE` or `OWNER`).
+     * Resolves a military entity/track/RF signal into one of the five canonical DoD branches:
+     * `"DOD_PMC"`, `"DOD_NG"`, `"DOD_ARMY"`, `"DOD_USN"`, or `"DOD_USAF"` (default fallback).
      */
-    fun isMapMilitaryEnabled(context: Context): Boolean {
-        return KokohoPrefsStore.settings(context)
-            .getBoolean(KEY_MAP_MILITARY_ENABLED, false)
+    fun resolveMilitaryBranchId(
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): String {
+        val exactUp = exactAgency?.trim()?.uppercase(java.util.Locale.US).orEmpty()
+        val hexFromFacet = facets.firstNotNullOfOrNull { f ->
+            val trimmed = f.trim()
+            if (trimmed.startsWith("adsb:icao:", ignoreCase = true) || trimmed.startsWith("icao:", ignoreCase = true)) {
+                trimmed.substringAfterLast(':').trim().removePrefix("~").uppercase(java.util.Locale.US).takeIf { it.length == 6 }
+            } else {
+                null
+            }
+        }
+        val facetTokens = facets.map { it.trim().uppercase(java.util.Locale.US) }
+        val combinedUp = buildString {
+            append(label.trim().uppercase(java.util.Locale.US))
+            if (!owner.isNullOrBlank()) {
+                append(' ')
+                append(owner.trim().uppercase(java.util.Locale.US))
+            }
+            if (exactUp.isNotEmpty()) {
+                append(' ')
+                append(exactUp)
+            }
+            for (ft in facetTokens) {
+                append(' ')
+                append(ft)
+            }
+        }
+
+        if (exactUp == "DOD_PMC" ||
+            exactUp == "PRIVATE_MILITARY_CONTRACTOR" ||
+            facetTokens.any { it == "WHO:PRIVATE_MILITARY_CONTRACTOR" || it == "WHO:DOD_PMC" || it == "DOD_PMC" || it == "MIL:BRANCH:DOD_PMC" } ||
+            combinedUp.contains("PRIVATE MILITARY CONTRACTOR") ||
+            combinedUp.contains("DOD_PMC") ||
+            KokohoAviationRules.isPmc(owner = owner, hex = hexFromFacet, label = label)
+        ) {
+            return "DOD_PMC"
+        }
+        if (exactUp == "DOD_NG" ||
+            facetTokens.any { it == "WHO:DOD_NG" || it == "MIL:BRANCH:DOD_NG" || it == "DOD_NG" } ||
+            MIL_NG_REGEX.containsMatchIn(combinedUp)
+        ) {
+            return "DOD_NG"
+        }
+        if (exactUp == "DOD_USN" ||
+            exactUp == "DOD_USN_USMC" ||
+            facetTokens.any { it == "WHO:DOD_USN" || it == "MIL:BRANCH:DOD_USN" || it == "DOD_USN" } ||
+            MIL_USN_REGEX.containsMatchIn(combinedUp)
+        ) {
+            return "DOD_USN"
+        }
+        if (exactUp == "DOD_ARMY" ||
+            facetTokens.any { it == "WHO:DOD_ARMY" || it == "MIL:BRANCH:DOD_ARMY" || it == "DOD_ARMY" } ||
+            ((MIL_ARMY_REGEX.containsMatchIn(combinedUp) || combinedUp.contains("U.S. ARMY") || combinedUp.contains("USA ")) &&
+                !MIL_USAF_REGEX.containsMatchIn(combinedUp) &&
+                !MIL_NG_REGEX.containsMatchIn(combinedUp))
+        ) {
+            return "DOD_ARMY"
+        }
+        if (exactUp == "DOD_USAF" ||
+            facetTokens.any { it == "WHO:DOD_USAF" || it == "MIL:BRANCH:DOD_USAF" || it == "DOD_USAF" } ||
+            MIL_USAF_REGEX.containsMatchIn(combinedUp)
+        ) {
+            return "DOD_USAF"
+        }
+        return "DOD_USAF"
     }
 
-    fun setMapMilitaryEnabled(context: Context, enabled: Boolean) {
-        KokohoPrefsStore.settings(context).edit {
-            putBoolean(KEY_MAP_MILITARY_ENABLED, enabled)
+    private fun readRawMilitaryBranchSet(context: Context, key: String, allowPmc: Boolean = true): MutableSet<String> {
+        val prefs = KokohoPrefsStore.settings(context)
+        val saved = prefs.getStringSet(key, null)
+        if (saved == null) {
+            // Backwards-compatible migration if legacy boolean was previously persisted without branch sets
+            if (key != KEY_MIL_ALARM_BRANCHES && prefs.getBoolean(KEY_MAP_MILITARY_ENABLED, false)) {
+                return ALL_MILITARY_BRANCH_IDS.toMutableSet()
+            }
+            return linkedSetOf()
         }
-        setAgenciesMapVisible(context, setOf(KokohoAgency.MILITARY), enabled)
-        setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), enabled)
-        if (!enabled) {
-            setAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
+        val valid = if (allowPmc) ALL_MILITARY_BRANCH_IDS else ALERTABLE_MILITARY_BRANCH_IDS
+        return saved.map { it.trim().uppercase(java.util.Locale.US) }.filterTo(linkedSetOf()) { it in valid }
+    }
+
+    private fun persistMilitaryBranchSets(
+        context: Context,
+        eye: Set<String>,
+        air: Set<String>,
+        alarm: Set<String>
+    ) {
+        val cleanEye = eye.filterTo(linkedSetOf()) { it in ALL_MILITARY_BRANCH_IDS }
+        val cleanAir = air.filterTo(linkedSetOf()) { it in ALL_MILITARY_BRANCH_IDS }
+        val cleanAlarm = alarm.filterTo(linkedSetOf()) { it in ALERTABLE_MILITARY_BRANCH_IDS }
+        val anyVisual = cleanEye.isNotEmpty() || cleanAir.isNotEmpty()
+        KokohoPrefsStore.settings(context).edit {
+            putStringSet(KEY_MIL_EYE_BRANCHES, cleanEye)
+            putStringSet(KEY_MIL_AIR_BRANCHES, cleanAir)
+            putStringSet(KEY_MIL_ALARM_BRANCHES, cleanAlarm)
+            putBoolean(KEY_MAP_MILITARY_ENABLED, anyVisual)
+        }
+        setAgenciesMapVisible(context, setOf(KokohoAgency.MILITARY), cleanEye.isNotEmpty())
+        setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), cleanAir.isNotEmpty())
+        setAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), cleanAlarm.isNotEmpty())
+        if (!anyVisual) {
             KokohoHubClient.purgeCachedMilitary()
             KokohoPostureEngine.purgeCachedMilitary(context)
             org.tucsoncommunity.kokoho.online.PoliceAircraft.purgeMilitaryTrails()
         }
     }
 
+    fun getMilitaryEyeBranches(context: Context): Set<String> {
+        if (!DeviceTrustManager.hasIntelligenceAccess(context)) return emptySet()
+        return readRawMilitaryBranchSet(context, KEY_MIL_EYE_BRANCHES, allowPmc = true)
+    }
+
+    fun getMilitaryAirBranches(context: Context): Set<String> {
+        if (!DeviceTrustManager.hasIntelligenceAccess(context)) return emptySet()
+        return readRawMilitaryBranchSet(context, KEY_MIL_AIR_BRANCHES, allowPmc = true)
+    }
+
+    fun getMilitaryAlarmBranches(context: Context): Set<String> {
+        if (!DeviceTrustManager.hasIntelligenceAccess(context)) return emptySet()
+        return readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false)
+    }
+
+    fun setMilitaryBranchEye(context: Context, branchId: String, enabled: Boolean): Set<String> {
+        val norm = branchId.trim().uppercase(java.util.Locale.US)
+        val eye = readRawMilitaryBranchSet(context, KEY_MIL_EYE_BRANCHES, allowPmc = true)
+        val air = readRawMilitaryBranchSet(context, KEY_MIL_AIR_BRANCHES, allowPmc = true)
+        val alarm = readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false)
+        if (norm in ALL_MILITARY_BRANCH_IDS) {
+            if (enabled) eye.add(norm) else eye.remove(norm)
+        }
+        val nextAlarm = if (eye.isEmpty() && air.isEmpty()) emptySet() else alarm
+        persistMilitaryBranchSets(context, eye, air, nextAlarm)
+        return getMilitaryEyeBranches(context)
+    }
+
+    fun setMilitaryBranchAir(context: Context, branchId: String, enabled: Boolean): Set<String> {
+        val norm = branchId.trim().uppercase(java.util.Locale.US)
+        val eye = readRawMilitaryBranchSet(context, KEY_MIL_EYE_BRANCHES, allowPmc = true)
+        val air = readRawMilitaryBranchSet(context, KEY_MIL_AIR_BRANCHES, allowPmc = true)
+        val alarm = readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false)
+        if (norm in ALL_MILITARY_BRANCH_IDS) {
+            if (enabled) air.add(norm) else air.remove(norm)
+        }
+        val nextAlarm = if (eye.isEmpty() && air.isEmpty()) emptySet() else alarm
+        persistMilitaryBranchSets(context, eye, air, nextAlarm)
+        return getMilitaryAirBranches(context)
+    }
+
+    fun setMilitaryBranchAlarm(context: Context, branchId: String, enabled: Boolean): Set<String> {
+        val norm = branchId.trim().uppercase(java.util.Locale.US)
+        val eye = readRawMilitaryBranchSet(context, KEY_MIL_EYE_BRANCHES, allowPmc = true)
+        val air = readRawMilitaryBranchSet(context, KEY_MIL_AIR_BRANCHES, allowPmc = true)
+        val alarm = readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false)
+        // DOD_PMC is never allowed in alarm branches because PMC alerts are suppressed.
+        if (norm in ALERTABLE_MILITARY_BRANCH_IDS) {
+            if (enabled) alarm.add(norm) else alarm.remove(norm)
+        }
+        persistMilitaryBranchSets(context, eye, air, alarm)
+        return getMilitaryAlarmBranches(context)
+    }
+
+    fun setAllMilitaryEye(context: Context, enabled: Boolean): Set<String> {
+        val eye = if (enabled) ALL_MILITARY_BRANCH_IDS else emptySet()
+        val air = readRawMilitaryBranchSet(context, KEY_MIL_AIR_BRANCHES, allowPmc = true)
+        val alarm = if (eye.isEmpty() && air.isEmpty()) emptySet() else readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false)
+        persistMilitaryBranchSets(context, eye, air, alarm)
+        return getMilitaryEyeBranches(context)
+    }
+
+    fun setAllMilitaryAir(context: Context, enabled: Boolean): Set<String> {
+        val eye = readRawMilitaryBranchSet(context, KEY_MIL_EYE_BRANCHES, allowPmc = true)
+        val air = if (enabled) ALL_MILITARY_BRANCH_IDS else emptySet()
+        val alarm = if (eye.isEmpty() && air.isEmpty()) emptySet() else readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false)
+        persistMilitaryBranchSets(context, eye, air, alarm)
+        return getMilitaryAirBranches(context)
+    }
+
+    fun setAllMilitaryAlarm(context: Context, enabled: Boolean): Set<String> {
+        val eye = readRawMilitaryBranchSet(context, KEY_MIL_EYE_BRANCHES, allowPmc = true)
+        val air = readRawMilitaryBranchSet(context, KEY_MIL_AIR_BRANCHES, allowPmc = true)
+        val alarm = if (enabled) ALERTABLE_MILITARY_BRANCH_IDS else emptySet()
+        persistMilitaryBranchSets(context, eye, air, alarm)
+        return getMilitaryAlarmBranches(context)
+    }
+
+    fun isMilitaryEntityVisible(
+        context: Context,
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): Boolean {
+        val branches = getMilitaryEyeBranches(context)
+        if (branches.isEmpty()) return false
+        return resolveMilitaryBranchId(label, facets, owner, exactAgency) in branches
+    }
+
+    fun isMilitaryAircraftVisible(
+        context: Context,
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): Boolean {
+        val branches = getMilitaryAirBranches(context)
+        if (branches.isEmpty()) return false
+        return resolveMilitaryBranchId(label, facets, owner, exactAgency) in branches
+    }
+
+    fun isMilitaryAlertEnabled(
+        context: Context,
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): Boolean {
+        val branches = getMilitaryAlarmBranches(context)
+        if (branches.isEmpty()) return false
+        val branch = resolveMilitaryBranchId(label, facets, owner, exactAgency)
+        return branch != "DOD_PMC" && branch in branches
+    }
+
+    /**
+     * Discreet Military airspace/corridor filter (`include_military=1`), strictly gated on
+     * `DeviceTrustManager.hasIntelligenceAccess(context)` (`INTELLIGENCE` or `OWNER`).
+     * True whenever ANY Military branch eye OR aircraft toggle is enabled.
+     */
+    fun isMapMilitaryEnabled(context: Context): Boolean =
+        DeviceTrustManager.hasIntelligenceAccess(context) &&
+            (getMilitaryEyeBranches(context).isNotEmpty() || getMilitaryAirBranches(context).isNotEmpty())
+
+    fun setMapMilitaryEnabled(context: Context, enabled: Boolean) {
+        val branches = if (enabled) ALL_MILITARY_BRANCH_IDS else emptySet()
+        val alarm = if (enabled) readRawMilitaryBranchSet(context, KEY_MIL_ALARM_BRANCHES, allowPmc = false) else emptySet()
+        persistMilitaryBranchSets(context, branches, branches, alarm)
+    }
+
     fun clearMilitaryOnRevocation(context: Context) {
         KokohoPrefsStore.settings(context).edit {
             remove(KEY_MAP_MILITARY_ENABLED)
+            remove(KEY_MIL_EYE_BRANCHES)
+            remove(KEY_MIL_AIR_BRANCHES)
+            remove(KEY_MIL_ALARM_BRANCHES)
         }
         setAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
         setAgenciesMapVisible(context, setOf(KokohoAgency.MILITARY), false)
         setAircraftAgenciesEnabled(context, setOf(KokohoAgency.MILITARY), false)
+        KokohoHubClient.purgeCachedMilitary()
+        KokohoPostureEngine.purgeCachedMilitary(context)
+        org.tucsoncommunity.kokoho.online.PoliceAircraft.purgeMilitaryTrails()
     }
 
 

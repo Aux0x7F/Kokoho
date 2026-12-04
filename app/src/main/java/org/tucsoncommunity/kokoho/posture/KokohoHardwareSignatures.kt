@@ -534,6 +534,8 @@ object KokohoHardwareSignatures {
         if (isRetailStoreBleOrWifiName(effectiveName)) return true
         if (isDesktopOrRetailZebraPrinter(effectiveName, vendor)) return true
         if (isExplicitAgencyOrTacticalSsid(effectiveName)) return false
+        val nameLow = effectiveName?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        if (nameLow.isNotEmpty() && AUTEL_AUTOMOTIVE_DISCONFIRM_KEYWORDS.any { nameLow.contains(it) }) return true
         if (isDjiConsumerHandheld(mac, effectiveName, vendor)) return true
         if (isAxonNetworksConsumerRouter(mac, effectiveName, vendor)) return true
         val normMac = normalizeMac(mac)
@@ -738,8 +740,31 @@ object KokohoHardwareSignatures {
         "FA:0B:BC"                                      // ASTM F3411 Wi-Fi Beacon / NAN Remote ID
     )
 
+    private val AUTEL_AUTOMOTIVE_DISCONFIRM_KEYWORDS = setOf(
+        "bsro-autel", "maxisys", "maxitpms", "maxicheck", "autel-obd", "firestone", "autel intelligent"
+    )
+
     private val TACTICAL_DRONE_TOKEN_REGEX =
-        Regex("(?i)\\b(SKYDIO|ANAFI|BRINC|LEMUR|TEAL|AUTEL|MATRICE|MAVIC\\s*3E|MAVIC\\s*3T|AEROVIRONMENT|SHIELD\\s*AI|ANDURIL|FREEFLY|INSPIRED\\s*FLIGHT|REMOTE\\s*ID)\\b")
+        Regex("(?i)\\b(SKYDIO|ANAFI|BRINC|LEMUR|TEAL|MATRICE|MAVIC\\s*3E|MAVIC\\s*3T|AEROVIRONMENT|SHIELD\\s*AI|ANDURIL|FREEFLY|INSPIRED\\s*FLIGHT|REMOTE\\s*ID)\\b")
+
+    private val AUTEL_ROBOTICS_DRONE_REGEX =
+        Regex("(?i)(?:^\\s*AUTEL(?:[_-]|\\s+(?:ROBOTICS|EVO|DRAGONFISH|ALPHA|DRONE|MDX))|\\bAUTEL\\s+ROBOTICS\\b|\\bAUTEL\\s+(?:EVO|DRAGONFISH|ALPHA|DRONE)\\b|\\bEVO(?:[_\\- ]?(?:II|2|LITE|NANO|MAX|PRO|[0-9A-F]{4,}))\\b|\\bDRAGONFISH\\b)")
+
+    fun isAutelAutomotiveOrCommercialDisconfirmed(ssidOrName: String?, vendor: String? = null): Boolean {
+        val nameLow = ssidOrName?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        val vendLow = vendor?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        if (nameLow.isNotEmpty() && (
+                AUTEL_AUTOMOTIVE_DISCONFIRM_KEYWORDS.any { nameLow.contains(it) } ||
+                    KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(nameLow)
+                )
+        ) {
+            return true
+        }
+        if (vendLow.isNotEmpty() && AUTEL_AUTOMOTIVE_DISCONFIRM_KEYWORDS.any { vendLow.contains(it) }) {
+            return true
+        }
+        return false
+    }
 
     /** Returns true if a device is a Pro / Enterprise / Military / Remote ID drone. */
     fun isTacticalOrRemoteIdDrone(
@@ -750,12 +775,19 @@ object KokohoHardwareSignatures {
     ): Boolean {
         val effectiveName = ssidOrName?.trim()?.takeIf { it.isNotEmpty() }
             ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(mac)
+        val norm = normalizeMac(mac)
+        // Commercial automotive scan tools (e.g. BSRO-Autel / MaxiSys / MaxiTPMS / Firestone) and ontology commercial
+        // disconfirm keywords MUST never classify as DRONE or Tactical Drone.
+        if (isAutelAutomotiveOrCommercialDisconfirmed(effectiveName, vendor)) return false
         if (!hasRemoteId && isDjiConsumerHandheld(mac, effectiveName, vendor)) return false
         if (hasRemoteId) return true
-        val norm = normalizeMac(mac)
         if (TACTICAL_DRONE_OUIs.any { norm.startsWith(it) }) return true
-        val combined = "${effectiveName.orEmpty()} ${vendor.orEmpty()}"
-        return TACTICAL_DRONE_TOKEN_REGEX.containsMatchIn(combined)
+        val combined = "${effectiveName.orEmpty()} ${vendor.orEmpty()}".trim()
+        if (combined.isEmpty()) return false
+        if (TACTICAL_DRONE_TOKEN_REGEX.containsMatchIn(combined)) return true
+        if (!effectiveName.isNullOrBlank() && AUTEL_ROBOTICS_DRONE_REGEX.containsMatchIn(effectiveName)) return true
+        if (!vendor.isNullOrBlank() && AUTEL_ROBOTICS_DRONE_REGEX.containsMatchIn(vendor)) return true
+        return false
     }
 
     private val STATE_POLICE_SSID_REGEX =
@@ -1261,7 +1293,7 @@ object KokohoHardwareSignatures {
      */
     fun matchInvestigativeRfRange(context: Context?, hz: Long): InvestigativeRfRange? {
         if (context != null) ensureLoaded(context)
-        if (isDmAfbTrunkChannel(hz)) return null
+        if (isDmAfbTrunkChannel(hz) || KokohoSignatures.isMilitaryBaseRepeaterHz(hz)) return null
         if (hz in 162_395_000L..162_555_000L) return null
         if (abs(hz - 167_862_500L) <= 6_250L) return null
         if (hz in 462_545_000L..462_730_000L || hz in 467_545_000L..467_730_000L) return null
@@ -1333,7 +1365,7 @@ object KokohoHardwareSignatures {
             } else {
                 null
             }
-            if (isDmAfbTrunkChannel(resolvedHz) && nacFromFacet == null) {
+            if ((isDmAfbTrunkChannel(resolvedHz) || KokohoSignatures.isMilitaryBaseRepeaterHz(resolvedHz)) && nacFromFacet == null) {
                 return WatchlistTier.AMBIENT
             }
             val allAgencies = KokohoAgency.entries.toSet()

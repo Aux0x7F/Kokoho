@@ -301,6 +301,7 @@ object KokohoRuntime {
         seen: List<PoliceAircraft.Seen>,
         nowMs: Long = System.currentTimeMillis()
     ) {
+        val ctx = appContext
         val localTracks = seen.mapNotNull { entry ->
             val p = entry.plane
             if (!p.lat.isFinite() || !p.lon.isFinite()) return@mapNotNull null
@@ -308,11 +309,31 @@ object KokohoRuntime {
             if (phaseAssessment.shouldDiscardGrounded) return@mapNotNull null
             val hexUpper = p.hex.trim().removePrefix("~").uppercase(Locale.US)
             if (hexUpper.isBlank()) return@mapNotNull null
-            val entityUuid = KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
             val label = p.registration?.takeIf { it.isNotBlank() }
                 ?: p.callsign?.takeIf { it.isNotBlank() }
                 ?: p.owner?.takeIf { it.isNotBlank() }
                 ?: hexUpper
+            val isPmc = org.tucsoncommunity.kokoho.posture.KokohoAviationRules.isPmc(
+                owner = p.owner,
+                registration = p.registration,
+                callsign = p.callsign,
+                type = p.type,
+                hex = hexUpper,
+                label = label
+            )
+            if (ctx != null && (p.military || isPmc)) {
+                if (!KokohoSignatures.isMilitaryAircraftVisible(
+                        context = ctx,
+                        label = "$label ${p.owner.orEmpty()}".trim(),
+                        facets = listOf("adsb:icao:$hexUpper"),
+                        owner = p.owner,
+                        exactAgency = if (isPmc) "DOD_PMC" else "MILITARY"
+                    )
+                ) {
+                    return@mapNotNull null
+                }
+            }
+            val entityUuid = KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
             val altM = p.altitudeFt?.let { it * 0.3048 }
             val point = if (altM != null) {
                 listOf(p.lat, p.lon, nowMs.toDouble(), altM)

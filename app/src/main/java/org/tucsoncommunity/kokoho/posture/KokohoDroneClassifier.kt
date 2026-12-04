@@ -269,6 +269,7 @@ object KokohoDroneClassifier {
     internal fun isEnterpriseDroneLabel(raw: String): Boolean {
         val low = raw.trim().lowercase(Locale.US)
         if (low.isEmpty()) return false
+        if (KokohoHardwareSignatures.isAutelAutomotiveOrCommercialDisconfirmed(low)) return false
         return low.contains("enterprise") ||
             low.contains("tactical drone") ||
             low.contains("tactical suas") ||
@@ -343,6 +344,9 @@ object KokohoDroneClassifier {
     ) {
         for (snap in localDevices) {
             val rid = snap.remoteId
+            if (KokohoHardwareSignatures.isAutelAutomotiveOrCommercialDisconfirmed(snap.name, snap.vendor)) {
+                continue
+            }
             val isDrone = KokohoSignatures.isTacticalOrRemoteIdDrone(
                 mac = snap.mac,
                 ssidOrName = snap.name,

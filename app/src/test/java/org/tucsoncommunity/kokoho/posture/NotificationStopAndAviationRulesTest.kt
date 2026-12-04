@@ -490,4 +490,350 @@ class NotificationStopAndAviationRulesTest {
             KokohoHubClient.setHubUrl(ctx, prevUrl)
         }
     }
+
+    // ---- 4. v1.5.2: BSRO-Autel Automotive Disconfirmation + Military RF Channel Rules ----
+
+    @Test
+    fun bsroAutelAndAutomotiveScanToolsNeverClassifyAsDroneWhileGenuineAutelRoboticsDoes() {
+        KokohoSignatures.ensureLoaded(ctx)
+
+        // Automotive diagnostic scan tools (Bridgestone/Firestone BSRO-Autel, MaxiSys, MaxiTPMS, MaxiCheck, Autel-OBD)
+        for ((mac, ssid, vendor) in listOf(
+            Triple("94:FF:3C:12:34:56", "BSRO-Autel", "Autel Intelligent Technology"),
+            Triple("94:FF:3C:AA:BB:CC", "BSRO-Autel-5G", null),
+            Triple("94:FF:3C:11:22:33", "MaxiSys-MS909", "Autel"),
+            Triple("94:FF:3C:44:55:66", "MaxiTPMS-TS508", null),
+            Triple("94:FF:3C:77:88:99", "MaxiCheck-MX808", null),
+            Triple("94:FF:3C:01:02:03", "Autel-OBD-2", null),
+            Triple("94:FF:3C:04:05:06", "Firestone-Diag", "Autel")
+        )) {
+            assertFalse(
+                "$ssid ($mac) must NEVER classify as a drone",
+                KokohoSignatures.isTacticalOrRemoteIdDrone(mac, ssid, vendor, hasRemoteId = false)
+            )
+            assertNull(
+                "$ssid ($mac) must return null from matchOuiOrSsid",
+                KokohoSignatures.matchOuiOrSsid(mac, ssid, vendor, hasRemoteId = false)
+            )
+            assertFalse(
+                "$ssid must NEVER classify as enterprise drone label",
+                KokohoDroneClassifier.isEnterpriseDroneLabel(ssid)
+            )
+        }
+
+        // Genuine Autel Robotics drones (real OUI EC:5B:73 / 18:D7:93 and real Autel Robotics SSIDs) MUST still match
+        assertTrue(
+            "Autel Robotics OUI EC:5B:73 must still classify as drone",
+            KokohoSignatures.isTacticalOrRemoteIdDrone("EC:5B:73:11:22:33", "EVO_A1B2", "Autel Robotics", hasRemoteId = false)
+        )
+        assertTrue(
+            "Autel Robotics EVO II SSID must classify as drone",
+            KokohoSignatures.isTacticalOrRemoteIdDrone("AA:BB:CC:11:22:33", "Autel EVO II", null, hasRemoteId = false)
+        )
+        assertTrue(
+            "Autel_ prefix SSID must classify as drone",
+            KokohoSignatures.isTacticalOrRemoteIdDrone("AA:BB:CC:11:22:44", "Autel_9F12", null, hasRemoteId = false)
+        )
+        assertTrue(
+            "Dragonfish SSID must classify as drone",
+            KokohoSignatures.isTacticalOrRemoteIdDrone("AA:BB:CC:11:22:55", "Dragonfish Pro", null, hasRemoteId = false)
+        )
+        assertEquals(
+            KokohoAgency.DRONE,
+            KokohoSignatures.matchOuiOrSsid("EC:5B:73:11:22:33", "EVO_A1B2", "Autel Robotics", hasRemoteId = false)?.first
+        )
+
+        // Military base/range repeaters in kokoho_ontology.json rf_channel_rules MUST be suppressed (no bogus DHS_INTEROP alerts)
+        val allAgencies = KokohoAgency.entries.toSet()
+        // Davis-Monthan AFB base UHF repeater inside Tucson bbox
+        assertTrue(KokohoSignatures.isMilitaryBaseRepeaterHz(406_500_000L, 32.16, -110.88))
+        assertNull(KokohoSignatures.matchFrequency(406_500_000L, snrDb = 42, lat = 32.16, lon = -110.88))
+        assertNull(KokohoSignatures.matchCloseRangeFederalBand(406_500_000L, snrDb = 42, enabledAgencies = allAgencies, nacHex = "68F", lat = 32.16, lon = -110.88))
+        // Valley-wide DoD / National Guard & Corps of Engineers & Airfield VHF repeaters
+        for (repHz in listOf(163_500_000L, 165_100_000L, 173_587_500L)) {
+            assertTrue("Expected military base repeater suppression for $repHz", KokohoSignatures.isMilitaryBaseRepeaterHz(repHz, 32.22, -110.97))
+            assertNull(KokohoSignatures.matchFrequency(repHz, snrDb = 44, lat = 32.22, lon = -110.97))
+            assertNull(KokohoSignatures.matchCloseRangeFederalBand(repHz, snrDb = 44, enabledAgencies = allAgencies, nacHex = "68F", lat = 32.22, lon = -110.97))
+        }
+        // Fort Huachuca VHF repeater inside Huachuca bbox
+        assertTrue(KokohoSignatures.isMilitaryBaseRepeaterHz(163_430_000L, 31.55, -110.35))
+        assertNull(KokohoSignatures.matchCloseRangeFederalBand(163_430_000L, snrDb = 44, enabledAgencies = allAgencies, nacHex = "68F", lat = 31.55, lon = -110.35))
+        // Mobile military RF hit (Davis-Monthan DoD Trunk Input, is_repeater = false) preserves MILITARY + DOD_USAF branch
+        val mobMil = KokohoSignatures.matchFrequency(415_500_000L, snrDb = 40, lat = 32.20, lon = -110.90)
+        assertNotNull("Expected mobile military RF hit for DM trunk input in Tucson bbox", mobMil)
+        assertEquals(KokohoAgency.MILITARY, mobMil!!.agencyEnum)
+        assertEquals("DOD_USAF", mobMil.branch)
+        assertNull(
+            "Mobile military RF hit must not fall through to bogus DHS_INTEROP",
+            KokohoSignatures.matchCloseRangeFederalBand(415_500_000L, snrDb = 42, enabledAgencies = allAgencies, nacHex = "68F", lat = 32.20, lon = -110.90)
+        )
+    }
+
+    // ---- 5. v1.5.2: Independent Per-Branch Military Eye / Air / Alarm Toggles (Intelligence-Gated) ----
+
+    @Test
+    fun independentMilitaryBranchTogglesAreIntelligenceGatedAndFilterPerBranch() {
+        // Verify FED_MIL and ALL 5 children require Intelligence access
+        val fedNode = KokohoSignatures.ORG_UNIT_TREE.first { it.id == "FEDERAL" }
+        val milNode = fedNode.children.first { it.id == "FED_MIL" }
+        assertTrue("FED_MIL parent must require Intelligence access", milNode.requiresIntelligence)
+        assertEquals(setOf("DOD_NG", "DOD_ARMY", "DOD_USAF", "DOD_USN", "DOD_PMC"), milNode.children.map { it.id }.toSet())
+        for (child in milNode.children) {
+            assertTrue("Military child ${child.id} must require Intelligence access", child.requiresIntelligence)
+        }
+
+        // Verify canonical branch resolution
+        assertEquals("DOD_PMC", KokohoSignatures.resolveMilitaryBranchId("Private Military Contractor", owner = "TOP ACES"))
+        assertEquals("DOD_NG", KokohoSignatures.resolveMilitaryBranchId("AZ ARNG Black Hawk", owner = "NATIONAL GUARD"))
+        assertEquals("DOD_USN", KokohoSignatures.resolveMilitaryBranchId("MCAS Yuma F-35B", owner = "USMC"))
+        assertEquals("DOD_ARMY", KokohoSignatures.resolveMilitaryBranchId("U.S. Army C-12", owner = "ARMY"))
+        assertEquals("DOD_USAF", KokohoSignatures.resolveMilitaryBranchId("Davis-Monthan A-10C", owner = "USAF"))
+        assertEquals("DOD_USAF", KokohoSignatures.resolveMilitaryBranchId("Generic Military Aircraft"))
+
+        // Grant Intelligence access
+        DeviceTrustManager.setEnrolledForTest(
+            ctx,
+            seatId = "seat-mil-branches",
+            slug = "intel-mil-branches",
+            roles = listOf("INTELLIGENCE")
+        )
+        KokohoSignatures.setMapMilitaryEnabled(ctx, false)
+        assertFalse(KokohoSignatures.isMapMilitaryEnabled(ctx))
+
+        // Turn ONLY DOD_PMC air ON while DOD_USAF / DOD_ARMY / DOD_NG / DOD_USN remain OFF
+        KokohoSignatures.setMilitaryBranchAir(ctx, "DOD_PMC", true)
+        assertTrue("isMapMilitaryEnabled must be true when any military branch air is ON", KokohoSignatures.isMapMilitaryEnabled(ctx))
+        assertEquals(setOf("DOD_PMC"), KokohoSignatures.getMilitaryAirBranches(ctx))
+        assertTrue("Eye branches must stay independently empty", KokohoSignatures.getMilitaryEyeBranches(ctx).isEmpty())
+
+        val nowMs = System.currentTimeMillis()
+        fun makeMilAircraft(uuid: String, hex: String, label: String, summary: String) = EvaluatedThreat(
+            uuid = uuid,
+            trackUuid = uuid,
+            agency = KokohoAgency.MILITARY,
+            label = label,
+            posture = PostureColor.YELLOW,
+            overallConfidence = 90,
+            classificationConfidence = 90,
+            spatialConfidence = 95,
+            estimatedDistanceM = 500,
+            uncertaintyRadiusM = 25,
+            bearingDeg = 90,
+            closingVelocityMps = 120.0,
+            recurrenceSummary = summary,
+            evidenceSources = listOf(EvidenceBadge("ADSB_AIR", "adsb:icao:$hex", summary, 0.9, nowMs)),
+            updatedAtMs = nowMs,
+            lat = 32.22,
+            lon = -110.97,
+            isApproximatedPosition = true,
+            isPinpointed = true,
+            isAircraft = true,
+            aircraftHex = hex,
+            threatLevel = CautionPolicy.THREAT_HIGH
+        )
+        val pmcPlane = makeMilAircraft("00000000-0000-0000-0000-000000001001", "A88888", "Private Military Contractor", "TOP ACES F-16")
+        val usafPlane = makeMilAircraft("00000000-0000-0000-0000-000000001002", "AE1001", "USAF A-10C", "Davis-Monthan Air Force")
+        val armyPlane = makeMilAircraft("00000000-0000-0000-0000-000000001003", "AE1002", "U.S. Army C-12", "Fort Huachuca Army")
+        val ngPlane = makeMilAircraft("00000000-0000-0000-0000-000000001004", "AE1003", "AZ ARNG UH-60", "National Guard")
+        val usnPlane = makeMilAircraft("00000000-0000-0000-0000-000000001005", "AE1004", "USMC MV-22", "Navy / Marines")
+
+        assertTrue("DOD_PMC plane must be visible when DOD_PMC air is ON", KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(ctx, pmcPlane))
+        assertFalse("DOD_USAF plane must be hidden when only DOD_PMC air is ON", KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(ctx, usafPlane))
+        assertFalse("DOD_ARMY plane must be hidden when only DOD_PMC air is ON", KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(ctx, armyPlane))
+        assertFalse("DOD_NG plane must be hidden when only DOD_PMC air is ON", KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(ctx, ngPlane))
+        assertFalse("DOD_USN plane must be hidden when only DOD_PMC air is ON", KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(ctx, usnPlane))
+
+        // DOD_PMC is NEVER allowed in alarm branches
+        KokohoSignatures.setMilitaryBranchAlarm(ctx, "DOD_PMC", true)
+        assertFalse("DOD_PMC must never be added to alarm branches", "DOD_PMC" in KokohoSignatures.getMilitaryAlarmBranches(ctx))
+
+        // Toggling parent FED_MIL sets all 5 eye/air children and all 4 non-PMC alarm children
+        KokohoSignatures.setAllMilitaryAir(ctx, true)
+        assertEquals(KokohoOntologyCatalog.ALL_MILITARY_BRANCH_IDS, KokohoSignatures.getMilitaryAirBranches(ctx))
+        assertTrue("USAF plane must be visible after setAllMilitaryAir(true)", KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(ctx, usafPlane))
+        KokohoSignatures.setAllMilitaryEye(ctx, true)
+        assertEquals(KokohoOntologyCatalog.ALL_MILITARY_BRANCH_IDS, KokohoSignatures.getMilitaryEyeBranches(ctx))
+        KokohoSignatures.setAllMilitaryAlarm(ctx, true)
+        assertEquals(KokohoOntologyCatalog.ALERTABLE_MILITARY_BRANCH_IDS, KokohoSignatures.getMilitaryAlarmBranches(ctx))
+        assertFalse("DOD_PMC must stay excluded even after setAllMilitaryAlarm(true)", "DOD_PMC" in KokohoSignatures.getMilitaryAlarmBranches(ctx))
+
+        // Turning all branches OFF purges cached military & disables isMapMilitaryEnabled
+        KokohoSignatures.setAllMilitaryEye(ctx, false)
+        KokohoSignatures.setAllMilitaryAir(ctx, false)
+        assertFalse(KokohoSignatures.isMapMilitaryEnabled(ctx))
+        assertTrue(KokohoSignatures.getMilitaryAlarmBranches(ctx).isEmpty())
+    }
+
+    // ---- 6. v1.5.2: All-Aircraft Mode Live Render + Ambient 15-min Trail Endpoint ----
+
+    @Test
+    fun rfMapDrawLiveRendersAmbientAircraftAndHubClientParsesAmbientTrailEndpoint() {
+        val nowMs = System.currentTimeMillis()
+        KokohoSignatures.setMapAircraftMode(ctx, KokohoOntologyCatalog.MapAircraftMode.ALL)
+        KokohoSignatures.setMapHeatOverlayEnabled(ctx, false)
+        KokohoSignatures.setMapMilitaryEnabled(ctx, false)
+        KokohoHubClient.setCachedAmbientAircraftForTest(
+            records = listOf(
+                KokohoHubClient.AmbientAircraftRecord(
+                    hex = "A1B2C3",
+                    tail = "N123AB",
+                    callsign = "SWA1234",
+                    icaoType = "B738",
+                    owner = "SOUTHWEST AIRLINES",
+                    lat = 32.2226,
+                    lon = -110.9747,
+                    altFt = 12500.0,
+                    gsKt = 310.0,
+                    trackDeg = 115.0,
+                    military = false,
+                    updatedAtMs = nowMs
+                ),
+                KokohoHubClient.AmbientAircraftRecord(
+                    hex = "AE9999",
+                    tail = "80-0149",
+                    callsign = "HAWG01",
+                    icaoType = "A10",
+                    owner = "USAF",
+                    lat = 32.1665,
+                    lon = -110.8831,
+                    altFt = 6200.0,
+                    gsKt = 240.0,
+                    trackDeg = 270.0,
+                    military = true,
+                    updatedAtMs = nowMs
+                )
+            ),
+            updatedAtMs = nowMs
+        )
+
+        val addedSources = HashSet<String>()
+        val sourceData = LinkedHashMap<String, String>()
+        val actCtrl = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
+        try {
+            val act = actCtrl.get()
+            val fakeMap = object : org.tucsoncommunity.kokoho.ui.MapEngine {
+                override val provider = org.tucsoncommunity.kokoho.ui.MapEngine.Provider.OPENFREEMAP
+                override val view: View = View(act)
+                override val credit = "test"
+                override val labelFont = listOf("Noto Sans Regular")
+                override fun onCreate(state: android.os.Bundle?) {}
+                override fun onStart() {}
+                override fun onResume() {}
+                override fun onPause() {}
+                override fun onStop() {}
+                override fun onLowMemory() {}
+                override fun onSaveInstanceState(out: android.os.Bundle) {}
+                override fun onDestroy() {}
+                override fun whenReady(ready: () -> Unit) { ready() }
+                override fun setStyle(dark: Boolean, loaded: (Boolean) -> Unit) { loaded(true) }
+                override val styleLoaded = true
+                override fun setBuildings3d(enabled: Boolean) {}
+                override fun hasSource(id: String) = id in addedSources
+                override fun addImage(id: String, bitmap: android.graphics.Bitmap) {}
+                override fun addSource(id: String) {
+                    addedSources += id
+                    sourceData[id] = """{"type":"FeatureCollection","features":[]}"""
+                }
+                override fun setData(source: String, geoJson: String) { sourceData[source] = geoJson }
+                override fun addLayer(json: org.json.JSONObject) {}
+                override fun setPaint(layer: String, name: String, value: String) {}
+                override val camera = org.tucsoncommunity.kokoho.ui.MapEngine.Camera(32.2226, -110.9747, 11.0, 0.0, 0.0)
+                override fun jumpTo(lat: Double, lon: Double, zoom: Double?) {}
+                override fun zoomTo(zoom: Double) {}
+                override fun easeTo(lat: Double?, lon: Double?, zoom: Double?, bearing: Double?, tilt: Double?, flat: Boolean, ms: Long) {}
+                override fun fit(points: List<Pair<Double, Double>>, paddingPx: Int, bottomPx: Int) {}
+                override fun visibleBox() = org.tucsoncommunity.kokoho.ui.MapEngine.Box(32.5, -110.7, 32.0, -111.3)
+                override fun toLatLon(x: Float, y: Float) = 32.2226 to -110.9747
+                override fun setMinZoom(zoom: Double) {}
+                override var onCameraMove: (() -> Unit)? = null
+                override var onIdle: (() -> Unit)? = null
+                override var onClick: ((Float, Float) -> Unit)? = null
+                override var onLongClick: ((Double, Double) -> Unit)? = null
+                override var onUserGesture: (() -> Unit)? = null
+                override fun query(box: android.graphics.RectF, layers: List<Pair<String, String>>, result: (List<List<String>>) -> Unit) {
+                    result(layers.map { emptyList() })
+                }
+                override fun setMarker(bitmap: android.graphics.Bitmap?) {}
+                override val draws3dMarker = false
+                override fun setMarker3d(model: java.io.File?, size: Float) {}
+                override fun startPuck() = true
+                override val puckOn = true
+                override fun pushFix(fix: android.location.Location) {}
+                override fun follow(mode: org.tucsoncommunity.kokoho.ui.MapEngine.Follow, topPaddingPx: Double?, tilt: Double, zoom: Double?, ms: Long) {}
+                override var onFollowDismissed: (() -> Unit)? = null
+                override fun placeBranding(topPx: Int, atEnd: Boolean) {}
+            }
+
+            val rf = org.tucsoncommunity.kokoho.ui.RfMap(act, fakeMap)
+            rf.loadStyle(dark = true) {}
+            val emptySnap = PostureSnapshot(
+                color = PostureColor.GREEN,
+                headline = "No threats detected",
+                subheadline = "",
+                distanceAndBearingText = "",
+                bottomConfidenceText = "",
+                primaryThreat = null,
+                activeThreats = emptyList(),
+                monitorGroups = emptyList(),
+                mapThreats = emptyList(),
+                enabledScopeText = "All",
+                evaluatedAtMs = nowMs
+            )
+            rf.drawLive(emptyList(), precomputedSnap = emptySnap)
+
+            val airJson = sourceData["rf-aircraft"]
+            assertNotNull("rf-aircraft source must be populated during drawLive", airJson)
+            val feats = org.json.JSONObject(airJson!!).getJSONArray("features")
+            assertEquals("Only non-military ambient aircraft must render when Military is OFF", 1, feats.length())
+            assertEquals("ambient:A1B2C3", feats.getJSONObject(0).getJSONObject("properties").getString("hex"))
+            rf.destroy()
+        } finally {
+            actCtrl.pause().stop().destroy()
+        }
+
+        // Verify /v1/flights/ambient/{hex}/trail HTTP request and JSON parsing
+        val trailPayload = """
+            {
+              "ok": true,
+              "hex": "A1B2C3",
+              "trail": [
+                [32.2000, -110.9900, 1796400000000, 3500.0],
+                [32.2110, -110.9820, 1796400060000, 3650.0],
+                [32.2226, -110.9747, 1796400120000, 3810.0]
+              ]
+            }
+        """.trimIndent()
+        val parsedPts = KokohoHubClient.parseAmbientAircraftTrailJson(trailPayload)
+        assertEquals(3, parsedPts.size)
+        assertEquals(32.2000, parsedPts[0].first, 1e-5)
+        assertEquals(-110.9900, parsedPts[0].second, 1e-5)
+        assertEquals(32.2226, parsedPts[2].first, 1e-5)
+
+        val seenPath = AtomicReference<String?>()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/v1/flights/ambient/A1B2C3/trail") { ex ->
+            seenPath.set(ex.requestURI.toString())
+            val bytes = trailPayload.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+            ex.close()
+        }
+        http.start()
+        server = http
+        val prevUrl = KokohoHubClient.hubUrl(ctx)
+        try {
+            KokohoHubClient.setHubUrl(ctx, "http://127.0.0.1:${http.address.port}")
+            val livePts = KokohoHubClient.fetchAmbientAircraftTrailBlocking(ctx, "a1b2c3")
+            assertEquals(3, livePts.size)
+            assertEquals("/v1/flights/ambient/A1B2C3/trail", seenPath.get())
+
+            // With Intelligence + Military branch enabled, trail query includes ?include_military=1
+            DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-trail", slug = "trail-intel", roles = listOf("INTELLIGENCE"))
+            KokohoSignatures.setMilitaryBranchAir(ctx, "DOD_USAF", true)
+            assertEquals("/v1/flights/ambient/A1B2C3/trail?include_military=1", KokohoHubClient.buildAmbientAircraftTrailPath(ctx, "A1B2C3"))
+        } finally {
+            KokohoHubClient.setHubUrl(ctx, prevUrl)
+        }
+    }
 }

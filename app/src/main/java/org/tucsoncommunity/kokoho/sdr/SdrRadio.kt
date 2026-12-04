@@ -134,7 +134,8 @@ object SdrRadio {
     ): Boolean {
         if (snrDb < maxOf(minSnrDb, 16)) return false
         if (kotlin.math.abs(freqHz - 171_250_000L) <= 6_250L) return false
-        if (freqHz in 407_800_000L..410_300_000L) return false
+        val loc = location?.invoke()
+        if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryBaseRepeaterHz(freqHz, loc?.first, loc?.second)) return false
         if (lastDecodedAtMs != null && nowMs - lastDecodedAtMs < PRIORITY_P25_NAC_CACHE_MS) return false
         if (lastAttemptAtMs != null && nowMs - lastAttemptAtMs < PRIORITY_P25_ATTEMPT_COOLDOWN_MS) return false
         val inPriorityBlock = (freqHz in 162_000_000L..174_000_000L) ||

@@ -625,6 +625,14 @@ class MapFragment : Fragment() {
                         )
                     }
                 }
+                launch {
+                    while (alive) {
+                        if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(act)) {
+                            maybeRefreshAmbientAircraft(force = false)
+                        }
+                        kotlinx.coroutines.delay(15_000L)
+                    }
+                }
             }
         }
         if (embedded) compactControls()
@@ -1238,6 +1246,7 @@ class MapFragment : Fragment() {
     private var liveRenderJob: kotlinx.coroutines.Job? = null
     private var liveRenderPending = false
     private var needsImmediateCachedRender = true
+    private var lastAmbientRefreshAtMs = 0L
 
     private fun refreshSelectionMetadata() {
         val cur = currentSelection ?: return
@@ -2393,8 +2402,30 @@ class MapFragment : Fragment() {
         return true
     }
 
+    private fun maybeRefreshAmbientAircraft(force: Boolean = false) {
+        if (!alive || _binding == null) return
+        if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(act)) return
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - lastAmbientRefreshAtMs < 15_000L) return
+        lastAmbientRefreshAtMs = nowMs
+        val cLat = lastFix?.latitude ?: map?.camera?.lat?.takeIf { kotlin.math.abs(it) > 1e-4 } ?: 32.2226
+        val cLon = lastFix?.longitude ?: map?.camera?.lon?.takeIf { kotlin.math.abs(it) > 1e-4 } ?: -110.9747
+        org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchAmbientAircraft(
+            context = act,
+            lat = cLat,
+            lon = cLon,
+            force = force
+        ) { records ->
+            if (alive && records.isNotEmpty()) {
+                needsImmediateCachedRender = true
+                renderLive()
+            }
+        }
+    }
+
     private fun renderLive() {
         if (!alive) return
+        maybeRefreshAmbientAircraft(force = false)
         if (needsImmediateCachedRender) {
             if (renderImmediateCachedPass()) {
                 needsImmediateCachedRender = false

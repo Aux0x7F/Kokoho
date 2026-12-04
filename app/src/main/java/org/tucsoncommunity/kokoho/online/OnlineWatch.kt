@@ -114,8 +114,16 @@ class OnlineWatch(
                     lat = p.lat,
                     lon = p.lon
                 )
-                if (!milAllowed && (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military)) {
-                    continue
+                if (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military) {
+                    if (!milAllowed || !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryAircraftVisible(
+                            context = context,
+                            label = "${p.owner.orEmpty()} ${p.callsign.orEmpty()}".trim(),
+                            facets = listOf("adsb:icao:${p.hex}"),
+                            owner = p.owner
+                        )
+                    ) {
+                        continue
+                    }
                 }
                 val hexUpper = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
                 val uuid = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
@@ -215,8 +223,16 @@ class OnlineWatch(
                     lat = p.lat,
                     lon = p.lon
                 )
-                if (!milAllowed && (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military)) {
-                    continue
+                if (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military) {
+                    if (!milAllowed || !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryAircraftVisible(
+                            context = context,
+                            label = "${p.owner.orEmpty()} ${p.callsign.orEmpty()}".trim(),
+                            facets = listOf("adsb:icao:${p.hex}"),
+                            owner = p.owner
+                        )
+                    ) {
+                        continue
+                    }
                 }
                 val hexUpper = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
                 val uuid = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")
@@ -329,8 +345,16 @@ class OnlineWatch(
                     lat = p.lat,
                     lon = p.lon
                 )
-                if (!milAllowed && (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military)) {
-                    continue
+                if (agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY || p.military) {
+                    if (!milAllowed || !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryAircraftVisible(
+                            context = context,
+                            label = "${p.owner.orEmpty()} ${p.callsign.orEmpty()}".trim(),
+                            facets = listOf("adsb:icao:${p.hex}"),
+                            owner = p.owner
+                        )
+                    ) {
+                        continue
+                    }
                 }
                 val hexUpper = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
                 val uuid = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deterministicUuidV5("adsb:icao:$hexUpper")

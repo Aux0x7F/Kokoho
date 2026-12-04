@@ -573,6 +573,7 @@ object KokohoJourneyUi {
             chevronView: TextView? = null,
             onLabelClick: (() -> Unit)? = null,
             showAlarmAndEye: Boolean = true,
+            alarmDisabled: Boolean = false,
             isAlarmOn: () -> Boolean,
             isEyeOn: () -> Boolean,
             isAirOn: (() -> Boolean)? = null,
@@ -640,8 +641,15 @@ object KokohoJourneyUi {
                 tv.setTextColor(inkPrimary(activity))
                 chevronView?.setTextColor(accentText(activity))
                 if (alarmBtn != null) {
-                    val aOn = isAlarmOn()
-                    styleFilterBtn(alarmBtn, VectorIconKind.BELL_ALARM, aOn, "$label monitor alert ${if (aOn) "on" else "off"}")
+                    val aOn = !alarmDisabled && isAlarmOn()
+                    styleFilterBtn(
+                        alarmBtn,
+                        VectorIconKind.BELL_ALARM,
+                        aOn,
+                        if (alarmDisabled) "$label monitor alert disabled" else "$label monitor alert ${if (aOn) "on" else "off"}"
+                    )
+                    alarmBtn.isEnabled = !alarmDisabled
+                    alarmBtn.alpha = if (alarmDisabled) 0.28f else 1.0f
                 }
                 if (eyeBtn != null) {
                     val eOn = isEyeOn()
@@ -677,19 +685,20 @@ object KokohoJourneyUi {
 
         val hasIntel = org.tucsoncommunity.kokoho.posture.DeviceTrustManager.hasIntelligenceAccess(activity)
 
-        fun toggleMilitaryFromFilters() {
-            val next = !KokohoSignatures.isMapMilitaryEnabled(activity)
-            KokohoSignatures.setMapMilitaryEnabled(activity, next)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearFlightTracksForFilterChange()
-            val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(activity)
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(activity, target = null, windowMs = trendsWindowMs) {
-                onFiltersChanged()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity, explicitWindowMs = trendsWindowMs) {
-                onFiltersChanged()
-            }
-            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(activity) {
-                onFiltersChanged()
+        fun triggerMilitaryResyncAfterToggle(wasEnabled: Boolean) {
+            val isEnabledNow = KokohoSignatures.isMapMilitaryEnabled(activity)
+            if (isEnabledNow || wasEnabled) {
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.clearFlightTracksForFilterChange()
+                val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(activity)
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(activity, target = null, windowMs = trendsWindowMs) {
+                    onFiltersChanged()
+                }
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncHistoricalEntities(activity, explicitWindowMs = trendsWindowMs) {
+                    onFiltersChanged()
+                }
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchStateSnapshot(activity) {
+                    onFiltersChanged()
+                }
             }
             onFiltersChanged()
         }
@@ -726,6 +735,9 @@ object KokohoJourneyUi {
 
                 val nodeAgencies = node.allAgencies()
                 val supportsAircraft = node.isMilitaryBranch || nodeAgencies.any { it != KokohoAgency.DRONE }
+                val isMilParent = node.id == "FED_MIL"
+                val isMilChild = node.isMilitaryBranch && !isMilParent
+                val isPmcBranch = node.id == "DOD_PMC"
                 addFilterToggleRow(
                     parent = parent,
                     label = node.displayLabel(),
@@ -734,65 +746,101 @@ object KokohoJourneyUi {
                     chevronView = chevron,
                     onLabelClick = toggleExpand,
                     showAlarmAndEye = true,
+                    alarmDisabled = isPmcBranch,
                     isAlarmOn = {
-                        val enabled = KokohoSignatures.getEnabledAgencies(activity)
-                        if (node.isMilitaryBranch) {
-                            KokohoAgency.MILITARY in enabled
-                        } else {
-                            nodeAgencies.any { it in enabled }
+                        when {
+                            isMilParent -> KokohoSignatures.getMilitaryAlarmBranches(activity).isNotEmpty()
+                            isMilChild -> !isPmcBranch && node.id in KokohoSignatures.getMilitaryAlarmBranches(activity)
+                            else -> {
+                                val enabled = KokohoSignatures.getEnabledAgencies(activity)
+                                nodeAgencies.any { it in enabled }
+                            }
                         }
                     },
                     isEyeOn = {
-                        if (node.isMilitaryBranch) {
-                            KokohoSignatures.isMapMilitaryEnabled(activity)
-                        } else {
-                            val vis = KokohoSignatures.getMapVisibleAgencies(activity)
-                            nodeAgencies.any { it in vis }
+                        when {
+                            isMilParent -> KokohoSignatures.getMilitaryEyeBranches(activity).isNotEmpty()
+                            isMilChild -> node.id in KokohoSignatures.getMilitaryEyeBranches(activity)
+                            else -> {
+                                val vis = KokohoSignatures.getMapVisibleAgencies(activity)
+                                nodeAgencies.any { it in vis }
+                            }
                         }
                     },
                     isAirOn = if (supportsAircraft) {
                         {
-                            if (node.isMilitaryBranch) {
-                                KokohoSignatures.isMapMilitaryEnabled(activity)
-                            } else {
-                                val air = KokohoSignatures.getEnabledAircraftAgencies(activity)
-                                nodeAgencies.any { it in air }
+                            when {
+                                isMilParent -> KokohoSignatures.getMilitaryAirBranches(activity).isNotEmpty()
+                                isMilChild -> node.id in KokohoSignatures.getMilitaryAirBranches(activity)
+                                else -> {
+                                    val air = KokohoSignatures.getEnabledAircraftAgencies(activity)
+                                    nodeAgencies.any { it in air }
+                                }
                             }
                         }
                     } else null,
                     onToggleAlarm = {
-                        if (node.isMilitaryBranch) {
-                            val enabled = KokohoSignatures.getEnabledAgencies(activity)
-                            val turnOn = KokohoAgency.MILITARY !in enabled
-                            KokohoSignatures.setAgenciesEnabled(activity, setOf(KokohoAgency.MILITARY), turnOn)
-                            if (turnOn && !KokohoSignatures.isMapMilitaryEnabled(activity)) {
-                                toggleMilitaryFromFilters()
-                            } else {
+                        when {
+                            isMilParent -> {
+                                val turnOn = KokohoSignatures.getMilitaryAlarmBranches(activity).isEmpty()
+                                KokohoSignatures.setAllMilitaryAlarm(activity, turnOn)
                                 onFiltersChanged()
                             }
-                        } else {
-                            val enabled = KokohoSignatures.getEnabledAgencies(activity)
-                            val turnOn = !nodeAgencies.any { it in enabled }
-                            KokohoSignatures.setAgenciesEnabled(activity, nodeAgencies, turnOn)
+                            isMilChild -> {
+                                if (!isPmcBranch) {
+                                    val turnOn = node.id !in KokohoSignatures.getMilitaryAlarmBranches(activity)
+                                    KokohoSignatures.setMilitaryBranchAlarm(activity, node.id, turnOn)
+                                    onFiltersChanged()
+                                }
+                            }
+                            else -> {
+                                val enabled = KokohoSignatures.getEnabledAgencies(activity)
+                                val turnOn = !nodeAgencies.any { it in enabled }
+                                KokohoSignatures.setAgenciesEnabled(activity, nodeAgencies, turnOn)
+                            }
                         }
                     },
                     onToggleEye = {
-                        if (node.isMilitaryBranch) {
-                            toggleMilitaryFromFilters()
-                        } else {
-                            val vis = KokohoSignatures.getMapVisibleAgencies(activity)
-                            val turnOn = !nodeAgencies.any { it in vis }
-                            KokohoSignatures.setAgenciesMapVisible(activity, nodeAgencies, turnOn)
+                        when {
+                            isMilParent -> {
+                                val wasEnabled = KokohoSignatures.isMapMilitaryEnabled(activity)
+                                val turnOn = KokohoSignatures.getMilitaryEyeBranches(activity).isEmpty()
+                                KokohoSignatures.setAllMilitaryEye(activity, turnOn)
+                                triggerMilitaryResyncAfterToggle(wasEnabled)
+                            }
+                            isMilChild -> {
+                                val wasEnabled = KokohoSignatures.isMapMilitaryEnabled(activity)
+                                val turnOn = node.id !in KokohoSignatures.getMilitaryEyeBranches(activity)
+                                KokohoSignatures.setMilitaryBranchEye(activity, node.id, turnOn)
+                                triggerMilitaryResyncAfterToggle(wasEnabled)
+                            }
+                            else -> {
+                                val vis = KokohoSignatures.getMapVisibleAgencies(activity)
+                                val turnOn = !nodeAgencies.any { it in vis }
+                                KokohoSignatures.setAgenciesMapVisible(activity, nodeAgencies, turnOn)
+                            }
                         }
                     },
                     onToggleAir = if (supportsAircraft) {
                         {
-                            if (node.isMilitaryBranch) {
-                                toggleMilitaryFromFilters()
-                            } else {
-                                val air = KokohoSignatures.getEnabledAircraftAgencies(activity)
-                                val turnOn = !nodeAgencies.any { it in air }
-                                KokohoSignatures.setAircraftAgenciesEnabled(activity, nodeAgencies, turnOn)
+                            when {
+                                isMilParent -> {
+                                    val wasEnabled = KokohoSignatures.isMapMilitaryEnabled(activity)
+                                    val turnOn = KokohoSignatures.getMilitaryAirBranches(activity).isEmpty()
+                                    KokohoSignatures.setAllMilitaryAir(activity, turnOn)
+                                    triggerMilitaryResyncAfterToggle(wasEnabled)
+                                }
+                                isMilChild -> {
+                                    val wasEnabled = KokohoSignatures.isMapMilitaryEnabled(activity)
+                                    val turnOn = node.id !in KokohoSignatures.getMilitaryAirBranches(activity)
+                                    KokohoSignatures.setMilitaryBranchAir(activity, node.id, turnOn)
+                                    triggerMilitaryResyncAfterToggle(wasEnabled)
+                                }
+                                else -> {
+                                    val air = KokohoSignatures.getEnabledAircraftAgencies(activity)
+                                    val turnOn = !nodeAgencies.any { it in air }
+                                    KokohoSignatures.setAircraftAgenciesEnabled(activity, nodeAgencies, turnOn)
+                                }
                             }
                         }
                     } else null

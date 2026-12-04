@@ -815,14 +815,14 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             assertEquals(0, featureCount(sourceData, "rf-trace"))
             assertFalse("3D buildings MUST be hidden when Heat is ON", lastBuildings3d)
 
-            // --- C. Verify Military (Aircraft) is default OFF, opt-in for public via Filters, and standalone Mil pill stays GONE ---
+            // --- C. Verify Military is default OFF, strictly Intelligence-gated, and standalone Mil pill stays GONE ---
             DeviceTrustManager.resetTrustForTest(act)
             assertFalse(DeviceTrustManager.hasIntelligenceAccess(act))
             assertFalse("Military aircraft must default OFF", KokohoSignatures.isMapMilitaryEnabled(act))
             assertFalse(KokohoHubClient.buildFlightsRequestPath(act, null, 1_800_000L, nowMs).contains("include_military=1"))
             KokohoSignatures.setMapMilitaryEnabled(act, true)
-            assertTrue("Public user can opt in to Military (Aircraft) via Filters", KokohoSignatures.isMapMilitaryEnabled(act))
-            assertTrue(KokohoHubClient.buildFlightsRequestPath(act, null, 1_800_000L, nowMs).contains("include_military=1"))
+            assertFalse("Public user without Intelligence access must NOT activate Military", KokohoSignatures.isMapMilitaryEnabled(act))
+            assertFalse(KokohoHubClient.buildFlightsRequestPath(act, null, 1_800_000L, nowMs).contains("include_military=1"))
             KokohoSignatures.setMapMilitaryEnabled(act, false)
 
             DeviceTrustManager.setEnrolledForTest(act, seatId = "seat-resp", slug = "resp", role = "RESPONDER", roles = listOf("RESPONDER"))
@@ -843,10 +843,10 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             assertNotNull("Mil pill view must be wired into MapFragment secondary bar", milWrap)
             assertEquals("Standalone Mil map pill MUST stay GONE (controlled in Filters -> Federal -> Military)", View.GONE, milWrap!!.visibility)
 
-            // Military aircraft opt-in works for public/responder and intelligence/owner via Filters -> Federal -> Military
+            // Responder without Intelligence access stays gated off until Intelligence/Owner is granted
             KokohoSignatures.setMapMilitaryEnabled(act, true)
-            assertTrue(KokohoSignatures.isMapMilitaryEnabled(act))
-            assertTrue(KokohoHubClient.buildFlightsRequestPath(act, null, 1_800_000L, nowMs).contains("include_military=1"))
+            assertFalse(KokohoSignatures.isMapMilitaryEnabled(act))
+            assertFalse(KokohoHubClient.buildFlightsRequestPath(act, null, 1_800_000L, nowMs).contains("include_military=1"))
 
             DeviceTrustManager.setEnrolledForTest(
                 act,

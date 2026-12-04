@@ -71,14 +71,27 @@ object KokohoLocalRfTpmsStage {
         for (rf in localRfHits) {
             val nacHexStr = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
             val isDodTrunkFreq = dodTrunkActive && rf.freqHz in 406_100_000L..411_000_000L
-            val sig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHexStr, snrDb = rf.peakSnrDb)
+            val sig = KokohoSignatures.matchFrequency(
+                rf.freqHz,
+                nacHex = nacHexStr,
+                snrDb = rf.peakSnrDb,
+                lat = userLoc?.latitude,
+                lon = userLoc?.longitude
+            )
                 ?: KokohoSignatures.matchPublicSafetyMobileUplink(
                     rf.freqHz,
                     rf.peakSnrDb,
                     enabledAgencies = enabled,
                     primaryPresenceAgency = primaryRfPresence
                 )
-                ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled, nacHex = nacHexStr) else null)
+                ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(
+                    rf.freqHz,
+                    rf.peakSnrDb,
+                    enabledAgencies = enabled,
+                    nacHex = nacHexStr,
+                    lat = userLoc?.latitude,
+                    lon = userLoc?.longitude
+                ) else null)
             val isP25Verified = rf.p25 || rf.p25Nac != null
             if (abs(rf.freqHz - 171_250_000L) <= 12_500L && !isP25Verified) {
                 continue
@@ -409,11 +422,26 @@ object KokohoLocalRfTpmsStage {
             val spatConf = if (isAirAssetRf) min(tri.spatialConfidence, 40) else tri.spatialConfidence
             val combinedConf = ((classConf + spatConf) / 2.0).roundToInt().coerceIn(1, 99)
 
+            val branchFacets = sig.branch?.takeIf { it.isNotBlank() }?.let { listOf("who:$it") }.orEmpty()
+            val rfBadges = if (branchFacets.isNotEmpty()) {
+                listOf(
+                    rfBadge,
+                    EvidenceBadge(
+                        kind = "MIL_BRANCH",
+                        facetKey = branchFacets.first(),
+                        detail = sig.alpha.ifBlank { sig.branch.orEmpty() },
+                        weight = 0.70,
+                        lastSeenMs = rf.lastSeen
+                    )
+                )
+            } else {
+                listOf(rfBadge)
+            }
             val threat = EvaluatedThreat(
                 uuid = uuid,
                 trackUuid = uuid,
                 agency = agency,
-                label = agency.friendlyLabel,
+                label = if (agency == KokohoAgency.MILITARY && sig.alpha.isNotBlank()) sig.alpha else agency.friendlyLabel,
                 posture = posture,
                 overallConfidence = combinedConf,
                 classificationConfidence = classConf,
@@ -423,7 +451,7 @@ object KokohoLocalRfTpmsStage {
                 bearingDeg = null,
                 closingVelocityMps = null,
                 recurrenceSummary = "${sig.alpha} (${sig.description})",
-                evidenceSources = listOf(rfBadge),
+                evidenceSources = rfBadges,
                 updatedAtMs = rf.lastSeen,
                 lat = tri.centerLat,
                 lon = tri.centerLon,
@@ -457,7 +485,7 @@ object KokohoLocalRfTpmsStage {
                     rawLon = rfObsLon,
                     signalDb = rf.peakSnrDb.toDouble(),
                     modality = "RF_${sig.mode}",
-                    additionalFacets = emptyList(),
+                    additionalFacets = branchFacets,
                     agency = agency,
                     label = agency.friendlyLabel,
                     propClass = if (sig.role == "AIR_ASSET") "AIRBORNE" else "GROUND_DIRECT",

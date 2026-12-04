@@ -883,6 +883,9 @@ object KokohoHubClient {
         latestActiveOperations = latestActiveOperations.filterNot { op ->
             op.agencyCodes.any { KokohoAgency.fromCode(it) == KokohoAgency.MILITARY }
         }
+        latestAmbientAircraft = latestAmbientAircraft.filterNot { rec ->
+            rec.military || KokohoSignatures.isMilitaryOrPmcLabelOrCategory(rec.category, rec.owner)
+        }
     }
 
     fun clearCachedObjects() {
@@ -895,6 +898,9 @@ object KokohoHubClient {
         latestCheckpoints = emptyList()
         latestActiveOperations = emptyList()
         latestActivePanics = emptyList()
+        latestAmbientAircraft = emptyList()
+        latestAmbientUpdatedAtMs = 0L
+        lastAmbientFetchAttemptAtMs = 0L
         lastPublishedSensorPayloadJsonForTest = null
         lastSilentTierBFlushForTest = emptyList()
         lastSeq = 0L
@@ -2058,12 +2064,20 @@ object KokohoHubClient {
         return latestAmbientAircraft
     }
 
+    internal fun setCachedAmbientAircraftForTest(
+        records: List<AmbientAircraftRecord>,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        latestAmbientAircraft = records
+        latestAmbientUpdatedAtMs = updatedAtMs
+    }
+
     /** Fetches live nearby ambient (all/unmarked) aircraft from `/v1/flights/ambient` when All-Aircraft map mode is active. */
     fun fetchAmbientAircraft(
         context: Context,
         lat: Double,
         lon: Double,
-        radiusMi: Double = 35.0,
+        radiusMi: Double = 75.0,
         force: Boolean = false,
         onResult: ((List<AmbientAircraftRecord>) -> Unit)? = null
     ) {
@@ -2078,7 +2092,7 @@ object KokohoHubClient {
             val records = runCatching {
                 val milAllowed = KokohoSignatures.isMapMilitaryEnabled(app)
                 val milPart = if (milAllowed) "&include_military=1" else ""
-                val reqPath = "/v1/flights/ambient?lat=${"%.5f".format(java.util.Locale.US, lat)}&lon=${"%.5f".format(java.util.Locale.US, lon)}&radius_mi=${"%.1f".format(java.util.Locale.US, radiusMi.coerceIn(1.0, 100.0))}$milPart"
+                val reqPath = "/v1/flights/ambient?lat=${"%.5f".format(java.util.Locale.US, lat)}&lon=${"%.5f".format(java.util.Locale.US, lon)}&radius_mi=${"%.1f".format(java.util.Locale.US, radiusMi.coerceIn(1.0, 250.0))}$milPart"
                 val envResp = executePublicOrEnvelopedGet(app, reqPath)
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
                     val parsed = gson.fromJson(envResp.body, AmbientFlightsResponse::class.java)
@@ -2094,6 +2108,67 @@ object KokohoHubClient {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     onResult(records)
                 }
+            }
+        }
+    }
+
+    /** Parses `{ "ok": true, "hex": "...", "trail": [[lat, lon, ts_ms, alt_m], ...] }` into lat/lon polyline points. */
+    internal fun parseAmbientAircraftTrailJson(body: String?): List<Pair<Double, Double>> {
+        if (body.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val root = org.json.JSONObject(body)
+            val arr = root.optJSONArray("trail") ?: return emptyList()
+            val out = ArrayList<Pair<Double, Double>>(arr.length())
+            for (i in 0 until arr.length()) {
+                val pt = arr.optJSONArray(i) ?: continue
+                if (pt.length() < 2) continue
+                val lat = pt.optDouble(0, Double.NaN)
+                val lon = pt.optDouble(1, Double.NaN)
+                if (lat.isFinite() && lon.isFinite() &&
+                    lat in -90.0..90.0 && lon in -180.0..180.0 &&
+                    (kotlin.math.abs(lat) > 1e-4 || kotlin.math.abs(lon) > 1e-4)
+                ) {
+                    out += lat to lon
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun buildAmbientAircraftTrailPath(context: Context, hex: String): String {
+        val normHex = hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context) &&
+            DeviceTrustManager.hasIntelligenceAccess(context)
+        val milQuery = if (milAllowed) "?include_military=1" else ""
+        return "/v1/flights/ambient/$normHex/trail$milQuery"
+    }
+
+    internal fun fetchAmbientAircraftTrailBlocking(context: Context, hex: String): List<Pair<Double, Double>> {
+        val normHex = hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+        if (normHex.isBlank()) return emptyList()
+        val app = context.applicationContext ?: context
+        val reqPath = buildAmbientAircraftTrailPath(app, normHex)
+        val envResp = executePublicOrEnvelopedGet(app, reqPath) ?: return emptyList()
+        if (envResp.code !in 200..299 || envResp.body.isNullOrBlank()) return emptyList()
+        return parseAmbientAircraftTrailJson(envResp.body)
+    }
+
+    /** Fetches a 15-minute in-RAM breadcrumb trail for a tapped ambient aircraft from `/v1/flights/ambient/{hex}/trail`. */
+    fun fetchAmbientAircraftTrail(
+        context: Context,
+        hex: String,
+        onResult: (List<Pair<Double, Double>>) -> Unit
+    ) {
+        val normHex = hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val pts = if (normHex.isBlank()) {
+                emptyList()
+            } else {
+                runCatching { fetchAmbientAircraftTrailBlocking(app, normHex) }.getOrDefault(emptyList())
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onResult(pts)
             }
         }
     }

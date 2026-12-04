@@ -188,16 +188,23 @@ object KokohoAircraftEvaluator {
         if (KokohoAviationRules.isBenign(hex = threat.aircraftHex, label = combinedLabel)) {
             return false
         }
-        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
-        val isPmc = KokohoAviationRules.isPmc(hex = threat.aircraftHex, label = combinedLabel)
-        if (isPmc && (!milAllowed || !DeviceTrustManager.hasIntelligenceAccess(context))) {
-            return false
-        }
-        if (!milAllowed && (threat.agency == KokohoAgency.MILITARY ||
-                KokohoSignatures.isMilitaryOrPmcLabelOrCategory(threat.agency.id, combinedLabel))) {
-            return false
-        }
         val facetKeys = threat.evidenceSources.map { it.facetKey }
+        val isPmc = KokohoAviationRules.isPmc(hex = threat.aircraftHex, label = combinedLabel)
+        val isMilitary = isPmc ||
+            threat.agency == KokohoAgency.MILITARY ||
+            KokohoSignatures.isMilitaryOrPmcLabelOrCategory(threat.agency.id, combinedLabel)
+        if (isMilitary) {
+            val branchFacets = if (!threat.aircraftHex.isNullOrBlank()) facetKeys + "adsb:icao:${threat.aircraftHex}" else facetKeys
+            if (!KokohoSignatures.isMilitaryAircraftVisible(
+                    context = context,
+                    label = combinedLabel,
+                    facets = branchFacets,
+                    exactAgency = if (isPmc) "DOD_PMC" else threat.agency.id
+                )
+            ) {
+                return false
+            }
+        }
         if (KokohoSignatures.isEntityFeedbackMuted(context, threat.uuid, threat.aircraftHex, facetKeys)) {
             return false
         }
@@ -241,13 +248,20 @@ object KokohoAircraftEvaluator {
         if (KokohoAviationRules.isBenign(hex = hexUpper, label = track.label)) {
             return false
         }
-        val milAllowed = KokohoSignatures.isMapMilitaryEnabled(context)
         val isPmc = KokohoAviationRules.isPmc(hex = hexUpper, label = track.label)
-        if (isPmc && (!milAllowed || !DeviceTrustManager.hasIntelligenceAccess(context))) {
-            return false
-        }
-        if (!milAllowed && (ag == KokohoAgency.MILITARY || KokohoSignatures.isMilitaryOrPmcLabelOrCategory(track.category, track.label))) {
-            return false
+        val isMilitary = isPmc ||
+            ag == KokohoAgency.MILITARY ||
+            KokohoSignatures.isMilitaryOrPmcLabelOrCategory(track.category, track.label)
+        if (isMilitary) {
+            if (!KokohoSignatures.isMilitaryAircraftVisible(
+                    context = context,
+                    label = track.label,
+                    facets = listOfNotNull(primaryFacet),
+                    exactAgency = if (isPmc) "DOD_PMC" else track.category
+                )
+            ) {
+                return false
+            }
         }
         if (KokohoSignatures.isEntityFeedbackMuted(context, track.entityUuid, hexUpper, listOfNotNull(primaryFacet))) {
             return false
@@ -392,8 +406,21 @@ object KokohoAircraftEvaluator {
             } else {
                 continue
             }
-            if (!milAllowed && (agency == KokohoAgency.MILITARY || p.military)) continue
+            if (agency == KokohoAgency.MILITARY || p.military || isPmc) {
+                val milLabel = "${hit?.label.orEmpty()} ${p.owner.orEmpty()} ${p.callsign.orEmpty()}".trim()
+                if (!KokohoSignatures.isMilitaryAircraftVisible(
+                        context = context,
+                        label = milLabel,
+                        facets = listOf("adsb:icao:$hexUpper"),
+                        owner = p.owner,
+                        exactAgency = if (isPmc) "DOD_PMC" else agency.id
+                    )
+                ) {
+                    continue
+                }
+            }
             val allowed = isCircling ||
+                agency == KokohoAgency.MILITARY ||
                 (if (agency.isDhs) enabledAirAgencies.any { it.isDhs } else agency in enabledAirAgencies)
             if (!allowed) continue
             if (!hasExactGps && userLoc == null) continue
@@ -618,8 +645,21 @@ object KokohoAircraftEvaluator {
                     speedKt = p.speedKt,
                     isCircling = false
                 ) ?: continue
-                if (!milAllowed && (agency == KokohoAgency.MILITARY || p.military)) continue
-                val allowed = if (agency.isDhs) enabledAirAgencies.any { it.isDhs } else agency in enabledAirAgencies
+                if (agency == KokohoAgency.MILITARY || p.military || unlocPolicy?.isPmc == true) {
+                    val milLabel = "${hit?.label.orEmpty()} ${p.owner.orEmpty()} ${p.callsign.orEmpty()}".trim()
+                    if (!KokohoSignatures.isMilitaryAircraftVisible(
+                            context = context,
+                            label = milLabel,
+                            facets = listOf("adsb:icao:$hexUpper"),
+                            owner = p.owner,
+                            exactAgency = if (unlocPolicy?.isPmc == true) "DOD_PMC" else agency.id
+                        )
+                    ) {
+                        continue
+                    }
+                }
+                val allowed = agency == KokohoAgency.MILITARY ||
+                    (if (agency.isDhs) enabledAirAgencies.any { it.isDhs } else agency in enabledAirAgencies)
                 if (!allowed) continue
 
                 val facetKey = "adsb:icao:$hexUpper"

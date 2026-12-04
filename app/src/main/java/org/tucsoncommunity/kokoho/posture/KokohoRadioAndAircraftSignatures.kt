@@ -430,15 +430,47 @@ object KokohoRadioAndAircraftSignatures {
     fun isDmAfbTrunkChannel(hz: Long): Boolean =
         hz in DM_AFB_TRUNK_MIN_HZ..DM_AFB_TRUNK_MAX_HZ
 
+    /**
+     * Returns true when [hz] (at optional observer coordinates [lat], [lon]) matches a fixed
+     * military base/range repeater rule (`is_repeater: true`) from canonical `kokoho_ontology.json`
+     * `rf_channel_rules` (e.g. Davis-Monthan, Fort Huachuca, Luke AFB, MCAS Yuma, Silverbell ARNG,
+     * and valley-wide DoD VHF/UHF base repeaters).
+     */
+    fun isMilitaryBaseRepeaterHz(hz: Long, lat: Double? = null, lon: Double? = null): Boolean {
+        if (isDmAfbTrunkChannel(hz)) return true
+        val effLat = lat ?: org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix?.latitude
+        val effLon = lon ?: org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix?.longitude
+        val rule = KokohoOntologyCatalog.matchOntologyRfRule(
+            hz = hz,
+            lat = effLat,
+            lon = effLon,
+            toleranceHz = 2_500L,
+            militaryOnly = true
+        )
+        return rule != null && rule.isRepeater
+    }
+
     fun matchFrequency(
         hz: Long,
         nacHex: String? = null,
         toleranceHz: Long = 6_250L,
         includeRepeaters: Boolean = false,
-        snrDb: Int? = null
+        snrDb: Int? = null,
+        lat: Double? = null,
+        lon: Double? = null
     ): RfChannelSig? {
-        // Block Davis-Monthan AFB 407.8 - 410.3 MHz military trunked channels from spatial proximity alerts unless explicitly NAC-verified.
-        if (!includeRepeaters && isDmAfbTrunkChannel(hz)) {
+        val effLat = lat ?: org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix?.latitude
+        val effLon = lon ?: org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix?.longitude
+        val milRule = KokohoOntologyCatalog.matchOntologyRfRule(
+            hz = hz,
+            lat = effLat,
+            lon = effLon,
+            toleranceHz = minOf(toleranceHz, 2_500L),
+            militaryOnly = true
+        )
+        // Suppress fixed DoD base/range repeaters (`is_repeater: true`) and DM AFB 407.8 - 410.3 MHz
+        // from proximity alerting unless explicitly NAC-verified to a non-repeater curated channel.
+        if (!includeRepeaters && (isDmAfbTrunkChannel(hz) || (milRule != null && milRule.isRepeater))) {
             if (nacHex.isNullOrBlank()) return null
             val cleanNac = nacHex.trim().removePrefix("$").removePrefix("0x").uppercase()
             return rfChannels.firstOrNull {
@@ -467,33 +499,61 @@ object KokohoRadioAndAircraftSignatures {
             }
             return candidates.minByOrNull { abs(it.hz - hz) }
         }
-        // Fallback to DHS NIFOG & FCC ULS Arizona reference table (`az_fcc_rf.tsv.gz`, +-1.2 kHz VHF 2.5 kHz splinter half-step)
-        val azRef = KokohoReferenceTables.lookupAzRf(hz, minOf(toleranceHz, 1_200L)) ?: return null
-        return when {
-            azRef.cls == "NIFOG_TAC" -> RfChannelSig(
-                hz = azRef.freqHz, nac = null, mode = azRef.mode,
-                alpha = azRef.callsign, description = azRef.licensee,
-                agency = azRef.agency, role = "DIRECT_TACTICAL"
+        // Honor non-repeater ontology military RF channel rules (mobile inputs preserve their DoD branch)
+        if (milRule != null && !milRule.isRepeater) {
+            return RfChannelSig(
+                hz = hz,
+                nac = nacHex?.trim()?.removePrefix("$")?.removePrefix("0x")?.uppercase(),
+                mode = "P25",
+                alpha = milRule.label.ifBlank { milRule.branch ?: "MILITARY" },
+                description = milRule.label.ifBlank { "DoD Mobile RF" },
+                agency = milRule.who.ifBlank { "MILITARY" },
+                role = "MOBILE_INPUT",
+                branch = milRule.branch
             )
-            azRef.cls == "NIFOG_IN" || azRef.cls == "PS_MOB" -> RfChannelSig(
-                hz = azRef.freqHz, nac = null, mode = azRef.mode,
-                alpha = azRef.callsign, description = azRef.licensee,
-                agency = azRef.agency, role = "MOBILE_INPUT"
-            )
-            includeRepeaters && (azRef.cls == "PS_REP" || azRef.cls == "NIFOG_REP") -> RfChannelSig(
-                hz = azRef.freqHz, nac = null, mode = azRef.mode,
-                alpha = azRef.callsign, description = azRef.licensee,
-                agency = azRef.agency, role = "REPEATER"
-            )
-            else -> null
         }
+        // Fallback to DHS NIFOG & FCC ULS Arizona reference table (`az_fcc_rf.tsv.gz`, +-1.2 kHz VHF 2.5 kHz splinter half-step)
+        val azRef = KokohoReferenceTables.lookupAzRf(hz, minOf(toleranceHz, 1_200L))
+        if (azRef != null) {
+            return when {
+                azRef.cls == "NIFOG_TAC" -> RfChannelSig(
+                    hz = azRef.freqHz, nac = null, mode = azRef.mode,
+                    alpha = azRef.callsign, description = azRef.licensee,
+                    agency = azRef.agency, role = "DIRECT_TACTICAL"
+                )
+                azRef.cls == "NIFOG_IN" || azRef.cls == "PS_MOB" -> RfChannelSig(
+                    hz = azRef.freqHz, nac = null, mode = azRef.mode,
+                    alpha = azRef.callsign, description = azRef.licensee,
+                    agency = azRef.agency, role = "MOBILE_INPUT"
+                )
+                includeRepeaters && (azRef.cls == "PS_REP" || azRef.cls == "NIFOG_REP") -> RfChannelSig(
+                    hz = azRef.freqHz, nac = null, mode = azRef.mode,
+                    alpha = azRef.callsign, description = azRef.licensee,
+                    agency = azRef.agency, role = "REPEATER"
+                )
+                else -> null
+            }
+        }
+        if (includeRepeaters && milRule != null && milRule.isRepeater) {
+            return RfChannelSig(
+                hz = hz,
+                nac = nacHex?.trim()?.removePrefix("$")?.removePrefix("0x")?.uppercase(),
+                mode = "P25",
+                alpha = milRule.label.ifBlank { milRule.branch ?: "MILITARY" },
+                description = milRule.label.ifBlank { "DoD Base Repeater" },
+                agency = milRule.who.ifBlank { "MILITARY" },
+                role = "REPEATER",
+                branch = milRule.branch
+            )
+        }
+        return null
     }
 
     /**
      * Matches close-range Federal / Tactical Interop radio transmissions (`DHS_INTEROP`) when not already
      * matched to a specific agency channel in `rfChannels`:
-     *  - NTIA Federal VHF (`162.025-173.9875 MHz`, excluding NOAA Weather `162.400-162.550 MHz` and
-     *    Southern Arizona VA hospital paging `167.8625 MHz`) or
+     *  - NTIA Federal VHF (`162.025-173.9875 MHz`, excluding NOAA Weather `162.400-162.550 MHz`,
+     *    Southern Arizona VA hospital paging `167.8625 MHz`, and valley-wide DoD base repeaters) or
      *    NTIA Federal UHF (`411.0125-419.9875 MHz`, excluding `407.8-410.3 MHz` DM AFB & `406.1-411.0 MHz` DoD base trunking) with `snrDb >= 36`
      * Never matches known repeaters or control channels in `rfChannels`, and never outranks specific agencies.
      */
@@ -502,9 +562,22 @@ object KokohoRadioAndAircraftSignatures {
         snrDb: Int,
         toleranceHz: Long = 6_250L,
         enabledAgencies: Set<KokohoAgency>? = null,
-        nacHex: String? = null
+        nacHex: String? = null,
+        lat: Double? = null,
+        lon: Double? = null
     ): RfChannelSig? {
+        val effLat = lat ?: org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix?.latitude
+        val effLon = lon ?: org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix?.longitude
         if (isDmAfbTrunkChannel(hz)) return null
+        val milRule = KokohoOntologyCatalog.matchOntologyRfRule(
+            hz = hz,
+            lat = effLat,
+            lon = effLon,
+            toleranceHz = minOf(toleranceHz, 2_500L),
+            militaryOnly = true
+        )
+        // Suppress DoD base repeaters and reserve mobile military inputs for MILITARY attribution (never bogus DHS_INTEROP).
+        if (milRule != null) return null
         if (enabledAgencies == null || KokohoAgency.DHS_INTEROP !in enabledAgencies) return null
         val cleanNac = nacHex?.trim()?.removePrefix("$")?.removePrefix("0x")
         if (cleanNac?.equals("68F", ignoreCase = true) != true || snrDb < 36) return null

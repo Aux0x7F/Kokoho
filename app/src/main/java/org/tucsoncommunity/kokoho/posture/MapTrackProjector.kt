@@ -336,12 +336,22 @@ object MapTrackProjector {
         for (tr in orderedTracks) {
             val ag = KokohoAgency.fromCode(tr.category) ?: KokohoAgency.DHS_AMO
             if (!mapAircraftVisible && ag != KokohoAgency.DRONE) continue
-            if (!milAllowed && (ag == KokohoAgency.MILITARY ||
-                    KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label))
-            ) {
-                continue
+            val isMilitaryTrack = ag == KokohoAgency.MILITARY ||
+                KokohoSignatures.isMilitaryOrPmcLabelOrCategory(tr.category, tr.label)
+            if (isMilitaryTrack) {
+                val primaryFacet = KokohoHubClient.primaryFacetForEntity(tr.entityUuid)
+                if (!milAllowed || !KokohoSignatures.isMilitaryAircraftVisible(
+                        context = app,
+                        label = tr.label,
+                        facets = listOfNotNull(primaryFacet),
+                        exactAgency = tr.category
+                    )
+                ) {
+                    continue
+                }
             }
             val allowed = when {
+                isMilitaryTrack -> true
                 ag == KokohoAgency.DRONE -> ag in mapVisibleAgencies
                 ag == KokohoAgency.SUSPICIOUS ->
                     (ag in enabledAirAgencies || enabledAirAgencies.any { it.isDhs || it == KokohoAgency.FEDERAL }) &&

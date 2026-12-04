@@ -269,8 +269,23 @@ object KokohoAlertDriver {
                 cautionLevel = Prefs.cautionLevel(context),
                 radiusM = Prefs.cautionRadiusMeters(context),
                 isAgencyAllowed = { t ->
-                    if (t.isAircraft) t.agency in enabledAirAgencies || t.agency in enabledAgencies
-                    else t.agency in enabledAgencies
+                    val combinedMilLabel = "${t.label} ${t.recurrenceSummary}"
+                    val isMilitaryThreat = t.agency == KokohoAgency.MILITARY ||
+                        KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, combinedMilLabel)
+                    if (isMilitaryThreat) {
+                        val facetKeys = t.evidenceSources.map { it.facetKey }
+                        val branchFacets = if (!t.aircraftHex.isNullOrBlank()) facetKeys + "adsb:icao:${t.aircraftHex}" else facetKeys
+                        KokohoSignatures.isMilitaryAlertEnabled(
+                            context = context,
+                            label = combinedMilLabel,
+                            facets = branchFacets,
+                            exactAgency = t.agency.id
+                        )
+                    } else if (t.isAircraft) {
+                        t.agency in enabledAirAgencies || t.agency in enabledAgencies
+                    } else {
+                        t.agency in enabledAgencies
+                    }
                 },
                 observerLat = obsFix?.latitude,
                 observerLon = obsFix?.longitude

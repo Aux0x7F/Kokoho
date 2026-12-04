@@ -649,9 +649,22 @@ object KokohoGraphIngestAdapter {
         for (rf in localRfHits) {
             val nacHexStr = rf.p25Nac?.let { "%03X".format(Locale.US, it) }
             val isDodTrunkFreq = dodTrunkActive && rf.freqHz in 406_100_000L..411_000_000L
-            val sig = KokohoSignatures.matchFrequency(rf.freqHz, nacHex = nacHexStr, snrDb = rf.peakSnrDb)
+            val sig = KokohoSignatures.matchFrequency(
+                rf.freqHz,
+                nacHex = nacHexStr,
+                snrDb = rf.peakSnrDb,
+                lat = userLat,
+                lon = userLon
+            )
                 ?: KokohoSignatures.matchPublicSafetyMobileUplink(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled)
-                ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(rf.freqHz, rf.peakSnrDb, enabledAgencies = enabled, nacHex = nacHexStr) else null)
+                ?: (if (!isDodTrunkFreq) KokohoSignatures.matchCloseRangeFederalBand(
+                    rf.freqHz,
+                    rf.peakSnrDb,
+                    enabledAgencies = enabled,
+                    nacHex = nacHexStr,
+                    lat = userLat,
+                    lon = userLon
+                ) else null)
                 ?: continue
             if (!sig.isAlertableDirectOrMobile) continue
             if (nacHexStr != null && !sig.nac.isNullOrBlank() && !sig.nac.equals(nacHexStr, ignoreCase = true)) continue

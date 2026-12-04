@@ -578,16 +578,27 @@ object KokohoSnapshotPublisher {
                 val lat = t.lat
                 val lon = t.lon
                 if (lat == null || lon == null || !lat.isFinite() || !lon.isFinite()) return@filter false
-                if (!milAllowed && (t.agency == KokohoAgency.MILITARY ||
-                        KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, "${t.label} ${t.recurrenceSummary}"))) {
-                    return@filter false
+                val combinedMilLabel = "${t.label} ${t.recurrenceSummary}"
+                val isMilitaryThreat = t.agency == KokohoAgency.MILITARY ||
+                    KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, combinedMilLabel)
+                val facetKeys = t.evidenceSources.map { it.facetKey }
+                if (isMilitaryThreat) {
+                    val branchFacets = if (!t.aircraftHex.isNullOrBlank()) facetKeys + "adsb:icao:${t.aircraftHex}" else facetKeys
+                    val milBranchVisible = if (t.isAircraft) {
+                        KokohoSignatures.isMilitaryAircraftVisible(context, combinedMilLabel, branchFacets, exactAgency = t.agency.id)
+                    } else {
+                        KokohoSignatures.isMilitaryEntityVisible(context, combinedMilLabel, branchFacets, exactAgency = t.agency.id)
+                    }
+                    if (!milAllowed || !milBranchVisible) return@filter false
                 }
                 val fbWeight = KokohoSignatures.suspicionFeedbackWeight(
-                    context, t.uuid, t.aircraftHex, t.evidenceSources.map { it.facetKey }
+                    context, t.uuid, t.aircraftHex, facetKeys
                 )
                 val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
                 val withinMapWindow = ageMs <= mapVisibilityMs
                 withinMapWindow && when {
+                    isMilitaryThreat && t.isAircraft -> isAircraftAllowedOnMapByCautionPolicy(context, t)
+                    isMilitaryThreat -> true
                     t.isAircraft -> isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, mapVisible) &&
                         isAircraftAllowedOnMapByCautionPolicy(context, t)
                     t.isDrone -> KokohoAgency.DRONE in mapVisible &&
@@ -621,17 +632,22 @@ object KokohoSnapshotPublisher {
         val monitorThreats = allRetained
             .filter { t ->
                 if (nowMs - t.updatedAtMs > monitorWindowMs) return@filter false
-                if (!milAllowed && (t.agency == KokohoAgency.MILITARY ||
-                        KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, "${t.label} ${t.recurrenceSummary}"))) {
-                    return@filter false
-                }
+                val combinedMilLabel = "${t.label} ${t.recurrenceSummary}"
+                val isMilitaryThreat = t.agency == KokohoAgency.MILITARY ||
+                    KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, combinedMilLabel)
                 val facetKeys = t.evidenceSources.map { it.facetKey }
+                if (isMilitaryThreat) {
+                    val branchFacets = if (!t.aircraftHex.isNullOrBlank()) facetKeys + "adsb:icao:${t.aircraftHex}" else facetKeys
+                    if (!KokohoSignatures.isMilitaryAlertEnabled(context, combinedMilLabel, branchFacets, exactAgency = t.agency.id)) {
+                        return@filter false
+                    }
+                }
                 if (KokohoSignatures.isEntityFeedbackMuted(context, t.uuid, t.aircraftHex, facetKeys)) {
                     return@filter false
                 }
                 if (t.isAircraft) {
                     if (nowMs - t.updatedAtMs > LIVE_AIRCRAFT_MAX_AGE_MS) return@filter false
-                    val airAlarmAllowed = isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, alarmEnabled)
+                    val airAlarmAllowed = isMilitaryThreat || isAircraftAgencyAllowedForMap(t.agency, t.label, airEnabled, alarmEnabled)
                     if (!airAlarmAllowed) return@filter false
                     val isConfirmed = KokohoSignatures.isThreatConfirmedForMap(context, t)
                     val resolvedTl = resolveEffectiveAircraftThreatLevel(
@@ -709,7 +725,8 @@ object KokohoSnapshotPublisher {
                         t.whatCode.equals("AGENT", ignoreCase = true) &&
                         t.evidenceSources.any { it.kind == "COMPANION_BODY_CAM" } &&
                         anyLeAlarmEnabled
-                    val groundAlarmAllowed = KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, alarmEnabled) ||
+                    val groundAlarmAllowed = isMilitaryThreat ||
+                        KokohoSignatures.isEntityAllowedByAgencies(t.agency, t.label, alarmEnabled) ||
                         (t.agency == KokohoAgency.SUSPICIOUS && (t.evidenceSources.size >= 2 || t.shouldPersistLedger) && anyLeAlarmEnabled) ||
                         isVerifiedLiveBodycamAgent
                     val monitorRadiusM = org.tucsoncommunity.kokoho.util.Prefs.cautionRadiusMeters(context)

@@ -47,7 +47,8 @@ object KokohoSignatures {
         val alpha: String = "",
         val description: String = "",
         val agency: String = "DHS_CBP",
-        val role: String = "REPEATER"
+        val role: String = "REPEATER",
+        val branch: String? = null
     ) {
         val agencyEnum: KokohoAgency get() = KokohoAgency.fromCode(agency) ?: KokohoAgency.UNKNOWN
         val friendlyLabel: String get() = agencyEnum.friendlyLabel
@@ -315,6 +316,15 @@ object KokohoSignatures {
     // ---- Facade Delegates -> KokohoOntologyCatalog ----
 
     fun isOntologyThreatLeaning(agencyId: String, fallback: Boolean = false): Boolean = KokohoOntologyCatalog.isOntologyThreatLeaning(agencyId, fallback)
+    fun matchesCommercialDisconfirmKeyword(text: String?, context: Context? = null): Boolean = KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(text, context)
+    fun matchOntologyRfRule(
+        hz: Long,
+        lat: Double? = null,
+        lon: Double? = null,
+        toleranceHz: Long = 2_500L,
+        militaryOnly: Boolean = false,
+        context: Context? = null
+    ): KokohoOntologyCatalog.OntologyRfChannelRule? = KokohoOntologyCatalog.matchOntologyRfRule(hz, lat, lon, toleranceHz, militaryOnly, context)
     fun ensureLoaded(context: Context) = KokohoOntologyCatalog.ensureLoaded(context)
     fun applyRemoteSignaturesJson(json: String): Boolean = KokohoOntologyCatalog.applyRemoteSignaturesJson(json)
     fun getEnabledAgencies(context: Context): Set<KokohoAgency> = KokohoOntologyCatalog.getEnabledAgencies(context)
@@ -375,6 +385,42 @@ object KokohoSignatures {
     fun isMapMilitaryEnabled(context: Context): Boolean = KokohoOntologyCatalog.isMapMilitaryEnabled(context)
     fun setMapMilitaryEnabled(context: Context, enabled: Boolean) = KokohoOntologyCatalog.setMapMilitaryEnabled(context, enabled)
     fun clearMilitaryOnRevocation(context: Context) = KokohoOntologyCatalog.clearMilitaryOnRevocation(context)
+    fun resolveMilitaryBranchId(
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): String = KokohoOntologyCatalog.resolveMilitaryBranchId(label, facets, owner, exactAgency)
+    fun getMilitaryEyeBranches(context: Context): Set<String> = KokohoOntologyCatalog.getMilitaryEyeBranches(context)
+    fun getMilitaryAirBranches(context: Context): Set<String> = KokohoOntologyCatalog.getMilitaryAirBranches(context)
+    fun getMilitaryAlarmBranches(context: Context): Set<String> = KokohoOntologyCatalog.getMilitaryAlarmBranches(context)
+    fun setMilitaryBranchEye(context: Context, branchId: String, enabled: Boolean): Set<String> = KokohoOntologyCatalog.setMilitaryBranchEye(context, branchId, enabled)
+    fun setMilitaryBranchAir(context: Context, branchId: String, enabled: Boolean): Set<String> = KokohoOntologyCatalog.setMilitaryBranchAir(context, branchId, enabled)
+    fun setMilitaryBranchAlarm(context: Context, branchId: String, enabled: Boolean): Set<String> = KokohoOntologyCatalog.setMilitaryBranchAlarm(context, branchId, enabled)
+    fun setAllMilitaryEye(context: Context, enabled: Boolean): Set<String> = KokohoOntologyCatalog.setAllMilitaryEye(context, enabled)
+    fun setAllMilitaryAir(context: Context, enabled: Boolean): Set<String> = KokohoOntologyCatalog.setAllMilitaryAir(context, enabled)
+    fun setAllMilitaryAlarm(context: Context, enabled: Boolean): Set<String> = KokohoOntologyCatalog.setAllMilitaryAlarm(context, enabled)
+    fun isMilitaryEntityVisible(
+        context: Context,
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): Boolean = KokohoOntologyCatalog.isMilitaryEntityVisible(context, label, facets, owner, exactAgency)
+    fun isMilitaryAircraftVisible(
+        context: Context,
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): Boolean = KokohoOntologyCatalog.isMilitaryAircraftVisible(context, label, facets, owner, exactAgency)
+    fun isMilitaryAlertEnabled(
+        context: Context,
+        label: String,
+        facets: Collection<String> = emptyList(),
+        owner: String? = null,
+        exactAgency: String? = null
+    ): Boolean = KokohoOntologyCatalog.isMilitaryAlertEnabled(context, label, facets, owner, exactAgency)
     fun signalDecayMinutes(context: Context): Int = KokohoOntologyCatalog.signalDecayMinutes(context)
     fun setSignalDecayMinutes(context: Context, minutes: Int) = KokohoOntologyCatalog.setSignalDecayMinutes(context, minutes)
     fun signalDecayMs(context: Context): Long = KokohoOntologyCatalog.signalDecayMs(context)
@@ -495,20 +541,26 @@ object KokohoSignatures {
     ): KokohoAgency? = KokohoRadioAndAircraftSignatures.classifyAircraftAgency(owner, registration, callsign, hitLabel, type, hex, speedKt, isCircling, lat, lon)
     fun isDualUseRepeaterSimplexHz(hz: Long): Boolean = KokohoRadioAndAircraftSignatures.isDualUseRepeaterSimplexHz(hz)
     fun isDmAfbTrunkChannel(hz: Long): Boolean = KokohoRadioAndAircraftSignatures.isDmAfbTrunkChannel(hz)
+    fun isMilitaryBaseRepeaterHz(hz: Long, lat: Double? = null, lon: Double? = null): Boolean =
+        KokohoRadioAndAircraftSignatures.isMilitaryBaseRepeaterHz(hz, lat, lon)
     fun matchFrequency(
         hz: Long,
         nacHex: String? = null,
         toleranceHz: Long = 6_250L,
         includeRepeaters: Boolean = false,
-        snrDb: Int? = null
-    ): RfChannelSig? = KokohoRadioAndAircraftSignatures.matchFrequency(hz, nacHex, toleranceHz, includeRepeaters, snrDb)
+        snrDb: Int? = null,
+        lat: Double? = null,
+        lon: Double? = null
+    ): RfChannelSig? = KokohoRadioAndAircraftSignatures.matchFrequency(hz, nacHex, toleranceHz, includeRepeaters, snrDb, lat, lon)
     fun matchCloseRangeFederalBand(
         hz: Long,
         snrDb: Int,
         toleranceHz: Long = 6_250L,
         enabledAgencies: Set<KokohoAgency>? = null,
-        nacHex: String? = null
-    ): RfChannelSig? = KokohoRadioAndAircraftSignatures.matchCloseRangeFederalBand(hz, snrDb, toleranceHz, enabledAgencies, nacHex)
+        nacHex: String? = null,
+        lat: Double? = null,
+        lon: Double? = null
+    ): RfChannelSig? = KokohoRadioAndAircraftSignatures.matchCloseRangeFederalBand(hz, snrDb, toleranceHz, enabledAgencies, nacHex, lat, lon)
     fun matchPublicSafetyMobileUplink(
         hz: Long,
         snrDb: Int,

@@ -210,6 +210,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     private var selectedFlightTrackEntityUuid: String? = null
     private var selectedFlightTrackRecord: org.tucsoncommunity.kokoho.posture.KokohoHubClient.RemoteFlightTrack? = null
     private var selectedFlightTrackColorHex: String = "#EC4899"
+    private var selectedAmbientTrailPoints: List<Pair<Double, Double>> = emptyList()
     private var airborneOverlay: Airborne3dOverlayView? = null
     private var cameraTopPaddingPx: Double = 0.0
     private var lastAirborne2dHidden: Boolean? = null
@@ -262,6 +263,143 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     /**
+     * Appends live ambient aircraft features (local SDR 1090 MHz + Hub `/v1/flights/ambient`)
+     * onto [aircraftFeatures] whenever All-Aircraft mode is enabled, deduplicating against [renderedHexes]
+     * and honoring independent per-branch Military aircraft visibility toggles.
+     */
+    private fun appendAmbientAircraftFeatures(
+        aircraftFeatures: MutableList<JSONObject>,
+        renderedHexes: MutableSet<String>,
+        nowMs: Long,
+        fallbackLat: Double,
+        fallbackLon: Double,
+        triggerFetch: Boolean = false
+    ) {
+        ambientPlanesByKey.clear()
+        if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(activity) ||
+            !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(activity)
+        ) {
+            return
+        }
+        if (triggerFetch) {
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchAmbientAircraft(
+                context = activity,
+                lat = fallbackLat,
+                lon = fallbackLon
+            )
+        }
+        val ambientColor = 0xFF94A3B8.toInt()
+        val ambientHexColor = "#94A3B8"
+        val ambientHeliIcon = ensureBadgeIcon(MapIcons.BadgeIconKind.HELICOPTER, ambientColor, "AMBIENT_HELI")
+        val ambientPlaneIcon = ensureBadgeIcon(MapIcons.BadgeIconKind.SMALL_PLANE, ambientColor, "AMBIENT_PLANE")
+
+        // 1. Local SDR 1090 MHz unattributed aircraft (including low-altitude overhead rotorcraft)
+        if (nowMs - PoliceAircraft.localAt <= 90_000L) {
+            for (seen in PoliceAircraft.local) {
+                val p = seen.plane
+                if (!p.lat.isFinite() || !p.lon.isFinite()) continue
+                if (PoliceAircraft.isGroundedOrParked(p)) continue
+                val normHex = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+                if (normHex.isEmpty()) continue
+                val isPmc = org.tucsoncommunity.kokoho.posture.KokohoAviationRules.isPmc(
+                    owner = p.owner,
+                    registration = p.registration,
+                    callsign = p.callsign,
+                    type = p.type,
+                    hex = normHex
+                )
+                if (p.military || isPmc) {
+                    if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryAircraftVisible(
+                            context = activity,
+                            label = "${p.owner.orEmpty()} ${p.callsign.orEmpty()}".trim(),
+                            facets = listOf("adsb:icao:$normHex"),
+                            owner = p.owner,
+                            exactAgency = if (isPmc) "DOD_PMC" else "MILITARY"
+                        )
+                    ) {
+                        continue
+                    }
+                }
+                if (!renderedHexes.add(normHex)) continue
+                val key = "ambient:$normHex"
+                ambientPlanesByKey[key] = p
+                val isHeli = p.category.equals("A7", ignoreCase = true) ||
+                    org.tucsoncommunity.kokoho.posture.KokohoSignatures.isHelicopterAirframe(p.type, p.category, p.owner, hex = normHex)
+                val title = p.registration?.takeIf { it.isNotBlank() }
+                    ?: p.callsign?.takeIf { it.isNotBlank() }
+                    ?: normHex
+                val altTag = p.altitudeFt?.let { " · ${it} ft" }.orEmpty()
+                aircraftFeatures += GeoJson.feature(
+                    GeoJson.point(p.lat, p.lon),
+                    "hex" to key,
+                    "icon" to if (isHeli) ambientHeliIcon else ambientPlaneIcon,
+                    "track" to (if (isHeli) 0.0 else (p.trackDeg ?: 0.0)),
+                    "color" to ambientHexColor,
+                    "flagged" to false,
+                    "clear" to true,
+                    "label" to "$title$altTag (SDR)"
+                )
+            }
+        }
+        // 2. Hub ambient nearby aircraft (/v1/flights/ambient)
+        for (rec in org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedAmbientAircraft(nowMs)) {
+            if (!rec.lat.isFinite() || !rec.lon.isFinite()) continue
+            val normHex = rec.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
+            if (normHex.isEmpty()) continue
+            val isPmc = org.tucsoncommunity.kokoho.posture.KokohoAviationRules.isPmc(
+                owner = rec.owner,
+                registration = rec.tail,
+                callsign = rec.callsign,
+                type = rec.icaoType,
+                hex = normHex,
+                label = rec.category
+            )
+            if (rec.military || isPmc) {
+                if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryAircraftVisible(
+                        context = activity,
+                        label = "${rec.owner} ${rec.callsign} ${rec.category}".trim(),
+                        facets = listOf("adsb:icao:$normHex"),
+                        owner = rec.owner.ifBlank { null },
+                        exactAgency = if (isPmc) "DOD_PMC" else rec.category.ifBlank { "MILITARY" }
+                    )
+                ) {
+                    continue
+                }
+            }
+            if (!renderedHexes.add(normHex)) continue
+            val key = "ambient:$normHex"
+            val plane = PoliceAircraft.Plane(
+                hex = normHex,
+                callsign = rec.callsign.ifBlank { null },
+                registration = rec.tail.ifBlank { null },
+                type = rec.icaoType.ifBlank { null },
+                owner = rec.owner.ifBlank { null },
+                lat = rec.lat,
+                lon = rec.lon,
+                altitudeFt = rec.altFt?.toInt(),
+                speedKt = rec.gsKt,
+                trackDeg = rec.trackDeg,
+                military = rec.military,
+                category = rec.category.ifBlank { null }
+            )
+            ambientPlanesByKey[key] = plane
+            val title = rec.tail.ifBlank { rec.callsign.ifBlank { normHex } }
+            val typeTag = rec.icaoType.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            val altTag = rec.altFt?.let { " · ${it.toInt()} ft" }.orEmpty()
+            aircraftFeatures += GeoJson.feature(
+                GeoJson.point(rec.lat, rec.lon),
+                "hex" to key,
+                "icon" to if (rec.isHelicopter) ambientHeliIcon else ambientPlaneIcon,
+                "track" to (if (rec.isHelicopter) 0.0 else (rec.trackDeg ?: 0.0)),
+                "color" to ambientHexColor,
+                "flagged" to false,
+                "clear" to true,
+                "label" to "$title$typeTag$altTag"
+            )
+        }
+    }
+
+    /**
      * Immediately restores cached pins, aircraft/puck sprites, flight tracks, selected flight track,
      * and local drone trails onto a newly loaded Vector or Satellite style without waiting for
      * asynchronous network `fetchFlightTracks` calls.
@@ -277,11 +415,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val fallbackLon = ScanForegroundService.lastFix?.longitude ?: map.camera.lon.takeIf { kotlin.math.abs(it) > 1e-4 } ?: -110.9747
 
         val mapAircraftVisible = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(activity)
-        val mapAllAircraft = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(activity)
         val aircraftFeatures = ArrayList<JSONObject>(airThreatsByUuid.size + planes.size + 24)
-        ambientPlanesByKey.clear()
+        val renderedHexes = HashSet<String>()
         if (mapAircraftVisible) {
-            val renderedHexes = HashSet<String>()
             for (t in airThreatsByUuid.values) {
                 if (!isPinpointedAircraft(t)) continue
                 t.aircraftHex?.trim()?.removePrefix("~")?.uppercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() }?.let {
@@ -321,83 +457,16 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     "label" to (seen.hit?.label ?: p.registration ?: p.hex)
                 )
             }
-            if (mapAllAircraft) {
-                org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchAmbientAircraft(
-                    context = activity,
-                    lat = fallbackLat,
-                    lon = fallbackLon
-                )
-                val ambientColor = 0xFF94A3B8.toInt()
-                val ambientHexColor = "#94A3B8"
-                val ambientHeliIcon = ensureBadgeIcon(MapIcons.BadgeIconKind.HELICOPTER, ambientColor, "AMBIENT_HELI")
-                val ambientPlaneIcon = ensureBadgeIcon(MapIcons.BadgeIconKind.SMALL_PLANE, ambientColor, "AMBIENT_PLANE")
-
-                // 1. Local SDR 1090 MHz unattributed aircraft (including low-altitude overhead rotorcraft)
-                if (nowMs - PoliceAircraft.localAt <= 90_000L) {
-                    for (seen in PoliceAircraft.local) {
-                        val p = seen.plane
-                        if (!p.lat.isFinite() || !p.lon.isFinite()) continue
-                        if (PoliceAircraft.isGroundedOrParked(p)) continue
-                        val normHex = p.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
-                        if (normHex.isEmpty() || !renderedHexes.add(normHex)) continue
-                        val key = "ambient:$normHex"
-                        ambientPlanesByKey[key] = p
-                        val isHeli = p.category.equals("A7", ignoreCase = true) ||
-                            org.tucsoncommunity.kokoho.posture.KokohoSignatures.isHelicopterAirframe(p.type, p.category, p.owner, hex = normHex)
-                        val title = p.registration?.takeIf { it.isNotBlank() }
-                            ?: p.callsign?.takeIf { it.isNotBlank() }
-                            ?: normHex
-                        val altTag = p.altitudeFt?.let { " · ${it} ft" }.orEmpty()
-                        aircraftFeatures += GeoJson.feature(
-                            GeoJson.point(p.lat, p.lon),
-                            "hex" to key,
-                            "icon" to if (isHeli) ambientHeliIcon else ambientPlaneIcon,
-                            "track" to (if (isHeli) 0.0 else (p.trackDeg ?: 0.0)),
-                            "color" to ambientHexColor,
-                            "flagged" to false,
-                            "clear" to true,
-                            "label" to "$title$altTag (SDR)"
-                        )
-                    }
-                }
-                // 2. Hub ambient nearby aircraft (/v1/flights/ambient)
-                val milAllowed = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapMilitaryEnabled(activity)
-                for (rec in org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedAmbientAircraft(nowMs)) {
-                    if (!milAllowed && rec.military) continue
-                    if (!rec.lat.isFinite() || !rec.lon.isFinite()) continue
-                    val normHex = rec.hex.trim().removePrefix("~").uppercase(java.util.Locale.US)
-                    if (normHex.isEmpty() || !renderedHexes.add(normHex)) continue
-                    val key = "ambient:$normHex"
-                    val plane = PoliceAircraft.Plane(
-                        hex = normHex,
-                        callsign = rec.callsign.ifBlank { null },
-                        registration = rec.tail.ifBlank { null },
-                        type = rec.icaoType.ifBlank { null },
-                        owner = rec.owner.ifBlank { null },
-                        lat = rec.lat,
-                        lon = rec.lon,
-                        altitudeFt = rec.altFt?.toInt(),
-                        speedKt = rec.gsKt,
-                        trackDeg = rec.trackDeg,
-                        military = rec.military,
-                        category = rec.category.ifBlank { null }
-                    )
-                    ambientPlanesByKey[key] = plane
-                    val title = rec.tail.ifBlank { rec.callsign.ifBlank { normHex } }
-                    val typeTag = rec.icaoType.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                    val altTag = rec.altFt?.let { " · ${it.toInt()} ft" }.orEmpty()
-                    aircraftFeatures += GeoJson.feature(
-                        GeoJson.point(rec.lat, rec.lon),
-                        "hex" to key,
-                        "icon" to if (rec.isHelicopter) ambientHeliIcon else ambientPlaneIcon,
-                        "track" to (if (rec.isHelicopter) 0.0 else (rec.trackDeg ?: 0.0)),
-                        "color" to ambientHexColor,
-                        "flagged" to false,
-                        "clear" to true,
-                        "label" to "$title$typeTag$altTag"
-                    )
-                }
-            }
+            appendAmbientAircraftFeatures(
+                aircraftFeatures = aircraftFeatures,
+                renderedHexes = renderedHexes,
+                nowMs = nowMs,
+                fallbackLat = fallbackLat,
+                fallbackLon = fallbackLon,
+                triggerFetch = true
+            )
+        } else {
+            ambientPlanesByKey.clear()
         }
         set(AIRCRAFT, aircraftFeatures)
 
@@ -484,6 +553,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             (selUuid != null && (droneThreatsByUuid.containsKey(selUuid) || localDroneTrailsByUuid.containsKey(selUuid)))
         val selClipped = when {
             !mapAircraftVisible && !selIsDrone -> emptyList()
+            selUuid != null && selUuid.startsWith("ambient:") -> selectedAmbientTrailPoints
             selRec != null -> selRec.clippedPointsForWindow(nowMs, trackWindowMs)
             selUuid != null && localDroneTrailsByUuid[selUuid] != null -> localDroneTrailsByUuid[selUuid]!!.points
             else -> emptyList()
@@ -576,6 +646,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (!hasSelectedNonDroneFlightTrack()) return
         selectedFlightTrackEntityUuid = null
         selectedFlightTrackRecord = null
+        selectedAmbientTrailPoints = emptyList()
         drawTrace(emptyList(), TRACE_COLOR)
     }
 
@@ -993,6 +1064,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (selectedUuid == null || !selectedUuid.equals(selectedFlightTrackEntityUuid, ignoreCase = true)) {
             selectedFlightTrackEntityUuid = null
             selectedFlightTrackRecord = null
+            selectedAmbientTrailPoints = emptyList()
             if (ready()) drawTrace(emptyList(), TRACE_COLOR)
         }
         airborneOverlay?.updateSelection(selectedUuid)
@@ -1161,8 +1233,26 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             } else {
                 true
             }
+            val milBranchOk = if (t.agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.MILITARY ||
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryOrPmcLabelOrCategory(t.agency.id, "${t.label} ${t.recurrenceSummary}")
+            ) {
+                val fKeys = t.evidenceSources.map { it.facetKey }
+                val branchFacets = if (!t.aircraftHex.isNullOrBlank()) fKeys + "adsb:icao:${t.aircraftHex}" else fKeys
+                if (t.isAircraft) {
+                    org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryAircraftVisible(
+                        activity, "${t.label} ${t.recurrenceSummary}", branchFacets, exactAgency = t.agency.id
+                    )
+                } else {
+                    org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryEntityVisible(
+                        activity, "${t.label} ${t.recurrenceSummary}", branchFacets, exactAgency = t.agency.id
+                    )
+                }
+            } else {
+                true
+            }
             ageMs <= timeWindow.windowMs &&
                 droneCautionOk &&
+                milBranchOk &&
                 org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchesMapConfirmationFilter(activity, t)
         }
 
@@ -2333,6 +2423,20 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         renderedAirPuckCoordsByUuid = puckCoords
         cachedTrendFeatures = trendFeatures
         airThreatsByUuid = airThreatsMap
+        val renderedLiveHexes = HashSet<String>(airThreatsMap.size + 8)
+        for (at in airThreatsMap.values) {
+            at.aircraftHex?.trim()?.removePrefix("~")?.uppercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() }?.let {
+                renderedLiveHexes += it
+            }
+        }
+        appendAmbientAircraftFeatures(
+            aircraftFeatures = aircraftFeatures,
+            renderedHexes = renderedLiveHexes,
+            nowMs = nowMs,
+            fallbackLat = fallbackLat,
+            fallbackLon = fallbackLon,
+            triggerFetch = false
+        )
         set(AIRCRAFT, aircraftFeatures)
         droneThreatsByUuid = droneThreatsMap
         set(DRONES, droneFeatures)
@@ -2344,9 +2448,11 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
         val selUuid = selectedFlightTrackEntityUuid
         val selRecord = selectedFlightTrackRecord
+        val selIsAmbient = selUuid != null && selUuid.startsWith("ambient:")
         val selIsDrone = selRecord?.category.equals("DRONE", ignoreCase = true) ||
             (selUuid != null && (droneThreatsMap.containsKey(selUuid) || localDroneMap.containsKey(selUuid)))
         val selClipped = when {
+            selIsAmbient -> if (mapAircraftVisible) selectedAmbientTrailPoints else emptyList()
             selUuid != null && !projectedConfirmOk(selUuid) -> emptyList()
             !mapAircraftVisible && !selIsDrone -> emptyList()
             selRecord != null -> selRecord.clippedPointsForWindow(nowMs, trackWindowMs)
@@ -2495,9 +2601,41 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         return pts.minByOrNull { DeviceRegistry.metersBetween(tapLat, tapLon, it.first, it.second) } ?: pts.last()
     }
 
+    private fun highlightAmbientTrack(ambientKey: String, plane: PoliceAircraft.Plane) {
+        selectedFlightTrackEntityUuid = ambientKey
+        selectedFlightTrackRecord = null
+        selectedFlightTrackColorHex = "#94A3B8"
+        selectedAmbientTrailPoints = emptyList()
+        val nowMs = System.currentTimeMillis()
+        val localPts = PoliceAircraft.recentAirborneTrail(
+            hex = plane.hex,
+            nowMs = nowMs,
+            maxAgeMs = 15 * 60_000L,
+            includeLandedWithinWindow = false
+        )
+        if (localPts.size >= 2) {
+            selectedAmbientTrailPoints = localPts
+            drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(localPts), "#94A3B8", ambientKey)
+        }
+        org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchAmbientAircraftTrail(activity, plane.hex) { pts ->
+            if (activity.isFinishing || activity.isDestroyed) return@fetchAmbientAircraftTrail
+            if (selectedFlightTrackEntityUuid != ambientKey) return@fetchAmbientAircraftTrail
+            if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAircraftVisible(activity)) {
+                selectedAmbientTrailPoints = emptyList()
+                drawTrace(emptyList(), TRACE_COLOR)
+                return@fetchAmbientAircraftTrail
+            }
+            if (pts.size >= 2) {
+                selectedAmbientTrailPoints = pts
+                drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(pts), "#94A3B8", ambientKey)
+            }
+        }
+    }
+
     private fun highlightTrackForEntity(entityUuid: String, targetQuery: String, colorHex: String) {
         selectedFlightTrackEntityUuid = entityUuid
         selectedFlightTrackColorHex = colorHex
+        selectedAmbientTrailPoints = emptyList()
         val activeWin = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getMapTimeWindow(activity)
         val winMs = activeWin.windowMs
         val nowMs = System.currentTimeMillis()
@@ -2612,6 +2750,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             return true
         }
         ambientPlanesByKey[entityUuid]?.let { p ->
+            highlightAmbientTrack(entityUuid, p)
             MapDialogs.showAircraft(activity, p, null, me)
             return true
         }
