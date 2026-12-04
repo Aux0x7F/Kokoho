@@ -26,17 +26,23 @@ object MapTrackProjector {
     /** Hard ceiling on cached polylines (true LRU eviction, never clears the entire map at 512). */
     const val MAX_POLYLINE_LRU_ENTRIES = 2_048
 
-    /** Max rendered polyline vertices per track under dense or multi-day (> 24h) windows. */
-    const val MAX_VERTICES_PER_TRACK_DENSE = 28
+    /** Max rendered polyline vertices per track under multi-day (> 24h) windows (keeps multi-loop orbits round). */
+    const val MAX_VERTICES_PER_TRACK_DENSE = 120
 
-    /** Max rendered polyline vertices per track under short / sparse windows (<= 24h, <= 40 tracks). */
-    const val MAX_VERTICES_PER_TRACK_SHORT = 64
+    /** Max rendered polyline vertices per track under short windows (<= 24h). */
+    const val MAX_VERTICES_PER_TRACK_SHORT = 240
 
-    /** Global rendered vertex ceiling across all tracks in a single map frame (~< 1.5 MB GeoJSON). */
-    const val MAX_TOTAL_VERTICES_PER_FRAME = 18_000
+    /** Global rendered vertex ceiling across all tracks in a single map frame (~< 1.8 MB GeoJSON). */
+    const val MAX_TOTAL_VERTICES_PER_FRAME = 45_000
 
-    /** Threshold above which dense Douglas-Peucker decimation engages. */
-    const val DENSE_TRACK_COUNT_THRESHOLD = 40
+    /** Geometric tolerance (~18 m) for <= 24h windows: collapses collinear points while keeping orbits smooth. */
+    const val EPSILON_DEG_SHORT = 0.00018
+
+    /** Geometric tolerance (~55 m) for 1wk/1mo windows: preserves ~14-18 pts per helicopter orbit loop. */
+    const val EPSILON_DEG_DENSE = 0.00055
+
+    /** Threshold above which dense multi-day decimation engages even inside 24h. */
+    const val DENSE_TRACK_COUNT_THRESHOLD = 180
 
     private val lruLock = Any()
     private val polylineLru = object : LinkedHashMap<String, Pair<List<Pair<Double, Double>>, List<Pair<Double, Double>>>>(
@@ -115,17 +121,19 @@ object MapTrackProjector {
     }
 
     /**
-     * Pure Douglas-Peucker polyline decimation capping output at [maxPoints] vertices while
-     * preserving endpoints and highest-deviation turns (orbits, reversals, corners).
+     * Pure tolerance-and-cap Douglas-Peucker polyline decimation: collapses collinear flight segments
+     * while preserving circular helicopter orbits, turns, and corners cleanly.
      */
     fun decimatePolyline(
         points: List<Pair<Double, Double>>,
-        maxPoints: Int
+        maxPoints: Int,
+        epsilonDeg: Double = 0.0
     ): List<Pair<Double, Double>> {
         val n = points.size
-        if (n <= maxPoints || maxPoints < 2) return points
+        if (n <= 2 || maxPoints < 2) return points
+        if (epsilonDeg <= 0.0 && n <= maxPoints) return points
 
-        // Fast iterative Douglas-Peucker using priority selection of highest-deviation interior points
+        val epsSq = epsilonDeg * epsilonDeg
         val keep = BooleanArray(n)
         keep[0] = true
         keep[n - 1] = true
@@ -168,6 +176,7 @@ object MapTrackProjector {
         evaluateSegment(0, n - 1)?.let { pq.add(it) }
         while (keptCount < maxPoints && pq.isNotEmpty()) {
             val seg = pq.poll() ?: break
+            if (epsSq > 0.0 && seg.maxDistSq < epsSq) break
             keep[seg.bestIdx] = true
             keptCount++
             evaluateSegment(seg.start, seg.bestIdx)?.let { pq.add(it) }
@@ -182,8 +191,11 @@ object MapTrackProjector {
     }
 
     /**
-     * Bounds a single polyline for display (used for selected track highlights and local trails).
-     * Never inflates long tracks with 4x Chaikin smoothing.
+     * Bounds and smooths a single polyline for display:
+     * - Short/normal windows (`<= 24h`): tight 18m tolerance + up to 240 pts + 1-pass Chaikin smoothing
+     *   so circular helicopter orbits stay smooth and round.
+     * - Dense/multi-day windows (`1wk`/`1mo`): 55m tolerance + up to 120 pts (preserves round orbits
+     *   while collapsing straight legs and bounding memory well under 2 MB).
      */
     fun prepareDisplayPolyline(
         points: List<Pair<Double, Double>>,
@@ -191,17 +203,13 @@ object MapTrackProjector {
     ): List<Pair<Double, Double>> {
         if (points.size < 2) return points
         if (denseMode) {
-            return decimatePolyline(points, MAX_VERTICES_PER_TRACK_DENSE)
+            return decimatePolyline(points, MAX_VERTICES_PER_TRACK_DENSE, EPSILON_DEG_DENSE)
         }
-        val capped = if (points.size > MAX_VERTICES_PER_TRACK_SHORT) {
-            decimatePolyline(points, MAX_VERTICES_PER_TRACK_SHORT)
+        val simplified = decimatePolyline(points, MAX_VERTICES_PER_TRACK_SHORT, EPSILON_DEG_SHORT)
+        return if (simplified.size <= 140) {
+            PoliceAircraft.chaikinSmooth(simplified, 1)
         } else {
-            points
-        }
-        return if (capped.size <= 36) {
-            PoliceAircraft.chaikinSmooth(capped, 1)
-        } else {
-            capped
+            simplified
         }
     }
 

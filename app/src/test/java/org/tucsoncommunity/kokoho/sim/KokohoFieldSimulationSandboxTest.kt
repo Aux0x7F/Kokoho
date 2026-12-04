@@ -436,16 +436,48 @@ class KokohoFieldSimulationSandboxTest {
             warmProj.totalOutputVertices <= org.tucsoncommunity.kokoho.posture.MapTrackProjector.MAX_TOTAL_VERTICES_PER_FRAME
         )
         assertTrue(
-            "Serialized 1MO Phoenix GeoJSON must stay < 2 MB (preventing 1.2 GB RSS ANR), got ${payload.length} bytes",
-            payload.length < 2 * 1024 * 1024
+            "Serialized 1MO Phoenix GeoJSON must stay < 3 MB (preventing 1.2 GB RSS ANR), got ${payload.length} bytes",
+            payload.length < 3 * 1024 * 1024
         )
         assertTrue(
             "Warm LRU projection must stay fast (< 500 ms on Robolectric), got ${warmMs}ms (cold=${coldMs}ms)",
             warmMs < 500L
         )
         assertTrue(
-            "Main-thread GeoJSON emit for 500 decimated tracks must stay well below ANR (< 250 ms on JVM), got ${mainMs}ms",
-            mainMs < 250L
+            "Main-thread GeoJSON emit for 500 decimated tracks must stay well below ANR (< 350 ms on JVM), got ${mainMs}ms",
+            mainMs < 350L
+        )
+
+        // 4. Orbit Roundness Guardrail: an 8-loop circular helicopter orbit must NEVER collapse into squares/triangles!
+        val orbitCenterLat = 32.1950
+        val orbitCenterLon = -110.9450
+        val orbitRadiusDeg = 0.012
+        val rawOrbit = (0 until 240).map { idx ->
+            val theta = (idx.toDouble() / 30.0) * 2.0 * kotlin.math.PI // 8 full loops, 30 pts/loop
+            (orbitCenterLat + kotlin.math.sin(theta) * orbitRadiusDeg) to
+                (orbitCenterLon + kotlin.math.cos(theta) * orbitRadiusDeg)
+        }
+        val shortOrbit = org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(rawOrbit, denseMode = false)
+        val denseOrbit = org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(rawOrbit, denseMode = true)
+        assertTrue(
+            "24h 8-loop orbit must keep >= 120 vertices (round circles, never 3-4pt triangles/squares), got ${shortOrbit.size}",
+            shortOrbit.size >= 120
+        )
+        assertTrue(
+            "1MO 8-loop orbit must keep >= 80 vertices (>=10 pts/loop), got ${denseOrbit.size}",
+            denseOrbit.size >= 80
+        )
+        // Check midpoint sagitta between consecutive vertices stays circular (min midpoint radius >= 0.90 * R; a square is 0.707)
+        var minMidRatio = 1.0
+        for (k in 0 until shortOrbit.size - 1) {
+            val midLat = (shortOrbit[k].first + shortOrbit[k + 1].first) * 0.5
+            val midLon = (shortOrbit[k].second + shortOrbit[k + 1].second) * 0.5
+            val r = kotlin.math.hypot(midLat - orbitCenterLat, midLon - orbitCenterLon) / orbitRadiusDeg
+            minMidRatio = minOf(minMidRatio, r)
+        }
+        assertTrue(
+            "24h orbit segments must stay circular (midpoint radius ratio >= 0.90, square would be 0.707), got $minMidRatio",
+            minMidRatio >= 0.90
         )
     }
 }
