@@ -28,7 +28,7 @@ object KokohoSignatures {
     const val INSTANCE_REGION_CODE: String = "AZ"
     const val DM_AFB_TRUNK_MIN_HZ = 407_800_000L
     const val DM_AFB_TRUNK_MAX_HZ = 410_300_000L
-    const val MAX_MOBILE_BEACON_UPTIME_MS = 16L * 3600_000L
+    const val MAX_MOBILE_BEACON_UPTIME_MS = 48L * 3600_000L
 
     internal val prefsIoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "kokoho-sig-io").apply { isDaemon = true }
@@ -641,8 +641,18 @@ object KokohoSignatures {
         source: org.tucsoncommunity.kokoho.detect.Advert.Source?,
         nameOrSsid: String?,
         advert: org.tucsoncommunity.kokoho.detect.Advert? = null,
-        sources: Set<org.tucsoncommunity.kokoho.detect.Advert.Source> = emptySet()
-    ): Boolean = KokohoHardwareSignatures.isHiddenWifiAxonOuiInfra(mac, source, nameOrSsid, advert, sources)
+        sources: Set<org.tucsoncommunity.kokoho.detect.Advert.Source> = emptySet(),
+        uptimeMs: Long? = null,
+        isStationary: Boolean = false
+    ): Boolean = KokohoHardwareSignatures.isHiddenWifiAxonOuiInfra(
+        mac = mac,
+        source = source,
+        nameOrSsid = nameOrSsid,
+        advert = advert,
+        sources = sources,
+        uptimeMs = uptimeMs,
+        isStationary = isStationary
+    )
     fun isCompanionKitDevice(
         mac: String,
         nameOrSsid: String?,

@@ -98,6 +98,7 @@ class WifiScanEngine(
             @Suppress("DEPRECATION") // no replacement API; still the only way to request a scan
             val started = wifiManager.startScan()
             if (started) refused = 0 else refused++
+            PassByWifiScanScheduler.onScanRequestResult(started = started, consecutiveRefusals = refused)
             org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
                 started = started,
                 consecutiveRefusals = refused
@@ -106,6 +107,7 @@ class WifiScanEngine(
             started
         } catch (e: Exception) {
             refused++
+            PassByWifiScanScheduler.onScanRequestResult(started = false, consecutiveRefusals = refused)
             org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
                 started = false,
                 consecutiveRefusals = refused

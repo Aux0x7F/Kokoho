@@ -1,30 +1,35 @@
 package org.tucsoncommunity.kokoho.service
 
+import android.content.Context
+import android.provider.Settings
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Mitigates Android's foreground `WifiManager.startScan()` throttling (4 active scans per 120-second rolling window)
- * during vehicle pass-bys (`iss-1795334755310-d8b2e4`).
+ * Adaptive internal Wi-Fi scan scheduler for vehicle pass-bys.
  *
- *  - Tracks active `startScan()` invocations in a 120s RAM rolling window (`MAX_SCANS_PER_WINDOW = 4`).
- *  - Reserves [STATIONARY_RESERVE_TOKENS] (`2` tokens) while stationary (`< 4.0 m/s`) so sudden vehicle cues
- *    always have immediate scan quota ready.
- *  - Fires an immediate (`0ms` dispatch, `< 250ms`) Wi-Fi scan burst when observer speed reaches `>= 4.0 m/s`
- *    or when a low-latency BLE / SDR / TPMS cue indicates a passing vehicle, enforcing a `>= 6s` burst cooldown.
- *  - Passively ingests all OS-triggered `SCAN_RESULTS_AVAILABLE_ACTION` broadcasts at zero quota cost.
+ *  - When Android Wi-Fi scan throttling is DISABLED (Developer Options -> Wi-Fi scan throttling off)
+ *    and the OS is accepting scans, cruises at [UNTHROTTLED_CRUISING_MIN_GAP_MS] (`8s` while moving,
+ *    `12s` while stationary) with no artificial 4-per-120s cap.
+ *  - When Android Wi-Fi scan throttling IS active (factory default: 4 active scans per 120s rolling window)
+ *    or Android refuses consecutive scans (`>= 2`), automatically paces within `MAX_SCANS_PER_WINDOW = 4`,
+ *    reserving tokens for sudden vehicle cues and passively ingesting OS broadcasts at zero quota cost.
  */
 object PassByWifiScanScheduler {
 
     const val QUOTA_WINDOW_MS = 120_000L
     const val MAX_SCANS_PER_WINDOW = 4
     const val STATIONARY_RESERVE_TOKENS = 2
-    /** Reserve 1 token while cruising so BLE/SDR/TPMS vehicle cues can still burst immediately. */
+    /** Reserve 1 token while cruising throttled so BLE/SDR/TPMS vehicle cues can still burst immediately. */
     const val CRUISING_RESERVE_TOKENS = 1
-    /** Minimum spacing between routine stationary polls so we don't burn both stationary tokens in 10s. */
+    /** Minimum spacing between routine stationary polls while throttled. */
     const val STATIONARY_ROUTINE_MIN_GAP_MS = 15_000L
-    /** Minimum spacing between routine cruising scans so 3 routine tokens pace evenly (~35-40s) and preserve token #4 for cues. */
+    /** Minimum spacing between routine cruising scans while throttled (~35-40s) so token #4 stays ready for cues. */
     const val CRUISING_ROUTINE_MIN_GAP_MS = 34_000L
-    /** Safety valve while cruising: if no scan has run for >= 39s, allow token #4 so blind gaps stay <= 48s. */
+    /** Brisk cruising cadence when Android Wi-Fi scan throttling is turned off. */
+    const val UNTHROTTLED_CRUISING_MIN_GAP_MS = 8_000L
+    /** Brisk stationary cadence when Android Wi-Fi scan throttling is turned off. */
+    const val UNTHROTTLED_STATIONARY_MIN_GAP_MS = 12_000L
+    /** Safety valve while cruising throttled: if no scan has run for >= 39s, allow token #4 so blind gaps stay <= 48s. */
     const val CRUISING_BLIND_GAP_SAFETY_MS = 39_000L
     /** Minimum spacing between stationary-to-moving acceleration bursts. */
     const val MOTION_TRANSITION_COOLDOWN_MS = 30_000L
@@ -32,6 +37,10 @@ object PassByWifiScanScheduler {
     const val STATIONARY_RESET_SPEED_MPS = 2.0
     const val CUE_COOLDOWN_MS = 6_000L
     const val MAX_BURST_DISPATCH_LATENCY_MS = 250L
+    const val RUNTIME_THROTTLE_REFUSAL_THRESHOLD = 2
+
+    const val WIFI_THROTTLE_NOTICE_TEXT_EN = "Internal WiFi scanning is being throttled"
+    const val WIFI_THROTTLE_NOTICE_TEXT_ES = "El escaneo WiFi interno esta siendo limitado"
 
     private val lock = Any()
     private val activeScanTimestamps = ArrayDeque<Long>(MAX_SCANS_PER_WINDOW + 2)
@@ -39,6 +48,19 @@ object PassByWifiScanScheduler {
     private var wasCruising: Boolean = false
     private var lastMotionBurstAtMs: Long = -MOTION_TRANSITION_COOLDOWN_MS
     private var lastRoutineCruiseAtMs: Long = -CRUISING_ROUTINE_MIN_GAP_MS
+    private var lastAcceptedScanAtMs: Long = -UNTHROTTLED_STATIONARY_MIN_GAP_MS
+
+    /** Conservative default `true` matches Android's factory Wi-Fi scan throttle until verified disabled. */
+    @Volatile
+    var osThrottleSettingEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var observedRuntimeThrottle: Boolean = false
+        private set
+
+    val isOsThrottled: Boolean
+        get() = osThrottleSettingEnabled || observedRuntimeThrottle
 
     @Volatile
     var lastBurstAtMs: Long = -CUE_COOLDOWN_MS
@@ -59,6 +81,51 @@ object PassByWifiScanScheduler {
     val passiveBroadcastCount: Int
         get() = passiveBroadcastCounter.get()
 
+    /**
+     * Reads Android's Wi-Fi scan throttle setting (`wifi_scan_throttle_enabled` global setting
+     * with API 30+ `WifiManager.isScanThrottleEnabled` fallback) and updates [osThrottleSettingEnabled].
+     */
+    fun refreshOsThrottleState(context: Context): Boolean {
+        val settingVal = runCatching {
+            Settings.Global.getInt(context.contentResolver, "wifi_scan_throttle_enabled", -1)
+        }.getOrDefault(-1)
+        val enabled = when {
+            settingVal == 0 -> false
+            settingVal > 0 -> true
+            else -> org.tucsoncommunity.kokoho.util.Prefs.wifiScanThrottled(context)
+        }
+        osThrottleSettingEnabled = enabled
+        return isOsThrottled
+    }
+
+    /** Explicit override for unit tests exercising unthrottled vs throttled scheduling. */
+    fun setOsThrottleSetting(enabled: Boolean) {
+        osThrottleSettingEnabled = enabled
+        if (!enabled) {
+            observedRuntimeThrottle = false
+        }
+    }
+
+    /** Tracks live `WifiManager.startScan()` accept/refusal feedback from [WifiScanEngine]. */
+    fun onScanRequestResult(started: Boolean, consecutiveRefusals: Int) {
+        if (!started && consecutiveRefusals >= RUNTIME_THROTTLE_REFUSAL_THRESHOLD) {
+            observedRuntimeThrottle = true
+        } else if (started) {
+            observedRuntimeThrottle = false
+        }
+    }
+
+    /**
+     * Returns true when internal Wi-Fi scanning is enabled, limited by Android scan throttling,
+     * and no external USB Wi-Fi monitor adapter is currently covering Wi-Fi scanning.
+     */
+    fun shouldShowWifiThrottleNotice(context: Context): Boolean {
+        refreshOsThrottleState(context)
+        if (!org.tucsoncommunity.kokoho.util.Prefs.wifiEnabled(context)) return false
+        if (org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.activeUsbWifiCount() > 0) return false
+        return isOsThrottled
+    }
+
     private fun pruneLocked(nowMs: Long) {
         val cutoff = nowMs - QUOTA_WINDOW_MS
         while (activeScanTimestamps.isNotEmpty() && activeScanTimestamps.first() <= cutoff) {
@@ -67,8 +134,9 @@ object PassByWifiScanScheduler {
     }
 
     /**
-     * Executes a routine background poll only if it will not exhaust reserved pass-by burst tokens
-     * and respects even cruising pacing (~1 scan / 30s) so driving never creates 60-95s blind windows.
+     * Executes a routine background poll:
+     * - Unthrottled (`!isOsThrottled`): runs briskly every `8s` while moving (`>= 4 m/s`) or `12s` stationary.
+     * - Throttled (`isOsThrottled`): paces within Android's 4-per-120s window while preserving cue burst tokens.
      */
     fun tryRoutinePoll(
         nowMs: Long,
@@ -76,31 +144,39 @@ object PassByWifiScanScheduler {
         startScan: () -> Boolean
     ): Boolean {
         val cruising = currentSpeedMps.isFinite() && currentSpeedMps >= PASS_BY_SPEED_MPS
+        val throttled = isOsThrottled
         synchronized(lock) {
             pruneLocked(nowMs)
-            val lastScan = activeScanTimestamps.lastOrNull()
+            val lastScan = activeScanTimestamps.lastOrNull() ?: lastAcceptedScanAtMs.takeIf { it >= 0L }
             val gapSinceLast = if (lastScan != null) nowMs - lastScan else Long.MAX_VALUE
-            val routineCap = if (cruising) {
-                if (gapSinceLast >= CRUISING_BLIND_GAP_SAFETY_MS) {
-                    MAX_SCANS_PER_WINDOW
-                } else {
-                    MAX_SCANS_PER_WINDOW - CRUISING_RESERVE_TOKENS
+            if (!throttled) {
+                val minGap = if (cruising) UNTHROTTLED_CRUISING_MIN_GAP_MS else UNTHROTTLED_STATIONARY_MIN_GAP_MS
+                if (lastScan != null && gapSinceLast < minGap) {
+                    return false
                 }
             } else {
-                MAX_SCANS_PER_WINDOW - STATIONARY_RESERVE_TOKENS
-            }
-            if (activeScanTimestamps.size >= routineCap) {
-                return false
-            }
-            if (lastScan != null) {
-                if (cruising) {
-                    if (gapSinceLast < CRUISING_ROUTINE_MIN_GAP_MS &&
-                        nowMs - lastRoutineCruiseAtMs < CRUISING_ROUTINE_MIN_GAP_MS
-                    ) {
+                val routineCap = if (cruising) {
+                    if (gapSinceLast >= CRUISING_BLIND_GAP_SAFETY_MS) {
+                        MAX_SCANS_PER_WINDOW
+                    } else {
+                        MAX_SCANS_PER_WINDOW - CRUISING_RESERVE_TOKENS
+                    }
+                } else {
+                    MAX_SCANS_PER_WINDOW - STATIONARY_RESERVE_TOKENS
+                }
+                if (activeScanTimestamps.size >= routineCap) {
+                    return false
+                }
+                if (lastScan != null) {
+                    if (cruising) {
+                        if (gapSinceLast < CRUISING_ROUTINE_MIN_GAP_MS &&
+                            nowMs - lastRoutineCruiseAtMs < CRUISING_ROUTINE_MIN_GAP_MS
+                        ) {
+                            return false
+                        }
+                    } else if (gapSinceLast < STATIONARY_ROUTINE_MIN_GAP_MS) {
                         return false
                     }
-                } else if (gapSinceLast < STATIONARY_ROUTINE_MIN_GAP_MS) {
-                    return false
                 }
             }
         }
@@ -108,7 +184,13 @@ object PassByWifiScanScheduler {
         if (accepted) {
             synchronized(lock) {
                 pruneLocked(nowMs)
-                if (activeScanTimestamps.size < MAX_SCANS_PER_WINDOW) {
+                lastAcceptedScanAtMs = nowMs
+                if (!throttled) {
+                    if (activeScanTimestamps.size >= MAX_SCANS_PER_WINDOW) {
+                        activeScanTimestamps.removeFirst()
+                    }
+                    activeScanTimestamps.addLast(nowMs)
+                } else if (activeScanTimestamps.size < MAX_SCANS_PER_WINDOW) {
                     activeScanTimestamps.addLast(nowMs)
                 }
                 if (cruising) {
@@ -136,7 +218,7 @@ object PassByWifiScanScheduler {
                 false
             } else if (speedMps >= PASS_BY_SPEED_MPS && !wasCruising) {
                 wasCruising = true
-                val lastScan = activeScanTimestamps.lastOrNull()
+                val lastScan = activeScanTimestamps.lastOrNull() ?: lastAcceptedScanAtMs.takeIf { it >= 0L }
                 val recentScan = lastScan != null && (nowMs - lastScan) < CUE_COOLDOWN_MS
                 !recentScan && (nowMs - lastMotionBurstAtMs) >= MOTION_TRANSITION_COOLDOWN_MS
             } else {
@@ -169,20 +251,25 @@ object PassByWifiScanScheduler {
         startScan: () -> Boolean
     ): Boolean {
         val t0 = System.nanoTime()
+        val throttled = isOsThrottled
         synchronized(lock) {
             pruneLocked(nowMs)
             if (nowMs - lastBurstAtMs < CUE_COOLDOWN_MS) return false
-            if (activeScanTimestamps.size >= MAX_SCANS_PER_WINDOW) return false
+            if (throttled && activeScanTimestamps.size >= MAX_SCANS_PER_WINDOW) return false
         }
         val accepted = startScan()
         val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(0L)
         if (accepted) {
             synchronized(lock) {
                 pruneLocked(nowMs)
-                if (nowMs - lastBurstAtMs < CUE_COOLDOWN_MS || activeScanTimestamps.size >= MAX_SCANS_PER_WINDOW) {
+                if (nowMs - lastBurstAtMs < CUE_COOLDOWN_MS || (throttled && activeScanTimestamps.size >= MAX_SCANS_PER_WINDOW)) {
                     return false
                 }
+                if (!throttled && activeScanTimestamps.size >= MAX_SCANS_PER_WINDOW) {
+                    activeScanTimestamps.removeFirst()
+                }
                 activeScanTimestamps.addLast(nowMs)
+                lastAcceptedScanAtMs = nowMs
                 lastBurstAtMs = nowMs
                 lastBurstLatencyMs = elapsedMs
                 lastCueSource = cueSource
@@ -216,6 +303,9 @@ object PassByWifiScanScheduler {
         wasCruising = false
         lastMotionBurstAtMs = -MOTION_TRANSITION_COOLDOWN_MS
         lastRoutineCruiseAtMs = -CRUISING_ROUTINE_MIN_GAP_MS
+        lastAcceptedScanAtMs = -UNTHROTTLED_STATIONARY_MIN_GAP_MS
+        osThrottleSettingEnabled = true
+        observedRuntimeThrottle = false
         lastBurstAtMs = -CUE_COOLDOWN_MS
         lastBurstLatencyMs = 0L
         lastCueSource = null

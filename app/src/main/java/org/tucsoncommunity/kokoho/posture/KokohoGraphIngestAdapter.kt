@@ -378,9 +378,18 @@ object KokohoGraphIngestAdapter {
 
             val bleKind = KokohoSignatures.classifyBleTacticalPayload(snap.advert)
             if (bleKind != null || KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)) {
+                val kitUpSince = snap.upSince ?: snap.advert?.wifi?.upSince
+                val kitUptimeMs = kitUpSince?.takeIf { snap.lastSeen > it }?.let { snap.lastSeen - it }
                 if (KokohoSignatures.isFixedRoomOrBuildingWifiAp(snap) ||
                     KokohoSignatures.isAxonNetworksConsumerRouter(normMac, snap.name, snap.vendor) ||
-                    KokohoSignatures.isHiddenWifiAxonOuiInfra(normMac, snap.source, snap.name, snap.advert, snap.sources)
+                    KokohoSignatures.isHiddenWifiAxonOuiInfra(
+                        normMac,
+                        snap.source,
+                        snap.name,
+                        snap.advert,
+                        snap.sources,
+                        uptimeMs = kitUptimeMs
+                    )
                 ) {
                     continue
                 }
@@ -1003,7 +1012,21 @@ object KokohoGraphIngestAdapter {
                         val groupKey = KokohoSignatures.routerRadioGroupKey(mac)
                         val snap = snapshotsByNormMac[mac] ?: snapshotsByGroup[groupKey]?.maxByOrNull { it.rssi }
                         val bleKind = snap?.let { KokohoSignatures.classifyBleTacticalPayload(it.advert) }
-                        if (snap != null && KokohoSignatures.isHiddenWifiAxonOuiInfra(mac, snap.source, snap.name, snap.advert, snap.sources)) {
+                        val snapUpSince = snap?.upSince ?: snap?.advert?.wifi?.upSince
+                        val snapUptimeMs = if (snap != null && snapUpSince != null && snap.lastSeen > snapUpSince) {
+                            snap.lastSeen - snapUpSince
+                        } else {
+                            null
+                        }
+                        if (snap != null && KokohoSignatures.isHiddenWifiAxonOuiInfra(
+                                mac,
+                                snap.source,
+                                snap.name,
+                                snap.advert,
+                                snap.sources,
+                                uptimeMs = snapUptimeMs
+                            )
+                        ) {
                             continue
                         }
                         val isKit = keyUp.startsWith("HW:KIT:") || bleKind != null || KokohoSignatures.isCompanionKitDevice(mac, snap?.name, snap?.vendor, snap?.advert)

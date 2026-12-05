@@ -340,10 +340,11 @@ class KokohoHonestAttributionAndLedgerTest {
         val now2 = t0 + 300_000L
         val geo2 = DeviceRegistry.GeoSample(now2, spotALat, spotALon)
         ScanForegroundService.setLastFixForTest(gpsAt(spotALat, spotALon, now2))
+        // Stationary >= 48h hidden 00:25:DF Wi-Fi docks and bare 00:1E:42 / E4:3E:D7 Tier-B routers stay suppressed
         for (hiddenAxonWifi in listOf("00:25:DF:70:E8:E5", "00:25:DF:70:E6:97")) {
             DeviceRegistry.report(
                 Advert(hiddenAxonWifi, Advert.Source.WIFI, -61, "",
-                    wifi = Advert.WifiInfo(5500, "[WPA2-PSK-CCMP][ESS]", null, emptyList(), client = false),
+                    wifi = Advert.WifiInfo(5500, "[WPA2-PSK-CCMP][ESS]", null, emptyList(), client = false, upSince = now2 - 60L * 3_600_000L),
                     timestamp = now2),
                 emptyList(), idWifi, "Axon Enterprise", null, geo2, now2, here = geo2
             )
@@ -359,7 +360,7 @@ class KokohoHonestAttributionAndLedgerTest {
         )
         val hiddenSnap = KokohoPostureEngine.evaluate(ctx, now2)
         assertTrue(
-            "Hidden Wi-Fi 00:25:DF APs and bare 00:1E:42 / E4:3E:D7 routers must spawn 0 threats, got ${hiddenSnap.mapThreats}",
+            "Stationary >48h hidden 00:25:DF docks and bare 00:1E:42 / E4:3E:D7 routers must spawn 0 threats, got ${hiddenSnap.mapThreats}",
             hiddenSnap.mapThreats.isEmpty() && hiddenSnap.activeThreats.isEmpty()
         )
 

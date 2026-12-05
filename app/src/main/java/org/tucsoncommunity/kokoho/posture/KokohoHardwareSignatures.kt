@@ -37,10 +37,12 @@ import org.tucsoncommunity.kokoho.posture.KokohoSignatures.lookupVerifiedAgentTp
  */
 object KokohoHardwareSignatures {
     /**
-     * Maximum 802.11 Beacon TSF continuous uptime (16 hours) expected for a mobile patrol router or
-     * temporary battery/Pelican pole deployment before classifying as fixed building infrastructure.
+     * Maximum 802.11 Beacon TSF continuous uptime (48 hours, aligned with kokoho-graph PersistenceModel)
+     * expected for a 24/7 patrol shift router or temporary battery/Pelican pole deployment before
+     * classifying as fixed building infrastructure. Stationary commercial/office routers are still
+     * caught earlier by FixedRouter multi-session familiarity and commercial/open-AP rules.
      */
-    const val MAX_MOBILE_BEACON_UPTIME_MS = 16L * 3600_000L
+    const val MAX_MOBILE_BEACON_UPTIME_MS = 48L * 3600_000L
 
     private val ROOM_OR_BUILDING_SSID_REGEX = Regex(
         "(?i)^\\s*(\\d{1,4}[A-Z]?|room\\s*\\d+.*|apt\\s*\\d+.*|unit\\s*\\d+A|suite\\s*\\d+.*|guest.*|lobby.*|staff.*)\\s*$"
@@ -1162,15 +1164,19 @@ object KokohoHardwareSignatures {
     private val EXPLICIT_AXON_BWC_SSID_REGEX = Regex("(?i)(?:AXON(?!\\s+NETWORKS)|BWC|TASER)")
 
     /**
-     * Suppresses hidden-SSID Wi-Fi APs on `00:25:DF` (e.g. `00:25:DF:70:E8:E5` / `E6:97` 5 GHz Wi-Fi 6 infrastructure)
+     * Suppresses proven stationary/fixed (>48h uptime) hidden-SSID Wi-Fi docks on `00:25:DF`
      * when observed only over Wi-Fi with no BLE `0x034D` payload and no `"AXON"`/`"BWC"`/`"TASER"` SSID.
+     * Fresh/mobile hidden-SSID `00:25:DF` Wi-Fi (Axon Fleet) passes through into kokoho-graph
+     * so existence is inferred honestly and scored by threat_level/corroboration.
      */
     fun isHiddenWifiAxonOuiInfra(
         mac: String,
         source: org.tucsoncommunity.kokoho.detect.Advert.Source?,
         nameOrSsid: String?,
         advert: org.tucsoncommunity.kokoho.detect.Advert? = null,
-        sources: Set<org.tucsoncommunity.kokoho.detect.Advert.Source> = emptySet()
+        sources: Set<org.tucsoncommunity.kokoho.detect.Advert.Source> = emptySet(),
+        uptimeMs: Long? = null,
+        isStationary: Boolean = false
     ): Boolean {
         val norm = normalizeMac(mac)
         if (!norm.startsWith("00:25:DF")) return false
@@ -1178,7 +1184,8 @@ object KokohoHardwareSignatures {
         if (org.tucsoncommunity.kokoho.detect.Advert.Source.BLE in sources && advert?.isBle == true) return false
         val cleanSsid = nameOrSsid?.trim().orEmpty()
         if (cleanSsid.isNotEmpty() && EXPLICIT_AXON_BWC_SSID_REGEX.containsMatchIn(cleanSsid)) return false
-        return source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI && cleanSsid.isEmpty()
+        if (source != org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI || cleanSsid.isNotEmpty()) return false
+        return isStationary || (uptimeMs != null && uptimeMs > MAX_MOBILE_BEACON_UPTIME_MS)
     }
 
     fun isCompanionKitDevice(

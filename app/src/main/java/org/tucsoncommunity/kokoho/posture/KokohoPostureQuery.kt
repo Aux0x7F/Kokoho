@@ -266,7 +266,9 @@ object KokohoPostureQuery {
             if (!spatiallyCompatible(lat, lon, sLat, sLon, 150.0)) continue
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             if (KokohoEntityLedger.isSuppressedFalsePositiveRow("", normMac, snap.name, snap.vendor.orEmpty(), forLedgerPersistence = false)) continue
-            if (KokohoSignatures.isHiddenWifiAxonOuiInfra(normMac, snap.source, snap.name, snap.advert, snap.sources)) continue
+            val snapUpSince = snap.upSince ?: snap.advert?.wifi?.upSince
+            val snapUptimeMs = snapUpSince?.takeIf { snap.lastSeen > it }?.let { snap.lastSeen - it }
+            if (KokohoSignatures.isHiddenWifiAxonOuiInfra(normMac, snap.source, snap.name, snap.advert, snap.sources, uptimeMs = snapUptimeMs)) continue
             if (KokohoSignatures.isTierBInvestigativeOuiOnly(normMac) && !KokohoSignatures.isExplicitAgencyOrTacticalSsid(snap.name, normMac)) continue
             if (KokohoSignatures.classifyBleTacticalPayload(snap.advert) != null ||
                 KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)

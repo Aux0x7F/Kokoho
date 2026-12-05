@@ -63,7 +63,8 @@ class KokohoViews(
     private val activity: AppCompatActivity,
     private val binding: ActivityMainBinding,
     private val onSwitchPanes: (Set<String>) -> Unit,
-    private val onFilterChanged: () -> Unit
+    private val onFilterChanged: () -> Unit,
+    initialTab: Tab = Tab.MONITOR
 ) {
 
     enum class Tab(val title: String, val esTitle: String) {
@@ -179,6 +180,8 @@ class KokohoViews(
     private var lifecycleObserver: DefaultLifecycleObserver? = null
     private val vpnNoticeWrapper: FrameLayout
     val vpnNoticePill: MaterialButton
+    private val wifiThrottleNoticeWrapper: FrameLayout
+    val wifiThrottleNoticePill: MaterialButton
     private val bluetoothNoticePill: MaterialButton
     private val postureBadge: TextView
     val postureHeadline: TextView
@@ -381,9 +384,41 @@ class KokohoViews(
             )
         }
 
+        wifiThrottleNoticePill = MaterialButton(activity).apply {
+            text = KokohoLocale.t(
+                activity,
+                org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.WIFI_THROTTLE_NOTICE_TEXT_EN,
+                org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.WIFI_THROTTLE_NOTICE_TEXT_ES
+            )
+            isAllCaps = false
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_DARK)
+            strokeColor = ColorStateList.valueOf(Color.WHITE)
+            strokeWidth = dp(1)
+            setOnClickListener {
+                showWifiThrottleAdvisoryModal(activity) { syncWifiThrottleNoticeVisibility() }
+            }
+        }
+        wifiThrottleNoticeWrapper = FrameLayout(activity).apply {
+            setPadding(dp(14), 0, dp(14), dp(6))
+            visibility = View.GONE
+            addView(
+                wifiThrottleNoticePill,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_HORIZONTAL
+                )
+            )
+        }
+
         rootLinear.addView(topHeaderBar, 0)
         rootLinear.addView(tabRow, 1)
         rootLinear.addView(vpnNoticeWrapper, 2)
+        rootLinear.addView(wifiThrottleNoticeWrapper, 3)
 
         // 3. Build Full-Screen MONITOR View:
         //    - Status pill ("PERIPHERY PRESENCE", "HEADING THIS WAY", "IMMINENT PROXIMITY")
@@ -834,7 +869,8 @@ class KokohoViews(
         }
 
         syncRunningState(ScanForegroundService.isRunning)
-        selectTab(Tab.MONITOR)
+        syncWifiThrottleNoticeVisibility()
+        selectTab(initialTab)
 
         KokohoLocale.getLocaleCode(activity)
         localeCollectJob = activity.lifecycleScope.launch {
@@ -856,6 +892,7 @@ class KokohoViews(
             tv.text = KokohoLocale.t(activity, tab.title, tab.esTitle)
         }
         syncVpnNoticeVisibility()
+        syncWifiThrottleNoticeVisibility()
         syncHeaderSubtitle()
         bluetoothNoticePill.text = KokohoLocale.t(
             activity,
@@ -1053,6 +1090,7 @@ class KokohoViews(
         val btOn = org.tucsoncommunity.kokoho.util.Permissions.isBluetoothEnabled(activity)
         bluetoothNoticePill.visibility = if (!btOn) View.VISIBLE else View.GONE
         syncVpnNoticeVisibility()
+        syncWifiThrottleNoticeVisibility()
         syncHeaderSubtitle()
         applySurfaceThemeColors()
         KokohoLocale.translateViewTree(activity, topHeaderBar)
@@ -1144,8 +1182,22 @@ class KokohoViews(
         vpnNoticeWrapper.visibility = if (showNotice) View.VISIBLE else View.GONE
     }
 
+    fun syncWifiThrottleNoticeVisibility() {
+        val nextText = KokohoLocale.t(
+            activity,
+            org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.WIFI_THROTTLE_NOTICE_TEXT_EN,
+            org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.WIFI_THROTTLE_NOTICE_TEXT_ES
+        )
+        if (wifiThrottleNoticePill.text?.toString() != nextText) {
+            wifiThrottleNoticePill.text = nextText
+        }
+        val showNotice = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.shouldShowWifiThrottleNotice(activity)
+        wifiThrottleNoticeWrapper.visibility = if (showNotice) View.VISIBLE else View.GONE
+    }
+
     fun updatePosture(nowMs: Long = System.currentTimeMillis(), precomputed: PostureSnapshot? = null) {
         syncVpnNoticeVisibility()
+        syncWifiThrottleNoticeVisibility()
         syncHeaderSubtitle()
         refreshSearchTabVisibility()
         syncSharePillState()
@@ -1921,6 +1973,276 @@ class KokohoViews(
     }
 
     companion object {
+        fun showWifiThrottleAdvisoryModal(
+            activity: AppCompatActivity,
+            onUpdated: (() -> Unit)? = null
+        ) {
+            if (activity.isFinishing || activity.isDestroyed) return
+            val isThrottled = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.refreshOsThrottleState(activity)
+            val hasExternalWifi = org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.activeUsbWifiCount() > 0
+
+            org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
+                activity = activity,
+                title = KokohoLocale.t(
+                    activity,
+                    "Internal WiFi Scanning Limited",
+                    "Escaneo WiFi interno limitado"
+                ),
+                subtitle = KokohoLocale.t(
+                    activity,
+                    "Overview: scan throttling and external USB WiFi options",
+                    "Resumen: limitacion de escaneo y opciones de WiFi USB externo"
+                )
+            ) { body, dismiss ->
+                val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
+                val inkPrimary = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity)
+                val inkMuted = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkSecondary(activity)
+
+                if (isThrottled) {
+                    val h1 = TextView(activity).apply {
+                        text = KokohoLocale.t(activity, "Scan Throttling", "Limitacion de escaneo")
+                        textSize = 15.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(inkPrimary)
+                        setPadding(0, dp(2), 0, dp(4))
+                    }
+                    val p1 = TextView(activity).apply {
+                        text = KokohoLocale.t(
+                            activity,
+                            "Android limits internal WiFi scanning to 4 scans every 2 minutes by default, which can create 30-50 second blind gaps while driving. Turning off Wi-Fi scan throttling in Developer Options unlocks fast 8-second mobile scanning.",
+                            "Android limita el escaneo WiFi interno a 4 escaneos cada 2 minutos por defecto, creando pausas de 30-50 segundos al conducir. Desactivar la limitacion de busqueda Wi-Fi en Opciones de desarrollador activa el escaneo movil rapido cada 8 segundos."
+                        )
+                        textSize = 13.5f
+                        setTextColor(inkMuted)
+                        setLineSpacing(0f, 1.25f)
+                        setPadding(0, 0, 0, dp(10))
+                    }
+                    val throttleBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(
+                        activity,
+                        KokohoLocale.t(activity, "How to Turn Off Scan Throttling", "Como desactivar la limitacion")
+                    ) {
+                        dismiss()
+                        showDisableWifiThrottleInstructionsModal(activity, onUpdated)
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(14) }
+                    }
+                    body.addView(h1)
+                    body.addView(p1)
+                    body.addView(throttleBtn)
+                }
+
+                if (!hasExternalWifi) {
+                    val h2 = TextView(activity).apply {
+                        text = KokohoLocale.t(activity, "External WiFi", "WiFi externo")
+                        textSize = 15.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(inkPrimary)
+                        setPadding(0, dp(2), 0, dp(4))
+                    }
+                    val p2 = TextView(activity).apply {
+                        text = KokohoLocale.t(
+                            activity,
+                            "No external USB WiFi monitor adapter is attached. An external adapter bypasses Android's internal WiFi limits completely for unlimited continuous passive scanning of access points and client probe requests.",
+                            "No hay ningun adaptador WiFi USB externo conectado. Un adaptador externo evita por completo los limites internos de Android para escanear de forma continua e ilimitada puntos de acceso y solicitudes de clientes."
+                        )
+                        textSize = 13.5f
+                        setTextColor(inkMuted)
+                        setLineSpacing(0f, 1.25f)
+                        setPadding(0, 0, 0, dp(10))
+                    }
+                    val extBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.secondaryActionButton(
+                        activity,
+                        KokohoLocale.t(activity, "External WiFi & Hardware Guide", "Guia de WiFi externo y hardware")
+                    ) {
+                        dismiss()
+                        showExternalWifiHardwareModal(activity, onUpdated)
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(14) }
+                    }
+                    body.addView(h2)
+                    body.addView(p2)
+                    body.addView(extBtn)
+                }
+
+                val btnRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                }
+                val closeBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.secondaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Close", "Cerrar")
+                ) {
+                    onUpdated?.invoke()
+                    dismiss()
+                }
+                btnRow.addView(closeBtn)
+                body.addView(btnRow)
+            }
+        }
+
+        fun showDisableWifiThrottleInstructionsModal(
+            activity: AppCompatActivity,
+            onUpdated: (() -> Unit)? = null
+        ) {
+            if (activity.isFinishing || activity.isDestroyed) return
+            org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
+                activity = activity,
+                title = KokohoLocale.t(
+                    activity,
+                    "Turn Off Wi-Fi Scan Throttling",
+                    "Desactivar limitacion de escaneo Wi-Fi"
+                ),
+                subtitle = KokohoLocale.t(
+                    activity,
+                    "Android Developer Options step-by-step",
+                    "Paso a paso en Opciones de desarrollador de Android"
+                )
+            ) { body, dismiss ->
+                val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
+                val stepsTv = TextView(activity).apply {
+                    text = KokohoLocale.t(
+                        activity,
+                        "1. Open Android Settings -> About phone (on Samsung: About phone -> Software information).\n\n" +
+                            "2. Tap \"Build number\" 7 times in a row until Android says \"You are now a developer!\" (enter your PIN if prompted).\n\n" +
+                            "3. Go back to Settings -> System -> Developer options (on Samsung: Developer options is at the bottom of Settings).\n\n" +
+                            "4. Scroll down to the Networking section and turn OFF \"Wi-Fi scan throttling\".\n\n" +
+                            "5. Return to Kokoho. Internal mobile WiFi scanning will switch automatically to fast 8-second cruising.",
+                        "1. Abre Configuracion de Android -> Acerca del telefono (en Samsung: Acerca del telefono -> Informacion de software).\n\n" +
+                            "2. Toca \"Numero de compilacion\" 7 veces seguidas hasta que Android diga \"Ya eres desarrollador\" (ingresa tu PIN si lo pide).\n\n" +
+                            "3. Vuelve a Configuracion -> Sistema -> Opciones de desarrollador (en Samsung: aparece al final de Configuracion).\n\n" +
+                            "4. Baja hasta la seccion Redes y desactiva \"Limitacion de busqueda de Wi-Fi\".\n\n" +
+                            "5. Regresa a Kokoho. El escaneo WiFi movil interno cambiara automaticamente a escaneo rapido cada 8 segundos."
+                    )
+                    textSize = 13.5f
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
+                    setLineSpacing(0f, 1.26f)
+                    setPadding(0, dp(2), 0, dp(14))
+                }
+                body.addView(stepsTv)
+
+                val btnRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                }
+                val backBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.secondaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Back", "Atras")
+                ) {
+                    dismiss()
+                    showWifiThrottleAdvisoryModal(activity, onUpdated)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(8) }
+                }
+                val openSettingsBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Developer Options", "Opciones de desarrollador")
+                ) {
+                    runCatching {
+                        activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                    }.onFailure {
+                        runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+                    }
+                    onUpdated?.invoke()
+                    dismiss()
+                }
+                btnRow.addView(backBtn)
+                btnRow.addView(openSettingsBtn)
+                body.addView(btnRow)
+            }
+        }
+
+        fun showExternalWifiHardwareModal(
+            activity: AppCompatActivity,
+            onUpdated: (() -> Unit)? = null
+        ) {
+            if (activity.isFinishing || activity.isDestroyed) return
+            org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
+                activity = activity,
+                title = KokohoLocale.t(
+                    activity,
+                    "External USB WiFi & Hub Guide",
+                    "Guia de WiFi USB externo y hub"
+                ),
+                subtitle = KokohoLocale.t(
+                    activity,
+                    "Unlimited passive monitor-mode scanning",
+                    "Escaneo pasivo ilimitado en modo monitor"
+                )
+            ) { body, dismiss ->
+                val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
+                val guideTv = TextView(activity).apply {
+                    text = KokohoLocale.t(
+                        activity,
+                        "WHY EXTERNAL USB WIFI?\n" +
+                            "Android's built-in WiFi API is limited by OS throttling, scans only advertised access points, and cannot capture raw client probe requests or 802.11 management frames. A USB monitor-mode adapter bypasses Android's WiFi stack completely for unlimited continuous passive scanning across 2.4 GHz and 5 GHz, catching passing fleet routers, bodycams, and rugged MDTs in real time.\n\n" +
+                            "SUPPORTED USB WIFI MODELS\n" +
+                            "- ALFA: AWUS036ACH (RTL8812AU), AWUS1900 (RTL8814AU), AWUS036ACM (MT7612U), AWUS036AXML (MT7921AU WiFi 6E), AWUS036ACS (RTL8811AU/8821AU), AWUS036NHA (AR9271)\n" +
+                            "- TP-Link: Archer T4U / T4UH (v1-v3), Archer T3U, Archer T9UH, TXE50UH, TL-WN722N v1\n" +
+                            "- ASUS: USB-AC53 / AC54 / AC55 / AC58 / AC68\n" +
+                            "- Netgear: A6150, A6210, A7000, A7500 / A8000\n" +
+                            "- Supported chipsets: RTL8812AU, RTL8814AU, RTL8812BU/8822BU, MT7612U, MT7921AU, AR9271, RT3070/5370 (avoid RTL8811CU/8821CU/8812CU and MT7902)\n\n" +
+                            "RECOMMENDED: USB-C HUB (INSTEAD OF SINGLE OTG CABLE)\n" +
+                            "Use a compact 3-4 port USB-C OTG hub with a short flexible cable and optional USB-C PD pass-through charging rather than a single OTG adapter. A hub lets you run External USB WiFi + RTL-SDR simultaneously without straining your phone's port.\n\n" +
+                            "RTL-SDR ANTENNA TIP\n" +
+                            "RTL-SDR Blog V3/V4 receivers have an SMA-Female jack, so always buy SMA-Male (center pin, not RP-SMA) antennas and coax cables.",
+                        "POR QUE USAR WIFI USB EXTERNO?\n" +
+                            "La API WiFi integrada de Android esta limitada por el sistema, solo ve puntos de acceso anunciados y no captura solicitudes probe de clientes. Un adaptador USB en modo monitor evita por completo las limitaciones de Android y escanea de forma continua e ilimitada en 2.4 GHz y 5 GHz, detectando routers de patrulla, camaras corporales y MDTs en tiempo real.\n\n" +
+                            "MODELOS WIFI USB COMPATIBLES\n" +
+                            "- ALFA: AWUS036ACH (RTL8812AU), AWUS1900 (RTL8814AU), AWUS036ACM (MT7612U), AWUS036AXML (MT7921AU WiFi 6E), AWUS036ACS (RTL8811AU/8821AU), AWUS036NHA (AR9271)\n" +
+                            "- TP-Link: Archer T4U / T4UH (v1-v3), Archer T3U, Archer T9UH, TXE50UH, TL-WN722N v1\n" +
+                            "- ASUS: USB-AC53 / AC54 / AC55 / AC58 / AC68\n" +
+                            "- Netgear: A6150, A6210, A7000, A7500 / A8000\n" +
+                            "- Chips compatibles: RTL8812AU, RTL8814AU, RTL8812BU/8822BU, MT7612U, MT7921AU, AR9271, RT3070/5370 (evitar RTL8811CU/8821CU/8812CU y MT7902)\n\n" +
+                            "RECOMENDADO: HUB USB-C (EN LUGAR DE SOLO CABLE OTG)\n" +
+                            "Usa un hub USB-C OTG compacto de 3-4 puertos con cable flexible corto y carga PD opcional en vez de un solo cable OTG. Asi puedes conectar WiFi USB externo + RTL-SDR al mismo tiempo sin forzar el puerto del telefono.\n\n" +
+                            "CONSEJO PARA ANTENA RTL-SDR\n" +
+                            "Los receptores RTL-SDR Blog V3/V4 tienen conector SMA-Hembra (SMA-Female), asi que compra siempre antenas y cables SMA-Macho (SMA-Male con pin central, no RP-SMA)."
+                    )
+                    textSize = 13.5f
+                    setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkPrimary(activity))
+                    setLineSpacing(0f, 1.25f)
+                    setPadding(0, dp(2), 0, dp(14))
+                }
+                body.addView(guideTv)
+
+                val btnRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                }
+                val backBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.secondaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Back", "Atras")
+                ) {
+                    dismiss()
+                    showWifiThrottleAdvisoryModal(activity, onUpdated)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(8) }
+                }
+                val closeBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Close", "Cerrar")
+                ) {
+                    onUpdated?.invoke()
+                    dismiss()
+                }
+                btnRow.addView(backBtn)
+                btnRow.addView(closeBtn)
+                body.addView(btnRow)
+            }
+        }
+
         fun showTucsonVpnAdvisoryModal(
             activity: AppCompatActivity,
             onUpdated: (() -> Unit)? = null

@@ -658,7 +658,9 @@ object KokohoLocalOuiStage {
             if (KokohoSignatures.isFixedRoomOrBuildingWifiAp(snap)) continue
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             if (KokohoSignatures.isAxonNetworksConsumerRouter(normMac, snap.name, snap.vendor)) continue
-            if (KokohoSignatures.isHiddenWifiAxonOuiInfra(normMac, snap.source, snap.name, snap.advert, snap.sources)) continue
+            val kitUpSince = snap.upSince ?: snap.advert?.wifi?.upSince
+            val kitUptimeMs = kitUpSince?.takeIf { snap.lastSeen > it }?.let { snap.lastSeen - it }
+            if (KokohoSignatures.isHiddenWifiAxonOuiInfra(normMac, snap.source, snap.name, snap.advert, snap.sources, uptimeMs = kitUptimeMs)) continue
             val bleKind = KokohoSignatures.classifyBleTacticalPayload(snap.advert)
             if (bleKind == null && !KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)) continue
             val (kCheckLat, kCheckLon) = snapshotObsCoords(snap)

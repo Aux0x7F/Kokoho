@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_FOCUS_ENTITY_UUID = "kokoho_focus_entity_uuid"
         const val EXTRA_FOCUS_LAT = "kokoho_focus_lat"
         const val EXTRA_FOCUS_LON = "kokoho_focus_lon"
+        const val STATE_CURRENT_TAB = "kokoho_current_tab"
 
         private val activeInstances = mutableListOf<java.lang.ref.WeakReference<MainActivity>>()
 
@@ -112,7 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: DeviceAdapter
     private lateinit var panes: org.tucsoncommunity.kokoho.ui.MainPanes
-    private lateinit var kokohoViews: org.tucsoncommunity.kokoho.posture.KokohoViews
+    internal lateinit var kokohoViews: org.tucsoncommunity.kokoho.posture.KokohoViews
     private var filter = org.tucsoncommunity.kokoho.ui.DeviceFilter.ALL
     private val filterChips = HashMap<org.tucsoncommunity.kokoho.ui.DeviceFilter, com.google.android.material.chip.Chip>()
     private var query = ""
@@ -258,6 +259,9 @@ class MainActivity : AppCompatActivity() {
         filter = org.tucsoncommunity.kokoho.ui.DeviceFilter.parse(Prefs.mapFilter(this))
         setupFilterChips()
         panes.setFilter(filter)
+        val restoredTab = savedInstanceState?.getString(STATE_CURRENT_TAB)
+            ?.let { tabName -> runCatching { org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.valueOf(tabName) }.getOrNull() }
+            ?: org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MONITOR
         kokohoViews = org.tucsoncommunity.kokoho.posture.KokohoViews(
             activity = this,
             binding = binding,
@@ -270,7 +274,8 @@ class MainActivity : AppCompatActivity() {
             },
             onFilterChanged = {
                 renderAsync()
-            }
+            },
+            initialTab = restoredTab
         )
         org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
         lifecycleScope.launch {
@@ -341,6 +346,13 @@ class MainActivity : AppCompatActivity() {
             intent?.data = null
         }
         consumeFocusMapIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::kokohoViews.isInitialized) {
+            outState.putString(STATE_CURRENT_TAB, kokohoViews.currentTab.name)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

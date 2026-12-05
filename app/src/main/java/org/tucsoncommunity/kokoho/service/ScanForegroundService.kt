@@ -881,12 +881,24 @@ class ScanForegroundService : Service() {
                 val interval = Prefs.scanIntervalMs(this@ScanForegroundService)
                 val now = System.currentTimeMillis()
                 val curSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now)
-                org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = interval
+                val isThrottled = PassByWifiScanScheduler.refreshOsThrottleState(this@ScanForegroundService)
+                val cruising = curSpeedMps.isFinite() && curSpeedMps >= PassByWifiScanScheduler.PASS_BY_SPEED_MPS
+                val loopDelayMs = if (!isThrottled) {
+                    val targetGap = if (cruising) {
+                        PassByWifiScanScheduler.UNTHROTTLED_CRUISING_MIN_GAP_MS
+                    } else {
+                        PassByWifiScanScheduler.UNTHROTTLED_STATIONARY_MIN_GAP_MS
+                    }
+                    minOf(interval, targetGap)
+                } else {
+                    minOf(interval, 10_000L)
+                }
+                org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = loopDelayMs
                 org.tucsoncommunity.kokoho.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
                 if (PassByWifiScanScheduler.tryRoutinePoll(now, curSpeedMps) { wifiEngine.requestScan() }) {
                     org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanAt = now
                 }
-                delay(interval)
+                delay(loopDelayMs)
             }
         }
     }
