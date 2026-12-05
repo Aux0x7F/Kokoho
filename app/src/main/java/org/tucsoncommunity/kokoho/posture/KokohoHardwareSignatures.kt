@@ -106,12 +106,15 @@ object KokohoHardwareSignatures {
         "00:40:9D", "00:1E:42", "00:18:0A", "E4:3E:D7"              // Digi International / Teltonika / Meraki
     )
     private val GENERIC_FLEET_ROUTER_OUIs = MULTI_RADIO_ROUTER_OUIs
-    private val EXPLICIT_FEDERAL_SSID_REGEX = Regex("(?i)(?:\\b(CBP|BP[_-]?\\d*|USBP|ICE|ERO|HSI|FPS|DHS|FED)\\b|(?:^|[^A-Z0-9])(CBP_|DHS_|ICE_|HSI_|FPS_))")
+    private val EXPLICIT_STRUCTURED_FEDERAL_SSID_REGEX = Regex(
+        "(?i)(?:(?:^|[^A-Z0-9])(CBP[_-]|DHS[_-]|ICE_|ICE-ERO|ICE-TAC|HSI[_-]|FPS[_-])|\\b(USBP|CBP|DHS|HSI|FPS|BP[_-]\\d+)\\b)"
+    )
+    private val BARE_FEDERAL_SSID_REGEX = Regex("(?i)\\b(ICE|ERO|FED|BP)\\b")
     private val EXPLICIT_AGENCY_PREFIX_TOKENS = listOf(
-        "CBP_", "DHS_", "ICE_", "HSI_", "FPS_", "TPD_", "PCSD_", "PCSD-"
+        "CBP_", "CBP-", "DHS_", "DHS-", "ICE_", "ICE-ERO", "ICE-TAC", "HSI_", "HSI-", "FPS_", "FPS-", "TPD_", "PCSD_", "PCSD-"
     )
     private val EXPLICIT_AGENCY_SSID_PREFIX_REGEX = Regex(
-        "(?i)(?:^|[^A-Z0-9])(CBP_|DHS_|ICE_|HSI_|FPS_|TPD_|PCSD_|PCSD-)"
+        "(?i)(?:^|[^A-Z0-9])(CBP[_-]|DHS[_-]|ICE_|ICE-ERO|ICE-TAC|HSI[_-]|FPS[_-]|TPD_|PCSD_|PCSD-)"
     )
     private val FACILITY_SSID_REGEX = Regex(
         "(?i)^\\s*(CBP|DHS|ICE|HSI|FPS|TPD|PCSD|PCSO)[_-]?(HOME|GUEST(?:[_-]?[A-Z0-9]+)?|HQ|FACILITY|OFFICE|STATION|BLDG)\\s*$"
@@ -227,18 +230,46 @@ object KokohoHardwareSignatures {
     }
 
     /**
+     * Returns true when [mac] belongs to a known multi-radio fleet router OUI ([MULTI_RADIO_ROUTER_OUIs]),
+     * curated `fleetOuis` entry, or field-attested agency subblock.
+     */
+    internal fun isFleetRouterOui(mac: String?): Boolean {
+        if (mac.isNullOrBlank()) return false
+        val rawNorm = normalizeMac(mac).removePrefix("HW:MAC:")
+        val canon = canonicalHardwareOuiMac(rawNorm)
+        if (canon.length >= 8 && canon.take(8) in MULTI_RADIO_ROUTER_OUIs) return true
+        if (rawNorm.length >= 8 && rawNorm.take(8) in MULTI_RADIO_ROUTER_OUIs) return true
+        if (isAttestedAgencySubblock(rawNorm)) return true
+        return fleetOuis.any { sig ->
+            val pfx = sig.prefix.trim().uppercase(java.util.Locale.US)
+            pfx.isNotEmpty() && (rawNorm.startsWith(pfx) || canon.startsWith(pfx))
+        }
+    }
+
+    private fun matchesFederalSsidForMac(cleanSsid: String, mac: String?): Boolean {
+        if (cleanSsid.isEmpty()) return false
+        if (KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(cleanSsid)) return false
+        if (EXPLICIT_STRUCTURED_FEDERAL_SSID_REGEX.containsMatchIn(cleanSsid)) return true
+        return isFleetRouterOui(mac) && BARE_FEDERAL_SSID_REGEX.containsMatchIn(cleanSsid)
+    }
+
+    /**
      * Returns true when [ssid] explicitly identifies a Law Enforcement, Sheriff, Fire, Federal, or Fleet Unit
      * vehicle/tactical/facility asset (which always overrides generic router suppression).
+     * Commercial disconfirm phrases (e.g. "Thrifty ice cream") never match, and bare `\b(ICE|ERO|FED|BP)\b`
+     * only matches on a known fleet router OUI.
      */
-    fun isExplicitAgencyOrTacticalSsid(ssid: String?): Boolean {
+    fun isExplicitAgencyOrTacticalSsid(ssid: String?, mac: String? = null): Boolean {
         val clean = ssid?.trim().orEmpty()
         if (clean.isEmpty()) return false
+        if (isFacilitySsid(clean)) return true
+        if (KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(clean)) return false
         if (EXPLICIT_AGENCY_PREFIX_TOKENS.any { clean.startsWith(it, ignoreCase = true) } ||
             EXPLICIT_AGENCY_SSID_PREFIX_REGEX.containsMatchIn(clean)
         ) {
             return true
         }
-        return EXPLICIT_FEDERAL_SSID_REGEX.containsMatchIn(clean) ||
+        return matchesFederalSsidForMac(clean, mac) ||
             LAW_ENFORCEMENT_SSID_REGEX.containsMatchIn(clean) ||
             SHERIFF_SSID_REGEX.containsMatchIn(clean) ||
             FIRE_SSID_REGEX.matches(clean) ||
@@ -282,7 +313,7 @@ object KokohoHardwareSignatures {
         val wifi = snap.advert?.wifi ?: return false
         if (wifi.client) return false
         val ssid = snap.name?.trim().orEmpty()
-        if (isExplicitAgencyOrTacticalSsid(ssid) || isAttestedAgencySubblock(snap.mac)) return false
+        if (isExplicitAgencyOrTacticalSsid(ssid, snap.mac) || isAttestedAgencySubblock(snap.mac)) return false
         val upSince = snap.upSince ?: wifi.upSince
         if (upSince != null && snap.lastSeen > upSince && (snap.lastSeen - upSince) > MAX_MOBILE_BEACON_UPTIME_MS) {
             return true
@@ -308,7 +339,7 @@ object KokohoHardwareSignatures {
         context: Context? = null
     ): Boolean {
         if (groupSnapshots.isEmpty()) return false
-        if (groupSnapshots.any { isExplicitAgencyOrTacticalSsid(it.name) || isAttestedAgencySubblock(it.mac) }) {
+        if (groupSnapshots.any { isExplicitAgencyOrTacticalSsid(it.name, it.mac) || isAttestedAgencySubblock(it.mac) }) {
             return false
         }
         for (s in groupSnapshots) {
@@ -345,7 +376,7 @@ object KokohoHardwareSignatures {
         if (prefix !in GENERIC_FLEET_ROUTER_OUIs) return false
         val clean = ssid?.trim().orEmpty()
         if (clean.isEmpty()) return true
-        if (isExplicitAgencyOrTacticalSsid(clean)) return false
+        if (isExplicitAgencyOrTacticalSsid(clean, mac)) return false
         return true
     }
 
@@ -533,12 +564,23 @@ object KokohoHardwareSignatures {
             ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(mac)
         if (isRetailStoreBleOrWifiName(effectiveName)) return true
         if (isDesktopOrRetailZebraPrinter(effectiveName, vendor)) return true
-        if (isExplicitAgencyOrTacticalSsid(effectiveName)) return false
+        val normMac = normalizeMac(mac)
+        val canonPrefix = canonicalHardwareOuiMac(normMac).take(8)
+        if (!isFacilityCandidate(normMac, effectiveName) &&
+            KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(effectiveName)
+        ) {
+            val lowName = effectiveName?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+            val guestOnlyOnFleetRouter = canonPrefix in MULTI_RADIO_ROUTER_OUIs &&
+                KokohoOntologyCatalog.commercialDisconfirmKeywords()
+                    .filter { kw -> kw.isNotEmpty() && lowName.contains(kw) }
+                    .all { it == "guest" }
+            if (!guestOnlyOnFleetRouter) return true
+        }
+        if (isExplicitAgencyOrTacticalSsid(effectiveName, mac)) return false
         val nameLow = effectiveName?.trim()?.lowercase(java.util.Locale.US).orEmpty()
         if (nameLow.isNotEmpty() && AUTEL_AUTOMOTIVE_DISCONFIRM_KEYWORDS.any { nameLow.contains(it) }) return true
         if (isDjiConsumerHandheld(mac, effectiveName, vendor)) return true
         if (isAxonNetworksConsumerRouter(mac, effectiveName, vendor)) return true
-        val normMac = normalizeMac(mac)
         if (IGNORED_INFRA_MAC_PREFIXES.any { it != "24:B2:B9:" && normMac.startsWith(it) }) return true
         val ssid = effectiveName?.trim().orEmpty()
         if (isAttestedAgencySubblock(normMac) && ssid.startsWith("PEPLINK_", ignoreCase = true)) {
@@ -546,7 +588,6 @@ object KokohoHardwareSignatures {
         }
         if (ssid.isNotEmpty() && (KARR_DEALER_BLE_ALARM_REGEX.matches(ssid) || IGNORED_INFRA_OR_RETAIL_SSID_REGEX.matches(ssid))) return true
         // Custom-named Inseego 5G FWA business gateways (e.g. "CrystalMT") are commercial internet modems unless explicitly tactical/fleet-named.
-        val canonPrefix = canonicalHardwareOuiMac(normMac).take(8)
         if (canonPrefix in INSEEGO_FWA_OR_MIFI_OUIS &&
             ssid.isNotEmpty() &&
             !isMobileVehicleRouterModelSsid(ssid)
@@ -796,10 +837,10 @@ object KokohoHardwareSignatures {
         Regex("(?i)(?:\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|PHOENIX_?PD|MESA_?PD|TEMPE_?PD|SCOTTSDALE_?PD|FLORENCE_?PD|CASA_?GRANDE_?PD|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|UAPD|COMMUNITY\\s+SERVICE(?:\\s+OFFICER)?)\\b|(?:^|[^A-Z0-9])(TPD_|TPD-CSO|CSO[-_]|[_-]CSO(?:$|[^A-Z0-9])))")
     private val SHERIFF_SSID_REGEX =
         Regex("(?i)(?:\\b(PCSO|PCSD|MCSO|PIMA_?SHERIFF|PINAL_?SHERIFF|MARICOPA_?SHERIFF|SHERIFF_?TAC|SHERIFF)\\b|(?:^|[^A-Z0-9])(PCSD_|PCSD-|MCSO_|MCSO-))")
-    private val FED_ICE_SSID_REGEX = Regex("(?:\\b(ICE|ERO)\\b|(?:^|[^A-Z0-9])ICE_)")
-    private val FED_HSI_SSID_REGEX = Regex("(?:\\bHSI\\b|(?:^|[^A-Z0-9])HSI_)")
-    private val FED_CBP_SSID_REGEX = Regex("(?:\\b(CBP|USBP|BP[_-]?\\d*)\\b|(?:^|[^A-Z0-9])CBP_)")
-    private val FED_FPS_SSID_REGEX = Regex("(?:\\bFPS\\b|(?:^|[^A-Z0-9])FPS_)")
+    private val FED_ICE_SSID_REGEX = Regex("(?:\\b(ICE|ERO)\\b|(?:^|[^A-Z0-9])(ICE_|ICE-ERO|ICE-TAC))")
+    private val FED_HSI_SSID_REGEX = Regex("(?:\\bHSI\\b|(?:^|[^A-Z0-9])HSI[_-])")
+    private val FED_CBP_SSID_REGEX = Regex("(?:\\b(CBP|USBP|BP[_-]?\\d*)\\b|(?:^|[^A-Z0-9])CBP[_-])")
+    private val FED_FPS_SSID_REGEX = Regex("(?:\\bFPS\\b|(?:^|[^A-Z0-9])FPS[_-])")
 
     /** Matches a Wi-Fi / BLE MAC address or SSID/vendor against curated fleet router / tactical / drone signatures. */
     fun matchOuiOrSsid(
@@ -841,11 +882,11 @@ object KokohoHardwareSignatures {
             }
             val upSsid = cleanSsid.uppercase()
             when {
-                upSsid.startsWith("CBP_") -> return KokohoAgency.DHS_CBP to KokohoAgency.DHS_CBP.friendlyLabel
-                upSsid.startsWith("ICE_") -> return KokohoAgency.DHS_ICE to KokohoAgency.DHS_ICE.friendlyLabel
-                upSsid.startsWith("HSI_") -> return KokohoAgency.DHS_HSI to KokohoAgency.DHS_HSI.friendlyLabel
-                upSsid.startsWith("FPS_") -> return KokohoAgency.DHS_FPS to KokohoAgency.DHS_FPS.friendlyLabel
-                upSsid.startsWith("DHS_") -> return KokohoAgency.FEDERAL to KokohoAgency.FEDERAL.friendlyLabel
+                upSsid.startsWith("CBP_") || upSsid.startsWith("CBP-") -> return KokohoAgency.DHS_CBP to KokohoAgency.DHS_CBP.friendlyLabel
+                upSsid.startsWith("ICE_") || upSsid.startsWith("ICE-ERO") || upSsid.startsWith("ICE-TAC") -> return KokohoAgency.DHS_ICE to KokohoAgency.DHS_ICE.friendlyLabel
+                upSsid.startsWith("HSI_") || upSsid.startsWith("HSI-") -> return KokohoAgency.DHS_HSI to KokohoAgency.DHS_HSI.friendlyLabel
+                upSsid.startsWith("FPS_") || upSsid.startsWith("FPS-") -> return KokohoAgency.DHS_FPS to KokohoAgency.DHS_FPS.friendlyLabel
+                upSsid.startsWith("DHS_") || upSsid.startsWith("DHS-") -> return KokohoAgency.FEDERAL to KokohoAgency.FEDERAL.friendlyLabel
                 upSsid.startsWith("TPD_") || upSsid.startsWith("TPD-") -> return KokohoAgency.CITY_POLICE to KokohoAgency.CITY_POLICE.friendlyLabel
                 upSsid.startsWith("PCSD_") || upSsid.startsWith("PCSD-") || upSsid.startsWith("MCSO_") || upSsid.startsWith("MCSO-") ->
                     return KokohoAgency.COUNTY_SHERIFF to KokohoAgency.COUNTY_SHERIFF.friendlyLabel
@@ -861,7 +902,7 @@ object KokohoHardwareSignatures {
             if (SHERIFF_SSID_REGEX.containsMatchIn(cleanSsid)) {
                 return KokohoAgency.COUNTY_SHERIFF to KokohoAgency.COUNTY_SHERIFF.friendlyLabel
             }
-            if (EXPLICIT_FEDERAL_SSID_REGEX.containsMatchIn(cleanSsid)) {
+            if (matchesFederalSsidForMac(cleanSsid, mac)) {
                 val fedAg = when {
                     FED_ICE_SSID_REGEX.containsMatchIn(upSsid) -> KokohoAgency.DHS_ICE
                     FED_HSI_SSID_REGEX.containsMatchIn(upSsid) -> KokohoAgency.DHS_HSI
@@ -1397,7 +1438,7 @@ object KokohoHardwareSignatures {
         if (isAxonNetworksConsumerRouter(cleanMac, ssidOrName, vendor)) return WatchlistTier.AMBIENT
         if (isTacticalOrRemoteIdDrone(cleanMac, ssidOrName, vendor, hasRemoteId)) return WatchlistTier.TIER_A
         if (isCompanionKitDevice(cleanMac, ssidOrName, vendor, advert)) return WatchlistTier.TIER_A
-        if (isExplicitAgencyOrTacticalSsid(ssidOrName) || isAttestedAgencySubblock(cleanMac)) return WatchlistTier.TIER_A
+        if (isExplicitAgencyOrTacticalSsid(ssidOrName, cleanMac) || isAttestedAgencySubblock(cleanMac)) return WatchlistTier.TIER_A
 
         val learnedMac = lookupMacIntel(context, cleanMac)
         if (learnedMac != null &&

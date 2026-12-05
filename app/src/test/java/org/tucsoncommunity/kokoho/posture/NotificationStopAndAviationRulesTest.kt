@@ -836,4 +836,337 @@ class NotificationStopAndAviationRulesTest {
             KokohoHubClient.setHubUrl(ctx, prevUrl)
         }
     }
+
+    // ---- 7. v1.5.3: Full App Stop, USB Guard, No Standalone TPMS, Fleet Make Plausibility, Consumer ICE FP, CrashLog & Map Back ----
+
+    @Test
+    fun fullAppStopCancelsCheckinWithNullCacheBlocksPostStopAlertsAndGuardsUsbAttach() {
+        val am = ctx.getSystemService(android.app.AlarmManager::class.java)
+        val shadowAm = Shadows.shadowOf(am)
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = Shadows.shadowOf(app)
+
+        KokohoHubClient.cancelPeriodicCheckin(ctx)
+        KokohoHubClient.schedulePeriodicCheckin(ctx)
+        assertTrue(
+            "Periodic check-in alarm must be scheduled before Stop",
+            shadowAm.scheduledAlarms.isNotEmpty()
+        )
+
+        // Simulate a process restart where cachedCheckinPi is null while the OS still holds the PendingIntent
+        KokohoHubClient.clearCachedCheckinPiForTest()
+
+        ScanForegroundService.isRunning = true
+        ScanForegroundService.clearExplicitUserStop()
+        ScanForegroundService.requestFullAppStop(ctx)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse("ScanForegroundService.isRunning must be false after Stop", ScanForegroundService.isRunning)
+        assertTrue("explicitUserStop must be true after Stop", ScanForegroundService.isExplicitlyStopped())
+        assertTrue(
+            "AuxnetCheckinReceiver alarm must be cancelled even when cachedCheckinPi was null",
+            shadowAm.scheduledAlarms.isEmpty()
+        )
+        val remainingPi = android.app.PendingIntent.getBroadcast(
+            ctx,
+            48222,
+            Intent(ctx, AuxnetCheckinReceiver::class.java),
+            android.app.PendingIntent.FLAG_NO_CREATE or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        assertNull("Check-in PendingIntent must be cancelled on Stop", remainingPi)
+
+        // KokohoAlertDriver.onPostureEvaluated must return shouldAlert = false after Stop
+        val nowMs = System.currentTimeMillis()
+        val redThreat = EvaluatedThreat(
+            uuid = "00000000-0000-0000-0000-000000001530",
+            trackUuid = "00000000-0000-0000-0000-000000001530",
+            agency = KokohoAgency.DHS_ICE,
+            label = "ICE Vehicle",
+            posture = PostureColor.RED,
+            overallConfidence = 95,
+            classificationConfidence = 95,
+            spatialConfidence = 95,
+            estimatedDistanceM = 20,
+            uncertaintyRadiusM = 15,
+            bearingDeg = 0,
+            closingVelocityMps = 5.0,
+            recurrenceSummary = "ICE-ERO-1",
+            evidenceSources = listOf(EvidenceBadge("WIFI", "hw:mac:00:30:44:74:AA:01", "ICE-ERO-1", 0.95, nowMs)),
+            updatedAtMs = nowMs,
+            lat = 32.2226,
+            lon = -110.9747,
+            isApproximatedPosition = true,
+            isPinpointed = true,
+            threatLevel = CautionPolicy.THREAT_HIGH
+        )
+        val snap = PostureSnapshot(
+            color = PostureColor.RED,
+            headline = "ICE imminent",
+            subheadline = "",
+            distanceAndBearingText = "",
+            bottomConfidenceText = "",
+            primaryThreat = redThreat,
+            activeThreats = listOf(redThreat),
+            monitorGroups = emptyList(),
+            mapThreats = listOf(redThreat),
+            enabledScopeText = "All",
+            evaluatedAtMs = nowMs
+        )
+        KokohoAlertDriver.resetForTest()
+        val postStopAction = KokohoAlertDriver.onPostureEvaluated(ctx, snap, nowMs)
+        assertFalse("Post-stop alert must be suppressed", postStopAction.shouldAlert)
+
+        // UsbAttachActivity must NOT broadcast ACTION_READY while stopped
+        shadowApp.broadcastIntents.clear()
+        val usbCtrl = Robolectric.buildActivity(org.tucsoncommunity.kokoho.usb.UsbAttachActivity::class.java).create()
+        try {
+            val usbAct = usbCtrl.get()
+            assertTrue("UsbAttachActivity must finish cleanly", usbAct.isFinishing)
+            assertFalse(
+                "UsbAttachActivity must not emit ACTION_READY while ScanForegroundService is stopped",
+                shadowApp.broadcastIntents.any { it.action == org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ACTION_READY }
+            )
+        } finally {
+            usbCtrl.destroy()
+        }
+    }
+
+    @Test
+    fun standaloneTpmsNeverMintsOrAlertsAndFleetMakePlausibilityBlocksHyundaiOnPatrol() {
+        KokohoSignatures.ensureLoaded(ctx)
+        KokohoSignatures.clearTpmsStateForTest(ctx)
+        org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
+        org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
+        org.tucsoncommunity.kokoho.sdr.RadioLog.clear()
+        KokohoPostureEngine.clearLocalState()
+
+        try {
+            // Fleet make plausibility checks from canonical kokoho_ontology.json
+            assertTrue(
+                "Hyundai must be rejected (< 0.25) for marked POLICE patrol cruisers",
+                KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Hyundai", KokohoAgency.CITY_POLICE) < 0.25
+            )
+            assertTrue(
+                "Hyundai must be rejected (< 0.25) for marked SHERIFF patrol cruisers",
+                KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Hyundai", KokohoAgency.COUNTY_SHERIFF) < 0.25
+            )
+            assertTrue(
+                "Kia/Honda/Toyota/Citroen must be rejected (< 0.25) for marked STATE_POLICE cruisers",
+                KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Kia", KokohoAgency.STATE_POLICE) < 0.25 &&
+                    KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Honda", KokohoAgency.STATE_POLICE) < 0.25 &&
+                    KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Toyota", KokohoAgency.STATE_POLICE) < 0.25 &&
+                    KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Citroen", KokohoAgency.STATE_POLICE) < 0.25
+            )
+            assertTrue(
+                "Ford must be accepted (>= 0.25) for marked POLICE/SHERIFF/STATE_POLICE cruisers",
+                KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Ford", KokohoAgency.CITY_POLICE) >= 0.25 &&
+                    KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Ford", KokohoAgency.COUNTY_SHERIFF) >= 0.25 &&
+                    KokohoSignatures.tpmsMakeAgencyCompatibility(ctx, "Ford", KokohoAgency.STATE_POLICE) >= 0.25
+            )
+
+            val now = 1_796_500_000_000L
+            val fordWheel = org.tucsoncommunity.kokoho.sdr.Tpms.Reading("Ford", "AA11BB22", 240.0, 26.0)
+            val hyundaiWheel = org.tucsoncommunity.kokoho.sdr.Tpms.Reading("Hyundai", "CC33DD44", 230.0, 25.0)
+            val idWifi = org.tucsoncommunity.kokoho.detect.DeviceIntel.Identity("WiFi access point", emptyList())
+            KokohoSignatures.setEnabledAgencies(ctx, KokohoAgency.entries.toSet())
+            KokohoSignatures.setMapVisibleAgencies(ctx, KokohoAgency.entries.toSet())
+
+            // Co-locate both Ford and Hyundai TPMS with a marked POLICE cruiser across two distinct grid cells
+            val loc1 = android.location.Location("gps").apply { latitude = 32.2226; longitude = -110.9747; time = now }
+            ScanForegroundService.setLastFixForTest(loc1)
+            val geo1 = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(now, 32.2226, -110.9747)
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
+                org.tucsoncommunity.kokoho.detect.Advert("00:30:44:6B:5F:10", org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI, -56, "TPD_PATROL_10", timestamp = now),
+                emptyList(), idWifi, "Cradlepoint", null, geo1, now, here = geo1
+            )
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(fordWheel, 26.0, now, 32.2226, -110.9747)
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(hyundaiWheel, 26.0, now, 32.2226, -110.9747)
+            KokohoPostureEngine.evaluate(ctx, now)
+
+            val t2 = now + 20 * 60_000L
+            val loc2 = android.location.Location("gps").apply { latitude = 32.2380; longitude = -110.9600; time = t2 }
+            ScanForegroundService.setLastFixForTest(loc2)
+            val geo2 = org.tucsoncommunity.kokoho.service.DeviceRegistry.GeoSample(t2, 32.2380, -110.9600)
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.report(
+                org.tucsoncommunity.kokoho.detect.Advert("00:30:44:6B:5F:10", org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI, -55, "TPD_PATROL_10", timestamp = t2),
+                emptyList(), idWifi, "Cradlepoint", null, geo2, t2, here = geo2
+            )
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(fordWheel, 27.0, t2, 32.2380, -110.9600)
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(hyundaiWheel, 27.0, t2, 32.2380, -110.9600)
+            val enc2Snap = KokohoPostureEngine.evaluate(ctx, t2)
+
+            assertNotNull("Ford TPMS should corroborate with POLICE cruiser", KokohoSignatures.lookupVerifiedAgentTpms(ctx, fordWheel.canonicalFacetKey))
+            assertNull("Hyundai TPMS must NEVER bind onto POLICE cruiser", KokohoSignatures.lookupVerifiedAgentTpms(ctx, hyundaiWheel.canonicalFacetKey))
+            val policeThreat = enc2Snap.activeThreats.firstOrNull { it.agency == KokohoAgency.CITY_POLICE }
+            assertNotNull(policeThreat)
+            assertTrue("Ford TPMS badge should enrich active POLICE cruiser", policeThreat!!.evidenceSources.any { it.facetKey == fordWheel.canonicalFacetKey })
+            assertFalse("Hyundai TPMS badge must never attach to POLICE cruiser", policeThreat.evidenceSources.any { it.facetKey == hyundaiWheel.canonicalFacetKey })
+
+            // Now clear all primary emitters and observe ONLY the previously verified Ford TPMS sensor:
+            // TPMS strictly obeys "Supports vehicle make; never alerts alone".
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
+            org.tucsoncommunity.kokoho.sdr.RadioLog.clear()
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
+            KokohoPostureEngine.clearLocalState()
+
+            val t3 = t2 + 2 * 3_600_000L
+            val loc3 = android.location.Location("gps").apply { latitude = 32.1950; longitude = -110.8600; time = t3 }
+            ScanForegroundService.setLastFixForTest(loc3)
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(fordWheel, 28.0, t3, 32.1950, -110.8600)
+            val soloSnap = KokohoPostureEngine.evaluate(ctx, t3)
+            assertTrue(
+                "Standalone TPMS must NEVER mint an active threat even when verified in learned_tpms_v1",
+                soloSnap.activeThreats.isEmpty()
+            )
+            assertTrue(
+                "Standalone TPMS must NEVER mint a map threat",
+                soloSnap.mapThreats.isEmpty()
+            )
+
+            // Verify solo Tier-B investigative RF (rf:inv:*) is NOT appended to localRawObservations for Hub upload
+            val fedBand = org.tucsoncommunity.kokoho.sdr.RadioWatch.Band("FED-VHF", 162_000_000L, 174_000_000L, org.tucsoncommunity.kokoho.sdr.RadioWatch.Kind.SHARED)
+            org.tucsoncommunity.kokoho.sdr.RadioLog.observe(
+                org.tucsoncommunity.kokoho.sdr.RadioWatch.Event(166_500_000L, 22, fedBand, 70),
+                null, 2, t3, 32.1950, -110.8600
+            )
+            KokohoPostureEngine.evaluate(ctx, t3)
+            val rawObs = KokohoPostureEngine.latestRawObservationsForTest()
+            assertFalse(
+                "Solo investigative rf:inv:* must not be queued in localRawObservations for Hub upload",
+                rawObs.any { it.facetKey.startsWith("rf:inv:") || it.modality == "RF_TIER_B" }
+            )
+        } finally {
+            ScanForegroundService.setLastFixForTest(null)
+            org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
+            org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
+            org.tucsoncommunity.kokoho.sdr.RadioLog.clear()
+            KokohoSignatures.clearTpmsStateForTest(ctx)
+            KokohoPostureEngine.clearLocalState()
+        }
+    }
+
+    @Test
+    fun consumerOuiBareIceFalsePositiveBlockedWhileStructuredFederalSsidMatches() {
+        KokohoSignatures.ensureLoaded(ctx)
+        val arcadyanMac = "18:A5:FF:FD:B3:20"
+        val cradlepointMac = "00:30:44:74:AA:BB"
+
+        // Commercial disconfirmed "Thrifty ice cream" on Arcadyan consumer OUI
+        assertTrue(KokohoSignatures.matchesCommercialDisconfirmKeyword("Thrifty ice cream", ctx))
+        assertFalse(
+            "Thrifty ice cream must NEVER match isExplicitAgencyOrTacticalSsid",
+            KokohoSignatures.isExplicitAgencyOrTacticalSsid("Thrifty ice cream", arcadyanMac)
+        )
+        assertNull(
+            "Thrifty ice cream on Arcadyan must NEVER classify as DHS_ICE",
+            KokohoSignatures.matchOuiOrSsid(arcadyanMac, "Thrifty ice cream", "Arcadyan")
+        )
+        assertTrue(
+            "Thrifty ice cream must be suppressed as commercial/retail",
+            KokohoSignatures.isIgnoredInfrastructureOrRetail(arcadyanMac, "Thrifty ice cream")
+        )
+
+        // Bare \bICE\b on non-fleet consumer OUI must never match
+        assertFalse(
+            "Bare ICE on non-fleet consumer OUI must not match explicit agency SSID",
+            KokohoSignatures.isExplicitAgencyOrTacticalSsid("Shop ICE WiFi", arcadyanMac)
+        )
+        assertNull(
+            "Bare ICE on non-fleet consumer OUI must not classify as DHS_ICE",
+            KokohoSignatures.matchOuiOrSsid(arcadyanMac, "Shop ICE WiFi", "Arcadyan")
+        )
+
+        // Structured federal SSID on Cradlepoint fleet router OUI still matches DHS_ICE
+        assertTrue(
+            "ICE-ERO-1 on 00:30:44 must match isExplicitAgencyOrTacticalSsid",
+            KokohoSignatures.isExplicitAgencyOrTacticalSsid("ICE-ERO-1", cradlepointMac)
+        )
+        assertEquals(
+            KokohoAgency.DHS_ICE,
+            KokohoSignatures.matchOuiOrSsid(cradlepointMac, "ICE-ERO-1", "Cradlepoint")?.first
+        )
+
+        // OntologyEvidenceRenderer must not label consumer OUI Wi-Fi as Fleet Router
+        val consumerVm = org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer.resolveViewModel(
+            evRef = EvidenceRefRecord(
+                refId = "evid:wifi_fleet_router",
+                facetKey = "hw:mac:$arcadyanMac",
+                tier = "1",
+                slots = mapOf("ssid" to "Thrifty ice cream", "vendor" to "Arcadyan", "mac" to arcadyanMac)
+            ),
+            isSpanish = false,
+            context = ctx
+        )
+        assertFalse(
+            "Non-fleet consumer Wi-Fi OUI must not be labeled Fleet Router",
+            consumerVm.label.contains("Fleet Router", ignoreCase = true)
+        )
+        assertTrue(
+            "Non-fleet consumer Wi-Fi OUI should render as Wireless Access Point",
+            consumerVm.label.contains("Wireless Access Point", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun crashLogInstallRotatesStaleCrashFileOnVersionCodeChange() {
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
+        val unseenKey = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CRASH_LOG + "unseen"
+        val crashFile = org.tucsoncommunity.kokoho.util.CrashLog.file(ctx)
+
+        // Seed stale crash file from previous versionCode
+        crashFile.writeText("==== 2026-12-01 10:00:00 +0000 ====\nKokoho 1.5.2 (1465)\nRuntimeException\n")
+        prefs.edit()
+            .putBoolean(unseenKey, true)
+            .putInt(org.tucsoncommunity.kokoho.util.CrashLog.KEY_CRASH_LOG_VERSION_CODE, 1465)
+            .commit()
+        assertTrue(crashFile.exists())
+
+        // Rotating for new versionCode deletes stale file, clears unseen flag, and saves new versionCode
+        org.tucsoncommunity.kokoho.util.CrashLog.rotateIfVersionChanged(ctx, 1466)
+        assertFalse("Stale crash_log.txt must be deleted on versionCode change", crashFile.exists())
+        assertFalse("Unseen crash flag must be cleared on versionCode change", prefs.getBoolean(unseenKey, true))
+        assertEquals(1466, prefs.getInt(org.tucsoncommunity.kokoho.util.CrashLog.KEY_CRASH_LOG_VERSION_CODE, -1))
+
+        // Writing a new crash on the same versionCode must NOT be deleted on subsequent start
+        crashFile.writeText("==== 2026-12-05 01:00:00 +0000 ====\nKokoho 1.5.3 (1466)\nIllegalStateException\n")
+        prefs.edit().putBoolean(unseenKey, true).commit()
+        org.tucsoncommunity.kokoho.util.CrashLog.rotateIfVersionChanged(ctx, 1466)
+        assertTrue("Fresh crash log from current versionCode must be retained", crashFile.exists())
+        assertTrue("Unseen flag for current versionCode must remain true", prefs.getBoolean(unseenKey, false))
+        crashFile.delete()
+    }
+
+    @Test
+    fun mapSelectionBackPressClosesSubmenuFirstThenClearsSelection() {
+        val frag = org.tucsoncommunity.kokoho.ui.MapFragment()
+        val sel = org.tucsoncommunity.kokoho.ui.RfMap.MapSelection.Detection(
+            entityUuid = "00000000-0000-0000-0000-000000001531",
+            title = "Sheriff Vehicle",
+            subtitle = "PCSD",
+            agencyCode = "COUNTY_SHERIFF",
+            lat = 32.2226,
+            lon = -110.9747,
+            radiusM = 40
+        )
+
+        // Start with active selection and open Submit Report submenu
+        frag.selectOnMap(sel, openSubmenu = true)
+        assertNotNull(frag.currentSelection)
+        assertTrue(frag.selectionSubmenuOpen)
+
+        // First Back press closes submenu while keeping selection open
+        assertTrue("First back press must close selection submenu", frag.handleBackPressForSelection())
+        assertFalse("Submenu must be closed after first back press", frag.selectionSubmenuOpen)
+        assertNotNull("Selection must remain active after closing submenu", frag.currentSelection)
+
+        // Second Back press dismisses the selection completely
+        assertTrue("Second back press must clear active selection", frag.handleBackPressForSelection())
+        assertNull("Selection must be null after second back press", frag.currentSelection)
+        assertFalse(frag.selectionSubmenuOpen)
+
+        // Third Back press is not consumed
+        assertFalse("Third back press must fall through when nothing is selected", frag.handleBackPressForSelection())
+    }
 }

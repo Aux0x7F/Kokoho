@@ -657,7 +657,7 @@ object DeviceRegistry {
                 listOf(cand.name, up, cand.lastSeen, cand.advert?.wifi?.capabilities)
             }
             val ssid = name as? String
-            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(ssid) ||
+            if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(ssid, cand.mac) ||
                 org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMobileVehicleRouterModelSsid(ssid)
             ) {
                 return true

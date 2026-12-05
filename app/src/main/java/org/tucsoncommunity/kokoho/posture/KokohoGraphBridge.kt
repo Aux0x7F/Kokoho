@@ -307,6 +307,25 @@ object KokohoGraphBridge {
         fun normalized(): MintedPlateAsset = copy(mountSpans = mountSpans ?: emptyList())
     }
 
+    data class ContextualAffinity(
+        @SerializedName("agency_code") val agencyCode: String = "",
+        @SerializedName("weight") val weight: Float = 0f,
+        @SerializedName("source_entity_uuid") val sourceEntityUuid: String = "",
+        @SerializedName("edge_kind") val edgeKind: String = ""
+    )
+
+    data class DirectedRelationEdge(
+        @SerializedName("from_uuid") val fromUuid: String = "",
+        @SerializedName("to_uuid") val toUuid: String = "",
+        @SerializedName("edge_kind") val edgeKind: String = "",
+        @SerializedName("weight") val weight: Float = 0f,
+        @SerializedName("distance_m") val distanceM: Double = 0.0,
+        @SerializedName("dt_ms") val dtMs: Long = 0L,
+        @SerializedName("velocity_coherence") val velocityCoherence: Float = 0.55f,
+        @SerializedName("source_intrinsic_agency") val sourceIntrinsicAgency: String? = null,
+        @SerializedName("promotes_agency") val promotesAgency: Boolean = false
+    )
+
     data class SurfacedEntity(
         @SerializedName("entity_uuid") val entityUuid: String = "",
         @SerializedName("unit_uuid") val unitUuid: String? = null,
@@ -316,6 +335,8 @@ object KokohoGraphBridge {
         @SerializedName("what_code") val whatCode: String = "UNKNOWN",
         @SerializedName("who_code") val whoCode: String = "UNKNOWN",
         @SerializedName("agency_code") val agencyCode: String = "UNKNOWN",
+        @SerializedName("intrinsic_agency_code") val intrinsicAgencyCode: String = "",
+        @SerializedName("contextual_affinities") val contextualAffinities: List<ContextualAffinity> = emptyList(),
         @SerializedName("what_confidence") val whatConfidence: Float = 0f,
         @SerializedName("who_confidence") val whoConfidence: Float = 0f,
         @SerializedName("threat_score") val threatScore: Float = 0f,
@@ -343,6 +364,8 @@ object KokohoGraphBridge {
         @SerializedName("threat_level") val threatLevel: Int = 1
     ) {
         fun normalized(): SurfacedEntity = copy(
+            intrinsicAgencyCode = ((intrinsicAgencyCode as String?) ?: "").ifBlank { agencyCode },
+            contextualAffinities = contextualAffinities ?: emptyList(),
             derivedCard = (derivedCard ?: DerivedEntityCardInfo()).normalized(),
             priorPlates = priorPlates ?: emptyList(),
             constellationVec32 = constellationVec32 ?: emptyList(),
@@ -520,6 +543,7 @@ object KokohoGraphBridge {
         @SerializedName("locale") val locale: String = "en",
         @SerializedName("entities") val entities: List<SurfacedEntity> = emptyList(),
         @SerializedName("active_operations") val activeOperations: List<SurfacedOperationInfo> = emptyList(),
+        @SerializedName("directed_edges") val directedEdges: List<DirectedRelationEdge> = emptyList(),
         @SerializedName("plate_assets") val plateAssets: List<MintedPlateAsset> = emptyList(),
         @SerializedName("submerged_emitter_count") val submergedEmitterCount: Int = 0,
         @SerializedName("learned_repeaters") val learnedRepeaters: List<LearnedRepeater> = emptyList(),
@@ -528,6 +552,7 @@ object KokohoGraphBridge {
         fun normalized(): GraphSnapshot = copy(
             entities = (entities ?: emptyList()).map { it.normalized() },
             activeOperations = (activeOperations ?: emptyList()).map { it.normalized() },
+            directedEdges = directedEdges ?: emptyList(),
             plateAssets = (plateAssets ?: emptyList()).map { it.normalized() },
             learnedRepeaters = learnedRepeaters ?: emptyList(),
             airborneRfCues = airborneRfCues ?: emptyList()

@@ -112,12 +112,36 @@ object OntologyEvidenceRenderer {
     ): RenderedEvidenceModel {
         val norm = evRef.normalized()
         val node = getEvidenceNode(norm.refId, context)
-        val label = if (node != null) {
+        val isNonFleetWifiAp = if (norm.refId.equals("evid:wifi_fleet_router", ignoreCase = true)) {
+            val rawMac = norm.slots["mac"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: norm.facetKey.removePrefix("hw:mac:").removePrefix("HW:MAC:").trim()
+            val normMac = org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.normalizeMac(rawMac)
+            normMac.length == 17 && normMac.count { it == ':' } == 5 &&
+                !org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.isFleetRouterOui(normMac)
+        } else {
+            false
+        }
+        val label = if (isNonFleetWifiAp) {
+            val vend = norm.slots["vendor"]?.trim()?.takeIf {
+                it.isNotEmpty() && !it.equals("unknown", ignoreCase = true)
+            }
+            if (isSpanish) {
+                if (vend != null) "Punto de Acceso Wi-Fi ($vend)" else "Punto de Acceso Wi-Fi"
+            } else {
+                if (vend != null) "Wireless Access Point ($vend)" else "Wireless Access Point"
+            }
+        } else if (node != null) {
             if (isSpanish) node.labelEs.ifBlank { node.labelEn } else node.labelEn.ifBlank { node.labelEs }
         } else {
             norm.refId.ifBlank { norm.facetKey.ifBlank { if (isSpanish) "Evidencia" else "Evidence" } }
         }
-        val fieldMeaning = if (node != null) {
+        val fieldMeaning = if (isNonFleetWifiAp) {
+            if (isSpanish) {
+                "Punto de acceso Wi-Fi estandar (OUI no perteneciente a enrutadores de flotilla)."
+            } else {
+                "Standard Wi-Fi access point (non-fleet router OUI)."
+            }
+        } else if (node != null) {
             if (isSpanish) node.fieldMeaningEs.ifBlank { node.fieldMeaningEn }
             else node.fieldMeaningEn.ifBlank { node.fieldMeaningEs }
         } else {

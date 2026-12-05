@@ -439,7 +439,7 @@ object KokohoThreatFusionHelpers {
                 it.advert?.wifi?.client != true
         }
         if (!hasWifiAp) return false
-        if (groupSnaps.any { KokohoSignatures.isExplicitAgencyOrTacticalSsid(it.name) || KokohoSignatures.isAttestedAgencySubblock(it.mac) }) {
+        if (groupSnaps.any { KokohoSignatures.isExplicitAgencyOrTacticalSsid(it.name, it.mac) || KokohoSignatures.isAttestedAgencySubblock(it.mac) }) {
             return false
         }
         val minFirstSeen = groupSnaps.minOf { it.firstSeen }

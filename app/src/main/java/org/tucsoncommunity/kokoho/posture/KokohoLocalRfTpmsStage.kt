@@ -114,6 +114,8 @@ object KokohoLocalRfTpmsStage {
                     val (invLat, invLon) = resolveRfCoords(rf, userLoc, nowMs)
                     val invFacet = "rf:inv:${rf.freqHz}:${invRf.mode}"
                     val invUuid = deterministicUuidV5(invFacet)
+                    // Keep local-only co-moving emitter tracking; never stuff band descriptions into ssid
+                    // and never upload solo investigative rf:inv:* hits to Hub.
                     CoMovingTpmsTracker.recordEmitterSample(
                         emitterKey = invUuid,
                         timestampMs = rf.lastSeen,
@@ -121,27 +123,6 @@ object KokohoLocalRfTpmsStage {
                         obsLat = invLat,
                         obsLon = invLon
                     )
-                    if (invLat != null && invLon != null) {
-                        localRawObservations += RawSensorReportCandidate(
-                            facetKey = invFacet,
-                            rawLat = invLat,
-                            rawLon = invLon,
-                            signalDb = rf.peakSnrDb.toDouble(),
-                            modality = "RF_TIER_B",
-                            additionalFacets = emptyList(),
-                            agency = KokohoAgency.UNKNOWN,
-                            label = invRf.mode,
-                            propClass = "GROUND_DIRECT",
-                            uncertaintyRadiusM = estimateRfDistanceMeters(rf.peakSnrDb, "DIRECT_TACTICAL").toDouble(),
-                            isDerived = false,
-                            localSightings = 1,
-                            ssidHint = invRf.mode,
-                            isFlagged = false,
-                            obsTimestampMs = rf.lastSeen,
-                            tier = KokohoSignatures.WatchlistTier.TIER_B,
-                            adapterSource = "SDR_SWEEP"
-                        )
-                    }
                 }
                 continue
             }
@@ -804,8 +785,6 @@ object KokohoLocalRfTpmsStage {
             nowMs = nowMs
         )
 
-        val standaloneVerifiedByEntity = LinkedHashMap<String, MutableList<Pair<org.tucsoncommunity.kokoho.sdr.TpmsLog.Entry, KokohoSignatures.LearnedTpmsIntel>>>()
-
         for (entry in liveTpms) {
             val freshUserLoc = userLoc?.takeIf { abs(nowMs - entry.lastSeen) <= 5_000L }
             val obsLat = entry.lastLat ?: entry.firstLat ?: freshUserLoc?.latitude
@@ -875,6 +854,9 @@ object KokohoLocalRfTpmsStage {
 
             if (colocatedCandidates.size == 1) {
                 val target = evaluated[colocatedCandidates.single().uuid] ?: colocatedCandidates.single()
+                if (KokohoSignatures.tpmsMakeAgencyCompatibility(context, entry.reading.protocol, target.agency) < 0.25) {
+                    continue
+                }
                 val stableEntityUuid = target.hardwareIdentifier
                     ?.removePrefix("hw:mac:")
                     ?.removePrefix("HW:MAC:")
@@ -931,12 +913,7 @@ object KokohoLocalRfTpmsStage {
                 }
                 continue
             }
-
-            // No unambiguous active router/kit/RF signal right now: ONLY surface standalone alert if this TPMS sensor
-            // has already graduated to verified agent chassis status (`learned_tpms_v1` Tier A).
-            val verified = KokohoSignatures.lookupVerifiedAgentTpms(context, entry.facetKey) ?: continue
-            if (verified.agencyEnum !in enabled) continue
-            standaloneVerifiedByEntity.getOrPut(verified.boundEntityUuid) { mutableListOf() }.add(entry to verified)
+            // TPMS strictly obeys "Supports vehicle make; never alerts alone": never mint standalone threats.
         }
 
         // Apply Co-Moving TPMS RSSI narrowing & Mobile Vehicle vs Fixed Infrastructure disambiguation
@@ -983,33 +960,39 @@ object KokohoLocalRfTpmsStage {
                 )
             when (disambig.posture) {
                 CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE -> {
-                    val tpmsBadges = disambig.coMovingMatches.take(4).map { m ->
-                        EvidenceBadge(
-                            kind = "TPMS_CHASSIS",
-                            facetKey = m.tpmsFacetKey,
-                            detail = String.format(
-                                Locale.US,
-                                "Co-Moving TPMS %s (score=%.2f · r=%.2f)",
-                                m.tpmsFacetKey.removePrefix("hw:kit:tpms:"),
-                                m.coMovingScore,
-                                m.rssiCorrelation
-                            ),
-                            weight = 0.80,
-                            lastSeenMs = target.updatedAtMs
-                        )
+                    val compatibleMatches = disambig.coMovingMatches.filter { m ->
+                        val proto = m.tpmsFacetKey.removePrefix("hw:kit:tpms:").substringBefore(':')
+                        KokohoSignatures.tpmsMakeAgencyCompatibility(context, proto, target.agency) >= 0.25
                     }
-                    val mergedBadges = (target.evidenceSources + tpmsBadges).distinctBy { it.facetKey }
-                    val cleanedCaps = target.capabilities.filterNot { it == CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA.label }
-                    val mergedCaps = (cleanedCaps + listOf("Vehicle TPMS", CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE.label)).distinct()
-                    val bumpedClass = min(99, max(target.classificationConfidence + 6, 86))
-                    val updated = target.copy(
-                        classificationConfidence = bumpedClass,
-                        overallConfidence = ((bumpedClass + target.spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99),
-                        evidenceSources = mergedBadges,
-                        capabilities = mergedCaps
-                    )
-                    evaluated[target.uuid] = updated
-                    localThreatCache[target.uuid] = updated
+                    if (compatibleMatches.isNotEmpty()) {
+                        val tpmsBadges = compatibleMatches.take(4).map { m ->
+                            EvidenceBadge(
+                                kind = "TPMS_CHASSIS",
+                                facetKey = m.tpmsFacetKey,
+                                detail = String.format(
+                                    Locale.US,
+                                    "Co-Moving TPMS %s (score=%.2f · r=%.2f)",
+                                    m.tpmsFacetKey.removePrefix("hw:kit:tpms:"),
+                                    m.coMovingScore,
+                                    m.rssiCorrelation
+                                ),
+                                weight = 0.80,
+                                lastSeenMs = target.updatedAtMs
+                            )
+                        }
+                        val mergedBadges = (target.evidenceSources + tpmsBadges).distinctBy { it.facetKey }
+                        val cleanedCaps = target.capabilities.filterNot { it == CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA.label }
+                        val mergedCaps = (cleanedCaps + listOf("Vehicle TPMS", CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE.label)).distinct()
+                        val bumpedClass = min(99, max(target.classificationConfidence + 6, 86))
+                        val updated = target.copy(
+                            classificationConfidence = bumpedClass,
+                            overallConfidence = ((bumpedClass + target.spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99),
+                            evidenceSources = mergedBadges,
+                            capabilities = mergedCaps
+                        )
+                        evaluated[target.uuid] = updated
+                        localThreatCache[target.uuid] = updated
+                    }
                 }
                 CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA -> {
                     if (CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE.label !in target.capabilities &&
@@ -1055,104 +1038,6 @@ object KokohoLocalRfTpmsStage {
                     additionalFacets = (obs.additionalFacets + disambig.toAdditionalFacets()).distinct(),
                     rssiCorr = disambig.bestRssiCorrelation ?: obs.rssiCorr,
                     tpmsDisambig = disambig.posture.code
-                )
-            }
-        }
-
-        for ((entityUuid, wheelItems) in standaloneVerifiedByEntity) {
-            val leadIntel = wheelItems.first().second
-            val agency = leadIntel.agencyEnum
-            val newestSeen = wheelItems.maxOf { it.first.lastSeen }
-            val peakSnr = wheelItems.maxOf { it.first.peakSnrDb }
-            val sampleWithLoc = wheelItems.firstOrNull { (it.first.lastLat ?: it.first.firstLat) != null }?.first
-                ?: wheelItems.first().first
-            val freshUserLoc = userLoc?.takeIf { abs(nowMs - newestSeen) <= 5_000L }
-            val obsLat = sampleWithLoc.lastLat ?: sampleWithLoc.firstLat ?: freshUserLoc?.latitude
-            val obsLon = sampleWithLoc.lastLon ?: sampleWithLoc.firstLon ?: freshUserLoc?.longitude
-
-            val rawEstDistM = when {
-                peakSnr >= 26 -> 30
-                peakSnr >= 18 -> 55
-                else -> 85
-            }
-            val tri = recordAndTriangulate(
-                uuid = entityUuid,
-                gpsLat = obsLat,
-                gpsLon = obsLon,
-                signalDb = peakSnr,
-                estDistanceM = rawEstDistM,
-                nowMs = newestSeen,
-                decayMs = triDecayMs,
-                userLat = userLoc?.latitude,
-                userLon = userLoc?.longitude,
-                evalNowMs = nowMs
-            )
-
-            val badges = wheelItems.map { (e, intel) ->
-                val psiVal = e.reading.psi?.roundToInt() ?: intel.lastPsi
-                val psiPart = psiVal?.let { " · $it psi" }.orEmpty()
-                EvidenceBadge(
-                    kind = "TPMS_CHASSIS",
-                    facetKey = e.facetKey,
-                    detail = "Corroborated ${agency.friendlyLabel} vehicle TPMS (${e.reading.protocol} ${e.reading.id}$psiPart)",
-                    weight = 0.85,
-                    lastSeenMs = e.lastSeen
-                )
-            }
-            val posture = when {
-                tri.estimatedDistanceM <= 250 -> PostureColor.RED
-                tri.estimatedDistanceM <= 600 -> PostureColor.ORANGE
-                else -> PostureColor.YELLOW
-            }
-            val classConf = if (wheelItems.any { it.second.witnessVerified } || wheelItems.size >= 2) 94 else 88
-            val spatConf = max(tri.spatialConfidence, 68)
-            val combinedConf = ((classConf + spatConf) / 2.0).roundToInt().coerceIn(1, 99)
-            val wheelSummary = wheelItems.joinToString(", ") { "${it.first.reading.protocol} ${it.first.reading.id}" }
-
-            val threat = EvaluatedThreat(
-                uuid = entityUuid,
-                trackUuid = entityUuid,
-                agency = agency,
-                label = agency.friendlyLabel,
-                posture = posture,
-                overallConfidence = combinedConf,
-                classificationConfidence = classConf,
-                spatialConfidence = spatConf,
-                estimatedDistanceM = tri.estimatedDistanceM,
-                uncertaintyRadiusM = tri.uncertaintyRadiusM.coerceAtMost(120),
-                bearingDeg = null,
-                closingVelocityMps = null,
-                recurrenceSummary = "${agency.friendlyLabel} Vehicle (TPMS $wheelSummary)",
-                evidenceSources = badges,
-                updatedAtMs = newestSeen,
-                lat = tri.centerLat,
-                lon = tri.centerLon,
-                isApproximatedPosition = tri.isApproximatedPosition,
-                isPinpointed = tri.isPinpointed,
-                hardwareIdentifier = badges.first().facetKey,
-                sightingCount = max(tri.sampleCount, wheelItems.maxOf { it.first.sightings }),
-                capabilities = listOf("Vehicle TPMS")
-            )
-            upsertAndFuseThreat(evaluated, threat)
-            if (obsLat != null && obsLon != null) {
-                val verifiedTpmsAdapter = if (wheelItems.any { it.first.reading.protocol.equals("BLE", ignoreCase = true) }) "BLE" else "SDR_SWEEP"
-                localRawObservations += RawSensorReportCandidate(
-                    facetKey = badges.first().facetKey,
-                    rawLat = obsLat,
-                    rawLon = obsLon,
-                    signalDb = peakSnr.toDouble(),
-                    modality = "TPMS_CHASSIS",
-                    additionalFacets = badges.drop(1).map { it.facetKey },
-                    agency = agency,
-                    label = agency.friendlyLabel,
-                    propClass = "GROUND_DIRECT",
-                    uncertaintyRadiusM = tri.uncertaintyRadiusM.coerceAtMost(120).toDouble(),
-                    isDerived = tri.isApproximatedPosition,
-                    localSightings = threat.sightingCount,
-                    ssidHint = "${wheelItems.first().first.reading.protocol} TPMS",
-                    isFlagged = true,
-                    obsTimestampMs = newestSeen,
-                    adapterSource = verifiedTpmsAdapter
                 )
             }
         }

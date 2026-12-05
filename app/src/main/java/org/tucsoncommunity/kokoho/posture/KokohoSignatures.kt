@@ -317,6 +317,8 @@ object KokohoSignatures {
 
     fun isOntologyThreatLeaning(agencyId: String, fallback: Boolean = false): Boolean = KokohoOntologyCatalog.isOntologyThreatLeaning(agencyId, fallback)
     fun matchesCommercialDisconfirmKeyword(text: String?, context: Context? = null): Boolean = KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(text, context)
+    fun fleetMakePlausibility(context: Context? = null): Map<String, KokohoOntologyCatalog.FleetMakePlausibility> = KokohoOntologyCatalog.fleetMakePlausibility(context)
+    fun tpmsMakeAgencyCompatibility(context: Context?, protocolOrMake: String?, agency: KokohoAgency): Double = KokohoOntologyCatalog.tpmsMakeAgencyCompatibility(context, protocolOrMake, agency)
     fun matchOntologyRfRule(
         hz: Long,
         lat: Double? = null,
@@ -580,7 +582,7 @@ object KokohoSignatures {
     fun isAttestedAgencySubblock(mac: String, lat: Double? = null, lon: Double? = null): Boolean = KokohoHardwareSignatures.isAttestedAgencySubblock(mac, lat, lon)
     fun isMobileVehicleRouterModelSsid(ssid: String?): Boolean = KokohoHardwareSignatures.isMobileVehicleRouterModelSsid(ssid)
     fun canonicalHardwareOuiMac(raw: String): String = KokohoHardwareSignatures.canonicalHardwareOuiMac(raw)
-    fun isExplicitAgencyOrTacticalSsid(ssid: String?): Boolean = KokohoHardwareSignatures.isExplicitAgencyOrTacticalSsid(ssid)
+    fun isExplicitAgencyOrTacticalSsid(ssid: String?, mac: String? = null): Boolean = KokohoHardwareSignatures.isExplicitAgencyOrTacticalSsid(ssid, mac)
     fun isOpenPublicWifiCapabilities(capabilities: String?): Boolean = KokohoHardwareSignatures.isOpenPublicWifiCapabilities(capabilities)
     fun isMunicipalTrafficCabinetOrTransit(mac: String, ssidOrName: String?): Boolean = KokohoHardwareSignatures.isMunicipalTrafficCabinetOrTransit(mac, ssidOrName)
     fun isFixedBranchRouterModelSsid(ssidOrName: String?): Boolean = KokohoHardwareSignatures.isFixedBranchRouterModelSsid(ssidOrName)

@@ -951,6 +951,7 @@ object KokohoSnapshotPublisher {
                     bestByFacet[cand.facetKey] = cand
                 }
             }
+            val dueCandidates = mutableListOf<RawSensorReportCandidate>()
             for (cand in bestByFacet.values) {
                 val prev = lastRawReportByFacet[cand.facetKey]
                 if (prev != null && cand.obsTimestampMs > 0L && cand.obsTimestampMs <= prev.lastObsTsMs) continue
@@ -962,24 +963,58 @@ object KokohoSnapshotPublisher {
                 val shouldSend = prev == null || elapsed >= 30_000L || pinpointDroneMoved || (elapsed >= 8_000L && (movedEnough || signalChanged))
                 if (!shouldSend) continue
                 lastRawReportByFacet[cand.facetKey] = LastRawReportState(nowMs, cand.rawLat, cand.rawLon, cand.signalDb, cand.obsTimestampMs)
-                KokohoHubClient.publishSensorReportIfEnabled(
+                dueCandidates += cand
+            }
+            if (dueCandidates.size >= 2) {
+                val anchor = dueCandidates.first()
+                val sliceObs = dueCandidates.map { cand ->
+                    KokohoHubClient.EncounterSliceObsWire(
+                        modality = cand.modality,
+                        primaryFacet = cand.facetKey,
+                        agency = cand.agency,
+                        label = cand.label,
+                        ssidHint = cand.ssidHint,
+                        signalDb = cand.signalDb.toInt(),
+                        peakSignalDb = cand.signalDb.toInt(),
+                        lat = cand.rawLat,
+                        lon = cand.rawLon,
+                        uncertaintyRadiusM = cand.uncertaintyRadiusM,
+                        timestampMs = if (cand.obsTimestampMs > 0L) cand.obsTimestampMs else nowMs,
+                        additionalFacets = cand.additionalFacets,
+                        isSubmergedContext = false
+                    )
+                }
+                KokohoHubClient.publishEncounterSliceIfEnabled(
                     context = context,
-                    lat = cand.rawLat,
-                    lon = cand.rawLon,
-                    snrDb = cand.signalDb,
-                    modality = cand.modality,
-                    primaryFacet = cand.facetKey,
-                    additionalFacets = cand.additionalFacets,
-                    agency = cand.agency,
-                    label = cand.label,
-                    propagationClass = cand.propClass,
-                    uncertaintyRadiusM = cand.uncertaintyRadiusM,
-                    isDerived = cand.isDerived,
-                    localSightings = cand.localSightings,
-                    ssidHint = cand.ssidHint,
-                    adapterSource = cand.adapterSource,
-                    obsTimestampMs = cand.obsTimestampMs
+                    observerLat = anchor.rawLat,
+                    observerLon = anchor.rawLon,
+                    observations = sliceObs,
+                    windowMs = 15_000L,
+                    observerAccuracyM = anchor.uncertaintyRadiusM,
+                    adapterClass = anchor.adapterSource,
+                    sliceEpochMs = nowMs
                 )
+            } else {
+                for (cand in dueCandidates) {
+                    KokohoHubClient.publishSensorReportIfEnabled(
+                        context = context,
+                        lat = cand.rawLat,
+                        lon = cand.rawLon,
+                        snrDb = cand.signalDb,
+                        modality = cand.modality,
+                        primaryFacet = cand.facetKey,
+                        additionalFacets = cand.additionalFacets,
+                        agency = cand.agency,
+                        label = cand.label,
+                        propagationClass = cand.propClass,
+                        uncertaintyRadiusM = cand.uncertaintyRadiusM,
+                        isDerived = cand.isDerived,
+                        localSightings = cand.localSightings,
+                        ssidHint = cand.ssidHint,
+                        adapterSource = cand.adapterSource,
+                        obsTimestampMs = cand.obsTimestampMs
+                    )
+                }
             }
         }
     }

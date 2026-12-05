@@ -83,14 +83,48 @@ object KokohoOntologyCatalog {
         }
     }
 
+    data class FleetMakePlausibility(
+        val markedPatrol: Double,
+        val unmarkedFederal: Double
+    )
+
     private data class ParsedOntologyBundle(
         val threatLeaning: Map<String, Boolean>,
         val commercialDisconfirmKeywords: Set<String>,
-        val rfChannelRules: List<OntologyRfChannelRule>
+        val rfChannelRules: List<OntologyRfChannelRule>,
+        val fleetMakePlausibility: Map<String, FleetMakePlausibility>
     )
 
     private val FALLBACK_COMMERCIAL_DISCONFIRM_KEYWORDS: Set<String> = setOf(
-        "bsro-autel", "maxisys", "maxitpms", "maxicheck", "autel-obd", "firestone"
+        "bsro-autel", "maxisys", "maxitpms", "maxicheck", "autel-obd", "firestone",
+        "ice cream", "thrifty", "water & ice", "water and ice", "ice house",
+        "ice cold", "shaved ice", "snow cone", "firehouse subs"
+    )
+
+    private val FALLBACK_FLEET_MAKE_PLAUSIBILITY: Map<String, FleetMakePlausibility> = mapOf(
+        "ford" to FleetMakePlausibility(1.0, 1.0),
+        "dodge" to FleetMakePlausibility(1.0, 1.0),
+        "chevrolet" to FleetMakePlausibility(1.0, 1.0),
+        "gmc" to FleetMakePlausibility(0.95, 1.0),
+        "ram" to FleetMakePlausibility(0.95, 1.0),
+        "jeep" to FleetMakePlausibility(0.75, 0.95),
+        "chrysler" to FleetMakePlausibility(0.70, 0.90),
+        "toyota" to FleetMakePlausibility(0.10, 0.55),
+        "nissan" to FleetMakePlausibility(0.10, 0.50),
+        "honda" to FleetMakePlausibility(0.05, 0.45),
+        "hyundai" to FleetMakePlausibility(0.05, 0.35),
+        "kia" to FleetMakePlausibility(0.05, 0.35),
+        "subaru" to FleetMakePlausibility(0.05, 0.35),
+        "mazda" to FleetMakePlausibility(0.05, 0.35),
+        "citroen" to FleetMakePlausibility(0.02, 0.10),
+        "peugeot" to FleetMakePlausibility(0.02, 0.10),
+        "volkswagen" to FleetMakePlausibility(0.05, 0.30),
+        "mitsubishi" to FleetMakePlausibility(0.05, 0.30),
+        "bmw" to FleetMakePlausibility(0.05, 0.25),
+        "mercedes" to FleetMakePlausibility(0.05, 0.25),
+        "audi" to FleetMakePlausibility(0.05, 0.25),
+        "lexus" to FleetMakePlausibility(0.05, 0.25),
+        "tesla" to FleetMakePlausibility(0.20, 0.35)
     )
 
     private val FALLBACK_MILITARY_RF_RULES: List<OntologyRfChannelRule> = listOf(
@@ -137,6 +171,9 @@ object KokohoOntologyCatalog {
 
     @Volatile
     private var ontologyRfChannelRules: List<OntologyRfChannelRule>? = null
+
+    @Volatile
+    private var ontologyFleetMakePlausibility: Map<String, FleetMakePlausibility>? = null
 
     private fun parseOntologyBundle(rawJson: String): ParsedOntologyBundle? {
         if (rawJson.isBlank()) return null
@@ -197,16 +234,41 @@ object KokohoOntologyCatalog {
                     )
                 }
             }
-            ParsedOntologyBundle(threatMap, kwSet, rfRules)
+            val makeObj = root.optJSONObject("fleet_make_plausibility")
+            val makeMap = LinkedHashMap<String, FleetMakePlausibility>(FALLBACK_FLEET_MAKE_PLAUSIBILITY)
+            if (makeObj != null) {
+                val keys = makeObj.keys()
+                while (keys.hasNext()) {
+                    val rawKey = keys.next()
+                    val mk = rawKey.trim().lowercase(java.util.Locale.US)
+                    val entry = makeObj.optJSONObject(rawKey) ?: continue
+                    if (mk.isNotEmpty()) {
+                        val mp = entry.optDouble("marked_patrol", Double.NaN)
+                        val uf = entry.optDouble("unmarked_federal", Double.NaN)
+                        if (mp.isFinite() && uf.isFinite()) {
+                            makeMap[mk] = FleetMakePlausibility(mp, uf)
+                        }
+                    }
+                }
+            }
+            ParsedOntologyBundle(threatMap, kwSet, rfRules, makeMap)
         }.getOrNull()
     }
 
     private fun ensureOntologyBundleLoaded(context: Context? = null) {
-        if (ontologyThreatLeaningMap != null && ontologyCommercialDisconfirmKeywords != null && ontologyRfChannelRules != null) {
+        if (ontologyThreatLeaningMap != null &&
+            ontologyCommercialDisconfirmKeywords != null &&
+            ontologyRfChannelRules != null &&
+            ontologyFleetMakePlausibility != null
+        ) {
             return
         }
         synchronized(this) {
-            if (ontologyThreatLeaningMap != null && ontologyCommercialDisconfirmKeywords != null && ontologyRfChannelRules != null) {
+            if (ontologyThreatLeaningMap != null &&
+                ontologyCommercialDisconfirmKeywords != null &&
+                ontologyRfChannelRules != null &&
+                ontologyFleetMakePlausibility != null
+            ) {
                 return
             }
             val effectiveCtx = context ?: org.tucsoncommunity.kokoho.KokohoApp.appContext
@@ -225,6 +287,7 @@ object KokohoOntologyCatalog {
                 if (parsed.threatLeaning.isNotEmpty()) ontologyThreatLeaningMap = parsed.threatLeaning
                 if (parsed.commercialDisconfirmKeywords.isNotEmpty()) ontologyCommercialDisconfirmKeywords = parsed.commercialDisconfirmKeywords
                 if (parsed.rfChannelRules.isNotEmpty()) ontologyRfChannelRules = parsed.rfChannelRules
+                if (parsed.fleetMakePlausibility.isNotEmpty()) ontologyFleetMakePlausibility = parsed.fleetMakePlausibility
             }
         }
     }
@@ -283,10 +346,39 @@ object KokohoOntologyCatalog {
         return bestRegional ?: bestGlobal
     }
 
+    fun fleetMakePlausibility(context: Context? = null): Map<String, FleetMakePlausibility> {
+        ensureOntologyBundleLoaded(context)
+        return ontologyFleetMakePlausibility ?: FALLBACK_FLEET_MAKE_PLAUSIBILITY
+    }
+
+    fun tpmsMakeAgencyCompatibility(
+        context: Context?,
+        protocolOrMake: String?,
+        agency: KokohoAgency
+    ): Double {
+        val raw = protocolOrMake?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        if (raw.isEmpty()) return 1.0
+        val table = fleetMakePlausibility(context)
+        val resolvedMake = when {
+            raw.contains("pmv-107j") || raw.contains("pmv_107j") || raw.contains("pmv-c210") || raw.contains("pmv_c210") -> "toyota"
+            raw.contains("chevy") -> "chevrolet"
+            raw == "vw" || Regex("(?i)(?:^|[^a-z0-9])vw(?:$|[^a-z0-9])").containsMatchIn(raw) -> "volkswagen"
+            else -> table.keys.firstOrNull { mk ->
+                raw == mk || Regex("(?i)(?:^|[^a-z0-9])${Regex.escape(mk)}(?:$|[^a-z0-9])").containsMatchIn(raw)
+            }
+        } ?: return 1.0
+        val entry = table[resolvedMake] ?: return 1.0
+        val isMarkedPatrol = agency == KokohoAgency.CITY_POLICE ||
+            agency == KokohoAgency.COUNTY_SHERIFF ||
+            agency == KokohoAgency.STATE_POLICE
+        return if (isMarkedPatrol) entry.markedPatrol else entry.unmarkedFederal
+    }
+
     internal fun clearOntologyCacheInMemory() {
         ontologyThreatLeaningMap = null
         ontologyCommercialDisconfirmKeywords = null
         ontologyRfChannelRules = null
+        ontologyFleetMakePlausibility = null
     }
 
     /**

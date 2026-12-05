@@ -147,7 +147,8 @@ class KokohoHonestAttributionAndLedgerTest {
         )
         assertFalse("ADS-B aircraft must never receive Bodycam capability", "Bodycam" in airCaps)
 
-        // 7. WIFI_PASSIVE_INFRA, WIFI_BLE_TIER_B, RF_TIER_B, and TPMS_CANDIDATE use UNKNOWN (zero DHS_INTEROP)
+        // 7. WIFI_PASSIVE_INFRA, WIFI_BLE_TIER_B, and TPMS_CANDIDATE use UNKNOWN (zero DHS_INTEROP),
+        //    and solo investigative RF_TIER_B (rf:inv:*) is kept local-only and never uploaded to Hub.
         val now = 1_796_000_000_000L
         ScanForegroundService.setLastFixForTest(gpsAt(32.2226, -110.9747, now))
         val geo = DeviceRegistry.GeoSample(now, 32.2226, -110.9747)
@@ -164,7 +165,7 @@ class KokohoHonestAttributionAndLedgerTest {
             Advert("E4:3E:D7:11:22:33", Advert.Source.WIFI, -63, "Backhaul-1", timestamp = now),
             emptyList(), idWifi, "Digi", null, geo, now, here = geo
         )
-        // Investigative UHF mil-air range -> RF_TIER_B
+        // Investigative UHF mil-air range -> local-only (must NOT leak RF_TIER_B into Hub rawObs)
         val uhfAirBand = RadioWatch.Band("UHF-AIR", 225_000_000L, 399_900_000L, RadioWatch.Kind.SHARED)
         RadioLog.observe(RadioWatch.Event(243_500_000L, 24, uhfAirBand, 75), null, 3, now, 32.2226, -110.9747)
         // Active ground emitter + non-own TPMS -> TPMS_CANDIDATE
@@ -177,11 +178,15 @@ class KokohoHonestAttributionAndLedgerTest {
         KokohoPostureEngine.evaluate(ctx, now)
         val rawObs = KokohoPostureEngine.latestRawObservationsForTest()
         val passiveAndTierBModalities = rawObs.map { it.modality }.toSet()
-        for (expectedMod in listOf("WIFI_PASSIVE_INFRA", "WIFI_BLE_TIER_B", "RF_TIER_B", "TPMS_CANDIDATE")) {
+        for (expectedMod in listOf("WIFI_PASSIVE_INFRA", "WIFI_BLE_TIER_B", "TPMS_CANDIDATE")) {
             assertTrue("Expected $expectedMod in rawObs ($passiveAndTierBModalities)", expectedMod in passiveAndTierBModalities)
         }
+        assertFalse(
+            "Solo investigative RF_TIER_B (rf:inv:*) must not be queued for Hub upload ($passiveAndTierBModalities)",
+            "RF_TIER_B" in passiveAndTierBModalities || rawObs.any { it.facetKey.startsWith("rf:inv:") }
+        )
         val passiveAndTierB = rawObs.filter {
-            it.modality in setOf("WIFI_PASSIVE_INFRA", "WIFI_BLE_TIER_B", "RF_TIER_B", "TPMS_CANDIDATE")
+            it.modality in setOf("WIFI_PASSIVE_INFRA", "WIFI_BLE_TIER_B", "TPMS_CANDIDATE")
         }
         for (obs in passiveAndTierB) {
             assertEquals("Modality ${obs.modality} must carry UNKNOWN agency (never DHS_INTEROP)", KokohoAgency.UNKNOWN, obs.agency)

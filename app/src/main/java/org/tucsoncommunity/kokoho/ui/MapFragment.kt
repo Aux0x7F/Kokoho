@@ -467,10 +467,33 @@ class MapFragment : Fragment() {
     private val dateFmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
 
     // Contextual map selection & bottom footer popup state
-    private var currentSelection: RfMap.MapSelection? = null
-    private var selectionSubmenuOpen: Boolean = false
+    internal var currentSelection: RfMap.MapSelection? = null
+    internal var selectionSubmenuOpen: Boolean = false
     private var selectionCard: android.widget.LinearLayout? = null
+    private var selectionBackCallback: androidx.activity.OnBackPressedCallback? = null
     private var pendingWizardPhotoCb: ((String) -> Unit)? = null
+
+    private fun syncSelectionBackCallback() {
+        selectionBackCallback?.isEnabled = currentSelection != null || selectionSubmenuOpen
+    }
+
+    /**
+     * Handles Back press when a map selection or its Submit Report submenu is active:
+     * closes the submenu first, otherwise dismisses the selection, map highlight, ambient trail, and bottom card.
+     */
+    internal fun handleBackPressForSelection(): Boolean {
+        if (selectionSubmenuOpen) {
+            selectionSubmenuOpen = false
+            renderSelectionFooter()
+            return true
+        }
+        if (currentSelection != null) {
+            selectOnMap(null)
+            return true
+        }
+        syncSelectionBackCallback()
+        return false
+    }
 
     private val wizardPhotoLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
@@ -490,6 +513,19 @@ class MapFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         if (!embedded) act.title = "Scan map"
+
+        val backCb = object : androidx.activity.OnBackPressedCallback(
+            currentSelection != null || selectionSubmenuOpen
+        ) {
+            override fun handleOnBackPressed() {
+                if (!handleBackPressForSelection()) {
+                    isEnabled = false
+                    requireActivity().onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        }
+        selectionBackCallback = backCb
+        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCb)
 
         // Full screen, edge-to-edge: keep the bottom-most panel above the navigation bar.
         if (!embedded) {
@@ -1234,11 +1270,12 @@ class MapFragment : Fragment() {
         }
     }
 
-    private fun selectOnMap(sel: RfMap.MapSelection?, openSubmenu: Boolean = false) {
+    internal fun selectOnMap(sel: RfMap.MapSelection?, openSubmenu: Boolean = false) {
         currentSelection = sel
         selectionSubmenuOpen = openSubmenu && sel != null
         rf?.drawSelection(sel)
         renderSelectionFooter()
+        syncSelectionBackCallback()
         fitSideButtonsSoon()
     }
 
@@ -1378,6 +1415,7 @@ class MapFragment : Fragment() {
     }
 
     private fun renderSelectionFooter() {
+        syncSelectionBackCallback()
         val card = selectionCard ?: return
         val sel = currentSelection
         if (sel == null) {
@@ -2339,6 +2377,7 @@ class MapFragment : Fragment() {
         stopThemeListener?.invoke(); stopThemeListener = null
         syncMilPillState = null
         syncModeCapsuleUi = null
+        selectionBackCallback = null
         stopGps()
         rf = null
         airborneOverlayView = null

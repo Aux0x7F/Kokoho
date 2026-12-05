@@ -1989,13 +1989,13 @@ class KokohoTest {
                 enc2Snap.activeThreats.single { it.agency == KokohoAgency.DHS_CBP }.capabilities.contains("Vehicle TPMS")
             )
 
-            // 5. Radio-Silent Pass (4 hours later across town, Golf Links U-turn scenario):
-            //    CBP SUV has Wi-Fi OFF, BLE OFF, and radio silent - ONLY its 2 spinning Schrader tires + civilianNeighborTire are heard!
-            //    -> Must surface 1 SINGLE DHS_CBP agent threat (fusing both wheels into 1 unit, ZERO civilian tire clutter)!
+            // 5. Radio-Silent Pass (4 hours later across town):
+            //    TPMS strictly obeys "Supports vehicle make; never alerts alone".
+            //    When Wi-Fi/BLE/RF are all absent and ONLY TPMS wheels are heard, zero standalone threats may be minted.
             org.tucsoncommunity.kokoho.service.DeviceRegistry.clear()
             RadioLog.clear()
             org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()
-            KokohoPostureEngine.clearLocalState() // Note: clearLocalState clears RAM; persisted learned_tpms_v1 reloads from SharedPreferences!
+            KokohoPostureEngine.clearLocalState()
 
             val silentPassTs = enc2Ts + 4 * 3_600_000L
             val golfLinksLat = 32.19208
@@ -2011,13 +2011,9 @@ class KokohoTest {
             org.tucsoncommunity.kokoho.sdr.TpmsLog.observe(cbpWheelRearRight, 26.0, silentPassTs, golfLinksLat, golfLinksLon)
 
             val silentSnap = KokohoPostureEngine.evaluate(ctx, silentPassTs)
-            assertEquals("Radio-silent corroborated CBP SUV must trigger RED close-range agent posture", PostureColor.RED, silentSnap.color)
-            assertEquals("Both wheels of the CBP SUV must fuse into 1 single agent unit (zero per-tire clutter)", 1, silentSnap.activeThreats.size)
-            assertEquals(1, silentSnap.mapThreats.size)
-            val silentCbp = silentSnap.activeThreats.single()
-            assertEquals(KokohoAgency.DHS_CBP, silentCbp.agency)
-            assertTrue(silentCbp.capabilities.contains("Vehicle TPMS"))
-            assertEquals("Both corroborated wheel facets must be attached to the single CBP unit", 2, silentCbp.evidenceSources.count { it.kind == "TPMS_CHASSIS" })
+            assertEquals("Standalone TPMS must never trigger a posture alert alone", PostureColor.GREEN, silentSnap.color)
+            assertTrue("Standalone TPMS must never mint active threats without a primary emitter", silentSnap.activeThreats.isEmpty())
+            assertTrue("Standalone TPMS must never mint map threats without a primary emitter", silentSnap.mapThreats.isEmpty())
         } finally {
             org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
             org.tucsoncommunity.kokoho.sdr.TpmsLog.clear()

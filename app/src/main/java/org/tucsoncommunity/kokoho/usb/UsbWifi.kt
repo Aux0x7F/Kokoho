@@ -170,6 +170,12 @@ object UsbWifi {
 
     private var receiver: BroadcastReceiver? = null
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private var attachGraceRunnable: Runnable? = null
+
+    private fun cancelPendingAttachGrace() {
+        attachGraceRunnable?.let { runCatching { main.removeCallbacks(it) } }
+        attachGraceRunnable = null
+    }
     /** Debug builds: driver commands from adb, e.g.
      *  `adb shell am broadcast -a org.tucsoncommunity.kokoho.USB_WIFI_CMD -p org.tucsoncommunity.kokoho.debug --es cmd "park 11"` */
     private var cmdReceiver: BroadcastReceiver? = null
@@ -627,7 +633,18 @@ object UsbWifi {
                         // Just plugged in: Android's "Open Kokoho?" prompt comes first; ask ourselves only if it didn't help.
                         UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                             connect(app, ask = false)
-                            main.postDelayed({ if (receiver != null) connect(app) }, UsbAttachActivity.ATTACH_GRACE_MS)
+                            cancelPendingAttachGrace()
+                            val graceTask = Runnable {
+                                attachGraceRunnable = null
+                                if (receiver != null &&
+                                    org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning &&
+                                    !org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                                ) {
+                                    connect(app)
+                                }
+                            }
+                            attachGraceRunnable = graceTask
+                            main.postDelayed(graceTask, UsbAttachActivity.ATTACH_GRACE_MS)
                         }
                         ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> connect(app)
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
@@ -670,6 +687,8 @@ object UsbWifi {
 
     @Synchronized
     fun stop(context: Context) {
+        cancelPendingAttachGrace()
+        runCatching { main.removeCallbacksAndMessages(null) }
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiver = null
         cmdReceiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }

@@ -13,8 +13,12 @@ class UsbAttachActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
-        finish()
+        if (org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning &&
+            !org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+        ) {
+            sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+        }
+        runCatching { finishAndRemoveTask() }.onFailure { finish() }
     }
 
     companion object {

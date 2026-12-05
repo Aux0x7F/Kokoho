@@ -138,7 +138,7 @@ object KokohoLocalOuiStage {
             // Ensure Tier-B investigative OUIs (00:1E:42 Teltonika, E4:3E:D7 Digi, etc.) never enter rawOuiCandidates
             // unless they have an explicit agency SSID or multi-day corroborated learnedMac.
             if (KokohoSignatures.isTierBInvestigativeOuiOnly(normMac) &&
-                !KokohoSignatures.isExplicitAgencyOrTacticalSsid(snap.name) &&
+                !KokohoSignatures.isExplicitAgencyOrTacticalSsid(snap.name, normMac) &&
                 !hasCorroboratedLearned
             ) {
                 return@mapNotNull null

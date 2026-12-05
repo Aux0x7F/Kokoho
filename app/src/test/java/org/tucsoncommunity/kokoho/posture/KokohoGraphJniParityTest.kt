@@ -699,6 +699,128 @@ class KokohoGraphJniParityTest {
         KokohoHubClient.clearCachedObjects()
     }
 
+    @Test
+    fun v053_directedWeightedCorrelationJniAndEncounterSliceSerialization() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        // 1. Real JNI parity check: Vehicle A (DHS_CBP) -> Agent 1 (1-hop promotion) does NOT drag
+        // nearby Vehicle B (SUSPICIOUS) into DHS_CBP, while emitting weighted VehicleToVehicle edge + contextual_affinities.
+        KokohoGraphBridge.newSession().use { session ->
+            val t0 = 1_796_431_000_000L
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0,
+                    emitterKey = "00:30:44:AA:21:01",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.22100,
+                    lon = -110.97100,
+                    observerLat = 32.22100,
+                    observerLon = -110.97100,
+                    rssiDbm = -55
+                ),
+                nowMs = t0
+            )
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 500L,
+                    emitterKey = "RADIO 163.7000 MHz",
+                    emitterKind = KokohoGraphBridge.EmitterKind.PORTABLE_RADIO,
+                    lat = 32.22100,
+                    lon = -110.97100,
+                    observerLat = 32.22100,
+                    observerLon = -110.97100,
+                    rssiDbm = 30,
+                    claimedWho = "DHS_CBP",
+                    rfP25Verified = true
+                ),
+                nowMs = t0 + 500L
+            )
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 1_000L,
+                    emitterKey = "00:25:DF:AA:21:02",
+                    emitterKind = KokohoGraphBridge.EmitterKind.BODYCAM,
+                    lat = 32.22107,
+                    lon = -110.97100,
+                    observerLat = 32.22107,
+                    observerLon = -110.97100,
+                    rssiDbm = -58,
+                    deviceTypeHint = "Axon BLE 0x034D"
+                ),
+                nowMs = t0 + 1_000L
+            )
+            session.ingest(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 1_500L,
+                    emitterKey = "00:30:44:BB:31:01",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.22130,
+                    lon = -110.97100,
+                    observerLat = 32.22130,
+                    observerLon = -110.97100,
+                    rssiDbm = -60
+                ),
+                nowMs = t0 + 1_500L
+            )
+            val snap = session.snapshot(t0 + 2_000L, "en")
+            val vehA = snap.entities.first { it.derivedCard.constituentEmitterKeys.any { k -> k.contains("AA:21:01") } }
+            val ag1 = snap.entities.first { it.derivedCard.constituentEmitterKeys.any { k -> k.contains("AA:21:02") } }
+            val vehB = snap.entities.first { it.derivedCard.constituentEmitterKeys.any { k -> k.contains("BB:31:01") } }
+
+            assertEquals("DHS_CBP", vehA.agencyCode)
+            assertEquals("DHS_CBP", vehA.intrinsicAgencyCode)
+            assertEquals("DHS_CBP", ag1.agencyCode)
+            assertEquals("SUSPICIOUS", ag1.intrinsicAgencyCode)
+            assertEquals("SUSPICIOUS", vehB.agencyCode)
+            assertEquals("SUSPICIOUS", vehB.intrinsicAgencyCode)
+            assertTrue(
+                "Vehicle B must carry weighted VehicleToVehicle contextual affinity to DHS_CBP",
+                vehB.contextualAffinities.any { it.agencyCode == "DHS_CBP" && it.edgeKind == "VEHICLE_TO_VEHICLE" && it.weight > 0.4f }
+            )
+            assertTrue(
+                "GraphSnapshot must expose weighted directed edges over JNI",
+                snap.directedEdges.any { it.edgeKind == "VEHICLE_TO_VEHICLE" && !it.promotesAgency }
+            )
+        }
+
+        // 2. Tier-2 Encounter Slice wire JSON builder verification
+        val sliceJson = KokohoHubClient.buildEncounterSlicePayloadJson(
+            context = ctx,
+            observerLat = 32.2211,
+            observerLon = -110.9711,
+            observations = listOf(
+                KokohoHubClient.EncounterSliceObsWire(
+                    modality = "WIFI",
+                    primaryFacet = "00:30:44:77:88:01",
+                    agency = KokohoAgency.SUSPICIOUS,
+                    label = "Equipped Vehicle",
+                    signalDb = -56
+                ),
+                KokohoHubClient.EncounterSliceObsWire(
+                    modality = "TPMS",
+                    primaryFacet = "tpms:FORD:77880011",
+                    agency = KokohoAgency.UNKNOWN,
+                    label = "Ford TPMS",
+                    signalDb = -62,
+                    isSubmergedContext = true
+                )
+            ),
+            localLinks = listOf(
+                KokohoHubClient.EncounterSliceLocalLinkWire(
+                    fromEmitterKey = "00:30:44:77:88:01",
+                    toEmitterKey = "tpms:FORD:77880011",
+                    linkKind = "CO_MOVING",
+                    weight = 0.88f
+                )
+            ),
+            adapterClass = "INTERNAL_WIFI",
+            sliceEpochMs = 1_796_431_000_000L
+        )
+        assertTrue(sliceJson.contains("\"observations\""))
+        assertTrue(sliceJson.contains("\"local_links\""))
+        assertTrue(sliceJson.contains("\"is_submerged_context\":true"))
+        assertTrue(sliceJson.contains("\"adapter_class\":\"INTERNAL_WIFI\""))
+    }
+
     private fun collectAllTexts(root: View): List<String> {
         val out = ArrayList<String>()
         fun walk(v: View) {

@@ -297,6 +297,10 @@ class ScanForegroundService : Service() {
         /** The restarted-scan note was hidden by the user. */
         fun forgetWatchdogRestart() { lastWatchdogRestart = null }
 
+        /** Live service instance in this process so Stop can detach foreground synchronously before cancelling notifications. */
+        @Volatile
+        private var activeInstance: ScanForegroundService? = null
+
         /** True while an instance is alive in this process. Source of truth for the UI. */
         @Volatile
         var isRunning = false
@@ -314,22 +318,37 @@ class ScanForegroundService : Service() {
 
         /**
          * Clean full shutdown triggered by the notification Stop action or [ACTION_STOP]:
-         * blocks zombie notification re-posting, cancels the foreground notification, stops
-         * scanning and Hub background SSE sync, and finishes the MainActivity task.
+         * detaches foreground service before cancelling notifications (eliminating the Android FGS cancel race),
+         * cancels periodic Hub check-in alarms, stops all USB drivers, and finishes all live tasks cleanly.
          */
         fun requestFullAppStop(context: Context) {
             val app = context.applicationContext ?: context
             explicitUserStop = true
             isRunning = false
+            val svc = activeInstance
+            if (svc != null) {
+                runCatching { ServiceCompat.stopForeground(svc, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                runCatching { svc.stopSelf() }
+            }
             runCatching {
-                app.getSystemService(android.app.NotificationManager::class.java)
-                    ?.cancel(NotificationHelper.SERVICE_NOTIFICATION_ID)
+                val nm = app.getSystemService(android.app.NotificationManager::class.java)
+                nm?.cancel(NotificationHelper.SERVICE_NOTIFICATION_ID)
+                nm?.cancelAll()
             }
             runCatching {
                 app.stopService(Intent(app, ScanForegroundService::class.java))
             }
             runCatching {
                 org.tucsoncommunity.kokoho.runtime.KokohoRuntime.detachFromService(app)
+            }
+            runCatching {
+                org.tucsoncommunity.kokoho.posture.KokohoHubClient.cancelPeriodicCheckin(app)
+            }
+            runCatching { org.tucsoncommunity.kokoho.sdr.SdrRadio.stop(app) }
+            runCatching { org.tucsoncommunity.kokoho.usb.UsbWifi.stop(app) }
+            runCatching { org.tucsoncommunity.kokoho.usb.UsbBluetooth.stop(app) }
+            runCatching {
+                KokohoApp.finishAllActivitiesAndTasks()
             }
             runCatching {
                 org.tucsoncommunity.kokoho.MainActivity.finishAllTasksFromStop()
@@ -530,6 +549,7 @@ class ScanForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         NotificationHelper.createChannels(this)
         org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.attachContext(this)
         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.attachToService(this)
@@ -1377,7 +1397,7 @@ class ScanForegroundService : Service() {
         if (best.listOnly || best.confidence < Prefs.alertThreshold(this, best.category)) return
         if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isIgnoredInfrastructureOrRetail(a.mac, a.name)) return
         val wifi = a.wifi
-        if (wifi != null && !wifi.client && !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(a.name)) {
+        if (wifi != null && !wifi.client && !org.tucsoncommunity.kokoho.posture.KokohoSignatures.isExplicitAgencyOrTacticalSsid(a.name, a.mac)) {
             val upSince = wifi.upSince
             if (upSince != null && now > upSince && (now - upSince) > org.tucsoncommunity.kokoho.posture.KokohoSignatures.MAX_MOBILE_BEACON_UPTIME_MS) return
             if (!a.name.isNullOrBlank() && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isOpenPublicWifiCapabilities(wifi.capabilities)) return
@@ -2015,6 +2035,7 @@ class ScanForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         isRunning = false
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         runCatching {

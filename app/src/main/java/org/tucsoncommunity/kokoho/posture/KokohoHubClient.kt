@@ -2799,6 +2799,186 @@ object KokohoHubClient {
         }
     }
 
+    data class EncounterSliceObsWire(
+        val modality: String,
+        val primaryFacet: String,
+        val agency: KokohoAgency = KokohoAgency.UNKNOWN,
+        val label: String = "",
+        val ssidHint: String? = null,
+        val signalDb: Int? = null,
+        val peakSignalDb: Int? = null,
+        val lat: Double? = null,
+        val lon: Double? = null,
+        val uncertaintyRadiusM: Double? = null,
+        val timestampMs: Long = 0L,
+        val additionalFacets: List<String> = emptyList(),
+        val isSubmergedContext: Boolean = false
+    )
+
+    data class EncounterSliceLocalLinkWire(
+        val fromEmitterKey: String,
+        val toEmitterKey: String,
+        val linkKind: String,
+        val weight: Float
+    )
+
+    @Volatile
+    internal var lastPublishedEncounterSliceJsonForTest: String? = null
+
+    internal fun buildEncounterSlicePayloadJson(
+        context: Context,
+        observerLat: Double,
+        observerLon: Double,
+        observations: List<EncounterSliceObsWire>,
+        localLinks: List<EncounterSliceLocalLinkWire> = emptyList(),
+        windowMs: Long = 15_000L,
+        observerAccuracyM: Double? = null,
+        observerSpeedMps: Double? = null,
+        observerHeadingDeg: Double? = null,
+        adapterClass: String? = null,
+        sliceEpochMs: Long = System.currentTimeMillis(),
+        backSync: Boolean = false
+    ): String {
+        val app = context.applicationContext ?: context
+        val slot = sensorSlot(app)
+        val obsMaps = observations.take(64).map { obs ->
+            val normPrimary = KokohoSignatures.canonicalFacetKey(obs.primaryFacet)
+            val normAdditional = obs.additionalFacets
+                .map { KokohoSignatures.canonicalFacetKey(it) }
+                .filter { it.isNotEmpty() && it != normPrimary }
+                .distinct()
+            val m = mutableMapOf<String, Any>(
+                "modality" to obs.modality,
+                "primary_facet" to normPrimary,
+                "category" to obs.agency.id,
+                "label" to obs.label,
+                "additional_facets" to normAdditional,
+                "is_submerged_context" to obs.isSubmergedContext
+            )
+            if (!obs.ssidHint.isNullOrBlank()) m["ssid_hint"] = obs.ssidHint
+            if (obs.signalDb != null) m["signal_db"] = obs.signalDb
+            if (obs.peakSignalDb != null) m["peak_signal_db"] = obs.peakSignalDb
+            if (obs.lat != null && obs.lat.isFinite()) m["lat"] = obs.lat
+            if (obs.lon != null && obs.lon.isFinite()) m["lon"] = obs.lon
+            if (obs.uncertaintyRadiusM != null && obs.uncertaintyRadiusM.isFinite()) {
+                m["uncertainty_radius_m"] = obs.uncertaintyRadiusM
+            }
+            if (obs.timestampMs > 0L) m["timestamp_ms"] = obs.timestampMs
+            m
+        }
+        val linkMaps = localLinks.take(64).map { lk ->
+            mapOf(
+                "from_emitter_key" to KokohoSignatures.canonicalFacetKey(lk.fromEmitterKey),
+                "to_emitter_key" to KokohoSignatures.canonicalFacetKey(lk.toEmitterKey),
+                "link_kind" to lk.linkKind,
+                "weight" to lk.weight.coerceIn(0f, 1f)
+            )
+        }
+        val payload = mutableMapOf<String, Any>(
+            "sensor_slot" to slot,
+            "slice_epoch_ms" to sliceEpochMs,
+            "window_ms" to windowMs.coerceIn(1_000L, 60_000L),
+            "observer_lat" to observerLat,
+            "observer_lon" to observerLon,
+            "back_sync" to backSync,
+            "observations" to obsMaps,
+            "local_links" to linkMaps
+        )
+        if (observerAccuracyM != null && observerAccuracyM.isFinite()) {
+            payload["observer_accuracy_m"] = observerAccuracyM
+        }
+        if (observerSpeedMps != null && observerSpeedMps.isFinite()) {
+            payload["observer_speed_mps"] = observerSpeedMps
+        }
+        if (observerHeadingDeg != null && observerHeadingDeg.isFinite()) {
+            payload["observer_heading_deg"] = observerHeadingDeg
+        }
+        if (!adapterClass.isNullOrBlank()) {
+            payload["adapter_class"] = adapterClass
+        }
+        return gson.toJson(payload)
+    }
+
+    /**
+     * Publishes a bundled Tier-2 Encounter Slice (`/v1/room/encounter-slice`) containing co-observed
+     * primary emitters, submerged context emitters, and local kinematic links. Falls back gracefully
+     * to legacy `/v1/room/ingest` if connected to a pre-v0.5.3 Hub returning HTTP 404.
+     */
+    fun publishEncounterSliceIfEnabled(
+        context: Context,
+        observerLat: Double,
+        observerLon: Double,
+        observations: List<EncounterSliceObsWire>,
+        localLinks: List<EncounterSliceLocalLinkWire> = emptyList(),
+        windowMs: Long = 15_000L,
+        observerAccuracyM: Double? = null,
+        observerSpeedMps: Double? = null,
+        observerHeadingDeg: Double? = null,
+        adapterClass: String? = null,
+        sliceEpochMs: Long = System.currentTimeMillis()
+    ) {
+        val app = context.applicationContext ?: context
+        if (!KokohoSignatures.isAuxnetEnabled(app) || !isSensorContributor(app)) return
+        if (observations.isEmpty() || !observerLat.isFinite() || !observerLon.isFinite()) return
+        val json = buildEncounterSlicePayloadJson(
+            context = app,
+            observerLat = observerLat,
+            observerLon = observerLon,
+            observations = observations,
+            localLinks = localLinks,
+            windowMs = windowMs,
+            observerAccuracyM = observerAccuracyM,
+            observerSpeedMps = observerSpeedMps,
+            observerHeadingDeg = observerHeadingDeg,
+            adapterClass = adapterClass,
+            sliceEpochMs = sliceEpochMs,
+            backSync = false
+        )
+        lastPublishedEncounterSliceJsonForTest = json
+        val rKey = roomKey(app)
+        scope.launch {
+            runCatching {
+                val headers = if (rKey.isNotEmpty()) mapOf("x-kokoho-room-key" to rKey) else emptyMap()
+                val envResp = executePublicOrEnvelopedPost(app, "/v1/room/encounter-slice", json, extraHeaders = headers)
+                if (envResp != null && envResp.code == 404) {
+                    observations.filterNot { it.isSubmergedContext }.forEach { obs ->
+                        publishSensorReportInternal(
+                            app = app,
+                            lat = obs.lat ?: observerLat,
+                            lon = obs.lon ?: observerLon,
+                            snrDb = (obs.peakSignalDb ?: obs.signalDb ?: -65).toDouble(),
+                            modality = obs.modality,
+                            primaryFacet = obs.primaryFacet,
+                            additionalFacets = obs.additionalFacets,
+                            agency = obs.agency,
+                            label = obs.label,
+                            propagationClass = "GROUND_DIRECT",
+                            uncertaintyRadiusM = obs.uncertaintyRadiusM ?: observerAccuracyM,
+                            isDerived = false,
+                            localSightings = 1,
+                            ssidHint = obs.ssidHint,
+                            allowInvestigativeFlush = true,
+                            adapterSource = adapterClass,
+                            obsTimestampMs = if (obs.timestampMs > 0L) obs.timestampMs else sliceEpochMs
+                        )
+                    }
+                    return@runCatching
+                }
+                if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
+                    val primaryFacet = observations.firstOrNull { !it.isSubmergedContext }?.primaryFacet
+                        ?: observations.first().primaryFacet
+                    handleRoomIngestResponse(
+                        context = app,
+                        responseJson = envResp.body,
+                        primaryFacet = primaryFacet,
+                        nowMs = System.currentTimeMillis(),
+                        allowInvestigativeFlush = true
+                    )
+                }
+            }
+        }
+    }
+
     data class BackSyncResult(
         val uploaded: Int,
         val alreadyShared: Int,
@@ -2945,12 +3125,26 @@ object KokohoHubClient {
         }
     }
 
-    private fun cancelPeriodicCheckin(context: Context) {
+    internal fun cancelPeriodicCheckin(context: Context) {
         lastScheduledAlarmAtMs = 0L
-        val app = context.applicationContext
-        val am = app.getSystemService(AlarmManager::class.java) ?: return
-        val pi = cachedCheckinPi ?: return
-        runCatching { am.cancel(pi) }
+        val app = context.applicationContext ?: context
+        val am = app.getSystemService(AlarmManager::class.java)
+        val pi = cachedCheckinPi ?: PendingIntent.getBroadcast(
+            app,
+            48222,
+            Intent(app, AuxnetCheckinReceiver::class.java),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        cachedCheckinPi = null
+        if (pi != null) {
+            runCatching { am?.cancel(pi) }
+            runCatching { pi.cancel() }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun clearCachedCheckinPiForTest() {
+        cachedCheckinPi = null
     }
 
     fun triggerPanicAlert(

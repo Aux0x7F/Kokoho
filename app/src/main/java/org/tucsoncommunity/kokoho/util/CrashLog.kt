@@ -26,11 +26,25 @@ object CrashLog {
     private const val FILE = "crash_log.txt"
     private const val MAX_BYTES = 200_000
     private const val PREFS = "crash_log"
+    internal const val KEY_CRASH_LOG_VERSION_CODE = "crash_log_version_code"
 
     fun file(context: Context) = File(context.filesDir, FILE)
 
+    internal fun rotateIfVersionChanged(context: Context, currentVersionCode: Int = BuildConfig.VERSION_CODE) = synchronized(this) {
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(context)
+        val storedVersionCode = prefs.getInt(KEY_CRASH_LOG_VERSION_CODE, -1)
+        if (storedVersionCode != currentVersionCode) {
+            runCatching { file(context).delete() }
+            prefs.edit()
+                .putBoolean(org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.PREFIX_CRASH_LOG + "unseen", false)
+                .putInt(KEY_CRASH_LOG_VERSION_CODE, currentVersionCode)
+                .apply()
+        }
+    }
+
     fun install(context: Context) {
-        val app = context.applicationContext
+        val app = context.applicationContext ?: context
+        rotateIfVersionChanged(app, BuildConfig.VERSION_CODE)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { record(app, thread, error) }

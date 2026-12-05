@@ -251,6 +251,11 @@ object KokohoAlertDriver {
     }
 
     fun onPostureEvaluated(context: Context, snapshot: PostureSnapshot, nowMs: Long = snapshot.evaluatedAtMs): MonitorAlertAction {
+        if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+            org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+        ) {
+            return MonitorAlertAction(shouldAlert = false, updatedMemory = memoryByUuid)
+        }
         if (inSummaryUpdate.get() == true) {
             return MonitorAlertAction(shouldAlert = false, updatedMemory = memoryByUuid)
         }

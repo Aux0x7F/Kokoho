@@ -319,7 +319,8 @@ object KokohoTitleFormatter {
             }
         }
         val ssidCandidate = threat.evidenceSources.firstOrNull()?.detail
-        val explicitSsid = isExplicitAgencyOrTacticalSsid(ssidCandidate) || isExplicitAgencyOrTacticalSsid(threat.recurrenceSummary)
+        val explicitSsid = isExplicitAgencyOrTacticalSsid(ssidCandidate, threat.hardwareIdentifier) ||
+            isExplicitAgencyOrTacticalSsid(threat.recurrenceSummary, threat.hardwareIdentifier)
         val confirmedEvidence = isExactEvidenceConfirmed(threat, witness)
         val tier = epistemicPrefix(threat.combinedConfidence, witness, explicitSsid, confirmedEvidence)
         val summary = threat.recurrenceSummary.trim()

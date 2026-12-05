@@ -22,6 +22,33 @@ class KokohoApp : Application() {
         @Volatile var visibleActivities = 0
             private set
         val inForeground get() = visibleActivities > 0
+
+        private val liveActivities = ArrayList<java.lang.ref.WeakReference<android.app.Activity>>()
+
+        /**
+         * Cleanly finishes and removes from Android recents every live Activity belonging to Kokoho
+         * (MainActivity, DeviceDetailActivity, SettingsActivity, etc.) on the main thread.
+         */
+        fun finishAllActivitiesAndTasks() {
+            val snapshot = synchronized(liveActivities) {
+                liveActivities.removeAll { it.get() == null }
+                liveActivities.mapNotNull { it.get() }
+            }
+            if (snapshot.isEmpty()) return
+            val action = Runnable {
+                for (act in snapshot) {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        runCatching { act.finishAndRemoveTask() }
+                            .onFailure { runCatching { act.finish() } }
+                    }
+                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                action.run()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post(action)
+            }
+        }
     }
 
     /** Lives as long as the process. */
@@ -123,11 +150,21 @@ class KokohoApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: android.app.Activity) { visibleActivities++ }
             override fun onActivityStopped(a: android.app.Activity) { visibleActivities = (visibleActivities - 1).coerceAtLeast(0) }
-            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) = applyOrientation(a)
+            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {
+                synchronized(liveActivities) {
+                    liveActivities.removeAll { it.get() == null || it.get() === a }
+                    liveActivities.add(java.lang.ref.WeakReference(a))
+                }
+                applyOrientation(a)
+            }
             override fun onActivityResumed(a: android.app.Activity) { applyOrientation(a); applyFullscreen(a) }
             override fun onActivityPaused(a: android.app.Activity) {}
             override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
-            override fun onActivityDestroyed(a: android.app.Activity) {}
+            override fun onActivityDestroyed(a: android.app.Activity) {
+                synchronized(liveActivities) {
+                    liveActivities.removeAll { it.get() == null || it.get() === a }
+                }
+            }
         })
         NotificationHelper.createChannels(this)
         org.tucsoncommunity.kokoho.detect.DeviceIntel.applyUnits(this)

@@ -234,7 +234,7 @@ object KokohoGraphIngestAdapter {
             if (normMac in droneNormMacs || grp in droneGroupKeys) continue
             if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name)) continue
             if (KokohoSignatures.isFacilityCandidate(normMac, snap.name)) continue
-            if (KokohoSignatures.isTierBInvestigativeOuiOnly(normMac) && !KokohoSignatures.isExplicitAgencyOrTacticalSsid(snap.name)) continue
+            if (KokohoSignatures.isTierBInvestigativeOuiOnly(normMac) && !KokohoSignatures.isExplicitAgencyOrTacticalSsid(snap.name, normMac)) continue
             if (KokohoSignatures.matchOui(normMac, snap.name) != null ||
                 KokohoSignatures.matchOuiOrSsid(normMac, snap.name, snap.vendor, hasRemoteId = false) != null
             ) {
@@ -466,7 +466,7 @@ object KokohoGraphIngestAdapter {
                 learnedMac.distinctDays >= 2 &&
                 learnedMac.reputationScore >= 0.88
             if (KokohoSignatures.isTierBInvestigativeOuiOnly(normMac) &&
-                !KokohoSignatures.isExplicitAgencyOrTacticalSsid(effectiveRouterSsid) &&
+                !KokohoSignatures.isExplicitAgencyOrTacticalSsid(effectiveRouterSsid, normMac) &&
                 !hasCorroboratedLearned
             ) {
                 continue

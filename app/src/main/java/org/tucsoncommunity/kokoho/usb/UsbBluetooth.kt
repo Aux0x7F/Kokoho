@@ -68,6 +68,12 @@ object UsbBluetooth {
     /** The running session's stop flag: each session has its own, so a quick stop and start can't revive the old one. */
     @Volatile private var halt = java.util.concurrent.atomic.AtomicBoolean(true)
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private var attachGraceRunnable: Runnable? = null
+
+    private fun cancelPendingAttachGrace() {
+        attachGraceRunnable?.let { runCatching { main.removeCallbacks(it) } }
+        attachGraceRunnable = null
+    }
     /** Sessions that may still be started again by themselves after an error; refilled by a plug-in or a minute of scanning. */
     @Volatile private var retriesLeft = RETRIES
     private const val RETRIES = 3
@@ -139,7 +145,18 @@ object UsbBluetooth {
                         UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                             retriesLeft = RETRIES
                             connect(app, ask = false)
-                            main.postDelayed({ if (receiver != null) connect(app) }, UsbAttachActivity.ATTACH_GRACE_MS)
+                            cancelPendingAttachGrace()
+                            val graceTask = Runnable {
+                                attachGraceRunnable = null
+                                if (receiver != null &&
+                                    org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning &&
+                                    !org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                                ) {
+                                    connect(app)
+                                }
+                            }
+                            attachGraceRunnable = graceTask
+                            main.postDelayed(graceTask, UsbAttachActivity.ATTACH_GRACE_MS)
                         }
                         // A combo adapter's access is asked for by the WiFi side: its answer starts this side too.
                         ACTION_PERMISSION, UsbWifi.ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> connect(app)
@@ -167,6 +184,8 @@ object UsbBluetooth {
 
     @Synchronized
     fun stop(context: Context) {
+        cancelPendingAttachGrace()
+        runCatching { main.removeCallbacksAndMessages(null) }
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiver = null
         stopAdapter("")

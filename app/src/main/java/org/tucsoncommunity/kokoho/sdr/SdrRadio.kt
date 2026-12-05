@@ -489,6 +489,13 @@ object SdrRadio {
     fun isSdr(d: UsbDevice) = RtlSdr.isRtlSdr(d.vendorId, d.productId) || HackRf.isHackRf(d.vendorId, d.productId)
     fun labelOf(d: UsbDevice) = if (HackRf.isHackRf(d.vendorId, d.productId)) "HackRF" else "RTL-SDR"
 
+    private var attachGraceRunnable: Runnable? = null
+
+    private fun cancelPendingAttachGrace() {
+        attachGraceRunnable?.let { main.removeCallbacks(it) }
+        attachGraceRunnable = null
+    }
+
     @Synchronized
     fun start(context: Context, events: (RadioWatch.Event) -> Unit) {
         val app = context.applicationContext
@@ -515,7 +522,18 @@ object SdrRadio {
                                 }
                             }
                             connect(app, ask = false)
-                            main.postDelayed({ if (receiver != null) connect(app) }, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ATTACH_GRACE_MS)
+                            cancelPendingAttachGrace()
+                            val graceTask = Runnable {
+                                attachGraceRunnable = null
+                                if (receiver != null &&
+                                    org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning &&
+                                    !org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                                ) {
+                                    connect(app)
+                                }
+                            }
+                            attachGraceRunnable = graceTask
+                            main.postDelayed(graceTask, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ATTACH_GRACE_MS)
                         }
                         ACTION_PERMISSION, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ACTION_READY -> connect(app)
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
@@ -557,6 +575,8 @@ object SdrRadio {
 
     @Synchronized
     fun stop(context: Context) {
+        cancelPendingAttachGrace()
+        runCatching { main.removeCallbacksAndMessages(null) }
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiver = null
         runningDevice?.takeIf { !it.startsWith(NET) }?.let { devName ->

@@ -662,7 +662,16 @@
     "maxitpms",
     "maxicheck",
     "autel-obd",
-    "firestone"
+    "firestone",
+    "ice cream",
+    "thrifty",
+    "water & ice",
+    "water and ice",
+    "ice house",
+    "ice cold",
+    "shaved ice",
+    "snow cone",
+    "firehouse subs"
   ],
   "aircraft_trustee_keywords": [
     "TVPX",
@@ -1251,5 +1260,41 @@
         { "key": "rssi_dbm", "label_en": "Peak Signal (dBm)", "label_es": "Senal Pico (dBm)" }
       ]
     }
-  ]
+  ],
+  "fleet_make_plausibility": {
+    "ford": { "marked_patrol": 1.0, "unmarked_federal": 1.0 },
+    "dodge": { "marked_patrol": 1.0, "unmarked_federal": 1.0 },
+    "chevrolet": { "marked_patrol": 1.0, "unmarked_federal": 1.0 },
+    "gmc": { "marked_patrol": 0.95, "unmarked_federal": 1.0 },
+    "ram": { "marked_patrol": 0.95, "unmarked_federal": 1.0 },
+    "jeep": { "marked_patrol": 0.75, "unmarked_federal": 0.95 },
+    "chrysler": { "marked_patrol": 0.70, "unmarked_federal": 0.90 },
+    "toyota": { "marked_patrol": 0.10, "unmarked_federal": 0.55 },
+    "nissan": { "marked_patrol": 0.10, "unmarked_federal": 0.50 },
+    "honda": { "marked_patrol": 0.05, "unmarked_federal": 0.45 },
+    "hyundai": { "marked_patrol": 0.05, "unmarked_federal": 0.35 },
+    "kia": { "marked_patrol": 0.05, "unmarked_federal": 0.35 },
+    "subaru": { "marked_patrol": 0.05, "unmarked_federal": 0.35 },
+    "mazda": { "marked_patrol": 0.05, "unmarked_federal": 0.35 },
+    "citroen": { "marked_patrol": 0.02, "unmarked_federal": 0.10 },
+    "peugeot": { "marked_patrol": 0.02, "unmarked_federal": 0.10 },
+    "volkswagen": { "marked_patrol": 0.05, "unmarked_federal": 0.30 },
+    "mitsubishi": { "marked_patrol": 0.05, "unmarked_federal": 0.30 },
+    "bmw": { "marked_patrol": 0.05, "unmarked_federal": 0.25 },
+    "mercedes": { "marked_patrol": 0.05, "unmarked_federal": 0.25 },
+    "audi": { "marked_patrol": 0.05, "unmarked_federal": 0.25 },
+    "lexus": { "marked_patrol": 0.05, "unmarked_federal": 0.25 },
+    "tesla": { "marked_patrol": 0.20, "unmarked_federal": 0.35 }
+  },
+  "persistence_tau_ms": {
+    "aircraft_airborne": 300000,
+    "drone": 300000,
+    "moving_vehicle": 900000,
+    "parked_vehicle": 1800000,
+    "agent": 600000,
+    "tactical_rf_uncorroborated": 120000,
+    "facility": 86400000,
+    "chronic_stationary_clutter_min_span_ms": 172800000,
+    "chronic_stationary_clutter_max_radius_m": 120.0
+  }
 }
