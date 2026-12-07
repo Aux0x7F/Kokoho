@@ -661,6 +661,8 @@ object KokohoEntityLedger {
             trackUuid = matched.trackUuid,
             label = richerLabel,
             updatedAtMs = max(matched.updatedAtMs, threat.updatedAtMs),
+            hardwareIdentifier = matched.hardwareIdentifier?.takeIf { it.isNotBlank() }
+                ?: threat.hardwareIdentifier?.takeIf { it.isNotBlank() },
             evidenceSources = mergedBadges,
             derivedCard = threat.derivedCard ?: matched.derivedCard,
             operatorLat = threat.operatorLat ?: matched.operatorLat,

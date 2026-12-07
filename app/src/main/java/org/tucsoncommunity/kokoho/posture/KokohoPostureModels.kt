@@ -86,7 +86,9 @@ data class EvaluatedThreat(
     val isCombGrid: Boolean = false,
     val flightPhase: String? = null,
     val altAglFt: Double? = null,
-    val behaviorSummary: String? = null
+    val behaviorSummary: String? = null,
+    val isIntelligenceOnly: Boolean = false,
+    val motionCorridor: KokohoGraphBridge.MotionCorridorDto? = null
 ) {
     val friendlyLabel: String get() = label.ifBlank { agency.friendlyLabel }
     val lastSeenMs: Long get() = updatedAtMs

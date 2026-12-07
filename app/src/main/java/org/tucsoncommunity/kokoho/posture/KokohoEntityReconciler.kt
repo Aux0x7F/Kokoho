@@ -375,7 +375,9 @@ object KokohoEntityReconciler {
                     whatCode = effectiveWhatCode,
                     operationId = ge.operationId ?: primaryAnchor.operationId,
                     spatialResolution = mergedRes,
-                    threatLevel = mergedThreatLvl
+                    threatLevel = mergedThreatLvl,
+                    isIntelligenceOnly = ge.isIntelligenceOnly,
+                    motionCorridor = ge.motionCorridor ?: primaryAnchor.motionCorridor
                 )
                 evaluated[primaryAnchor.uuid] = updated
                 if (!effectiveIsAir) {
@@ -637,7 +639,9 @@ object KokohoEntityReconciler {
                         whatCode = effectiveWhatCode,
                         operationId = ge.operationId,
                         spatialResolution = res,
-                        threatLevel = threatLvl
+                        threatLevel = threatLvl,
+                        isIntelligenceOnly = ge.isIntelligenceOnly,
+                        motionCorridor = ge.motionCorridor
                     )
                     val isExpiredSuspiciousTransient = spawned.agency == KokohoAgency.SUSPICIOUS &&
                         isTransientGroundPassBy(spawned, context, requireLocalOrigin = false) &&

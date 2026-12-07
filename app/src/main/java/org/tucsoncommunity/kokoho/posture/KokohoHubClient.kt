@@ -2428,13 +2428,36 @@ object KokohoHubClient {
     ): BugReportSubmission {
         val app = context.applicationContext ?: context
         val template = buildBugDiagnostics(app, includeDiagnostics)
+        val targetFacetLine = if (includeDiagnostics && !targetKey.isNullOrBlank()) {
+            val cleanKey = targetKey.trim()
+            val facets = LinkedHashSet<String>()
+            val matchedThreat = KokohoEntityLedger.findByUuid(app, cleanKey)
+                ?: KokohoEntityLedger.snapshotMemoryMirror(app).values.firstOrNull {
+                    it.uuid.equals(cleanKey, ignoreCase = true) || it.trackUuid.equals(cleanKey, ignoreCase = true)
+                }
+                ?: KokohoPostureEngine.allSearchableThreats(app).firstOrNull {
+                    it.uuid.equals(cleanKey, ignoreCase = true) || it.trackUuid.equals(cleanKey, ignoreCase = true)
+                }
+            matchedThreat?.let { ent ->
+                ent.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { facets += it }
+                ent.evidenceSources.forEach { ev -> ev.facetKey.takeIf { it.isNotBlank() }?.let { facets += it } }
+                ent.derivedCard?.constituentEmitterKeys?.forEach { k -> k.takeIf { it.isNotBlank() }?.let { facets += it } }
+            }
+            if (facets.isNotEmpty()) ", target_facets=[${facets.take(12).joinToString(",")}]" else ""
+        } else ""
+        val mergedDiag = if (targetFacetLine.isNotEmpty()) {
+            sanitizeDiagnosticsForHub(template.diagnostics + targetFacetLine)
+        } else {
+            template.diagnostics
+        }
         val submission = template.copy(
             category = category.trim().ifEmpty { "App / UI" },
             summary = summary.trim(),
             targetKey = targetKey?.takeIf { it.isNotBlank() },
             deviceInfo = "",
             lat = lat?.takeIf { it.isFinite() },
-            lon = lon?.takeIf { it.isFinite() }
+            lon = lon?.takeIf { it.isFinite() },
+            diagnostics = mergedDiag
         )
         enqueueBugReport(app, submission)
         scope.launch {

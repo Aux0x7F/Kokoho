@@ -135,6 +135,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             return computed
         }
         private const val DROPPED_POINT = "rf-dropped-point"; private const val SELECTED_PIN = "rf-selected-pin"
+        private const val TRAVEL_CORRIDORS = "rf-travel-corridors"
         private const val WAZE = "rf-waze"; private const val DRONE_OPS = "rf-drone-ops"; private const val DRONES = "rf-drones"
         private const val AIRCRAFT = "rf-aircraft"
         private const val PINGS = "rf-pings"
@@ -206,6 +207,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     private var flightTracksByEntityUuid: Map<String, org.tucsoncommunity.kokoho.posture.KokohoHubClient.RemoteFlightTrack> = emptyMap()
     private var localDroneTrailsByUuid: Map<String, PoliceAircraft.LocalDroneTrail> = emptyMap()
     private var renderedAirPuckCoordsByUuid: Map<String, Pair<Double, Double>> = emptyMap()
+    private var renderedGroundPuckCoordsByUuid: Map<String, Pair<Double, Double>> = emptyMap()
     private var cachedTrendFeatures: List<JSONObject> = emptyList()
     private var selectedFlightTrackEntityUuid: String? = null
     private var selectedFlightTrackRecord: org.tucsoncommunity.kokoho.posture.KokohoHubClient.RemoteFlightTrack? = null
@@ -621,6 +623,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         flightTracksByEntityUuid = emptyMap()
         localDroneTrailsByUuid = emptyMap()
         renderedAirPuckCoordsByUuid = emptyMap()
+        renderedGroundPuckCoordsByUuid = emptyMap()
         cachedTrendFeatures = emptyList()
     }
 
@@ -786,7 +789,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
     /** Every layer, as map style JSON (the same on both engines). */
     private fun addLayers(dark: Boolean) {
-        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
+        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, TRAVEL_CORRIDORS, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
             .forEach { map.addSource(it) }
         fun get(k: String) = a("get", k)
         val color = a("to-color", get("color"))
@@ -857,6 +860,11 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 paint = o("fill-color" to color, "fill-opacity" to get("fillOpacity"))),
             layer("$PRECISION-line", "line", PRECISION, filter = a("!=", get("droneDome"), true),
                 paint = o("line-color" to color, "line-width" to 2.4, "line-opacity" to get("lineOpacity"))),
+            // Sliding distance-accuracy travel ribbons (3-lane roadway width max + terminal heading chevron).
+            layer("$TRAVEL_CORRIDORS-fill", "fill", TRAVEL_CORRIDORS,
+                paint = o("fill-color" to color, "fill-opacity" to a("coalesce", get("fillOpacity"), 0.24))),
+            layer("$TRAVEL_CORRIDORS-line", "line", TRAVEL_CORRIDORS,
+                paint = o("line-color" to color, "line-width" to 1.6, "line-opacity" to a("coalesce", get("lineOpacity"), 0.78))),
             // Unpinpointed drone 2D uncertainty circles (visible when pitch <= 4 deg; lifts into 3D dome when pitch > 4 deg).
             layer("$DRONE_DOME_2D-fill", "fill", PRECISION, filter = a("==", get("droneDome"), true),
                 paint = o("fill-color" to color, "fill-opacity" to get("fillOpacity"))),
@@ -1057,6 +1065,58 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             listOfNotNull(end?.let { GeoJson.feature(GeoJson.point(it.first, it.second), "end" to true) }))
     }
 
+    /**
+     * Dumb projection of engine-computed [KokohoGraphBridge.MotionCorridorDto] sliding travel
+     * ribbons (capped to plausible 3-lane roadway width <= 6.0m half-width) + terminal heading arrow.
+     */
+    private fun drawTravelCorridors(threats: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>) {
+        if (!ready()) return
+        val feats = ArrayList<JSONObject>()
+        for (t in threats) {
+            val corr = t.motionCorridor ?: continue
+            if (!corr.regime.equals("SLIDING_CORRIDOR", ignoreCase = true) || corr.samples.size < 2) continue
+            val pts = corr.samples
+            val colorHex = String.format(java.util.Locale.US, "#%06X", t.agency.mapColorArgb and 0xFFFFFF)
+            val leftEdge = ArrayList<Pair<Double, Double>>(pts.size)
+            val rightEdge = ArrayList<Pair<Double, Double>>(pts.size)
+            for (i in pts.indices) {
+                val cur = pts[i]
+                val prev = pts[(i - 1).coerceAtLeast(0)]
+                val next = pts[(i + 1).coerceAtMost(pts.lastIndex)]
+                val dLat = next.lat - prev.lat
+                val dLon = (next.lon - prev.lon) * kotlin.math.cos(Math.toRadians(cur.lat))
+                val segBrg = ((Math.toDegrees(kotlin.math.atan2(dLon, dLat)) % 360.0) + 360.0) % 360.0
+                val hw = cur.halfWidthM.toDouble().coerceIn(2.0, 6.0)
+                leftEdge += MapGeo.offset(cur.lat, cur.lon, hw, (segBrg + 270.0) % 360.0)
+                rightEdge += MapGeo.offset(cur.lat, cur.lon, hw, (segBrg + 90.0) % 360.0)
+            }
+            val ring = ArrayList<Pair<Double, Double>>(pts.size * 2 + 1)
+            ring.addAll(leftEdge)
+            ring.addAll(rightEdge.reversed())
+            ring.add(ring.first())
+            feats += GeoJson.feature(
+                GeoJson.polygon(ring),
+                "color" to colorHex,
+                "fillOpacity" to 0.24,
+                "lineOpacity" to 0.72
+            )
+            val hdg = corr.terminalHeadingDeg?.toDouble()
+            if (hdg != null && hdg.isFinite()) {
+                val endPt = pts.last()
+                val tip = MapGeo.offset(endPt.lat, endPt.lon, 10.0, hdg)
+                val wingL = MapGeo.offset(endPt.lat, endPt.lon, 5.5, (hdg + 235.0) % 360.0)
+                val wingR = MapGeo.offset(endPt.lat, endPt.lon, 5.5, (hdg + 125.0) % 360.0)
+                feats += GeoJson.feature(
+                    GeoJson.polygon(listOf(tip, wingL, wingR, tip)),
+                    "color" to colorHex,
+                    "fillOpacity" to 0.88,
+                    "lineOpacity" to 0.95
+                )
+            }
+        }
+        set(TRAVEL_CORRIDORS, feats)
+    }
+
     /** Draws or clears the active selection ring and optional dropped-point pin. */
     fun drawSelection(selection: MapSelection?) {
         activeSelection = selection
@@ -1082,7 +1142,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 set(DROPPED_POINT, emptyList())
                 val isPilotSel = selection.title.startsWith("Drone Pilot", ignoreCase = true) ||
                     selection.entityUuid in standaloneOperatorUuids
-                val latestPuck = if (!isPilotSel) renderedAirPuckCoordsByUuid[selection.entityUuid] else null
+                val latestPuck = if (!isPilotSel) {
+                    renderedAirPuckCoordsByUuid[selection.entityUuid]
+                        ?: renderedGroundPuckCoordsByUuid[selection.entityUuid]
+                } else null
                 val haloLat = latestPuck?.first ?: selection.lat
                 val haloLon = latestPuck?.second ?: selection.lon
                 if (latestPuck != null && (haloLat != selection.lat || haloLon != selection.lon)) {
@@ -1282,6 +1345,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             flightTracksByEntityUuid = emptyMap()
             localDroneTrailsByUuid = emptyMap()
             renderedAirPuckCoordsByUuid = emptyMap()
+        renderedGroundPuckCoordsByUuid = emptyMap()
             cachedTrendFeatures = emptyList()
             set(AIRCRAFT, emptyList())
             set(DRONES, emptyList())
@@ -1509,6 +1573,21 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
 
         drawLocations(excludedIds = mergedStationIds)
+
+        val nextGroundCoords = HashMap<String, Pair<Double, Double>>(clusters.size * 2)
+        for (c in clusters) {
+            val pos = c.lat to c.lon
+            for (n in c.nodes) {
+                nextGroundCoords[n.threat.uuid] = pos
+            }
+        }
+        renderedGroundPuckCoordsByUuid = nextGroundCoords
+        (activeSelection as? MapSelection.Detection)?.let { sel ->
+            val updated = nextGroundCoords[sel.entityUuid]
+            if (updated != null && (updated.first != sel.lat || updated.second != sel.lon)) {
+                drawSelection(sel.copy(lat = updated.first, lon = updated.second))
+            }
+        }
 
         val shown = clusters.map { c ->
             val sortedStations = c.stations
@@ -1810,6 +1889,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
         val allShownPins = shown + droneDomePins + aircraftDomePins + panicPins
         drawPins(allShownPins)
+        drawTravelCorridors(windowFilteredThreats)
 
         set(WAZE, emptyList())
         set(WIGLE, emptyList())

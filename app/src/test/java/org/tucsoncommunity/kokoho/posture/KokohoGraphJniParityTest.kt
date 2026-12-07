@@ -249,7 +249,37 @@ class KokohoGraphJniParityTest {
                 )
             }
             session.ingestBatch(batch, t0 + 500L)
-            val snap = session.snapshot(t0 + 500L, "en")
+            val snap1 = session.snapshot(t0 + 500L, "en")
+            assertEquals("Fleet router + 4x TPMS must stay 1 EQUIPPED_VEHICLE", 1, snap1.entities.size)
+            assertEquals(
+                "Single-pass arterial TPMS must stay candidate until a second disambiguated slice",
+                1,
+                snap1.entities.single().derivedCard.affirmingEmittersCount
+            )
+            // Second separated co-moving slice (+25s): all 4 wheels disambiguate (w >= 0.70) and attach
+            val batch2 = mutableListOf(
+                KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 25_000L,
+                    emitterKey = "hw:mac:00:30:44:55:66:70",
+                    emitterKind = KokohoGraphBridge.EmitterKind.FLEET_ROUTER,
+                    lat = 32.2275,
+                    lon = -110.9700,
+                    rssiDbm = -60,
+                    exactAgencyCode = "DHS_ICE"
+                )
+            )
+            for (i in 1..4) {
+                batch2 += KokohoGraphBridge.Observation(
+                    timestampMs = t0 + 25_500L,
+                    emitterKey = "hw:kit:tpms:schrader:wheel0$i",
+                    emitterKind = KokohoGraphBridge.EmitterKind.TPMS_SENSOR,
+                    lat = 32.22752,
+                    lon = -110.97002,
+                    rssiDbm = 25
+                )
+            }
+            session.ingestBatch(batch2, t0 + 25_500L)
+            val snap = session.snapshot(t0 + 25_500L, "en")
             assertEquals("Fleet router + 4x TPMS must fuse into 1 EQUIPPED_VEHICLE", 1, snap.entities.size)
             val veh = snap.entities.single()
             assertEquals("EQUIPPED_VEHICLE", veh.whatCode)

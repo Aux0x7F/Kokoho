@@ -410,6 +410,25 @@ object OntologyEvidenceRenderer {
                         merged["speed_kt"] = "${(spdMps * 1.94384449).roundToInt()} kt"
                     }
                 }
+                val facetCandidates = (threat.evidenceSources.map { it.facetKey } +
+                    (threat.derivedCard?.constituentEmitterKeys ?: emptyList()))
+                for (rawFacet in facetCandidates) {
+                    val ft = rawFacet.trim()
+                    val fl = ft.lowercase(Locale.US)
+                    if (merged["registered_owner"].isNullOrBlank() && fl.startsWith("air:owner:")) {
+                        ft.substring("air:owner:".length).trim().takeIf { it.isNotEmpty() }?.let { merged["registered_owner"] = it }
+                    } else if (merged["callsign"].isNullOrBlank() && fl.startsWith("air:callsign:")) {
+                        ft.substring("air:callsign:".length).trim().takeIf { it.isNotEmpty() }?.let { merged["callsign"] = it }
+                    } else if (merged["match_source"].isNullOrBlank() && fl.startsWith("air:match_source:")) {
+                        ft.substring("air:match_source:".length).trim().takeIf { it.isNotEmpty() }?.let { merged["match_source"] = it }
+                    } else if (merged["make_model"].isNullOrBlank() && fl.startsWith("air:model:")) {
+                        ft.substring("air:model:".length).trim().takeIf { it.isNotEmpty() }?.let { merged["make_model"] = it }
+                    }
+                }
+                if (merged["registered_owner"].isNullOrBlank()) {
+                    descriptors.firstOrNull { it.modality.equals("ADSB", ignoreCase = true) }?.vendor
+                        ?.trim()?.takeIf { it.isNotEmpty() }?.let { merged["registered_owner"] = it }
+                }
                 ref.copy(slots = merged)
             }
         }

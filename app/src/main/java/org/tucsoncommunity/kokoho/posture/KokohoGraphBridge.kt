@@ -229,7 +229,9 @@ object KokohoGraphBridge {
         @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
-        @SerializedName("threat_level") val threatLevel: Int = 1
+        @SerializedName("threat_level") val threatLevel: Int = 1,
+        @SerializedName("is_intelligence_only") val isIntelligenceOnly: Boolean = false,
+        @SerializedName("motion_corridor") val motionCorridor: MotionCorridorDto? = null
     ) {
         val resolvedSpatialResolution: SpatialResolution
             get() = (spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING
@@ -326,6 +328,19 @@ object KokohoGraphBridge {
         @SerializedName("promotes_agency") val promotesAgency: Boolean = false
     )
 
+    data class CorridorSampleDto(
+        @SerializedName("lat") val lat: Double = 0.0,
+        @SerializedName("lon") val lon: Double = 0.0,
+        @SerializedName("half_width_m") val halfWidthM: Float = 4.5f,
+        @SerializedName("ts_ms") val tsMs: Long = 0L
+    )
+
+    data class MotionCorridorDto(
+        @SerializedName("regime") val regime: String = "STATIONARY_PUCK",
+        @SerializedName("samples") val samples: List<CorridorSampleDto> = emptyList(),
+        @SerializedName("terminal_heading_deg") val terminalHeadingDeg: Float? = null
+    )
+
     data class SurfacedEntity(
         @SerializedName("entity_uuid") val entityUuid: String = "",
         @SerializedName("unit_uuid") val unitUuid: String? = null,
@@ -361,7 +376,9 @@ object KokohoGraphBridge {
         @SerializedName("constellation_vec32") val constellationVec32: List<Float> = emptyList(),
         @SerializedName("recent_slices") val recentSlices: List<EncounterSlice> = emptyList(),
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
-        @SerializedName("threat_level") val threatLevel: Int = 1
+        @SerializedName("threat_level") val threatLevel: Int = 1,
+        @SerializedName("is_intelligence_only") val isIntelligenceOnly: Boolean = false,
+        @SerializedName("motion_corridor") val motionCorridor: MotionCorridorDto? = null
     ) {
         fun normalized(): SurfacedEntity = copy(
             intrinsicAgencyCode = ((intrinsicAgencyCode as String?) ?: "").ifBlank { agencyCode },

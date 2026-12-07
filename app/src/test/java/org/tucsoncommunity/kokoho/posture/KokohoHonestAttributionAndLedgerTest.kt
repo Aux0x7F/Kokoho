@@ -79,7 +79,8 @@ class KokohoHonestAttributionAndLedgerTest {
             val ouiHit = KokohoSignatures.matchOui(sampleMac, null)
             assertNotNull("Expected $sampleMac in fleetOuis", ouiHit)
             assertEquals("Bare 24-bit OUI $pfx must resolve to SUSPICIOUS", KokohoAgency.SUSPICIOUS, ouiHit!!.agencyEnum)
-            assertEquals("Bare 24-bit OUI $pfx confidence must be 58", 58, ouiHit.confidence)
+            val expectedConf = if (pfx == "CC:93:4A") 52 else 58
+            assertEquals("Bare 24-bit OUI $pfx confidence must be $expectedConf", expectedConf, ouiHit.confidence)
         }
 
         // 2. Wishful 7400 N Oracle static/seed sub-blocks removed from fleetOuis & ATTESTED_AGENCY_SUBBLOCKS

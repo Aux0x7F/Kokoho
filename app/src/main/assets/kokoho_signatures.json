@@ -1430,8 +1430,8 @@
     {
       "prefix": "CC:93:4A",
       "agency": "SUSPICIOUS",
-      "label": "Sierra Wireless AirLink Fleet Vehicle Router",
-      "confidence": 58
+      "label": "Sierra Wireless AirLink Cellular Gateway",
+      "confidence": 52
     },
     {
       "prefix": "00:16:C0",
