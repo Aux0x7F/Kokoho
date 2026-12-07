@@ -45,7 +45,7 @@ sudo /srv/tucsoncommunity/kokoho/hub/releases/<SHA>/target/release/kokoho-hub re
   --srk-file /etc/tucsoncommunity/credentials/tc-kokoho-hub-srk-v1
 sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3* && chmod 0600 /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3*"
 ```
-5. Stage debug APK (`kokoho-next.apk` and `kokoho-next-debug.apk`) + `next.json` (`0600 tc-kokoho-hub:root`) under `/var/lib/tucsoncommunity/kokoho/hub/next/`. `next.json` MUST set `"version"` (not only `"version_name"`) and MUST either omit `"apk_url"` (letting Hub default cleanly) or set the exact canonical route `"apk_url": "https://kokoho-next.tucsoncommunity.online/v1/update/next/kokoho-next-debug.apk"` (NEVER `/v1/update/next.apk`).
+5. Stage debug APK (`kokoho-next-debug.apk`) + valid JSON `next.json` (`0600 tc-kokoho-hub:root`) under `/var/lib/tucsoncommunity/kokoho/hub/releases/` (and mirror under `/var/lib/tucsoncommunity/kokoho/hub/next/`). `next.json` MUST be valid JSON setting `"version"` (not only `"version_name"`) and `"version_code"`, and MUST either omit `"apk_url"` (letting Hub default cleanly) or set the exact canonical route `"apk_url": "https://kokoho-next.tucsoncommunity.online/v1/update/next/kokoho-next-debug.apk"` (NEVER `/v1/update/next.apk` and NEVER touch `releases/latest.json` or `releases/kokoho-latest.apk`).
 6. Atomically flip `/srv/tucsoncommunity/kokoho/hub/next` -> `/srv/tucsoncommunity/kokoho/hub/releases/<SHA>` (`ln -sfn`, `chown -h root:tc-kokoho`), start `tucsoncommunity-kokoho-hub-next.service`, and verify `active`, `NoNewPrivs: 1`, and `VmLck: 4 kB`.
 7. Record proof in `C:\projects\tucsoncommunity.online\CONTRACT.md`.
 
