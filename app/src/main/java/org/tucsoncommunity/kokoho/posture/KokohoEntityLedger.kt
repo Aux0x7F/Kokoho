@@ -910,11 +910,12 @@ object KokohoEntityLedger {
         val removedUuids = LinkedHashSet<String>()
         for ((existingUuid, existing) in memoryMirror.entries.toList()) {
             if (existingUuid in authByUuid) continue
-            val isRemoteHubRow = existing.estimatedDistanceM >= 9_999
+            val isRemoteOrHistoricalRow = existing.estimatedDistanceM >= 9_999 ||
+                (nowMs - existing.updatedAtMs) > 15 * 60_000L
             val inWindow = windowStartMs <= 0L || existing.updatedAtMs >= windowStartMs
             val subsumedByFusedHubEntity = authSubsumedKeys.isNotEmpty() &&
                 KokohoPostureEngine.canonicalUnificationKeys(existing).any { it in authSubsumedKeys }
-            if (subsumedByFusedHubEntity || (isRemoteHubRow && inWindow)) {
+            if (subsumedByFusedHubEntity || (isRemoteOrHistoricalRow && inWindow)) {
                 memoryMirror.remove(existingUuid)
                 persistedStampByUuid.remove(existingUuid)
                 removedUuids += existingUuid
@@ -1046,7 +1047,9 @@ object KokohoEntityLedger {
         }
         val cutoff = nowMs - max(0L, windowMs)
         return memoryMirror.values.filter { t ->
-            !t.isAircraft && t.updatedAtMs in cutoff..(nowMs + 60_000L)
+            !t.isAircraft &&
+                (t.whatCode.equals("FACILITY", ignoreCase = true) ||
+                    t.updatedAtMs in cutoff..(nowMs + 60_000L))
         }
     }
 
@@ -1054,7 +1057,9 @@ object KokohoEntityLedger {
         if (context != null) ensureDb(context)
         val cutoff = nowMs - max(0L, windowMs)
         return memoryMirror.values.filter { t ->
-            !t.isAircraft && t.updatedAtMs in cutoff..(nowMs + 60_000L)
+            !t.isAircraft &&
+                (t.whatCode.equals("FACILITY", ignoreCase = true) ||
+                    t.updatedAtMs in cutoff..(nowMs + 60_000L))
         }
     }
 

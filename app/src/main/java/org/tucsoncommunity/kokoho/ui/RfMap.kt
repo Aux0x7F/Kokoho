@@ -1313,7 +1313,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             } else {
                 true
             }
-            ageMs <= timeWindow.windowMs &&
+            (t.whatCode.equals("FACILITY", ignoreCase = true) || ageMs <= timeWindow.windowMs) &&
                 droneCautionOk &&
                 milBranchOk &&
                 org.tucsoncommunity.kokoho.posture.KokohoSignatures.matchesMapConfirmationFilter(activity, t)

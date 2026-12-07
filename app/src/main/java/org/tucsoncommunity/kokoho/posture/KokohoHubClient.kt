@@ -609,12 +609,7 @@ object KokohoHubClient {
             context = context
         )
         if (context != null && snap.catalogRevision > 0L) {
-            val prevRev = readCatalogRevision(context)
-            if (snap.catalogRevision > prevRev) {
-                // Hub ran reconsider-v2 / fused / purged entities: force an authoritative full-window
-                // trends reconciliation so end devices converge automatically without manual cache wipes.
-                syncHistoricalEntities(context, explicitWindowMs = 0L)
-            }
+            triggerFullCatalogReconcileIfNeeded(context, snap.catalogRevision)
         }
     }
 
@@ -1455,8 +1450,10 @@ object KokohoHubClient {
         return "/v1/state?min_threat=$minThreat$milQuery"
     }
 
+    @Volatile private var inFlightCatalogReconcileRev: Long = 0L
+
     internal fun readCatalogRevision(context: Context): Long =
-        KokohoDatabaseV2.readMeta(context, "hub_catalog_revision")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        KokohoDatabaseV2.readMeta(context, "hub_full_catalog_revision")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
 
     internal fun writeCatalogRevision(
         context: Context,
@@ -1464,7 +1461,15 @@ object KokohoHubClient {
         nowMs: Long = System.currentTimeMillis()
     ) {
         if (revision <= 0L) return
-        KokohoDatabaseV2.writeMeta(context, "hub_catalog_revision", revision.toString(), nowMs)
+        KokohoDatabaseV2.writeMeta(context, "hub_full_catalog_revision", revision.toString(), nowMs)
+    }
+
+    private fun triggerFullCatalogReconcileIfNeeded(context: Context, serverRevision: Long) {
+        if (serverRevision <= 0L) return
+        val prevRev = readCatalogRevision(context)
+        if (serverRevision <= prevRev || serverRevision <= inFlightCatalogReconcileRev) return
+        inFlightCatalogReconcileRev = serverRevision
+        syncHistoricalEntities(context, explicitWindowMs = 0L)
     }
 
     internal fun trendsCursorMetaKey(minThreat: Int, includeMilitary: Boolean): String =
@@ -1648,9 +1653,6 @@ object KokohoHubClient {
         val prevCatalogRev = readCatalogRevision(app)
         val incomingCatalogRev = snap?.catalogRevision ?: 0L
         val catalogRevAdvanced = incomingCatalogRev > 0L && incomingCatalogRev > prevCatalogRev
-        if (catalogRevAdvanced) {
-            writeCatalogRevision(app, incomingCatalogRev, nowMs)
-        }
         val ledgerHydrated = ArrayList<EvaluatedThreat>()
         for (e in snap?.entities.orEmpty()) {
             if (e.entityUuid.isBlank()) continue
@@ -1998,13 +2000,22 @@ object KokohoHubClient {
             for (u in prunedUuids) {
                 objects.remove(u)
             }
+            if (explicitWindowMs == 0L && incomingCatalogRev > 0L) {
+                // Only advance persisted full-catalog revision once the complete `since_ms=0`
+                // authoritative reconciliation has finished updating & pruning the ledger.
+                writeCatalogRevision(app, incomingCatalogRev, nowMs)
+                if (inFlightCatalogReconcileRev <= incomingCatalogRev) {
+                    inFlightCatalogReconcileRev = 0L
+                }
+            }
         } else if (ledgerHydrated.isNotEmpty()) {
             KokohoEntityLedger.upsertBatch(app, ledgerHydrated, nowMs)
         }
-        if (catalogRevAdvanced && !isAuthoritativeFullWindow) {
-            // Incremental delta discovered a newer Hub catalog_revision: trigger a full authoritative
-            // trends reconciliation pass so reclassified/merged/purged historical entities converge.
-            syncHistoricalEntities(app, explicitWindowMs = 0L)
+        if (catalogRevAdvanced && explicitWindowMs != 0L) {
+            // A windowed or incremental response observed a newer Hub catalog_revision: trigger a
+            // complete `since_ms=0` authoritative reconciliation so older reclassified/fused/purged
+            // entities (e.g., 48h+ Broadway facility fusion) converge automatically.
+            triggerFullCatalogReconcileIfNeeded(app, incomingCatalogRev)
         }
     }
 
