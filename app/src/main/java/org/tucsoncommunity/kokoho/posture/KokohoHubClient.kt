@@ -395,6 +395,7 @@ object KokohoHubClient {
         val facets: List<String> = emptyList(),
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
         @SerializedName("what_code") val whatCode: String? = null,
+        @SerializedName("visibility_set") val visibilitySet: String = "OPTIMIZED",
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
         @SerializedName("threat_level") val threatLevel: Int = 1,
         @SerializedName("orbit_active") val orbitActive: Boolean? = null,
@@ -448,6 +449,7 @@ object KokohoHubClient {
 
     private data class TrendsSnapshot(
         @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
+        @SerializedName("catalog_revision") val catalogRevision: Long = 0L,
         val tracks: List<RemoteFlightTrack> = emptyList(),
         @SerializedName("heatmap_cells") val heatmapCells: List<RemoteHeatmapCell> = emptyList(),
         val entities: List<RemoteTrendEntity> = emptyList(),
@@ -528,6 +530,7 @@ object KokohoHubClient {
     data class StateSnapshot(
         val seq: Long = 0L,
         @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
+        @SerializedName("catalog_revision") val catalogRevision: Long = 0L,
         @SerializedName("active_objects") val activeObjects: List<RemoteThreatObject> = emptyList(),
         val checkpoints: List<KokohoGraphBridge.EpochCheckpoint> = emptyList(),
         @SerializedName("active_panics") val activePanics: List<RemotePanicAlert> = emptyList(),
@@ -605,6 +608,14 @@ object KokohoHubClient {
             seq = lastSeq,
             context = context
         )
+        if (context != null && snap.catalogRevision > 0L) {
+            val prevRev = readCatalogRevision(context)
+            if (snap.catalogRevision > prevRev) {
+                // Hub ran reconsider-v2 / fused / purged entities: force an authoritative full-window
+                // trends reconciliation so end devices converge automatically without manual cache wipes.
+                syncHistoricalEntities(context, explicitWindowMs = 0L)
+            }
+        }
     }
 
     fun ingestStateSnapshotJson(context: Context?, json: String): StateSnapshot? {
@@ -1444,6 +1455,18 @@ object KokohoHubClient {
         return "/v1/state?min_threat=$minThreat$milQuery"
     }
 
+    internal fun readCatalogRevision(context: Context): Long =
+        KokohoDatabaseV2.readMeta(context, "hub_catalog_revision")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+
+    internal fun writeCatalogRevision(
+        context: Context,
+        revision: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (revision <= 0L) return
+        KokohoDatabaseV2.writeMeta(context, "hub_catalog_revision", revision.toString(), nowMs)
+    }
+
     internal fun trendsCursorMetaKey(minThreat: Int, includeMilitary: Boolean): String =
         "trends_cursor_ms_${minThreat}_${if (includeMilitary) 1 else 0}"
 
@@ -1622,11 +1645,18 @@ object KokohoHubClient {
                 )
             }
         }
+        val prevCatalogRev = readCatalogRevision(app)
+        val incomingCatalogRev = snap?.catalogRevision ?: 0L
+        val catalogRevAdvanced = incomingCatalogRev > 0L && incomingCatalogRev > prevCatalogRev
+        if (catalogRevAdvanced) {
+            writeCatalogRevision(app, incomingCatalogRev, nowMs)
+        }
         val ledgerHydrated = ArrayList<EvaluatedThreat>()
         for (e in snap?.entities.orEmpty()) {
             if (e.entityUuid.isBlank()) continue
             val normPrimaryFacet = KokohoSignatures.canonicalFacetKey(e.primaryFacetKey)
             val normFacetsList = e.facets.map { KokohoSignatures.canonicalFacetKey(it) }.filter { it.isNotEmpty() }
+            val isIntelOnly = e.visibilitySet.equals("INTELLIGENCE", ignoreCase = true)
             if (!milAllowed && KokohoSignatures.isMilitaryOrPmcLabelOrCategory(e.category, e.label)) {
                 objects.remove(e.entityUuid)
                 KokohoEntityLedger.remove(app, e.entityUuid)
@@ -1637,7 +1667,8 @@ object KokohoHubClient {
                     hwRaw = normPrimaryFacet,
                     summaryRaw = e.label,
                     extraText = normFacetsList.joinToString(" "),
-                    whatCode = e.whatCode
+                    whatCode = e.whatCode,
+                    isIntelligenceOnly = isIntelOnly
                 )
             ) {
                 objects.remove(e.entityUuid)
@@ -1945,13 +1976,35 @@ object KokohoHubClient {
                         ),
                         whatCode = e.whatCode,
                         spatialResolution = effTrendRes,
-                        threatLevel = trendThreatLevel
+                        threatLevel = trendThreatLevel,
+                        isIntelligenceOnly = isIntelOnly
                     )
                 }
             }
         }
-        if (ledgerHydrated.isNotEmpty()) {
+        val isAuthoritativeFullWindow = explicitWindowMs != null
+        if (isAuthoritativeFullWindow) {
+            val windowStartMs = when {
+                explicitWindowMs == 0L -> 0L
+                explicitWindowMs > 0L -> (nowMs - explicitWindowMs).coerceAtLeast(0L)
+                else -> 0L
+            }
+            val prunedUuids = KokohoEntityLedger.reconcileAuthoritativeHubWindow(
+                context = app,
+                authoritativeThreats = ledgerHydrated,
+                windowStartMs = windowStartMs,
+                nowMs = nowMs
+            )
+            for (u in prunedUuids) {
+                objects.remove(u)
+            }
+        } else if (ledgerHydrated.isNotEmpty()) {
             KokohoEntityLedger.upsertBatch(app, ledgerHydrated, nowMs)
+        }
+        if (catalogRevAdvanced && !isAuthoritativeFullWindow) {
+            // Incremental delta discovered a newer Hub catalog_revision: trigger a full authoritative
+            // trends reconciliation pass so reclassified/merged/purged historical entities converge.
+            syncHistoricalEntities(app, explicitWindowMs = 0L)
         }
     }
 

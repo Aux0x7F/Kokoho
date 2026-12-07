@@ -2,6 +2,7 @@ package org.tucsoncommunity.kokoho
 
 import com.google.gson.Gson
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +13,7 @@ import org.tucsoncommunity.kokoho.posture.EvaluatedThreat
 import org.tucsoncommunity.kokoho.posture.EvidenceBadge
 import org.tucsoncommunity.kokoho.posture.EvidenceRefRecord
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
+import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
 import org.tucsoncommunity.kokoho.posture.KokohoGraphBridge
 import org.tucsoncommunity.kokoho.posture.PostureColor
 import org.tucsoncommunity.kokoho.ui.OntologyEvidenceRenderer
@@ -96,5 +98,123 @@ class KokohoV154Next1ArchitectureTest {
         assertEquals(90.0f, corr.terminalHeadingDeg!!, 0.01f)
         assertEquals(2, corr.samples.size)
         assertTrue(corr.samples.all { it.halfWidthM <= 6.0f })
+    }
+
+    @Test
+    fun ledgerPreservesIntelligenceFacilityAndReconcilesEvolvingHubFusions() {
+        KokohoEntityLedger.clearAll(null)
+        val nowMs = 1_796_670_000_000L
+        // 1. Intelligence suspected facility must NOT be rejected by isSuppressedFalsePositiveRow
+        assertFalse(
+            "Intelligence FACILITY puck must not be suppressed on Android",
+            KokohoEntityLedger.isSuppressedFalsePositiveRow(
+                uuid = "573033b5-4934-5d9e-b572-a5a7616fc1c5",
+                hwRaw = "hw:mac:E6:55:B8:06:0B:39",
+                summaryRaw = "HSI Suspected Facility",
+                extraText = "ssid:HSI - Arizona - Staff ssid:DHS-WiFi what:FACILITY",
+                whatCode = "FACILITY",
+                isIntelligenceOnly = true
+            )
+        )
+        // Visitor/guest facility SSID must remain suppressed
+        assertTrue(
+            "CBP_GUEST_M visitor SSID must stay suppressed",
+            KokohoEntityLedger.isSuppressedFalsePositiveRow(
+                uuid = "guest-ap-1",
+                hwRaw = "hw:mac:00:18:0A:52:2C:01",
+                summaryRaw = "CBP Facility",
+                extraText = "ssid:CBP_GUEST_M",
+                whatCode = "FACILITY",
+                isIntelligenceOnly = false
+            )
+        )
+
+        // 2. Seed 3 stale pre-reconsider EQUIPPED_VEHICLE rows (simulating old Broadway APs on device)
+        val staleVeh1 = EvaluatedThreat(
+            uuid = "fb73b1a3-418f-5b8c-8eaf-dc1118a504e5",
+            trackUuid = "fb73b1a3-418f-5b8c-8eaf-dc1118a504e5",
+            agency = KokohoAgency.DHS_HSI,
+            label = "HSI Equipped Vehicle",
+            posture = PostureColor.YELLOW,
+            overallConfidence = 80,
+            classificationConfidence = 80,
+            spatialConfidence = 80,
+            estimatedDistanceM = 9_999,
+            uncertaintyRadiusM = 35,
+            bearingDeg = null,
+            closingVelocityMps = null,
+            recurrenceSummary = "HSI Equipped Vehicle",
+            evidenceSources = listOf(EvidenceBadge("WIFI", "hw:mac:E4:55:A8:05:FD:B7", "HSI", 0.8, nowMs)),
+            updatedAtMs = nowMs,
+            lat = 32.22159,
+            lon = -110.87974,
+            hardwareIdentifier = "hw:mac:E4:55:A8:05:FD:B7",
+            whatCode = "EQUIPPED_VEHICLE",
+            threatLevel = 4
+        )
+        val staleVeh2 = staleVeh1.copy(
+            uuid = "04c4f438-2193-5a71-8f53-04e8906bd61b",
+            trackUuid = "04c4f438-2193-5a71-8f53-04e8906bd61b",
+            agency = KokohoAgency.FEDERAL,
+            label = "Federal",
+            recurrenceSummary = "Federal",
+            evidenceSources = listOf(EvidenceBadge("WIFI", "hw:mac:AC:8B:A9:8B:C6:09", "DHS-WiFi", 0.8, nowMs)),
+            hardwareIdentifier = "hw:mac:AC:8B:A9:8B:C6:09"
+        )
+        val localUnsynced = staleVeh1.copy(
+            uuid = "local-only-unit-1",
+            trackUuid = "local-only-unit-1",
+            estimatedDistanceM = 45,
+            hardwareIdentifier = "hw:mac:00:30:44:74:AA:BB",
+            evidenceSources = listOf(EvidenceBadge("WIFI", "hw:mac:00:30:44:74:AA:BB", "PCSD", 0.9, nowMs))
+        )
+        KokohoEntityLedger.upsertBatch(null, listOf(staleVeh1, staleVeh2, localUnsynced), nowMs)
+        assertEquals(3, KokohoEntityLedger.snapshotMemoryMirror(null).size)
+
+        // 3. Hub evolves: fuses the Broadway APs into 1 authoritative FACILITY puck
+        val fusedFacility = EvaluatedThreat(
+            uuid = "573033b5-4934-5d9e-b572-a5a7616fc1c5",
+            trackUuid = "573033b5-4934-5d9e-b572-a5a7616fc1c5",
+            agency = KokohoAgency.DHS_HSI,
+            label = "HSI Suspected Facility",
+            posture = PostureColor.YELLOW,
+            overallConfidence = 85,
+            classificationConfidence = 85,
+            spatialConfidence = 85,
+            estimatedDistanceM = 9_999,
+            uncertaintyRadiusM = 30,
+            bearingDeg = null,
+            closingVelocityMps = null,
+            recurrenceSummary = "HSI Suspected Facility",
+            evidenceSources = listOf(
+                EvidenceBadge("WIFI", "hw:mac:E6:55:B8:06:0B:39", "HSI", 0.9, nowMs),
+                EvidenceBadge("WIFI", "hw:mac:E4:55:A8:05:FD:B7", "HSI", 0.8, nowMs),
+                EvidenceBadge("WIFI", "hw:mac:AC:8B:A9:8B:C6:09", "DHS-WiFi", 0.8, nowMs)
+            ),
+            updatedAtMs = nowMs,
+            lat = 32.22155,
+            lon = -110.88195,
+            hardwareIdentifier = "hw:mac:E6:55:B8:06:0B:39",
+            whatCode = "FACILITY",
+            threatLevel = 2,
+            isIntelligenceOnly = true
+        )
+        val removed = KokohoEntityLedger.reconcileAuthoritativeHubWindow(
+            context = null,
+            authoritativeThreats = listOf(fusedFacility),
+            windowStartMs = 0L,
+            nowMs = nowMs
+        )
+        assertTrue(removed.contains(staleVeh1.uuid))
+        assertTrue(removed.contains(staleVeh2.uuid))
+        assertFalse("Unsynced local detection must be preserved", removed.contains(localUnsynced.uuid))
+
+        val after = KokohoEntityLedger.snapshotMemoryMirror(null)
+        assertEquals(2, after.size)
+        val facAfter = after[fusedFacility.uuid]!!
+        assertEquals("FACILITY", facAfter.whatCode)
+        assertEquals("HSI Suspected Facility", facAfter.label)
+        assertTrue(facAfter.isIntelligenceOnly)
+        KokohoEntityLedger.clearAll(null)
     }
 }

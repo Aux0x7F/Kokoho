@@ -137,7 +137,8 @@ object KokohoEntityLedger {
         sightingCount: Int = 1,
         activePlate: String? = null,
         forLedgerPersistence: Boolean = true,
-        whatCode: String? = null
+        whatCode: String? = null,
+        isIntelligenceOnly: Boolean = false
     ): Boolean {
         if (uuid.startsWith("3f7147ac", ignoreCase = true) ||
             uuid.startsWith("4fcf52c4", ignoreCase = true) ||
@@ -171,18 +172,31 @@ object KokohoEntityLedger {
             return true
         }
 
-        // Suppress all unverified FACILITY / INFRASTRUCTURE RF detections from map/ledger persistence
+        // Suppress unverified INFRASTRUCTURE, known-quiet attested facility sub-blocks, and visitor/guest
+        // Wi-Fi APs. Newly emerged Intelligence suspected agency facilities (`whatCode == "FACILITY"`
+        // with `isIntelligenceOnly` or `"Suspected Facility"`) are explicitly preserved so they render
+        // as a single facility puck on Intelligence devices.
         if (!hasWitnessOrPlate) {
-            val matchesFacilitySubblock = attestedFacilityPrefixes.any { pfx ->
-                hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains(pfx)
-            }
-            val isFacilityOrInfra = matchesFacilitySubblock ||
-                whatCode.equals("FACILITY", ignoreCase = true) ||
-                whatCode.equals("INFRASTRUCTURE", ignoreCase = true) ||
-                KokohoSignatures.isFacilityCandidate(hwClean, summaryRaw) ||
-                summaryRaw.orEmpty().trim().endsWith(" Facility", ignoreCase = true)
-            if (isFacilityOrInfra) {
-                return true
+            val isVisitorOrGuestFacility = combinedUp.contains("GUEST") ||
+                combinedUp.contains("CBP_HOME") ||
+                combinedUp.contains("CBP-HOME")
+            val isAllowedIntelFacility = !isVisitorOrGuestFacility &&
+                whatCode.equals("FACILITY", ignoreCase = true) &&
+                (isIntelligenceOnly ||
+                    summaryRaw.orEmpty().contains("Suspected Facility", ignoreCase = true) ||
+                    extraText.contains("what:FACILITY", ignoreCase = true))
+            if (!isAllowedIntelFacility) {
+                val matchesFacilitySubblock = attestedFacilityPrefixes.any { pfx ->
+                    hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains(pfx)
+                }
+                val isFacilityOrInfra = matchesFacilitySubblock ||
+                    whatCode.equals("FACILITY", ignoreCase = true) ||
+                    whatCode.equals("INFRASTRUCTURE", ignoreCase = true) ||
+                    KokohoSignatures.isFacilityCandidate(hwClean, summaryRaw) ||
+                    summaryRaw.orEmpty().trim().endsWith(" Facility", ignoreCase = true)
+                if (isFacilityOrInfra) {
+                    return true
+                }
             }
         }
 
@@ -294,7 +308,8 @@ object KokohoEntityLedger {
             sightingCount = t.sightingCount,
             activePlate = t.activePlate,
             forLedgerPersistence = forLedgerPersistence,
-            whatCode = t.whatCode
+            whatCode = t.whatCode,
+            isIntelligenceOnly = t.isIntelligenceOnly
         )
     }
 
@@ -571,6 +586,9 @@ object KokohoEntityLedger {
                     operatorLon = threat.operatorLon ?: directPrev.operatorLon,
                     altitudeFtAgl = threat.altitudeFtAgl ?: directPrev.altitudeFtAgl
                 )
+            }
+            if (threat.whatCode.equals("FACILITY", ignoreCase = true) && threat.isIntelligenceOnly) {
+                return threat
             }
             return if (directPrev.updatedAtMs > threat.updatedAtMs) directPrev else threat
         }
@@ -851,6 +869,144 @@ object KokohoEntityLedger {
                 }
             }.onFailure { lastDebugError = "upsertBatch: $it" }
         }
+    }
+
+    /**
+     * Authoritatively reconciles local ledger state against a full-window Hub `/v1/trends`
+     * snapshot (triggered on catalog_revision advances, window refreshes, or cold starts):
+     * 1. Overwrites reclassified entities in-place (whatCode, label, agency, coordinates, facets,
+     *    derivedCard, threatLevel) even when `updatedAtMs` did not advance.
+     * 2. Removes older duplicate UUIDs whose primary/constituent hardware MACs were fused into a
+     *    new authoritative Hub entity (e.g., 7 Broadway APs fused into 1 FACILITY puck).
+     * 3. Prunes remote Hub-sourced rows (`estimatedDistanceM == 9_999`) inside `[windowStartMs, nowMs]`
+     *    that disappeared from the Hub snapshot (purged/disconfirmed server-side), while preserving
+     *    local-only unsynced detections captured on-device.
+     */
+    fun reconcileAuthoritativeHubWindow(
+        context: Context?,
+        authoritativeThreats: Collection<EvaluatedThreat>,
+        windowStartMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Set<String> {
+        val appCtx = context?.applicationContext ?: context
+        if (appCtx != null && db == null) {
+            ensureDb(appCtx)
+        }
+        val authByUuid = LinkedHashMap<String, EvaluatedThreat>()
+        val authSubsumedKeys = HashSet<String>()
+        for (threat in authoritativeThreats) {
+            if (!threat.shouldPersistLedger) continue
+            if (threat.lat == null || threat.lon == null) continue
+            if (isAircraftRow(threat.isAircraft, threat.whatCode, threat.derivedCard?.subjectKindHint, threat.isDrone, threat.evidenceSources.map { it.facetKey })) continue
+            if (isSuppressedFalsePositiveThreat(threat)) continue
+            authByUuid[threat.uuid] = threat
+            for (k in KokohoPostureEngine.canonicalUnificationKeys(threat)) {
+                if (k.startsWith("hw:mac:") || k.startsWith("hw:kit:") || k.startsWith("uas:id:") || k.startsWith("uas:mac:")) {
+                    authSubsumedKeys += k
+                }
+            }
+        }
+
+        val removedUuids = LinkedHashSet<String>()
+        for ((existingUuid, existing) in memoryMirror.entries.toList()) {
+            if (existingUuid in authByUuid) continue
+            val isRemoteHubRow = existing.estimatedDistanceM >= 9_999
+            val inWindow = windowStartMs <= 0L || existing.updatedAtMs >= windowStartMs
+            val subsumedByFusedHubEntity = authSubsumedKeys.isNotEmpty() &&
+                KokohoPostureEngine.canonicalUnificationKeys(existing).any { it in authSubsumedKeys }
+            if (subsumedByFusedHubEntity || (isRemoteHubRow && inWindow)) {
+                memoryMirror.remove(existingUuid)
+                persistedStampByUuid.remove(existingUuid)
+                removedUuids += existingUuid
+            }
+        }
+
+        val toPersist = ArrayList<EvaluatedThreat>(authByUuid.size)
+        for ((uid, threat) in authByUuid) {
+            memoryMirror[uid] = threat
+            val stamp = stampOf(threat)
+            if (persistedStampByUuid[uid] != stamp) {
+                persistedStampByUuid[uid] = stamp
+                toPersist += threat
+            }
+        }
+
+        if (appCtx != null && (removedUuids.isNotEmpty() || toPersist.isNotEmpty())) {
+            ioExecutor.execute {
+                val database = ensureDb(appCtx) ?: return@execute
+                runCatching {
+                    database.beginTransaction()
+                    try {
+                        for (chunk in removedUuids.chunked(200)) {
+                            val placeholders = chunk.joinToString(",") { "?" }
+                            database.execSQL(
+                                "DELETE FROM entities WHERE uuid IN ($placeholders)",
+                                chunk.toTypedArray()
+                            )
+                        }
+                        for (merged in toPersist) {
+                            val capsArr = JSONArray().apply { merged.capabilities.forEach { put(it) } }.toString()
+                            val priorPlatesArr = JSONArray().apply { merged.priorPlates.forEach { put(it) } }.toString()
+                            val derivedJson = merged.derivedCard?.let { runCatching { ledgerGson.toJson(it) }.getOrNull() }
+                            val evArr = JSONArray().apply {
+                                merged.evidenceSources.forEach { b ->
+                                    put(
+                                        JSONObject()
+                                            .put("kind", b.kind)
+                                            .put("facetKey", b.facetKey)
+                                            .put("detail", b.detail)
+                                            .put("weight", b.weight)
+                                            .put("lastSeenMs", b.lastSeenMs)
+                                    )
+                                }
+                            }.toString()
+                            val cv = android.content.ContentValues().apply {
+                                put("uuid", merged.uuid)
+                                put("agency_code", merged.agency.id)
+                                put("label", merged.label)
+                                put("posture", merged.posture.name)
+                                put("class_conf", merged.classificationConfidence)
+                                put("spatial_conf", merged.spatialConfidence)
+                                put("est_dist_m", merged.estimatedDistanceM)
+                                put("base_radius_m", merged.uncertaintyRadiusM)
+                                put("summary", merged.recurrenceSummary)
+                                put("first_seen_ms", merged.updatedAtMs)
+                                put("updated_at_ms", merged.updatedAtMs)
+                                if (merged.lat != null) put("lat", merged.lat) else putNull("lat")
+                                if (merged.lon != null) put("lon", merged.lon) else putNull("lon")
+                                put("is_approx", if (merged.isApproximatedPosition) 1 else 0)
+                                put("is_pinpointed", if (merged.isPinpointed) 1 else 0)
+                                put("is_aircraft", if (merged.isAircraft) 1 else 0)
+                                put("is_helicopter", if (merged.isHelicopter) 1 else 0)
+                                put("is_circling", if (merged.isCircling) 1 else 0)
+                                put("is_drone", if (merged.isDrone) 1 else 0)
+                                if (merged.altitudeFtAgl != null) put("alt_ft", merged.altitudeFtAgl) else putNull("alt_ft")
+                                if (merged.hardwareIdentifier != null) put("hardware_id", merged.hardwareIdentifier) else putNull("hardware_id")
+                                put("sighting_count", merged.sightingCount)
+                                put("capabilities_json", capsArr)
+                                put("evidence_json", evArr)
+                                if (derivedJson != null) put("derived_card_json", derivedJson) else putNull("derived_card_json")
+                                if (!merged.activePlate.isNullOrBlank()) put("active_plate", merged.activePlate) else putNull("active_plate")
+                                put("prior_plates_json", priorPlatesArr)
+                                if (!merged.whatCode.isNullOrBlank()) put("what_code", merged.whatCode) else putNull("what_code")
+                                if (!merged.operationId.isNullOrBlank()) put("operation_id", merged.operationId) else putNull("operation_id")
+                                put("spatial_resolution", merged.spatialResolution.name)
+                                put("threat_level", merged.threatLevel.coerceIn(1, 5))
+                            }
+                            database.insertWithOnConflict("entities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
+                        database.setTransactionSuccessful()
+                    } finally {
+                        database.endTransaction()
+                    }
+                    if (nowMs - lastPruneAtMs > 15 * 60_000L) {
+                        lastPruneAtMs = nowMs
+                        pruneOverflowIfNeeded(database)
+                    }
+                }.onFailure { lastDebugError = "reconcileAuthoritativeHubWindow: $it" }
+            }
+        }
+        return removedUuids
     }
 
     private fun pruneOverflowIfNeeded(database: SQLiteDatabase) {
