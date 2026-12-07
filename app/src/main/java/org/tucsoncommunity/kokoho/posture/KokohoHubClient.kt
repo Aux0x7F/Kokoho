@@ -396,7 +396,7 @@ object KokohoHubClient {
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
         @SerializedName("what_code") val whatCode: String? = null,
         @SerializedName("visibility_set") val visibilitySet: String = "OPTIMIZED",
-        @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
+        @SerializedName("spatial_resolution") val spatialResolution: String? = null,
         @SerializedName("threat_level") val threatLevel: Int = 1,
         @SerializedName("orbit_active") val orbitActive: Boolean? = null,
         @SerializedName("orbit_center_lat") val orbitCenterLat: Double? = null,
@@ -1450,43 +1450,73 @@ object KokohoHubClient {
         return "/v1/state?min_threat=$minThreat$milQuery"
     }
 
-    @Volatile private var inFlightCatalogReconcileRev: Long = 0L
+    @Volatile private var inFlightCatalogReconcileScopeRev: String = ""
 
-    internal fun readCatalogRevision(context: Context): Long =
-        KokohoDatabaseV2.readMeta(context, "hub_full_catalog_revision")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+    internal fun effectiveTrendsScopeTag(context: Context): String {
+        val app = context.applicationContext ?: context
+        if (!DeviceTrustManager.isEnrolled(app)) return "public"
+        if (DeviceTrustManager.hasElevatedRole(app) && !DeviceTrustManager.shouldCapScopeToStandard(app)) {
+            return "elevated"
+        }
+        return "standard"
+    }
+
+    internal fun catalogRevisionMetaKey(scopeTag: String): String =
+        "hub_full_catalog_revision_${scopeTag.lowercase(java.util.Locale.US)}"
+
+    internal fun readCatalogRevision(context: Context, scopeTag: String = effectiveTrendsScopeTag(context)): Long =
+        KokohoDatabaseV2.readMeta(context, catalogRevisionMetaKey(scopeTag))?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
 
     internal fun writeCatalogRevision(
         context: Context,
         revision: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        scopeTag: String = effectiveTrendsScopeTag(context)
     ) {
         if (revision <= 0L) return
-        KokohoDatabaseV2.writeMeta(context, "hub_full_catalog_revision", revision.toString(), nowMs)
+        KokohoDatabaseV2.writeMeta(context, catalogRevisionMetaKey(scopeTag), revision.toString(), nowMs)
     }
 
-    private fun triggerFullCatalogReconcileIfNeeded(context: Context, serverRevision: Long) {
+    private fun triggerFullCatalogReconcileIfNeeded(
+        context: Context,
+        serverRevision: Long,
+        scopeTag: String = effectiveTrendsScopeTag(context)
+    ) {
         if (serverRevision <= 0L) return
-        val prevRev = readCatalogRevision(context)
-        if (serverRevision <= prevRev || serverRevision <= inFlightCatalogReconcileRev) return
-        inFlightCatalogReconcileRev = serverRevision
+        val prevRev = readCatalogRevision(context, scopeTag)
+        val token = "$scopeTag:$serverRevision"
+        if (serverRevision <= prevRev || inFlightCatalogReconcileScopeRev == token) return
+        inFlightCatalogReconcileScopeRev = token
         syncHistoricalEntities(context, explicitWindowMs = 0L)
     }
 
-    internal fun trendsCursorMetaKey(minThreat: Int, includeMilitary: Boolean): String =
-        "trends_cursor_ms_${minThreat}_${if (includeMilitary) 1 else 0}"
+    internal fun trendsCursorMetaKey(
+        minThreat: Int,
+        includeMilitary: Boolean,
+        scopeTag: String = "standard"
+    ): String =
+        "trends_cursor_ms_${minThreat}_${if (includeMilitary) 1 else 0}_${scopeTag.lowercase(java.util.Locale.US)}"
 
-    internal fun readTrendsCursorMs(context: Context, minThreat: Int, includeMilitary: Boolean): Long? =
-        KokohoDatabaseV2.readMeta(context, trendsCursorMetaKey(minThreat, includeMilitary))?.toLongOrNull()?.takeIf { it > 0L }
+    internal fun readTrendsCursorMs(
+        context: Context,
+        minThreat: Int,
+        includeMilitary: Boolean,
+        scopeTag: String = effectiveTrendsScopeTag(context)
+    ): Long? =
+        KokohoDatabaseV2.readMeta(context, trendsCursorMetaKey(minThreat, includeMilitary, scopeTag))
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
 
     internal fun writeTrendsCursorMs(
         context: Context,
         minThreat: Int,
         includeMilitary: Boolean,
         cursorMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        scopeTag: String = effectiveTrendsScopeTag(context)
     ) {
         if (cursorMs <= 0L) return
-        KokohoDatabaseV2.writeMeta(context, trendsCursorMetaKey(minThreat, includeMilitary), cursorMs.toString(), nowMs)
+        KokohoDatabaseV2.writeMeta(context, trendsCursorMetaKey(minThreat, includeMilitary, scopeTag), cursorMs.toString(), nowMs)
     }
 
     internal fun buildTrendsRequestPath(
@@ -1650,7 +1680,8 @@ object KokohoHubClient {
                 )
             }
         }
-        val prevCatalogRev = readCatalogRevision(app)
+        val activeScopeTag = effectiveTrendsScopeTag(app)
+        val prevCatalogRev = readCatalogRevision(app, activeScopeTag)
         val incomingCatalogRev = snap?.catalogRevision ?: 0L
         val catalogRevAdvanced = incomingCatalogRev > 0L && incomingCatalogRev > prevCatalogRev
         val ledgerHydrated = ArrayList<EvaluatedThreat>()
@@ -1718,7 +1749,7 @@ object KokohoHubClient {
                     entityFacetsByUuid[e.entityUuid] = allNormFacets
                 }
             }
-            val trendSpatialRes = (e.spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING
+            val trendSpatialRes = SpatialResolution.fromWire(e.spatialResolution)
             val trendThreatLevel = if (e.threatLevel in 1..5) e.threatLevel else 1
             if (e.entityUuid.isNotBlank() && e.threatLevel in 1..5) {
                 entityThreatLevelByUuid[e.entityUuid] = trendThreatLevel
@@ -2001,21 +2032,23 @@ object KokohoHubClient {
                 objects.remove(u)
             }
             if (explicitWindowMs == 0L && incomingCatalogRev > 0L) {
-                // Only advance persisted full-catalog revision once the complete `since_ms=0`
-                // authoritative reconciliation has finished updating & pruning the ledger.
-                writeCatalogRevision(app, incomingCatalogRev, nowMs)
-                if (inFlightCatalogReconcileRev <= incomingCatalogRev) {
-                    inFlightCatalogReconcileRev = 0L
+                // Only advance persisted full-catalog revision for the active caller scope once
+                // the complete `since_ms=0` authoritative reconciliation has finished updating &
+                // pruning the ledger (so a STANDARD-capped session without VPN never blocks an
+                // ELEVATED full reconcile when VPN turns back on).
+                writeCatalogRevision(app, incomingCatalogRev, nowMs, activeScopeTag)
+                if (inFlightCatalogReconcileScopeRev == "$activeScopeTag:$incomingCatalogRev") {
+                    inFlightCatalogReconcileScopeRev = ""
                 }
             }
         } else if (ledgerHydrated.isNotEmpty()) {
             KokohoEntityLedger.upsertBatch(app, ledgerHydrated, nowMs)
         }
         if (catalogRevAdvanced && explicitWindowMs != 0L) {
-            // A windowed or incremental response observed a newer Hub catalog_revision: trigger a
-            // complete `since_ms=0` authoritative reconciliation so older reclassified/fused/purged
-            // entities (e.g., 48h+ Broadway facility fusion) converge automatically.
-            triggerFullCatalogReconcileIfNeeded(app, incomingCatalogRev)
+            // A windowed or incremental response observed a newer Hub catalog_revision for this
+            // caller scope: trigger a complete `since_ms=0` authoritative reconciliation so older
+            // reclassified/fused/purged entities converge automatically.
+            triggerFullCatalogReconcileIfNeeded(app, incomingCatalogRev, activeScopeTag)
         }
     }
 

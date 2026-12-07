@@ -111,7 +111,10 @@ internal object MapDialogs {
             )
         val distinctMembers = members.distinctBy { it.uuid }
             .sortedWith(
-                compareBy<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> { it.agency.priorityRank }
+                compareBy<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> {
+                    if (it.whatCode.equals("FACILITY", ignoreCase = true)) 0 else 1
+                }
+                    .thenBy { it.agency.priorityRank }
                     .thenBy { it.nearestEdgeDistanceM }
             )
         val totalCount = distinctFacilities.size + distinctMembers.size
@@ -127,15 +130,16 @@ internal object MapDialogs {
             return
         }
         val nowMs = System.currentTimeMillis()
-        val modalTitle = if (distinctFacilities.isNotEmpty()) {
-            "${distinctFacilities.first().title} & Detections ($totalCount)"
-        } else {
-            "Detections Here ($totalCount)"
+        val leadFacMember = distinctMembers.firstOrNull { it.whatCode.equals("FACILITY", ignoreCase = true) }
+        val modalTitle = when {
+            distinctFacilities.isNotEmpty() -> "${distinctFacilities.first().title} & Detections ($totalCount)"
+            leadFacMember != null -> "${leadFacMember.title.ifBlank { leadFacMember.friendlyLabel }} & Detections ($totalCount)"
+            else -> "Detections Here ($totalCount)"
         }
         KokohoJourneyUi.showModal(
             activity = a,
             title = modalTitle,
-            subtitle = if (distinctFacilities.isNotEmpty()) "Select a station or entity" else "Select an entity"
+            subtitle = if (distinctFacilities.isNotEmpty() || leadFacMember != null) "Select a facility or entity" else "Select an entity"
         ) { body, dismiss ->
             for (loc in distinctFacilities) {
                 val addrPart = loc.address.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
@@ -151,13 +155,24 @@ internal object MapDialogs {
                 body.addView(row)
             }
             for (t in distinctMembers) {
+                val isFacMember = t.whatCode.equals("FACILITY", ignoreCase = true)
                 val radStr = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatAccuracyRadius(a, t.uncertaintyRadiusM)
                 val ageStr = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(nowMs, t.lastSeenMs)
                 val hits = t.sightingCount.coerceAtLeast(1)
+                val rowTitle = if (isFacMember) {
+                    t.title.ifBlank { t.label.ifBlank { t.friendlyLabel } }
+                } else {
+                    t.label.ifBlank { t.title.ifBlank { t.friendlyLabel } }
+                }
+                val rowSubtitle = if (isFacMember) {
+                    "Facility · ${t.agency.friendlyLabel} · $radStr · ${hits}x · $ageStr"
+                } else {
+                    "${t.agency.friendlyLabel} · $radStr · ${hits}x · $ageStr"
+                }
                 val row = KokohoJourneyUi.buildActionRow(
                     ctx = a,
-                    title = t.label.ifBlank { t.title.ifBlank { t.friendlyLabel } },
-                    subtitle = "${t.agency.friendlyLabel} · $radStr · ${hits}x · $ageStr",
+                    title = rowTitle,
+                    subtitle = rowSubtitle,
                     onClick = {
                         dismiss()
                         if (onPickDetection != null) onPickDetection(t) else DeviceActions.openDetails(a, "kokoho:${t.uuid}")

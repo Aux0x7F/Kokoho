@@ -140,6 +140,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private var mapTargetPinpointed: Boolean = false
     private var mapTargetShowDot: Boolean = true
     private var mapTargetIsFacility: Boolean = false
+    private var mapTargetIsDirectoryLocation: Boolean = false
     private var mapTargetLabel: String = ""
     private var mapTargetIconKind: MapIcons.BadgeIconKind = MapIcons.BadgeIconKind.CAR
     private var mapTargetTrackPoints: List<Pair<Double, Double>> = emptyList()
@@ -588,6 +589,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                 cachedTrack != null
             }
             mapTargetIsFacility = threat?.whatCode.equals("FACILITY", ignoreCase = true)
+            mapTargetIsDirectoryLocation = false
             mapTargetShowDot = mapTargetIsFacility || if (threat != null) {
                 threat.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING
             } else {
@@ -1481,6 +1483,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         mapTargetAgencyId = loc.agency.id
         mapTargetPinpointed = true
         mapTargetIsFacility = true
+        mapTargetIsDirectoryLocation = true
         mapTargetLabel = loc.title
         redrawMiniMap()
 
@@ -2161,13 +2164,18 @@ class DeviceDetailActivity : AppCompatActivity() {
             engine.jumpTo(mapTargetLat, mapTargetLon, zoomForRadius(mapTargetRadiusM))
         }
         map.safe("detailMap") {
-            if (mapTargetIsFacility) {
+            if (mapTargetIsDirectoryLocation) {
                 map.drawPins(emptyList())
                 map.drawTrace(emptyList(), RfMap.TRACE_COLOR)
                 map.drawLocations()
             } else {
                 val hexCol = String.format("#%06X", mapTargetColorArgb and 0xFFFFFF)
                 map.drawTrace(mapTargetTrackPoints, hexCol)
+                val facCustomIconId = if (mapTargetIsFacility) {
+                    if (mapTargetAgencyId == KokohoAgency.FIRE.id) "rf-facility-fire" else "rf-facility-$mapTargetAgencyId"
+                } else {
+                    null
+                }
                 val pin = MapPin(
                     mac = "detail-preview",
                     lat = mapTargetLat,
@@ -2181,7 +2189,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                     showDot = mapTargetShowDot,
                     opacity = 1.0,
                     iconKind = mapTargetIconKind,
-                    agencyId = mapTargetAgencyId
+                    agencyId = mapTargetAgencyId,
+                    customIconId = facCustomIconId
                 )
                 map.drawPins(listOf(pin))
             }

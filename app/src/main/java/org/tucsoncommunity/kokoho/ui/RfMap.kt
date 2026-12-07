@@ -906,9 +906,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             // A saved trace's every sighting of each device (Settings › Log every sighting in traces): small, under the devices.
             layer(PINGS, "circle", paint = o("circle-color" to color, "circle-radius" to 3.0, "circle-opacity" to 0.8)),
             // Devices: circular agency-colored icon badge when narrow enough to show a point (showDot == true).
+            // Facility pucks (directory stations or emerged suspected facilities) always paint on top (sort key 2.0 > 1.0 > 0.0).
             layer(DOTS, "symbol", DEVICES, filter = a("all", a("==", get("showDot"), true), a("!=", get("droneDome"), true)),
                 layout = o("icon-image" to get("icon"), "icon-size" to 0.92, *overlap,
-                    "symbol-sort-key" to a("case", flagged, 1.0, 0.0)),
+                    "symbol-sort-key" to a("case", a("==", get("isFacility"), true), 2.0, flagged, 1.0, 0.0)),
                 paint = o("icon-opacity" to get("opacity"))),
             layer(LABELS, "symbol", DEVICES, filter = a("all", flagged, a("!=", get("droneDome"), true)),
                 layout = o("text-field" to get("label"), "text-font" to font, "text-size" to 13.0, "text-anchor" to "top",
@@ -992,6 +993,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 p.lat to p.lon
             }
             val iconId = p.customIconId ?: ensureBadgeIcon(p.iconKind, p.color, p.agencyId)
+            val isFacPin = p.customIconId?.startsWith("rf-facility-") == true
             GeoJson.feature(
                 GeoJson.point(labelLat, labelLon),
                 "mac" to p.mac,
@@ -1001,7 +1003,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "flagged" to p.flagged,
                 "showDot" to p.showDot,
                 "opacity" to p.opacity,
-                "droneDome" to p.isDroneDome
+                "droneDome" to p.isDroneDome,
+                "isFacility" to isFacPin
             )
         })
         val circlePins = shown.filter { it.radiusM != null && it.radiusM > 0.0 }
@@ -1598,32 +1601,44 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 )
             val threats = c.nodes.map { it.threat }
             val sorted = threats.sortedWith(
-                compareBy<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> { it.agency.priorityRank }
+                compareBy<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> {
+                    if (it.whatCode.equals("FACILITY", ignoreCase = true)) 0 else 1
+                }
+                    .thenBy { it.agency.priorityRank }
                     .thenBy { it.nearestEdgeDistanceM }
             )
             val lead = sorted.first()
             val leadStation = sortedStations.firstOrNull()
-            val facilityDetectionIconId = sorted.firstOrNull { it.whatCode.equals("FACILITY", ignoreCase = true) }
-                ?.let { "rf-facility-${it.agency.id}" }
+            val leadFacilityThreat = sorted.firstOrNull { it.whatCode.equals("FACILITY", ignoreCase = true) }
+            val facilityDetectionIconId = leadFacilityThreat?.let { ft ->
+                if (ft.agency == org.tucsoncommunity.kokoho.posture.KokohoAgency.FIRE) {
+                    "rf-facility-fire"
+                } else {
+                    "rf-facility-${ft.agency.id}"
+                }
+            }
             val stationIconId = leadStation?.let { st ->
                 val isFire = st.locationGroup.equals("FIRE", ignoreCase = true) ||
                     st.title.contains("Fire", ignoreCase = true) ||
                     st.description.contains("Fire", ignoreCase = true)
                 if (isFire) "rf-facility-fire" else "rf-facility-${st.agency.id}"
             } ?: facilityDetectionIconId
+            val formatDetectionLabel: (org.tucsoncommunity.kokoho.posture.EvaluatedThreat) -> String = { t ->
+                if (t.whatCode.equals("FACILITY", ignoreCase = true)) {
+                    t.title.ifBlank { t.friendlyLabel }
+                } else if (t.label != t.agency.friendlyLabel && t.label.isNotBlank()) {
+                    t.label
+                } else {
+                    t.friendlyLabel
+                }
+            }
             val agenciesInline = when {
                 sortedStations.isNotEmpty() -> {
-                    val detectionLabels = sorted.map { t ->
-                        if (t.label != t.agency.friendlyLabel && t.label.isNotBlank()) t.label else t.friendlyLabel
-                    }
+                    val detectionLabels = sorted.map(formatDetectionLabel)
                     (sortedStations.map { it.title } + detectionLabels).distinct().joinToString(", ")
                 }
                 sorted.size == 1 -> lead.title.ifBlank { lead.friendlyLabel }
-                else -> {
-                    sorted.map { t ->
-                        if (t.label != t.agency.friendlyLabel && t.label.isNotBlank()) t.label else t.friendlyLabel
-                    }.distinct().joinToString(", ")
-                }
+                else -> sorted.map(formatDetectionLabel).distinct().joinToString(", ")
             }
             val newestMs = sorted.maxOf { it.lastSeenMs }
             val ageMs = (nowMs - newestMs).coerceAtLeast(0L)
@@ -1709,24 +1724,37 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
             for (n in c.nodes) {
                 val distToCog = DeviceRegistry.metersBetween(n.lat, n.lon, c.lat, c.lon)
-                val colocWeight = n.mass * kotlin.math.exp(-(distToCog * distToCog) / (2.0 * colocationScaleM * colocationScaleM))
+                val baseWeight = if (n.threat.whatCode.equals("FACILITY", ignoreCase = true)) {
+                    kotlin.math.max(3.0, n.mass)
+                } else {
+                    n.mass
+                }
+                val colocWeight = baseWeight * kotlin.math.exp(-(distToCog * distToCog) / (2.0 * colocationScaleM * colocationScaleM))
                 agencyGravity[n.threat.agency] = (agencyGravity[n.threat.agency] ?: 0.0) + colocWeight
             }
-            val mixedColorArgb = org.tucsoncommunity.kokoho.posture.KokohoSignatures.mixAgencyColorsArgb(agencyGravity)
+            val mixedColorArgb = if (leadStation == null && leadFacilityThreat != null && sorted.size == 1) {
+                leadFacilityThreat.agency.mapColorArgb
+            } else {
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.mixAgencyColorsArgb(agencyGravity)
+            }
             // Dumb projection over reduced SpatialResolution: OBSERVER_RING never shows a center puck at any zoom.
             val showCenterDot = (stationIconId != null) || sorted.any { it.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
             val countTag = if (sorted.size > 1) {
+                val facCnt = sorted.count { it.whatCode.equals("FACILITY", ignoreCase = true) }
                 val agentCnt = sorted.count {
-                    it.whatCode.equals("AGENT", ignoreCase = true) ||
-                        (it.evidenceSources.isNotEmpty() && it.evidenceSources.all { b ->
-                            b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
-                        })
+                    !it.whatCode.equals("FACILITY", ignoreCase = true) && (
+                        it.whatCode.equals("AGENT", ignoreCase = true) ||
+                            (it.evidenceSources.isNotEmpty() && it.evidenceSources.all { b ->
+                                b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                            })
+                        )
                 }
-                val vehCnt = sorted.size - agentCnt
-                val parts = ArrayList<String>(2)
+                val vehCnt = (sorted.size - agentCnt - facCnt).coerceAtLeast(0)
+                val parts = ArrayList<String>(3)
+                if (facCnt > 0) parts += "$facCnt ${if (facCnt == 1) "Facility" else "Facilities"}"
                 if (vehCnt > 0) parts += "$vehCnt ${if (vehCnt == 1) "Vehicle" else "Vehicles"}"
                 if (agentCnt > 0) parts += "$agentCnt ${if (agentCnt == 1) "Agent" else "Agents"}"
-                " (${parts.joinToString(", ")})"
+                if (parts.isNotEmpty()) " (${parts.joinToString(", ")})" else ""
             } else {
                 ""
             }
@@ -1743,7 +1771,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 showDot = showCenterDot,
                 opacity = opacity,
                 iconKind = badgeKind,
-                agencyId = (leadStation?.agency ?: lead.agency).id,
+                agencyId = (leadStation?.agency ?: leadFacilityThreat?.agency ?: lead.agency).id,
                 customIconId = stationIconId,
                 groupFacilities = sortedStations,
                 groupMembers = sorted

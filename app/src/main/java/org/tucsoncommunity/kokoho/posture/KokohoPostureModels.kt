@@ -20,7 +20,7 @@ enum class SpatialResolution {
     companion object {
         fun fromWire(raw: String?): SpatialResolution = when (raw?.trim()?.uppercase(Locale.US)) {
             "PINPOINT" -> PINPOINT
-            "SHIFTED_AREA" -> SHIFTED_AREA
+            "SHIFTED_AREA", "TRIANGULATED", "BUILDING" -> SHIFTED_AREA
             "OBSERVER_RING" -> OBSERVER_RING
             else -> OBSERVER_RING
         }

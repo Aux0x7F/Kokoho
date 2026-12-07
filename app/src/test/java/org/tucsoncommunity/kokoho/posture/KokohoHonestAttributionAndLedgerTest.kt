@@ -603,4 +603,81 @@ class KokohoHonestAttributionAndLedgerTest {
         }
         assertEquals(setOf(pcsdUuid, skydioUuid, witnessRfUuid), remainingDiskUuids)
     }
+
+    @Test
+    fun intelligenceSuspectedFacilityPersistsSurvivesRestartAndPartitionsScopeCatalogRevision() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val now = System.currentTimeMillis()
+        val oldSeenMs = now - (72L * 3_600_000L)
+        val trendsBody = """
+            {
+              "server_time_ms": $now,
+              "catalog_revision": 1796678876563,
+              "tracks": [],
+              "heatmap_cells": [],
+              "entities": [
+                {
+                  "entity_uuid": "573033b5-4934-5d9e-b572-a5a7616fc1c5",
+                  "primary_facet_key": "hw:mac:E6:55:B8:06:0B:39",
+                  "category": "DHS_HSI",
+                  "label": "HSI Suspected Facility",
+                  "first_seen_ms": ${oldSeenMs - 45_000L},
+                  "last_seen_ms": $oldSeenMs,
+                  "sighting_count": 7,
+                  "estimated_lat": 32.22155,
+                  "estimated_lon": -110.88195,
+                  "uncertainty_radius_m": 45.0,
+                  "corroboration_count": 7,
+                  "facets": [
+                    "hw:mac:E6:55:B8:06:0B:39",
+                    "adapter:internal_wifi",
+                    "ssid:HSI - Arizona - Staff",
+                    "what:facility",
+                    "hw:mac:AC:8B:A9:8B:C6:09",
+                    "ssid:DHS-WiFi"
+                  ],
+                  "visibility_set": "INTELLIGENCE",
+                  "what_code": "FACILITY",
+                  "spatial_resolution": "TRIANGULATED",
+                  "threat_level": 2
+                }
+              ],
+              "learned_macs": [],
+              "mac_blocks": [],
+              "confirmed_sightings": [],
+              "checkpoints": []
+            }
+        """.trimIndent()
+
+        KokohoHubClient.applyTrendsSnapshotJsonForTest(
+            context = ctx,
+            body = trendsBody,
+            nowMs = now,
+            explicitWindowMs = 0L
+        )
+        KokohoEntityLedger.simulateProcessRestartForTest(ctx)
+
+        val fac = KokohoEntityLedger.findByUuid(ctx, "573033b5-4934-5d9e-b572-a5a7616fc1c5")
+        assertNotNull("Fused Intelligence suspected facility must persist and survive restart", fac)
+        assertEquals(KokohoAgency.DHS_HSI, fac!!.agency)
+        assertEquals("FACILITY", fac.whatCode)
+        assertEquals("HSI Suspected Facility", fac.title)
+        assertEquals(SpatialResolution.SHIFTED_AREA, fac.spatialResolution)
+
+        val in24hWindow = KokohoEntityLedger.getWithinRollingWindow(
+            context = ctx,
+            nowMs = now,
+            windowMs = 24L * 3_600_000L
+        )
+        assertTrue(
+            "72h-old suspected facility must stay visible inside 24h rolling window",
+            in24hWindow.any { it.uuid == "573033b5-4934-5d9e-b572-a5a7616fc1c5" }
+        )
+
+        // Scope-partitioned catalog revision: a STANDARD-capped session writing revision R
+        // must NOT poison the ELEVATED revision key when VPN later enables ELEVATED scope.
+        KokohoHubClient.writeCatalogRevision(ctx, 1796678876563L, now, scopeTag = "standard")
+        assertEquals(1796678876563L, KokohoHubClient.readCatalogRevision(ctx, scopeTag = "standard"))
+        assertEquals(0L, KokohoHubClient.readCatalogRevision(ctx, scopeTag = "elevated"))
+    }
 }
