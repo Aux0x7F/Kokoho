@@ -258,9 +258,11 @@ object MapIcons {
 
     /**
      * Rounded-square facility / station badge icon for `Location` directory pins
-     * (DHS offices, Police/Sheriff stations, Fire departments), visually distinct from circular moving pucks.
+     * (DHS offices, Police/Sheriff stations, Fire departments, and emerged suspected facilities),
+     * visually distinct from circular moving pucks. Suspected facilities draw a dashed white border
+     * while preserving the attribution's agency fill color.
      */
-    fun facilityBadgeIcon(dp: Float, bgColorArgb: Int, isFire: Boolean = false): Bitmap {
+    fun facilityBadgeIcon(dp: Float, bgColorArgb: Int, isFire: Boolean = false, isSuspected: Boolean = false): Bitmap {
         val sizePx = (26f * dp).toInt().coerceAtLeast(22)
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -280,7 +282,11 @@ object MapIcons {
         p.style = Paint.Style.STROKE
         p.strokeWidth = 1.8f * dp
         p.color = Color.WHITE
+        if (isSuspected) {
+            p.pathEffect = android.graphics.DashPathEffect(floatArrayOf(3.8f * dp, 2.4f * dp), 0f)
+        }
         c.drawRoundRect(rect, corner, corner, p)
+        p.pathEffect = null
 
         val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE

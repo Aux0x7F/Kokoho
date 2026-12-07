@@ -77,7 +77,10 @@ object PriorityVault {
         @SerializedName("address") val address: String = "",
         @SerializedName("description") val description: String = "",
         @SerializedName("location_group") val locationGroup: String = "FEDERAL",
-        @SerializedName("state_code") val stateCode: String = "AZ"
+        @SerializedName("state_code") val stateCode: String = "AZ",
+        @SerializedName("epistemic_status") val epistemicStatus: String = "",
+        @SerializedName("evidence_facets") val evidenceFacets: List<String> = emptyList(),
+        @SerializedName("last_observed_ms") val lastObservedMs: Long? = null
     )
 
     data class SyncedPersonDto(
@@ -621,7 +624,10 @@ object PriorityVault {
                 address = dto.address.trim(),
                 description = dto.description.trim(),
                 locationGroup = dto.locationGroup.trim().ifEmpty { "FEDERAL" },
-                stateCode = dto.stateCode.trim().ifEmpty { "AZ" }
+                stateCode = dto.stateCode.trim().ifEmpty { "AZ" },
+                epistemicStatus = dto.epistemicStatus.trim(),
+                evidenceFacets = dto.evidenceFacets.map { it.trim() }.filter { it.isNotEmpty() },
+                lastObservedMs = dto.lastObservedMs
             )
         }
 

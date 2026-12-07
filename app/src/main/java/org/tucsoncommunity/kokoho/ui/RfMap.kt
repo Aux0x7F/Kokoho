@@ -753,11 +753,15 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val ringBmp = MapIcons.selectionRingIcon(dp)
         selectionRingBmp = ringBmp
         map.addImage("rf-selection-ring", ringBmp)
-        map.addImage("rf-facility-fire", MapIcons.facilityBadgeIcon(dp, 0xFFDC2626.toInt(), isFire = true))
+        map.addImage("rf-facility-fire", MapIcons.facilityBadgeIcon(dp, 0xFFDC2626.toInt(), isFire = true, isSuspected = false))
+        map.addImage("rf-facility-suspected-fire", MapIcons.facilityBadgeIcon(dp, 0xFFDC2626.toInt(), isFire = true, isSuspected = true))
         for (agency in org.tucsoncommunity.kokoho.posture.KokohoAgency.entries) {
             val facId = "rf-facility-${agency.id}"
-            map.addImage(facId, MapIcons.facilityBadgeIcon(dp, agency.mapColorArgb, isFire = false))
+            map.addImage(facId, MapIcons.facilityBadgeIcon(dp, agency.mapColorArgb, isFire = false, isSuspected = false))
             registeredBadgeIcons += facId
+            val suspFacId = "rf-facility-suspected-${agency.id}"
+            map.addImage(suspFacId, MapIcons.facilityBadgeIcon(dp, agency.mapColorArgb, isFire = false, isSuspected = true))
+            registeredBadgeIcons += suspFacId
         }
         for (kind in MapIcons.BadgeIconKind.entries) {
             for (agency in org.tucsoncommunity.kokoho.posture.KokohoAgency.entries) {
@@ -890,19 +894,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             // Plate, speed and red-light cameras; the ones whose alerts you turned off, faded.
             layer(CAMERAS, "symbol", minzoom = CAMERAS_MIN_ZOOM, layout = o("icon-image" to get("icon"), *overlap),
                 paint = o("icon-opacity" to get("opacity"))),
-            // Directory Locations (DHS facilities visible from city/state zoom >= 7, municipal police/sheriff/fire from >= 10.5).
-            layer("$LOCATIONS-fed", "symbol", LOCATIONS, minzoom = 7.0, filter = a("==", get("federal"), true),
-                layout = o("icon-image" to get("icon"), "icon-size" to 0.96, *overlap)),
-            layer("$LOCATIONS-local", "symbol", LOCATIONS, minzoom = 10.5, filter = a("==", get("federal"), false),
-                layout = o("icon-image" to get("icon"), "icon-size" to 0.86, *overlap)),
-            layer("$LOCATION_LABELS-fed", "symbol", LOCATIONS, minzoom = 11.0, filter = a("==", get("federal"), true),
-                layout = o("text-field" to get("label"), "text-font" to font, "text-size" to 12.5, "text-anchor" to "top",
-                    "text-offset" to a(0.0, 1.15), "text-optional" to true),
-                paint = o("text-color" to ink, "text-halo-color" to halo, "text-halo-width" to 2.0)),
-            layer("$LOCATION_LABELS-local", "symbol", LOCATIONS, minzoom = 13.0, filter = a("==", get("federal"), false),
-                layout = o("text-field" to get("label"), "text-font" to font, "text-size" to 11.5, "text-anchor" to "top",
-                    "text-offset" to a(0.0, 1.1), "text-optional" to true),
-                paint = o("text-color" to ink, "text-halo-color" to halo, "text-halo-width" to 1.8)),
             // A saved trace's every sighting of each device (Settings › Log every sighting in traces): small, under the devices.
             layer(PINGS, "circle", paint = o("circle-color" to color, "circle-radius" to 3.0, "circle-opacity" to 0.8)),
             // Devices: circular agency-colored icon badge when narrow enough to show a point (showDot == true).
@@ -915,6 +906,20 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 layout = o("text-field" to get("label"), "text-font" to font, "text-size" to 13.0, "text-anchor" to "top",
                     "text-max-width" to 16.0, "text-offset" to a(0.0, 1.15), "text-optional" to true),
                 paint = o("text-color" to ink, "text-halo-color" to halo, "text-halo-width" to 2.0, "text-opacity" to get("opacity"))),
+            // Directory & Emerged Facility Locations rendered ABOVE ground vehicle/agent DOTS (facility-on-top rule).
+            // DHS/Federal facilities visible from city/state zoom >= 7, municipal police/sheriff/fire from >= 10.5.
+            layer("$LOCATIONS-fed", "symbol", LOCATIONS, minzoom = 7.0, filter = a("==", get("federal"), true),
+                layout = o("icon-image" to get("icon"), "icon-size" to 0.96, *overlap)),
+            layer("$LOCATIONS-local", "symbol", LOCATIONS, minzoom = 10.5, filter = a("==", get("federal"), false),
+                layout = o("icon-image" to get("icon"), "icon-size" to 0.86, *overlap)),
+            layer("$LOCATION_LABELS-fed", "symbol", LOCATIONS, minzoom = 11.0, filter = a("==", get("federal"), true),
+                layout = o("text-field" to get("label"), "text-font" to font, "text-size" to 12.5, "text-anchor" to "top",
+                    "text-offset" to a(0.0, 1.15), "text-optional" to true),
+                paint = o("text-color" to ink, "text-halo-color" to halo, "text-halo-width" to 2.0)),
+            layer("$LOCATION_LABELS-local", "symbol", LOCATIONS, minzoom = 13.0, filter = a("==", get("federal"), false),
+                layout = o("text-field" to get("label"), "text-font" to font, "text-size" to 11.5, "text-anchor" to "top",
+                    "text-offset" to a(0.0, 1.1), "text-optional" to true),
+                paint = o("text-color" to ink, "text-halo-color" to halo, "text-halo-width" to 1.8)),
             layer("$DRONE_DOME_2D-dots", "symbol", DEVICES, filter = a("all", a("==", get("showDot"), true), a("==", get("droneDome"), true)),
                 layout = o("icon-image" to get("icon"), "icon-size" to 0.92, *overlap, "symbol-sort-key" to 1.0),
                 paint = o("icon-opacity" to get("opacity"))),
@@ -1181,7 +1186,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val visible = org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity)
         locationsById = visible.associateBy { it.id }
         val excludedKey = if (excludedIds.isEmpty()) "" else excludedIds.sorted().joinToString(",")
-        val key = "${visible.size}|${visible.firstOrNull()?.id.orEmpty()}|${visible.lastOrNull()?.id.orEmpty()}|$excludedKey"
+        val suspSig = visible.count { it.isSuspected }
+        val key = "${visible.size}|$suspSig|${visible.firstOrNull()?.id.orEmpty()}|${visible.lastOrNull()?.id.orEmpty()}|$excludedKey"
         if (key == locationsDrawnKey) return
         locationsDrawnKey = key
         val drawn = if (excludedIds.isEmpty()) visible else visible.filter { it.id !in excludedIds }
@@ -1190,7 +1196,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 loc.title.contains("Fire", ignoreCase = true) ||
                 loc.description.contains("Fire", ignoreCase = true)
             val ag = loc.agency
-            val iconId = if (isFire) "rf-facility-fire" else "rf-facility-${ag.id}"
+            val iconId = when {
+                isFire && loc.isSuspected -> "rf-facility-suspected-fire"
+                isFire -> "rf-facility-fire"
+                loc.isSuspected -> "rf-facility-suspected-${ag.id}"
+                else -> "rf-facility-${ag.id}"
+            }
             val isFed = loc.locationGroup.equals("FEDERAL", ignoreCase = true) || ag.isDhs
             GeoJson.feature(
                 GeoJson.point(loc.lat, loc.lon),
@@ -1621,7 +1632,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 val isFire = st.locationGroup.equals("FIRE", ignoreCase = true) ||
                     st.title.contains("Fire", ignoreCase = true) ||
                     st.description.contains("Fire", ignoreCase = true)
-                if (isFire) "rf-facility-fire" else "rf-facility-${st.agency.id}"
+                when {
+                    isFire && st.isSuspected -> "rf-facility-suspected-fire"
+                    isFire -> "rf-facility-fire"
+                    st.isSuspected -> "rf-facility-suspected-${st.agency.id}"
+                    else -> "rf-facility-${st.agency.id}"
+                }
             } ?: facilityDetectionIconId
             val formatDetectionLabel: (org.tucsoncommunity.kokoho.posture.EvaluatedThreat) -> String = { t ->
                 if (t.whatCode.equals("FACILITY", ignoreCase = true)) {

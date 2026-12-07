@@ -104,10 +104,19 @@ object KokohoDirectory {
         val description: String,
         /** "FEDERAL", "POLICE", or "FIRE" */
         val locationGroup: String = "FEDERAL",
-        val stateCode: String = "AZ"
+        val stateCode: String = "AZ",
+        /** "" / "CONFIRMED" for attested directory facilities; "SUSPECTED" for RF/Wi-Fi emerged facilities. */
+        val epistemicStatus: String = "",
+        /** Backing RF/Wi-Fi facets (e.g. `hw:mac:...`, `ssid:...`) for emerged facilities. */
+        val evidenceFacets: List<String> = emptyList(),
+        /** Most recent observation epoch (ms) for an emerged facility. */
+        val lastObservedMs: Long? = null
     ) {
         val agency: KokohoAgency
             get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.UNKNOWN
+
+        val isSuspected: Boolean
+            get() = epistemicStatus.equals("SUSPECTED", ignoreCase = true)
     }
 
     data class PersonRecord(

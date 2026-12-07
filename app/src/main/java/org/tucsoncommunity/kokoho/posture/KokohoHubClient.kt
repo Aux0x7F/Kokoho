@@ -1487,7 +1487,45 @@ object KokohoHubClient {
         val token = "$scopeTag:$serverRevision"
         if (serverRevision <= prevRev || inFlightCatalogReconcileScopeRev == token) return
         inFlightCatalogReconcileScopeRev = token
+        if (DeviceTrustManager.isEnrolled(context)) {
+            PriorityVault.syncAllAsync(context)
+        }
         syncHistoricalEntities(context, explicitWindowMs = 0L)
+    }
+
+    fun reviewFacilityLocation(
+        context: Context,
+        locationId: String,
+        status: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val app = context.applicationContext ?: context
+        val cleanId = locationId.trim()
+        val cleanStatus = status.trim().uppercase(java.util.Locale.US)
+        if (cleanId.isEmpty()) {
+            onResult(false, "Missing location ID")
+            return
+        }
+        scope.launch {
+            val encodedId = runCatching { java.net.URLEncoder.encode(cleanId, "UTF-8") }.getOrDefault(cleanId)
+            val bodyJson = gson.toJson(mapOf("status" to cleanStatus))
+            val resp = runCatching {
+                executePublicOrEnvelopedPost(app, "/v1/hub/location/$encodedId/review", bodyJson)
+            }.getOrNull()
+            val ok = resp != null && resp.code in 200..299
+            if (ok) {
+                PriorityVault.syncAllAsync(app)
+            }
+            val msg = when {
+                ok -> if (cleanStatus == "CONFIRMED") "Facility confirmed." else "Suspected facility dismissed."
+                resp?.code == 403 -> "Intelligence role with VPN egress outside Tucson required."
+                resp != null -> "Review failed (HTTP ${resp.code})."
+                else -> "Could not reach Hub."
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onResult(ok, msg)
+            }
+        }
     }
 
     internal fun trendsCursorMetaKey(

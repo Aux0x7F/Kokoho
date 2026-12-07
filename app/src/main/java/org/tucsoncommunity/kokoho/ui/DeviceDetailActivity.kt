@@ -1487,7 +1487,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         mapTargetLabel = loc.title
         redrawMiniMap()
 
-        // Type Badge ("Location" + Agency)
+        // Type Badge ("Location" + Agency + optional "Suspected" epistemic pill)
         val badgeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(10))
@@ -1498,11 +1498,19 @@ class DeviceDetailActivity : AppCompatActivity() {
                 (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
             }
         )
+        if (loc.isSuspected) {
+            badgeRow.addView(
+                buildTypeTag("Suspected", 0xFFD97706.toInt(), Color.WHITE).apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+                }
+            )
+        }
         bodyContent.addView(badgeRow)
 
         // Address & Unstructured Description Card
         val infoCard = buildCard()
-        addCardHeader(infoCard, "FACILITY DETAILS")
+        addCardHeader(infoCard, if (loc.isSuspected) "SUSPECTED FACILITY DETAILS" else "FACILITY DETAILS")
+        addKeyValueRow(infoCard, "Status", if (loc.isSuspected) "Suspected (RF/Wi-Fi Emerged)" else "Confirmed Directory Facility")
         addKeyValueRow(infoCard, "Address", loc.address.ifBlank { "-" })
         val coordStr = String.format(Locale.US, "%.5f, %.5f", loc.lat, loc.lon)
         val coordRow = TextView(this).apply {
@@ -1525,6 +1533,51 @@ class DeviceDetailActivity : AppCompatActivity() {
             infoCard.addView(descTv)
         }
         bodyContent.addView(infoCard)
+
+        if (loc.evidenceFacets.isNotEmpty()) {
+            val evCard = buildCard()
+            addCardHeader(evCard, "SUPPORTING RF EVIDENCE (${loc.evidenceFacets.size})")
+            loc.lastObservedMs?.takeIf { it > 0L }?.let { obsMs ->
+                val age = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(System.currentTimeMillis(), obsMs)
+                addKeyValueRow(evCard, "Last Observed", age)
+            }
+            for (f in loc.evidenceFacets.take(24)) {
+                val fTv = TextView(this).apply {
+                    text = "• $f"
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                    setPadding(0, dp(2), 0, dp(2))
+                }
+                evCard.addView(fTv)
+            }
+            if (loc.isSuspected && DeviceTrustManager.hasIntelligenceAccess(this)) {
+                val btnRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(10), 0, 0)
+                }
+                val confirmBtn = buildInfoBadgePill("Confirm Facility") {
+                    KokohoHubClient.reviewFacilityLocation(this@DeviceDetailActivity, loc.id, "CONFIRMED") { ok, msg ->
+                        Toast.makeText(this@DeviceDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                        if (ok) finish()
+                    }
+                }
+                val dismissBtn = buildInfoBadgePill("Dismiss") {
+                    KokohoHubClient.reviewFacilityLocation(this@DeviceDetailActivity, loc.id, "DISMISSED") { ok, msg ->
+                        Toast.makeText(this@DeviceDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                        if (ok) finish()
+                    }
+                }
+                btnRow.addView(confirmBtn)
+                btnRow.addView(
+                    dismissBtn.apply {
+                        (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(8)
+                    }
+                )
+                evCard.addView(btnRow)
+            }
+            bodyContent.addView(evCard)
+        }
 
         // Stationed Personnel Filterable Table (Rendered when Intelligence access is held and personnel exist)
         val totalStationed = if (DeviceTrustManager.hasIntelligenceAccess(this)) {

@@ -679,5 +679,25 @@ class KokohoHonestAttributionAndLedgerTest {
         KokohoHubClient.writeCatalogRevision(ctx, 1796678876563L, now, scopeTag = "standard")
         assertEquals(1796678876563L, KokohoHubClient.readCatalogRevision(ctx, scopeTag = "standard"))
         assertEquals(0L, KokohoHubClient.readCatalogRevision(ctx, scopeTag = "elevated"))
+
+        // Single-source FacilityLocation domain: suspected facilities carry attribution,
+        // epistemicStatus, and backing RF evidence with zero threat_level.
+        val loc = KokohoDirectory.FacilityLocation(
+            id = "loc:intel:suspected:dhs-hsi-322216--1108820",
+            title = "HSI Suspected Facility",
+            agencyCode = "DHS_HSI",
+            lat = 32.22155,
+            lon = -110.88195,
+            address = "32.22155, -110.88195, Tucson, AZ",
+            description = "Suspected HSI facility emerged from 7 co-located Wi-Fi APs.",
+            locationGroup = "FEDERAL",
+            stateCode = "AZ",
+            epistemicStatus = "SUSPECTED",
+            evidenceFacets = listOf("hw:mac:E6:55:B8:06:0B:39", "ssid:HSI - Arizona - Staff", "ssid:DHS-WiFi"),
+            lastObservedMs = oldSeenMs
+        )
+        assertTrue(loc.isSuspected)
+        assertEquals(KokohoAgency.DHS_HSI, loc.agency)
+        assertEquals(3, loc.evidenceFacets.size)
     }
 }
