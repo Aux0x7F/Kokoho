@@ -208,7 +208,7 @@ class DeviceTrustAndSchemaTest {
             DeviceTrustManager.AeadEnvelopeDto::class.java to 3,
             PriorityVault.PlatesSyncResponseDto::class.java to 3,
             PriorityVault.DirectoryTierSyncDto::class.java to 5,
-            PriorityVault.SyncedLocationDto::class.java to 12,
+            PriorityVault.SyncedLocationDto::class.java to 16,
             PriorityVault.SyncedPersonDto::class.java to 15,
             PriorityVault.SyncedEdgeDto::class.java to 2,
             PriorityVault.VaultMetaDto::class.java to 3,

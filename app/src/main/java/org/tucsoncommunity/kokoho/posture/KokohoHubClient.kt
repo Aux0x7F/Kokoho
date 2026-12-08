@@ -1497,6 +1497,11 @@ object KokohoHubClient {
         context: Context,
         locationId: String,
         status: String,
+        lat: Double? = null,
+        lon: Double? = null,
+        title: String? = null,
+        address: String? = null,
+        description: String? = null,
         onResult: (Boolean, String) -> Unit
     ) {
         val app = context.applicationContext ?: context
@@ -1508,7 +1513,16 @@ object KokohoHubClient {
         }
         scope.launch {
             val encodedId = runCatching { java.net.URLEncoder.encode(cleanId, "UTF-8") }.getOrDefault(cleanId)
-            val bodyJson = gson.toJson(mapOf("status" to cleanStatus))
+            val payload = LinkedHashMap<String, Any>()
+            payload["status"] = cleanStatus
+            if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) {
+                payload["lat"] = lat
+                payload["lon"] = lon
+            }
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["title"] = it }
+            address?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["address"] = it }
+            description?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["description"] = it }
+            val bodyJson = gson.toJson(payload)
             val resp = runCatching {
                 executePublicOrEnvelopedPost(app, "/v1/hub/location/$encodedId/review", bodyJson)
             }.getOrNull()

@@ -110,13 +110,27 @@ object KokohoDirectory {
         /** Backing RF/Wi-Fi facets (e.g. `hw:mac:...`, `ssid:...`) for emerged facilities. */
         val evidenceFacets: List<String> = emptyList(),
         /** Most recent observation epoch (ms) for an emerged facility. */
-        val lastObservedMs: Long? = null
+        val lastObservedMs: Long? = null,
+        /** Honest 85% credible region radius in meters while SUSPECTED (null once CONFIRMED_PIN). */
+        val uncertaintyRadiusM: Double? = null,
+        /** Spatial placement posture: "" / "CONFIRMED_PIN" | "BUILDING_POSTERIOR" | "UNCERTAINTY_RING". */
+        val positionMode: String = "",
+        /** Integrated 2D posterior probability [0, 1] on the top candidate building footprint. */
+        val buildingConfidence: Float? = null,
+        /** Ranked candidate building summaries for Intelligence review. */
+        val candidateBuildings: List<String> = emptyList()
     ) {
         val agency: KokohoAgency
             get() = KokohoAgency.fromCode(agencyCode) ?: KokohoAgency.UNKNOWN
 
         val isSuspected: Boolean
             get() = epistemicStatus.equals("SUSPECTED", ignoreCase = true)
+
+        val shouldShowUncertaintyRing: Boolean
+            get() = isSuspected && (
+                positionMode.equals("UNCERTAINTY_RING", ignoreCase = true) ||
+                    (uncertaintyRadiusM ?: 0.0) >= 30.0
+                )
     }
 
     data class PersonRecord(

@@ -140,17 +140,8 @@ object KokohoEntityLedger {
         whatCode: String? = null,
         isIntelligenceOnly: Boolean = false
     ): Boolean {
-        if (uuid.startsWith("3f7147ac", ignoreCase = true) ||
-            uuid.startsWith("4fcf52c4", ignoreCase = true) ||
-            uuid.startsWith("ce0f80f6", ignoreCase = true) ||
-            uuid.startsWith("1a7a8657", ignoreCase = true) ||
-            uuid.startsWith("5d65017b", ignoreCase = true) ||
-            uuid.startsWith("bbce355c", ignoreCase = true) ||
-            uuid.startsWith("cc61c676", ignoreCase = true) ||
-            uuid.startsWith("0ca0f217", ignoreCase = true)
-        ) {
-            return true
-        }
+        // Legacy per-UUID hardcodes retired in v1.5.5: single-source kokoho-graph additive list
+        // enrichment and Hub reconsider-v2 own clutter classification instead of client UUID ban lists.
         val hwClean = hwRaw.orEmpty().trim()
             .removePrefix("hw:mac:").removePrefix("HW:MAC:")
             .removePrefix("hw:kit:radio:").removePrefix("HW:KIT:RADIO:")

@@ -80,7 +80,11 @@ object PriorityVault {
         @SerializedName("state_code") val stateCode: String = "AZ",
         @SerializedName("epistemic_status") val epistemicStatus: String = "",
         @SerializedName("evidence_facets") val evidenceFacets: List<String> = emptyList(),
-        @SerializedName("last_observed_ms") val lastObservedMs: Long? = null
+        @SerializedName("last_observed_ms") val lastObservedMs: Long? = null,
+        @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double? = null,
+        @SerializedName("position_mode") val positionMode: String = "",
+        @SerializedName("building_confidence") val buildingConfidence: Float? = null,
+        @SerializedName("candidate_buildings") val candidateBuildings: List<String> = emptyList()
     )
 
     data class SyncedPersonDto(
@@ -627,7 +631,11 @@ object PriorityVault {
                 stateCode = dto.stateCode.trim().ifEmpty { "AZ" },
                 epistemicStatus = dto.epistemicStatus.trim(),
                 evidenceFacets = dto.evidenceFacets.map { it.trim() }.filter { it.isNotEmpty() },
-                lastObservedMs = dto.lastObservedMs
+                lastObservedMs = dto.lastObservedMs,
+                uncertaintyRadiusM = dto.uncertaintyRadiusM?.takeIf { it.isFinite() && it > 0.0 },
+                positionMode = dto.positionMode.trim(),
+                buildingConfidence = dto.buildingConfidence?.takeIf { it.isFinite() },
+                candidateBuildings = dto.candidateBuildings.map { it.trim() }.filter { it.isNotEmpty() }
             )
         }
 

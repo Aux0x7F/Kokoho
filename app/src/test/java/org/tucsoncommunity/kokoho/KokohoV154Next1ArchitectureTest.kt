@@ -217,4 +217,63 @@ class KokohoV154Next1ArchitectureTest {
         assertTrue(facAfter.isIntelligenceOnly)
         KokohoEntityLedger.clearAll(null)
     }
+
+    @Test
+    fun suspectedFacilityUncertaintyRingHonestyAndConfirmedPinLock() {
+        val gson = com.google.gson.Gson()
+        val wireJson = """
+            {
+              "location_id": "loc:intel:suspected:dhs-hsi-322216--1108820",
+              "title": "HSI Suspected Facility",
+              "agency_code": "DHS_HSI",
+              "lat": 32.22225,
+              "lon": -110.88246,
+              "address": "Near 5151 East Broadway Boulevard, Tucson, AZ",
+              "description": "Suspected HSI facility emerged from 7 co-located Wi-Fi APs.",
+              "location_group": "FEDERAL",
+              "state_code": "AZ",
+              "epistemic_status": "SUSPECTED",
+              "evidence_facets": ["hw:mac:E4:55:A8:05:FD:B7", "ssid:HSI - Arizona - Staff"],
+              "last_observed_ms": 1796700000000,
+              "uncertainty_radius_m": 115.0,
+              "position_mode": "UNCERTAINTY_RING",
+              "building_confidence": 0.58,
+              "candidate_buildings": ["5151 East Broadway Boulevard (58%)", "5150 E Broadway Plaza (19%)"]
+            }
+        """.trimIndent()
+        val dto = gson.fromJson(wireJson, org.tucsoncommunity.kokoho.posture.PriorityVault.SyncedLocationDto::class.java)
+        assertEquals("UNCERTAINTY_RING", dto.positionMode)
+        assertEquals(115.0, dto.uncertaintyRadiusM ?: 0.0, 0.01)
+        assertEquals(2, dto.candidateBuildings.size)
+
+        val suspected = org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation(
+            id = dto.locationId,
+            title = dto.title,
+            agencyCode = dto.agencyCode,
+            lat = dto.lat,
+            lon = dto.lon,
+            address = dto.address,
+            description = dto.description,
+            locationGroup = dto.locationGroup,
+            stateCode = dto.stateCode,
+            epistemicStatus = dto.epistemicStatus,
+            evidenceFacets = dto.evidenceFacets,
+            lastObservedMs = dto.lastObservedMs,
+            uncertaintyRadiusM = dto.uncertaintyRadiusM,
+            positionMode = dto.positionMode,
+            buildingConfidence = dto.buildingConfidence,
+            candidateBuildings = dto.candidateBuildings
+        )
+        assertTrue(suspected.isSuspected)
+        assertTrue(suspected.shouldShowUncertaintyRing)
+
+        val confirmed = suspected.copy(
+            epistemicStatus = "CONFIRMED",
+            positionMode = "CONFIRMED_PIN",
+            uncertaintyRadiusM = null,
+            buildingConfidence = 1.0f
+        )
+        assertFalse(confirmed.isSuspected)
+        assertFalse(confirmed.shouldShowUncertaintyRing)
+    }
 }

@@ -45,6 +45,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val CCTV = "rf-cctv"; private const val CAMERAS = "rf-cameras"
         private const val DEVICES = "rf-devices"; private const val DOTS = "rf-device-dots"; private const val LABELS = "rf-device-labels"
         private const val LOCATIONS = "rf-kokoho-locations"; private const val LOCATION_LABELS = "rf-kokoho-location-labels"
+        private const val LOCATIONS_UNC = "rf-kokoho-locations-unc"
 
         private val TAIL_TOKEN_REGEX = Regex("\\b(?:N[1-9][0-9A-Z]{1,4}|\\d{2}-\\d{4,5})\\b", RegexOption.IGNORE_CASE)
         private val ICAO_HEX_TOKEN_REGEX = Regex("\\b(?:ICAO\\s+)?([0-9A-F]{6})\\b", RegexOption.IGNORE_CASE)
@@ -599,7 +600,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     listOf(
                         NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES,
                         FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES,
-                        CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED,
+                        CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED,
                         WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN
                     )
                 )
@@ -793,7 +794,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
     /** Every layer, as map style JSON (the same on both engines). */
     private fun addLayers(dark: Boolean) {
-        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, TRAVEL_CORRIDORS, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
+        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, TRAVEL_CORRIDORS, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
             .forEach { map.addSource(it) }
         fun get(k: String) = a("get", k)
         val color = a("to-color", get("color"))
@@ -907,6 +908,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     "text-max-width" to 16.0, "text-offset" to a(0.0, 1.15), "text-optional" to true),
                 paint = o("text-color" to ink, "text-halo-color" to halo, "text-halo-width" to 2.0, "text-opacity" to get("opacity"))),
             // Directory & Emerged Facility Locations rendered ABOVE ground vehicle/agent DOTS (facility-on-top rule).
+            // Option A: Unsnapped SUSPECTED facilities render a translucent dashed agency-colored uncertainty
+            // ring beneath the dashed-border facility badge at the posterior center.
+            layer("$LOCATIONS_UNC-fill", "fill", LOCATIONS_UNC, minzoom = 8.0,
+                paint = o("fill-color" to color, "fill-opacity" to 0.14)),
+            layer("$LOCATIONS_UNC-line", "line", LOCATIONS_UNC, minzoom = 8.0,
+                paint = o("line-color" to color, "line-width" to 2.0, "line-opacity" to 0.85,
+                    "line-dasharray" to a(4.0, 3.0))),
             // DHS/Federal facilities visible from city/state zoom >= 7, municipal police/sheriff/fire from >= 10.5.
             layer("$LOCATIONS-fed", "symbol", LOCATIONS, minzoom = 7.0, filter = a("==", get("federal"), true),
                 layout = o("icon-image" to get("icon"), "icon-size" to 0.96, *overlap)),
@@ -1186,11 +1194,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val visible = org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity)
         locationsById = visible.associateBy { it.id }
         val excludedKey = if (excludedIds.isEmpty()) "" else excludedIds.sorted().joinToString(",")
-        val suspSig = visible.count { it.isSuspected }
+        val suspSig = visible.filter { it.isSuspected }
+            .joinToString(";") { "${it.id}:${"%.5f".format(it.lat)},${"%.5f".format(it.lon)}:${it.positionMode}:${it.uncertaintyRadiusM?.toInt() ?: 0}" }
         val key = "${visible.size}|$suspSig|${visible.firstOrNull()?.id.orEmpty()}|${visible.lastOrNull()?.id.orEmpty()}|$excludedKey"
         if (key == locationsDrawnKey) return
         locationsDrawnKey = key
         val drawn = if (excludedIds.isEmpty()) visible else visible.filter { it.id !in excludedIds }
+        val uncFeatures = ArrayList<JSONObject>()
         set(LOCATIONS, drawn.map { loc ->
             val isFire = loc.locationGroup.equals("FIRE", ignoreCase = true) ||
                 loc.title.contains("Fire", ignoreCase = true) ||
@@ -1203,6 +1213,15 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 else -> "rf-facility-${ag.id}"
             }
             val isFed = loc.locationGroup.equals("FEDERAL", ignoreCase = true) || ag.isDhs
+            if (loc.shouldShowUncertaintyRing) {
+                val uncM = (loc.uncertaintyRadiusM ?: 110.0).coerceIn(30.0, 500.0)
+                val hexColor = if (isFire) "#EF4444" else String.format(java.util.Locale.US, "#%06X", ag.mapColorArgb and 0xFFFFFF)
+                uncFeatures += GeoJson.feature(
+                    GeoJson.polygon(MapGeo.circle(loc.lat, loc.lon, uncM, n = 40)),
+                    "id" to loc.id,
+                    "color" to hexColor
+                )
+            }
             GeoJson.feature(
                 GeoJson.point(loc.lat, loc.lon),
                 "id" to loc.id,
@@ -1211,6 +1230,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "federal" to isFed
             )
         })
+        set(LOCATIONS_UNC, uncFeatures)
     }
 
     /** A route: the trace being recorded (orange), a highlighted flight track, or a saved one (blue). */

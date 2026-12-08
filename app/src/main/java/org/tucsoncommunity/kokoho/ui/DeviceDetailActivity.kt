@@ -1534,9 +1534,20 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(infoCard)
 
-        if (loc.evidenceFacets.isNotEmpty()) {
+        if (loc.evidenceFacets.isNotEmpty() || loc.isSuspected) {
             val evCard = buildCard()
             addCardHeader(evCard, "SUPPORTING RF EVIDENCE (${loc.evidenceFacets.size})")
+            if (loc.isSuspected && loc.uncertaintyRadiusM != null) {
+                val modeText = if (loc.positionMode.equals("BUILDING_POSTERIOR", ignoreCase = true)) {
+                    "Building Posterior (~${loc.uncertaintyRadiusM.toInt()} m)"
+                } else {
+                    "Estimated Area (~${loc.uncertaintyRadiusM.toInt()} m radius, shiftable until confirmed)"
+                }
+                addKeyValueRow(evCard, "Positioning", modeText)
+            }
+            if (loc.candidateBuildings.isNotEmpty()) {
+                addKeyValueRow(evCard, "Plausible Buildings", loc.candidateBuildings.joinToString("\n"))
+            }
             loc.lastObservedMs?.takeIf { it > 0L }?.let { obsMs ->
                 val age = org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.formatStaleness(System.currentTimeMillis(), obsMs)
                 addKeyValueRow(evCard, "Last Observed", age)
@@ -1556,10 +1567,9 @@ class DeviceDetailActivity : AppCompatActivity() {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(0, dp(10), 0, 0)
                 }
-                val confirmBtn = buildInfoBadgePill("Confirm Facility") {
-                    KokohoHubClient.reviewFacilityLocation(this@DeviceDetailActivity, loc.id, "CONFIRMED") { ok, msg ->
-                        Toast.makeText(this@DeviceDetailActivity, msg, Toast.LENGTH_SHORT).show()
-                        if (ok) finish()
+                val confirmBtn = buildInfoBadgePill("Confirm & Place Pin") {
+                    FacilityPinConfirmDialog.show(this@DeviceDetailActivity, loc) {
+                        finish()
                     }
                 }
                 val dismissBtn = buildInfoBadgePill("Dismiss") {
