@@ -37,7 +37,7 @@ Wallet path: `C:\projects\TCO-guests\kokoho-hub\.secrets\kokoho-agent-seat.json.
 ### Mandatory Sequence (Never Mutate an Existing Release Dir In Place)
 1. Commit on `next/v*` and push to Gitolite `origin`. Capture the 40-char `<SHA>`.
 2. Archive `<SHA>` from `/var/lib/gitolite3/repositories/kokoho/hub.git` into `/srv/tucsoncommunity/kokoho/hub/releases/<SHA>` (`root:tc-kokoho`, `0750`), build with `cargo build --release --locked --bin kokoho-hub`, set `0750 root:tc-kokoho` on the binary, `chcon -t bin_t` on the binary, and `chcon -R -t usr_t` on `static/`.
-3. Stop `tucsoncommunity-kokoho-hub-next.service`, stream a compressed backup of `kokoho-next-v2.sqlite3` off-host and DPAPI-seal it to `C:\projects\tucsoncommunity.online\.state\backups\` (leave zero ad-hoc backups on the VPS).
+3. Stop `tucsoncommunity-kokoho-hub-next.service`. For **staging (`kokoho-next`)**, take a fast local on-host snapshot (`cp --reflink=auto`) into `/var/lib/tucsoncommunity/kokoho/hub/.snapshots/` (`0700 tc-kokoho-hub:root` dir, `0600` snapshot, prune to last 2-3 snapshots) for before/after diffing and instant rollback; reserve off-host DPAPI streaming backups (`C:\projects\tucsoncommunity.online\.state\backups\`) for the weekly off-host archive and mandatory pre-production (`kokoho.sqlite3`) releases/migrations (leave zero ad-hoc backups in `/tmp` or state root). Ensure `/var/lib/tucsoncommunity/kokoho/hub/spatial_priors_az.sqlite3` (`0640 tc-kokoho-hub:tc-kokoho`) is present before running `reconsider-v2`.
 4. Run `reconsider-v2`:
 ```bash
 sudo /srv/tucsoncommunity/kokoho/hub/releases/<SHA>/target/release/kokoho-hub reconsider-v2 \
