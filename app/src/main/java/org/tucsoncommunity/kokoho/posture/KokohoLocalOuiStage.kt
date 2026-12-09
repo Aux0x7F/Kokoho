@@ -542,14 +542,17 @@ object KokohoLocalOuiStage {
             }
 
             // Stream genuine RAW local sensor position & RSSI (strictly anchored to the sighting's own GPS, never moving userLoc!):
-            // Unverified facility APs stay unflagged so they never create unverified building pucks on Hub.
+            // Recognized facility APs (e.g., HSI - Arizona - Staff, DHS-WiFi, 7400 N Oracle) upload to Hub
+            // `emitter_solver_obs` so multi-pass laps refine SUSPECTED facilities and quietly reinforce CONFIRMED ones,
+            // while local Monitor/vehicle alerts remain suppressed by KokohoSnapshotPublisher.
             val staticUnconfirmed = !oui.isFacility && KokohoSignatures.isStaticBaselineRouter(context, oui.mac, obsLat, obsLon) && oui.confidence <= 40
-            val isFlaggedOui = !oui.isFacility && !staticUnconfirmed && (
+            val isFacilityUpload = oui.isFacility && (!oui.ssid.isNullOrBlank() || oui.confidence >= 60)
+            val isFlaggedOui = isFacilityUpload || (!oui.isFacility && !staticUnconfirmed && (
                 oui.confidence >= 70 ||
                     corroboratedByLe ||
                     !oui.isGenericRouter ||
                     (tri.isApproximatedPosition && tri.sampleCount >= 2)
-                )
+                ))
             if (obsLat != null && obsLon != null) {
                 localRawObservations += RawSensorReportCandidate(
                     facetKey = facetKey,

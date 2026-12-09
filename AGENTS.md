@@ -2,11 +2,12 @@
 
 Always abide by `./CONTRACT.md` and treat it as this repository's engineering and operational contract.
 
-Before designing, modifying, debugging, or deploying Kokoho (Android `C:\projects\Kokoho`, Hub `C:\projects\TCO-guests\kokoho-hub`, or shared Rust core `crates/kokoho-graph`), you MUST read and follow these three authorities:
+Before designing, modifying, debugging, or deploying Kokoho (Android `C:\projects\Kokoho`, Hub `C:\projects\TCO-guests\kokoho-hub`, or shared Rust core `crates/kokoho-graph`), you MUST read and follow these four authorities:
 
-1. **Architect Skill**: Read `C:\projects\skills\architectural-systems-thinking\SKILL.md` (and its references as needed). Model highest-order primitives first, keep semantic ownership single-source, avoid parallel projections or band-aid patches, and prove changes quantitatively.
-2. **Auxnet / Tucson Community Online Operations**: For ANY server access, Gitolite release, staging (`kokoho-next.tucsoncommunity.online`) or production (`kokoho.tucsoncommunity.online`) deployment, host permissions, backups, or systemd/Nginx/SELinux changes, work from `C:\projects\tucsoncommunity.online` and follow its `AGENTS.md`, `CONTRACT.md`, `auxnet.json`, and `C:\projects\auxnet\skills\manage-auxnet\SKILL.md` (plus `repository-project-and-release.md` and `convergence-and-recovery.md`). NEVER overwrite an existing immutable release directory in place and NEVER improvise direct-host shortcuts.
-3. **Kokoho Operations & Copy Rules**: Read `.agents/skills/kokoho-ops/SKILL.md` and `.agents/rules/kokoho-copy.md` (plus `.agents/rules/kokoho-seat006.md` when calling authenticated Hub APIs).
+1. **Master Engineering Theory of Practice (`kokoho-engineering`)**: Read `.agents/skills/kokoho-engineering/SKILL.md` (and its `references/analyze-field-return.md` or `references/analyze-backlog.md` when analyzing). Follow `Hypothesize -> Test -> Analyze -> Promote | Hypothesize`, the 3-Layer Competence Stack (C1 Tracking, C2 Identification, C3 Policy), the Anti-Poisoning Ground-Truth Taxonomy, and the fast-pull-then-unplug rule whenever a phone is attached via USB.
+2. **Architect Skill**: Read `C:\projects\skills\architectural-systems-thinking\SKILL.md` (and its references as needed). Model highest-order primitives first, keep semantic ownership single-source, avoid parallel projections or band-aid patches, and prove changes quantitatively.
+3. **Auxnet / Tucson Community Online Operations**: For ANY server access, Gitolite release, staging (`kokoho-next.tucsoncommunity.online`) or production (`kokoho.tucsoncommunity.online`) deployment, host permissions, backups, or systemd/Nginx/SELinux changes, work from `C:\projects\tucsoncommunity.online` and follow its `AGENTS.md`, `CONTRACT.md`, `auxnet.json`, and `C:\projects\auxnet\skills\manage-auxnet\SKILL.md` (plus `repository-project-and-release.md` and `convergence-and-recovery.md`). NEVER overwrite an existing immutable release directory in place and NEVER improvise direct-host shortcuts.
+4. **Kokoho Operations & Copy Rules**: Read `.agents/skills/kokoho-ops/SKILL.md` and `.agents/rules/kokoho-copy.md` (plus `.agents/rules/kokoho-seat006.md` when calling authenticated Hub APIs).
 
 ## Mandatory Operating Rules
 

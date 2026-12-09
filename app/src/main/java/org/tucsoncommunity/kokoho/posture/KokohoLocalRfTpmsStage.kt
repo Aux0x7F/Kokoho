@@ -958,6 +958,9 @@ object KokohoLocalRfTpmsStage {
                     stationaryCentroidLocked = target.isApproximatedPosition && target.uncertaintyRadiusM <= 120,
                     isExplicitVehicleOrShiftFresh = isExplicitVehOrShiftFresh
                 )
+            val isBodycamOrAgentTarget = target.whatCode.equals("AGENT", ignoreCase = true) ||
+                "Bodycam" in target.capabilities ||
+                target.evidenceSources.any { it.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true) }
             when (disambig.posture) {
                 CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE -> {
                     val compatibleMatches = disambig.coMovingMatches.filter { m ->
@@ -995,7 +998,8 @@ object KokohoLocalRfTpmsStage {
                     }
                 }
                 CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA -> {
-                    if (CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE.label !in target.capabilities &&
+                    if (!isBodycamOrAgentTarget &&
+                        CoMovingTpmsTracker.ChassisPosture.MOBILE_VEHICLE.label !in target.capabilities &&
                         "Vehicle TPMS" !in target.capabilities
                     ) {
                         val mergedCaps = (target.capabilities + CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA.label).distinct()
@@ -1007,7 +1011,9 @@ object KokohoLocalRfTpmsStage {
                 CoMovingTpmsTracker.ChassisPosture.UNKNOWN -> Unit
             }
 
-            if (disambig.posture != CoMovingTpmsTracker.ChassisPosture.UNKNOWN) {
+            if (disambig.posture != CoMovingTpmsTracker.ChassisPosture.UNKNOWN &&
+                !(isBodycamOrAgentTarget && disambig.posture == CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA)
+            ) {
                 val extraFacets = disambig.toAdditionalFacets()
                 val topCorr = disambig.bestRssiCorrelation
                 val targetFacetSet = buildSet {
