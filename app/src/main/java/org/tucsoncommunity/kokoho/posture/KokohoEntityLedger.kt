@@ -141,7 +141,7 @@ object KokohoEntityLedger {
         isIntelligenceOnly: Boolean = false
     ): Boolean {
         // Legacy per-UUID hardcodes retired in v1.5.5: single-source kokoho-graph additive list
-        // enrichment and Hub reconsider-v2 own clutter classification instead of client UUID ban lists.
+        // enrichment and Hub reconsider-v3 own clutter classification instead of client UUID ban lists.
         val hwClean = hwRaw.orEmpty().trim()
             .removePrefix("hw:mac:").removePrefix("HW:MAC:")
             .removePrefix("hw:kit:radio:").removePrefix("HW:KIT:RADIO:")

@@ -1,6 +1,6 @@
 ---
 name: kokoho-ops
-description: Operational recipes for Kokoho Hub (Auxnet immutable-ref staging/prod deploy with fast on-host snapshots decoupled from DR, single-source reconsider-v2 reclassification, Seat-006 authenticated API via kokoho_wallet.mjs) and Kokoho Android (JNI cross-compile, fossDebug build, selective cache reset, adb install, taxonomy verification). Use whenever deploying, debugging, triaging issues/bugs, reclassifying persisted collaborative data, or verifying attribution across Hub and Android.
+description: Operational recipes for Kokoho Hub (Auxnet immutable-ref staging/prod deploy with fast on-host snapshots decoupled from DR, single-source Stage B model-driven reconsider-v3 reclassification, Seat-006 authenticated API via kokoho_wallet.mjs) and Kokoho Android (JNI cross-compile, fossDebug build, selective cache reset, adb install, taxonomy verification). Use whenever deploying, debugging, triaging issues/bugs, reclassifying persisted collaborative data, or verifying attribution across Hub and Android.
 ---
 
 # Kokoho Hub & Android Operations Skill
@@ -37,10 +37,10 @@ Wallet path: `C:\projects\TCO-guests\kokoho-hub\.secrets\kokoho-agent-seat.json.
 ### Mandatory Sequence (Never Mutate an Existing Release Dir In Place)
 1. Commit on `next/v*` and push to Gitolite `origin`. Capture the 40-char `<SHA>`.
 2. Archive `<SHA>` from `/var/lib/gitolite3/repositories/kokoho/hub.git` into `/srv/tucsoncommunity/kokoho/hub/releases/<SHA>` (`root:tc-kokoho`, `0750`), build with `cargo build --release --locked --bin kokoho-hub`, set `0750 root:tc-kokoho` on the binary, `chcon -t bin_t` on the binary, and `chcon -R -t usr_t` on `static/`.
-3. Stop `tucsoncommunity-kokoho-hub-next.service` (or production service during a prod promotion). For **both staging (`kokoho-next`) and production (`kokoho`)** deploys, take a fast local on-host snapshot (`cp --reflink=auto`) into `/var/lib/tucsoncommunity/kokoho/hub/.snapshots/` (`0700 tc-kokoho-hub:root` dir, `0600` snapshot, prune to last 2-3 snapshots) for before/after diffing, optional mergedown, and instant rollback. Off-host DPAPI disaster recovery (`C:\projects\tucsoncommunity.online\.state\backups\`) runs strictly on its own independent DR schedule and is never a blocking build or promotion step (leave zero ad-hoc backups in `/tmp` or state root). Ensure `/var/lib/tucsoncommunity/kokoho/hub/spatial_priors_az.sqlite3` (`0640 tc-kokoho-hub:tc-kokoho`) is present before running `reconsider-v2`.
-4. Run `reconsider-v2`:
+3. Stop `tucsoncommunity-kokoho-hub-next.service` (or production service during a prod promotion). For **both staging (`kokoho-next`) and production (`kokoho`)** deploys, take a fast local on-host snapshot (`cp --reflink=auto`) into `/var/lib/tucsoncommunity/kokoho/hub/.snapshots/` (`0700 tc-kokoho-hub:root` dir, `0600` snapshot, prune to last 2-3 snapshots) for before/after diffing, optional mergedown, and instant rollback. Off-host DPAPI disaster recovery (`C:\projects\tucsoncommunity.online\.state\backups\`) runs strictly on its own independent DR schedule and is never a blocking build or promotion step (leave zero ad-hoc backups in `/tmp` or state root). Ensure `/var/lib/tucsoncommunity/kokoho/hub/spatial_priors_az.sqlite3` (`0640 tc-kokoho-hub:tc-kokoho`) is present before running `reconsider-v3`.
+4. Run `reconsider-v3`:
 ```bash
-sudo /srv/tucsoncommunity/kokoho/hub/releases/<SHA>/target/release/kokoho-hub reconsider-v2 \
+sudo /srv/tucsoncommunity/kokoho/hub/releases/<SHA>/target/release/kokoho-hub reconsider-v3 \
   --data /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3 \
   --srk-file /etc/tucsoncommunity/credentials/tc-kokoho-hub-srk-v1
 sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3* && chmod 0600 /var/lib/tucsoncommunity/kokoho/hub/kokoho-next-v2.sqlite3*"
@@ -78,7 +78,7 @@ $apk = (Get-ChildItem app\build\outputs\apk\foss\debug\*.apk | Sort-Object LastW
 ```
 
 ### Selective Cache Purge & Clean Resync (Preserves Auth, Trust & Locale Prefs)
-Run after any Hub `reconsider-v2` data scrub or DB schema/attribution fix so stale device cache is replaced cleanly:
+Run after any Hub `reconsider-v3` data scrub or DB schema/attribution fix so stale device cache is replaced cleanly:
 ```powershell
 $adb = 'C:\Users\Kylec\AppData\Local\Android\Sdk\platform-tools\adb.exe'
 & $adb shell am force-stop org.tucsoncommunity.kokoho.debug

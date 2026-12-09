@@ -14,7 +14,7 @@ Hypothesize -> Test (Tier 0 -> 1 -> 2) -> Analyze -> Promote (Tier 3) | Hypothes
 This master skill orchestrates three companion authorities:
 1. `C:\projects\skills\architectural-systems-thinking\SKILL.md`: highest-order primitives, single-source semantic ownership, no parallel projections or band-aid patches.
 2. `C:\projects\tucsoncommunity.online` + `C:\projects\auxnet\skills\manage-auxnet\SKILL.md`: immutable releases, host boundaries, staging (`kokoho-next`) vs production (`kokoho`).
-3. `.agents/skills/kokoho-ops/SKILL.md` + `.agents/rules/kokoho-copy.md`: operational recipes, JNI builds, `reconsider-v2`, `seat-006` wallet, copy hygiene (zero em-dashes or en-dashes).
+3. `.agents/skills/kokoho-ops/SKILL.md` + `.agents/rules/kokoho-copy.md`: operational recipes, JNI builds, `reconsider-v3`, `seat-006` wallet, copy hygiene (zero em-dashes or en-dashes).
 
 ---
 
@@ -65,8 +65,8 @@ Before writing code:
 Match certification cost to solution stability:
 - **Tier 0 - Sandbox & World Lake Replay (seconds)**: `kokoho-lake-eval` over `TRAIN`/`VAL`, `KokohoFieldSimulationSandboxTest`, `train_ground_encoders.py`, `evolve_world_lake.py`. Must show quantitative delta across C1/C2/C3 with `0` hard contract/honesty violations.
 - **Tier 1 - Local Automated Gates (2-5 min)**: Unfiltered `cargo test --workspace` (all 9+ field replay scorecards + Hub tests), `caution_policy.test.mjs`, `node --check`, `sync_canonical_data.ps1 -CheckOnly`, JNI rebuild + unfiltered `:app:testFossDebugUnitTest`. Zero failures, zero skipped tests, zero regressions.
-- **Tier 2 - Staging (`kokoho-next`) Reality Test (5-10 min)**: Fast local on-host snapshot (`.snapshots/`), immutable release on `:18086`, `reconsider-v2` before/after diff, `1.5.x-next` OTA + USB install, mandatory visual proof (phone `adb screencap` + live `/app`), live field drive soak.
-- **Tier 3 - Production Promotion (`Promote`, ~10 min)**: Only after Tier 2 proof and explicit user approval. Fast local on-host snapshot of `kokoho.sqlite3` (`.snapshots/`, cap 2-3), signed R8 APK + QA parity, immutable release on `:18085`, `reconsider-v2` diff, external HTTPS + `auxnet-maintenance` gate. **Never** run deploy-time off-host backups; DR stays on its own independent schedule.
+- **Tier 2 - Staging (`kokoho-next`) Reality Test (5-10 min)**: Fast local on-host snapshot (`.snapshots/`), immutable release on `:18086`, `reconsider-v3` before/after diff, `1.5.x-next` OTA + USB install, mandatory visual proof (phone `adb screencap` + live `/app`), live field drive soak.
+- **Tier 3 - Production Promotion (`Promote`, ~10 min)**: Only after Tier 2 proof and explicit user approval. Fast local on-host snapshot of `kokoho.sqlite3` (`.snapshots/`, cap 2-3), signed R8 APK + QA parity, immutable release on `:18085`, `reconsider-v3` diff, external HTTPS + `auxnet-maintenance` gate. **Never** run deploy-time off-host backups; DR stays on its own independent schedule.
 
 ### Phase 3: Analyze (Treed Sub-Skills)
 Load the matching reference procedure:
