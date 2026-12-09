@@ -193,6 +193,203 @@ object KokohoReportWizard {
         }
     }
 
+    internal data class EntityPrefill(
+        val subjectKind: String,
+        val catalogMake: String,
+        val catalogModel: String,
+        val catalogVersion: String,
+        val catalogAirframe: String,
+        val catalogIcao: String,
+        val plateNumber: String,
+        val plateState: String,
+        val partialPlate: Boolean,
+        val vehicleNumber: String,
+        val vehicleYear: String,
+        val vehicleColor: String,
+        val ownerName: String,
+        val aircraftTail: String,
+        val aircraftCallsign: String,
+        val droneSerial: String,
+        val agentName: String,
+        val agentRole: String,
+        val badgeNumber: String,
+        val addressText: String,
+        val lat: Double?,
+        val lon: Double?
+    )
+
+    internal fun resolveEntityPrefill(
+        validSubjIds: Set<String>,
+        existing: WitnessReportRecord?,
+        threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat?,
+        derivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo?,
+        ambientAir: org.tucsoncommunity.kokoho.posture.KokohoHubClient.AmbientAircraftRecord? = null,
+        isAirborneHint: Boolean = false,
+        isDroneHint: Boolean = false,
+        isFacilityHint: Boolean = false,
+        droppedLat: Double? = null,
+        droppedLon: Double? = null
+    ): EntityPrefill {
+        val allFacets = ArrayList<String>().apply {
+            threat?.evidenceSources?.forEach { add(it.facetKey) }
+            derivedCard?.constituentEmitterKeys?.let { addAll(it) }
+            derivedCard?.evidenceDescriptors?.forEach { add(it.facetKey) }
+        }
+        fun facetValue(vararg prefixes: String): String {
+            for (f in allFacets) {
+                val ft = f.trim()
+                val fl = ft.lowercase(Locale.US)
+                for (p in prefixes) {
+                    if (fl.startsWith(p)) {
+                        val v = ft.substring(p.length).trim()
+                        if (v.isNotEmpty()) return v
+                    }
+                }
+            }
+            return ""
+        }
+
+        val whatUp = threat?.whatCode?.trim()?.uppercase(Locale.US).orEmpty()
+        val hasUasFacet = allFacets.any { it.startsWith("uas:", ignoreCase = true) }
+        val hasAdsbFacet = allFacets.any {
+            it.startsWith("adsb:", ignoreCase = true) ||
+                it.startsWith("icao:", ignoreCase = true) ||
+                it.startsWith("air:", ignoreCase = true)
+        }
+        val isDrone = isDroneHint ||
+            threat?.isDrone == true ||
+            whatUp == "DRONE" ||
+            hasUasFacet ||
+            derivedCard?.subjectKindHint.equals("DRONE", ignoreCase = true)
+        val isAirborne = !isDrone && (
+            isAirborneHint ||
+                threat?.isAircraft == true ||
+                ambientAir != null ||
+                whatUp in setOf("AIRCRAFT", "HELICOPTER", "FIXED_WING", "UAS") ||
+                hasAdsbFacet ||
+                derivedCard?.subjectKindHint.equals("AIRCRAFT", ignoreCase = true) ||
+                !derivedCard?.derivedIcaoType.isNullOrBlank() ||
+                !derivedCard?.derivedCallsign.isNullOrBlank()
+            )
+        val isFacility = !isDrone && !isAirborne && (
+            isFacilityHint ||
+                whatUp == "FACILITY" ||
+                derivedCard?.subjectKindHint.equals("FACILITY", ignoreCase = true)
+            )
+
+        val exSubj = existing?.subjectKind?.trim()?.uppercase(Locale.US)?.takeIf { it in validSubjIds }
+        val cardSubj = derivedCard?.subjectKindHint?.trim()?.uppercase(Locale.US)?.takeIf { it in validSubjIds }
+        val subjectKind = when {
+            exSubj != null && !(exSubj == "VEHICLE" && (isAirborne || isDrone || isFacility)) -> exSubj
+            isFacility -> "FACILITY"
+            isDrone -> "DRONE"
+            isAirborne -> "AIRCRAFT"
+            cardSubj != null -> cardSubj
+            !existing?.accessoryKind.isNullOrBlank() -> "ACCESSORY"
+            else -> "VEHICLE"
+        }
+
+        val activePlateRaw = threat?.activePlate?.trim().orEmpty()
+        var parsedPlateState = ""
+        var parsedPlateNum = ""
+        if (activePlateRaw.isNotEmpty()) {
+            val parts = activePlateRaw.split(Regex("\\s+"), limit = 2)
+            if (parts.size == 2 && parts[0].length in 2..3 && parts[0].all { it.isLetter() }) {
+                parsedPlateState = normalizePlateState(parts[0])
+                parsedPlateNum = parts[1].trim().uppercase(Locale.US)
+            } else {
+                parsedPlateNum = activePlateRaw.uppercase(Locale.US)
+            }
+        }
+
+        val catalogMake = listOf(
+            existing?.vehicleMake,
+            derivedCard?.derivedMake,
+            ambientAir?.make
+        ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+        val catalogModel = listOf(
+            existing?.vehicleModel,
+            derivedCard?.derivedModel,
+            ambientAir?.model
+        ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+        val catalogVersion = existing?.vehicleVersion?.trim().orEmpty()
+        val catalogAirframe = existing?.vehicleBodyType?.trim().orEmpty()
+        val catalogIcao = listOf(
+            existing?.icaoType,
+            derivedCard?.derivedIcaoType,
+            ambientAir?.icaoType,
+            facetValue("air:model:", "air:type:").takeIf { it.length <= 8 && it.all(Char::isLetterOrDigit) }
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()?.uppercase(Locale.US).orEmpty()
+
+        val ownerName = listOf(
+            existing?.ownerName,
+            derivedCard?.derivedOwner,
+            ambientAir?.owner,
+            facetValue("air:owner:")
+        ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+
+        val rawIdent = listOf(
+            derivedCard?.derivedIdentifier,
+            ambientAir?.tail,
+            facetValue("adsb:tail:")
+        ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+        val aircraftTail = listOf(
+            if (subjectKind == "AIRCRAFT") existing?.vehicleNumber else null,
+            ambientAir?.tail,
+            facetValue("adsb:tail:"),
+            rawIdent.takeIf { subjectKind == "AIRCRAFT" && !it.startsWith("ICAO ", ignoreCase = true) }
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()?.uppercase(Locale.US).orEmpty()
+
+        val aircraftCallsign = listOf(
+            existing?.callsign,
+            derivedCard?.derivedCallsign,
+            ambientAir?.callsign,
+            facetValue("air:callsign:", "adsb:callsign:")
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()?.uppercase(Locale.US).orEmpty()
+
+        val droneSerial = listOf(
+            if (subjectKind == "DRONE") existing?.vehicleNumber else null,
+            facetValue("uas:id:", "uas:rid:"),
+            derivedCard?.derivedIdentifier?.takeIf { subjectKind == "DRONE" }
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()?.uppercase(Locale.US).orEmpty()
+
+        val plateNumber = existing?.plateNumber?.trim()?.takeIf { it.isNotEmpty() } ?: parsedPlateNum
+        val plateState = existing?.plateState?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsedPlateState.ifBlank { "AZ" }
+        val vehicleNumber = if (subjectKind == "VEHICLE") existing?.vehicleNumber?.trim().orEmpty() else ""
+
+        val addressText = if (existing?.locationMode.equals("ADDRESS", true)) {
+            existing?.location.orEmpty()
+        } else {
+            existing?.suiteOrAddress.orEmpty()
+        }
+
+        return EntityPrefill(
+            subjectKind = subjectKind,
+            catalogMake = catalogMake,
+            catalogModel = catalogModel,
+            catalogVersion = catalogVersion,
+            catalogAirframe = catalogAirframe,
+            catalogIcao = catalogIcao,
+            plateNumber = plateNumber,
+            plateState = plateState,
+            partialPlate = existing?.partialPlate ?: false,
+            vehicleNumber = vehicleNumber,
+            vehicleYear = existing?.vehicleYear?.trim().orEmpty(),
+            vehicleColor = existing?.vehicleColor?.trim().orEmpty(),
+            ownerName = ownerName,
+            aircraftTail = aircraftTail,
+            aircraftCallsign = aircraftCallsign,
+            droneSerial = droneSerial,
+            agentName = existing?.agentName?.trim().orEmpty(),
+            agentRole = existing?.titleOrRole?.trim().orEmpty(),
+            badgeNumber = existing?.badgeNumber?.trim().orEmpty(),
+            addressText = addressText,
+            lat = droppedLat ?: existing?.lat ?: threat?.lat ?: ambientAir?.lat?.takeIf { it.isFinite() },
+            lon = droppedLon ?: existing?.lon ?: threat?.lon ?: ambientAir?.lon?.takeIf { it.isFinite() }
+        )
+    }
+
     /** Redirects legacy suspicion survey bubble clicks cleanly into unified `Confirm / Adjust`. */
     fun openSuspicionSurveyModal(
         activity: AppCompatActivity,
@@ -200,7 +397,8 @@ object KokohoReportWizard {
         initialAgency: KokohoAgency?,
         lat: Double?,
         lon: Double?,
-        @Suppress("UNUSED_PARAMETER") isAirborneHint: Boolean = false,
+        isAirborneHint: Boolean = false,
+        isDroneHint: Boolean = false,
         onSaved: () -> Unit = {}
     ) {
         open(
@@ -210,6 +408,8 @@ object KokohoReportWizard {
             initialAgency = initialAgency,
             droppedLat = lat,
             droppedLon = lon,
+            isAirborneHint = isAirborneHint,
+            isDroneHint = isDroneHint,
             onSubmitted = { onSaved() }
         )
     }
@@ -235,6 +435,9 @@ object KokohoReportWizard {
         droppedLon: Double? = null,
         requestPickPhoto: (((String) -> Unit) -> Unit)? = null,
         panicId: String? = null,
+        isAirborneHint: Boolean = false,
+        isDroneHint: Boolean = false,
+        isFacilityHint: Boolean = false,
         onSubmitted: (entityKey: String) -> Unit
     ): android.app.Dialog {
         val cat = KokohoReportCatalog.load(activity)
@@ -372,54 +575,66 @@ object KokohoReportWizard {
         var confidencePct = existing?.confidencePct ?: 85
 
         val validSubjIds = cat.subjectKinds.map { it.id }.toSet()
-        var subjectKind = listOfNotNull(
-            existing?.subjectKind?.uppercase(Locale.US),
-            derivedCard?.subjectKindHint?.uppercase(Locale.US)
-        ).firstOrNull { it in validSubjIds } ?: when {
-            threat?.isDrone == true -> "DRONE"
-            threat?.isAircraft == true -> "AIRCRAFT"
-            !existing?.accessoryKind.isNullOrBlank() -> "ACCESSORY"
-            else -> "VEHICLE"
+        val matchedAmbientAir = run {
+            val hexCand = threat?.aircraftHex?.trim()?.uppercase(Locale.US)
+                ?: derivedCard?.constituentEmitterKeys?.firstNotNullOfOrNull { k ->
+                    val u = k.trim().uppercase(Locale.US)
+                    when {
+                        u.startsWith("ADSB:ICAO:") -> u.removePrefix("ADSB:ICAO:")
+                        u.startsWith("ICAO:") -> u.removePrefix("ICAO:")
+                        else -> null
+                    }
+                }
+            val tailCand = derivedCard?.derivedIdentifier?.trim()?.uppercase(Locale.US)
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedAmbientAircraft().firstOrNull { ac ->
+                (!hexCand.isNullOrBlank() && ac.hex.equals(hexCand, ignoreCase = true)) ||
+                    (!tailCand.isNullOrBlank() && ac.tail.equals(tailCand, ignoreCase = true))
+            }
         }
+        val prefill = resolveEntityPrefill(
+            validSubjIds = validSubjIds,
+            existing = existing,
+            threat = threat,
+            derivedCard = derivedCard,
+            ambientAir = matchedAmbientAir,
+            isAirborneHint = isAirborneHint,
+            isDroneHint = isDroneHint,
+            isFacilityHint = isFacilityHint,
+            droppedLat = droppedLat,
+            droppedLon = droppedLon
+        )
 
-        var catalogMake = existing?.vehicleMake?.ifBlank { derivedCard?.derivedMake.orEmpty() }
-            ?: derivedCard?.derivedMake.orEmpty()
-        var catalogModel = existing?.vehicleModel?.ifBlank { derivedCard?.derivedModel.orEmpty() }
-            ?: derivedCard?.derivedModel.orEmpty()
-        var catalogVersion = existing?.vehicleVersion.orEmpty()
-        var catalogAirframe = existing?.vehicleBodyType.orEmpty()
-        var catalogIcao = existing?.icaoType.orEmpty()
+        var subjectKind = prefill.subjectKind
+        var catalogMake = prefill.catalogMake
+        var catalogModel = prefill.catalogModel
+        var catalogVersion = prefill.catalogVersion
+        var catalogAirframe = prefill.catalogAirframe
+        var catalogIcao = prefill.catalogIcao
         val customTags = ArrayList<String>().apply { existing?.customTags?.let { addAll(it) } }
         var catalogQuery = ""
 
-        var plateNumber = existing?.plateNumber.orEmpty()
-        var plateState = existing?.plateState?.ifBlank { "AZ" } ?: "AZ"
-        var partialPlate = existing?.partialPlate ?: false
-        var vehicleNumber = existing?.vehicleNumber.orEmpty()
-        var vehicleYear = existing?.vehicleYear.orEmpty()
-        var vehicleColor = existing?.vehicleColor.orEmpty()
-        var aircraftTail = if (subjectKind == "AIRCRAFT") {
-            existing?.vehicleNumber?.ifBlank { derivedCard?.derivedIdentifier.orEmpty() }.orEmpty()
-        } else ""
-        var aircraftCallsign = ""
-        var droneSerial = if (subjectKind == "DRONE") {
-            existing?.vehicleNumber?.ifBlank { derivedCard?.derivedIdentifier.orEmpty() }.orEmpty()
-        } else ""
-        var agentName = existing?.agentName.orEmpty()
-        var agentRole = existing?.titleOrRole.orEmpty()
-        var badgeNumber = existing?.badgeNumber.orEmpty()
+        var plateNumber = prefill.plateNumber
+        var plateState = prefill.plateState
+        var partialPlate = prefill.partialPlate
+        var vehicleNumber = prefill.vehicleNumber
+        var vehicleYear = prefill.vehicleYear
+        var vehicleColor = prefill.vehicleColor
+        var ownerName = prefill.ownerName
+        var aircraftTail = prefill.aircraftTail
+        var aircraftCallsign = prefill.aircraftCallsign
+        var droneSerial = prefill.droneSerial
+        var agentName = prefill.agentName
+        var agentRole = prefill.agentRole
+        var badgeNumber = prefill.badgeNumber
         var accessoryKind = existing?.accessoryKind?.takeIf { it.isNotBlank() }
             ?: KokohoReportCatalog.accessoryTypesForPills(cat, selectedPills).firstOrNull().orEmpty()
 
-        val initLat = droppedLat ?: existing?.lat ?: threat?.lat
-        val initLon = droppedLon ?: existing?.lon ?: threat?.lon
+        val initLat = prefill.lat
+        val initLon = prefill.lon
         var coordsText = formatCoords(initLat, initLon)
         var crossStreetsText = if (existing?.locationMode.equals("CROSS_STREETS", true)) existing?.location.orEmpty() else ""
-        var addressText = if (existing?.locationMode.equals("ADDRESS", true)) {
-            existing?.location.orEmpty()
-        } else {
-            existing?.suiteOrAddress.orEmpty()
-        }
+        var addressText = prefill.addressText
+        var includeAmbientContext = true
         var locationTab = when {
             coordsText.isNotBlank() -> LocationTab.COORDS
             addressText.isNotBlank() -> LocationTab.ADDRESS
@@ -896,12 +1111,19 @@ object KokohoReportWizard {
                         if (subjectKind != sk.id) {
                             subjectKind = sk.id
                             catalogQuery = ""
-                            catalogMake = ""
-                            catalogModel = ""
-                            catalogVersion = ""
-                            catalogAirframe = ""
-                            catalogIcao = ""
-                            customTags.clear()
+                            if (sk.id == prefill.subjectKind) {
+                                catalogMake = prefill.catalogMake
+                                catalogModel = prefill.catalogModel
+                                catalogVersion = prefill.catalogVersion
+                                catalogAirframe = prefill.catalogAirframe
+                                catalogIcao = prefill.catalogIcao
+                            } else {
+                                catalogMake = ""
+                                catalogModel = ""
+                                catalogVersion = ""
+                                catalogAirframe = ""
+                                catalogIcao = ""
+                            }
                             if (sk.id == "FACILITY" && coordsText.isBlank() && locationTab == LocationTab.COORDS) {
                                 locationTab = LocationTab.ADDRESS
                                 renderLocationSection()
@@ -977,6 +1199,11 @@ object KokohoReportWizard {
                         }
                     )
                     entityFieldsHost.addView(ycRow)
+                    entityFieldsHost.addView(
+                        makeInput(activity, t(activity, "Owner / Operator (optional)", "Propietario / Operador (opcional)"), ownerName).apply {
+                            doAfterTextChanged { ownerName = it?.toString().orEmpty() }
+                        }
+                    )
                     addCatalogAutocompleteBlock(entityFieldsHost)
                 }
                 "AIRCRAFT" -> {
@@ -999,6 +1226,12 @@ object KokohoReportWizard {
                         }
                     )
                     entityFieldsHost.addView(tcRow)
+
+                    entityFieldsHost.addView(
+                        makeInput(activity, t(activity, "Owner / Registered Operator (optional)", "Propietario / Operador Registrado (opcional)"), ownerName).apply {
+                            doAfterTextChanged { ownerName = it?.toString().orEmpty() }
+                        }
+                    )
 
                     val aycRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                     aycRow.addView(
@@ -1025,6 +1258,11 @@ object KokohoReportWizard {
                     entityFieldsHost.addView(
                         makeInput(activity, t(activity, "FAA Remote ID / Serial (optional)", "Remote ID / Serie"), droneSerial).apply {
                             doAfterTextChanged { droneSerial = it?.toString().orEmpty() }
+                        }
+                    )
+                    entityFieldsHost.addView(
+                        makeInput(activity, t(activity, "Owner / Operator (optional)", "Propietario / Operador (opcional)"), ownerName).apply {
+                            doAfterTextChanged { ownerName = it?.toString().orEmpty() }
                         }
                     )
                     addCatalogAutocompleteBlock(entityFieldsHost)
@@ -1134,6 +1372,21 @@ object KokohoReportWizard {
         }
         renderPhotosRow()
 
+        val ambientChk = CheckBox(activity).apply {
+            text = t(
+                activity,
+                "Include nearby wireless context (ambient MACs masked to vendor only)",
+                "Incluir contexto inalambrico cercano (MACs ambientales solo por fabricante)"
+            )
+            textSize = 12.5f
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
+            buttonTintList = ColorStateList.valueOf(KokohoJourneyUi.accentFill(activity))
+            isChecked = includeAmbientContext
+            setPadding(0, dp(activity, 6), 0, dp(activity, 4))
+            setOnCheckedChangeListener { _, checked -> includeAmbientContext = checked }
+        }
+        body.addView(ambientChk)
+
         // Footer Actions
         val footerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1203,6 +1456,8 @@ object KokohoReportWizard {
 
             val hasSignal = finalNotes.isNotBlank() ||
                 plateNumber.isNotBlank() ||
+                ownerName.isNotBlank() ||
+                aircraftCallsign.isNotBlank() ||
                 resolvedVehNum.isNotBlank() ||
                 resolvedMake.isNotBlank() ||
                 resolvedModel.isNotBlank() ||
@@ -1249,6 +1504,8 @@ object KokohoReportWizard {
                 vehicleModel = resolvedModel,
                 vehicleVersion = resolvedVersion,
                 icaoType = if (subjectKind == "AIRCRAFT") catalogIcao.trim().uppercase(Locale.US) else "",
+                ownerName = if (subjectKind in setOf("AIRCRAFT", "DRONE", "VEHICLE")) ownerName.trim() else "",
+                callsign = if (subjectKind == "AIRCRAFT") aircraftCallsign.trim().uppercase(Locale.US) else "",
                 customTags = customTags.toList().takeIf { it.isNotEmpty() },
                 agencyPills = selectedPills.toList().takeIf { it.isNotEmpty() },
                 suspicionRating = snappedSusp,
@@ -1262,7 +1519,11 @@ object KokohoReportWizard {
                 location = finalLocationText,
                 lat = parsedCoords?.first,
                 lon = parsedCoords?.second,
-                nearbySignals = RecentSignalRingBuffer.snapshotDtosForReport(context = activity).takeIf { it.isNotEmpty() }
+                nearbySignals = RecentSignalRingBuffer.snapshotDtosForReport(context = activity, includeAmbient = false).takeIf { it.isNotEmpty() },
+                packetSnapshotJson = RecentSignalRingBuffer.buildWitnessContextSnapshotJson(
+                    context = activity,
+                    includeAmbient = includeAmbientContext
+                )
             )
 
             KokohoSignatures.saveWitnessReport(activity, record, syncRemote = true)

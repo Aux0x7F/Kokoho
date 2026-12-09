@@ -1158,7 +1158,18 @@ class ScanForegroundService : Service() {
                 label = a.name ?: c.vendor,
                 lat = placedLoc?.latitude,
                 lon = placedLoc?.longitude,
-                timestampMs = now
+                timestampMs = now,
+                freqMhz = a.wifi?.frequencyMhz,
+                isHiddenSsid = a.isWifi && a.name.isNullOrBlank(),
+                isRandomMac = a.randomBle,
+                bleManufacturerId = a.manufacturerData.keys.firstOrNull(),
+                bleServiceUuid = a.serviceUuids.firstOrNull()?.toString()
+            )
+            org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer.updateSensorPosture(
+                internalWifiActive = a.isWifi || org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer.currentSensorPosture().internalWifiActive,
+                bleActive = a.isBle || org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer.currentSensorPosture().bleActive,
+                gpsAccuracyM = bestLoc?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble(),
+                nowMs = now
             )
             if (a.isBle && (isRelevantCandidate || isTierBCandidate) && !isTrackerPayload) {
                 triggerPassByWifiCue("BLE_VEHICLE_CUE", now)
@@ -1687,18 +1698,24 @@ class ScanForegroundService : Service() {
                 freqHz = e.freqHz,
                 snrDb = e.snrDb
             )
+            org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer.record(
+                context = this,
+                facetKey = if (kokohoFreq != null) "rf:chan:${e.freqHz}:${kokohoFreq.nac ?: "ANY"}" else "rf:inv:${e.freqHz}:${e.band.label}",
+                tier = rfTier,
+                modality = "SDR_RF",
+                signalDb = e.snrDb.toDouble(),
+                label = (kokohoFreq ?: catalogAny)?.alpha ?: e.band.label,
+                lat = curLoc?.latitude,
+                lon = curLoc?.longitude,
+                timestampMs = now,
+                freqMhz = (e.freqHz / 1_000_000L).toInt().takeIf { it > 0 }
+            )
+            org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer.updateSensorPosture(
+                rtlSdrActive = true,
+                gpsAccuracyM = curLoc?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble(),
+                nowMs = now
+            )
             if (rfTier != org.tucsoncommunity.kokoho.posture.KokohoSignatures.WatchlistTier.AMBIENT) {
-                org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer.record(
-                    context = this,
-                    facetKey = if (kokohoFreq != null) "rf:chan:${e.freqHz}:${kokohoFreq.nac ?: "ANY"}" else "rf:inv:${e.freqHz}:${e.band.label}",
-                    tier = rfTier,
-                    modality = "SDR_RF",
-                    signalDb = e.snrDb.toDouble(),
-                    label = (kokohoFreq ?: catalogAny)?.alpha ?: e.band.label,
-                    lat = curLoc?.latitude,
-                    lon = curLoc?.longitude,
-                    timestampMs = now
-                )
                 if (!e.repeat) {
                     triggerPassByWifiCue("SDR_RF_CUE", now)
                 }

@@ -63,6 +63,8 @@ data class WitnessReportRecord(
     val vehicleVersion: String = "",
     val vehicleYear: String = "",
     val icaoType: String = "",
+    val ownerName: String = "",
+    val callsign: String = "",
     val customTags: List<String>? = null,
     val agencyPills: List<String>? = null,
     val suspicionRating: Double? = null,
@@ -269,6 +271,11 @@ object KokohoWitnessStore {
                 var vehicleBodyType = ""
                 var vehicleMake = ""
                 var vehicleModel = ""
+                var vehicleVersion = ""
+                var vehicleYear = ""
+                var icaoType = ""
+                var ownerName = ""
+                var callsign = ""
                 var confidencePct = 85
                 var vehicleDescription = ""
                 var accessoryKind = ""
@@ -348,6 +355,11 @@ object KokohoWitnessStore {
                         "vehicleBodyType", "vehicle_body_type" -> vehicleBodyType = nextNullableString().orEmpty()
                         "vehicleMake", "vehicle_make" -> vehicleMake = nextNullableString().orEmpty()
                         "vehicleModel", "vehicle_model" -> vehicleModel = nextNullableString().orEmpty()
+                        "vehicleVersion", "vehicle_version" -> vehicleVersion = nextNullableString().orEmpty()
+                        "vehicleYear", "vehicle_year", "year" -> vehicleYear = nextNullableString().orEmpty()
+                        "icaoType", "icao_type" -> icaoType = nextNullableString().orEmpty()
+                        "ownerName", "owner_name", "registered_owner", "operator_name" -> ownerName = nextNullableString().orEmpty()
+                        "callsign", "aircraftCallsign", "aircraft_callsign" -> callsign = nextNullableString().orEmpty()
                         "confidencePct", "confidence_pct" -> confidencePct = runCatching { reader.nextInt() }.getOrDefault(85)
                         "vehicleDescription", "vehicle_description" -> vehicleDescription = nextNullableString().orEmpty()
                         "accessoryKind", "accessory_kind" -> accessoryKind = nextNullableString().orEmpty()
@@ -405,6 +417,11 @@ object KokohoWitnessStore {
                         vehicleBodyType = vehicleBodyType,
                         vehicleMake = vehicleMake,
                         vehicleModel = vehicleModel,
+                        vehicleVersion = vehicleVersion,
+                        vehicleYear = vehicleYear,
+                        icaoType = icaoType,
+                        ownerName = ownerName,
+                        callsign = callsign,
                         confidencePct = confidencePct,
                         vehicleDescription = vehicleDescription,
                         accessoryKind = accessoryKind,

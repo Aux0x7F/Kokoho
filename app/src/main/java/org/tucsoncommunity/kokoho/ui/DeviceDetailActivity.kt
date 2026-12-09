@@ -754,7 +754,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                     initialAgency = agency,
                     lat = lat,
                     lon = lon,
-                    isAirborneHint = isAirOrTrack || isDroneEntity
+                    isAirborneHint = isAirOrTrack && !isDroneEntity,
+                    isDroneHint = isDroneEntity
                 ) {
                     renderCurrentNode()
                 }
@@ -851,7 +852,15 @@ class DeviceDetailActivity : AppCompatActivity() {
                 "Submit Report",
                 listOf(
                     KokohoJourneyUi.SubjourneyMenuItem("Confirm/Adjust") {
-                        openWizardFromDetails(KokohoReportWizard.Mode.CONFIRM_ADJUST, uuid, agency, lat, lon)
+                        openWizardFromDetails(
+                            KokohoReportWizard.Mode.CONFIRM_ADJUST,
+                            uuid,
+                            agency,
+                            lat,
+                            lon,
+                            isAirborneHint = isAirOrTrack && !isDroneEntity,
+                            isDroneHint = isDroneEntity
+                        )
                     },
                     KokohoJourneyUi.SubjourneyMenuItem("Bug Report") {
                         openWizardFromDetails(KokohoReportWizard.Mode.BUG_REPORT, uuid, agency, lat, lon)
@@ -2075,7 +2084,10 @@ class DeviceDetailActivity : AppCompatActivity() {
         existingUuid: String?,
         agency: KokohoAgency,
         lat: Double?,
-        lon: Double?
+        lon: Double?,
+        isAirborneHint: Boolean = false,
+        isDroneHint: Boolean = false,
+        isFacilityHint: Boolean = false
     ) {
         KokohoReportWizard.open(
             activity = this,
@@ -2084,6 +2096,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             initialAgency = agency,
             droppedLat = lat,
             droppedLon = lon,
+            isAirborneHint = isAirborneHint,
+            isDroneHint = isDroneHint,
+            isFacilityHint = isFacilityHint,
             requestPickPhoto = { cb ->
                 pendingPhotoCallback = cb
                 pickPhotoLauncher.launch("image/*")
