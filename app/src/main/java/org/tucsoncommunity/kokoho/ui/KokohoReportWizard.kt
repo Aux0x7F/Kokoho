@@ -224,6 +224,8 @@ object KokohoReportWizard {
         threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat?,
         derivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo?,
         ambientAir: org.tucsoncommunity.kokoho.posture.KokohoHubClient.AmbientAircraftRecord? = null,
+        extraFacets: List<String> = emptyList(),
+        trendSummary: org.tucsoncommunity.kokoho.posture.KokohoHubClient.CachedTrendSummary? = null,
         isAirborneHint: Boolean = false,
         isDroneHint: Boolean = false,
         isFacilityHint: Boolean = false,
@@ -232,6 +234,8 @@ object KokohoReportWizard {
     ): EntityPrefill {
         val allFacets = ArrayList<String>().apply {
             threat?.evidenceSources?.forEach { add(it.facetKey) }
+            addAll(extraFacets)
+            trendSummary?.primaryFacetKey?.takeIf { it.isNotBlank() }?.let { add(it) }
             derivedCard?.constituentEmitterKeys?.let { addAll(it) }
             derivedCard?.evidenceDescriptors?.forEach { add(it.facetKey) }
         }
@@ -249,7 +253,7 @@ object KokohoReportWizard {
             return ""
         }
 
-        val whatUp = threat?.whatCode?.trim()?.uppercase(Locale.US).orEmpty()
+        val whatUp = (threat?.whatCode ?: trendSummary?.whatCode)?.trim()?.uppercase(Locale.US).orEmpty()
         val hasUasFacet = allFacets.any { it.startsWith("uas:", ignoreCase = true) }
         val hasAdsbFacet = allFacets.any {
             it.startsWith("adsb:", ignoreCase = true) ||
@@ -344,7 +348,7 @@ object KokohoReportWizard {
             existing?.callsign,
             derivedCard?.derivedCallsign,
             ambientAir?.callsign,
-            facetValue("air:callsign:", "adsb:callsign:")
+            facetValue("air:callsign:", "adsb:callsign:", "call:")
         ).firstOrNull { !it.isNullOrBlank() }?.trim()?.uppercase(Locale.US).orEmpty()
 
         val droneSerial = listOf(
@@ -385,8 +389,8 @@ object KokohoReportWizard {
             agentRole = existing?.titleOrRole?.trim().orEmpty(),
             badgeNumber = existing?.badgeNumber?.trim().orEmpty(),
             addressText = addressText,
-            lat = droppedLat ?: existing?.lat ?: threat?.lat ?: ambientAir?.lat?.takeIf { it.isFinite() },
-            lon = droppedLon ?: existing?.lon ?: threat?.lon ?: ambientAir?.lon?.takeIf { it.isFinite() }
+            lat = droppedLat ?: existing?.lat ?: threat?.lat ?: trendSummary?.estimatedLat?.takeIf { it.isFinite() } ?: ambientAir?.lat?.takeIf { it.isFinite() },
+            lon = droppedLon ?: existing?.lon ?: threat?.lon ?: trendSummary?.estimatedLon?.takeIf { it.isFinite() } ?: ambientAir?.lon?.takeIf { it.isFinite() }
         )
     }
 
@@ -399,6 +403,7 @@ object KokohoReportWizard {
         lon: Double?,
         isAirborneHint: Boolean = false,
         isDroneHint: Boolean = false,
+        initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null,
         onSaved: () -> Unit = {}
     ) {
         open(
@@ -410,6 +415,7 @@ object KokohoReportWizard {
             droppedLon = lon,
             isAirborneHint = isAirborneHint,
             isDroneHint = isDroneHint,
+            initialDerivedCard = initialDerivedCard,
             onSubmitted = { onSaved() }
         )
     }
@@ -438,6 +444,7 @@ object KokohoReportWizard {
         isAirborneHint: Boolean = false,
         isDroneHint: Boolean = false,
         isFacilityHint: Boolean = false,
+        initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null,
         onSubmitted: (entityKey: String) -> Unit
     ): android.app.Dialog {
         val cat = KokohoReportCatalog.load(activity)
@@ -519,12 +526,17 @@ object KokohoReportWizard {
             )
         val existing = existingEntityUuid?.let { KokohoSignatures.getWitnessReport(activity, it, approvedOnly = false) }
         val threat = existingEntityUuid?.let { KokohoPostureEngine.findThreatByUuid(activity, it) }
-        val derivedCard = threat?.derivedCard
+        val trendSummary = existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoHubClient.trendSummaryForEntity(it) }
+        val trendFacets = existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoHubClient.facetsForEntity(it) }.orEmpty()
+        val derivedCard = initialDerivedCard
+            ?: threat?.derivedCard
             ?: existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(it)?.derivedCard }
+            ?: existingEntityUuid?.let { org.tucsoncommunity.kokoho.posture.KokohoHubClient.derivedCardForEntity(it) }
 
         val initAgencyCode = existing?.agencyCode?.takeIf { it.isNotBlank() }
             ?: initialAgency?.id
             ?: threat?.agency?.id
+            ?: trendSummary?.category
             ?: ""
         val agUp = initAgencyCode.trim().uppercase(Locale.US)
         val selectedPills = ArrayList<String>()
@@ -597,6 +609,8 @@ object KokohoReportWizard {
             threat = threat,
             derivedCard = derivedCard,
             ambientAir = matchedAmbientAir,
+            extraFacets = trendFacets,
+            trendSummary = trendSummary,
             isAirborneHint = isAirborneHint,
             isDroneHint = isDroneHint,
             isFacilityHint = isFacilityHint,

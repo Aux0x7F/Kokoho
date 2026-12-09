@@ -61,7 +61,7 @@ sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoh
 # 1. Rebuild Android JNI libraries + host JVM DLL whenever crates/kokoho-graph changes
 & 'C:\projects\Kokoho\scripts\build_kokoho_graph_jni.ps1'
 
-# 2. Bump baseVersionCode + nextIteration in app/build.gradle.kts, run 100% unfiltered unit suite (incl. KokohoFieldSimulationSandboxTest), and assemble fossDebug
+# 2. Bump baseVersionCode + nextIteration in app/build.gradle.kts, run 100% unfiltered unit suite (incl. KokohoFieldSimulationSandboxTest and end-to-end Robolectric Activity/Dialog UI surface tests fed with real Hub JSON for every UI/prefill/detail expectation), and assemble fossDebug
 cd C:\projects\Kokoho
 $env:JAVA_HOME = if (Test-Path 'C:\Program Files\Java\jdk-23') { 'C:\Program Files\Java\jdk-23' } else { 'C:\Program Files\Java\jdk-19' }
 $env:ANDROID_HOME = 'C:\Users\Kylec\AppData\Local\Android\Sdk'

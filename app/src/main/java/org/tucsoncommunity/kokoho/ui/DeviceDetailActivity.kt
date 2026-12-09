@@ -148,6 +148,8 @@ class DeviceDetailActivity : AppCompatActivity() {
     private var lastIntelAccess: Boolean = false
     private var createdDarkUi: Boolean = true
     private var lastRenderedEntitySig: String? = null
+    private val fetchedEntityDetailsByUuid = HashMap<String, org.tucsoncommunity.kokoho.posture.KokohoHubClient.FetchedEntityDetails>()
+    private val fetchedEntityDetailsRequested = HashSet<String>()
 
     private var pendingPhotoCallback: ((String) -> Unit)? = null
     private val pickPhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -513,7 +515,23 @@ class DeviceDetailActivity : AppCompatActivity() {
         val cachedTrack = org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedFlightTracks()
             .filter { it.entityUuid.equals(uuid, ignoreCase = true) }
             .maxByOrNull { it.endedAtMs }
+        val trendSummary = org.tucsoncommunity.kokoho.posture.KokohoHubClient.trendSummaryForEntity(uuid)
+        val cachedTrendCard = org.tucsoncommunity.kokoho.posture.KokohoHubClient.derivedCardForEntity(uuid)
+        val cachedTrendFacets = org.tucsoncommunity.kokoho.posture.KokohoHubClient.facetsForEntity(uuid)
+        val remoteDetails = fetchedEntityDetailsByUuid[uuid]
+        if (fetchedEntityDetailsRequested.add(uuid)) {
+            org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchEntityDetails(this, uuid) { fetched ->
+                if (fetched != null && !isFinishing && !isDestroyed) {
+                    fetchedEntityDetailsByUuid[uuid] = fetched
+                    val cur = breadcrumbStack.peek()
+                    if (cur is DetailNode.Entity && cur.uuid.equals(uuid, ignoreCase = true)) {
+                        renderCurrentNode()
+                    }
+                }
+            }
+        }
         val witness = KokohoSignatures.getWitnessReport(this, uuid, approvedOnly = false)
+            ?: remoteDetails?.approvedWitness
         val photos = witness?.allPhotos().orEmpty()
 
         val localeCode = org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
@@ -521,6 +539,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         val isDroneHint = threat?.isDrone == true ||
             threat?.agency == KokohoAgency.DRONE ||
             graphEntity?.whatCode.equals("DRONE", ignoreCase = true) ||
+            trendSummary?.whatCode.equals("DRONE", ignoreCase = true) ||
+            cachedTrendCard?.subjectKindHint.equals("DRONE", ignoreCase = true) ||
             witness?.subjectKind.equals("DRONE", ignoreCase = true)
         val witnessAgency = witness
             ?.takeIf { it.isSighting }
@@ -530,6 +550,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         val agency = witnessAgency
             ?: threat?.agency
             ?: graphEntity?.agencyCode?.let { KokohoAgency.fromCode(it) }
+            ?: trendSummary?.category?.let { KokohoAgency.fromCode(it) }
             ?: cachedTrack?.category?.let { KokohoAgency.fromCode(it) }
             ?: KokohoAgency.UNKNOWN
         val highestTitle = when {
@@ -539,6 +560,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                 "Confirmed ${agency.friendlyLabel}: $sub"
             }
             graphEntity != null && graphEntity.displayTitle.isNotBlank() -> graphEntity.displayTitle
+            trendSummary != null && trendSummary.label.isNotBlank() -> trendSummary.label
             cachedTrack != null && cachedTrack.label.isNotBlank() -> cachedTrack.label
             cachedTrack != null -> "${agency.friendlyLabel} Aircraft"
             agency == KokohoAgency.SUSPICIOUS -> "Suspicious Unknown Vehicle"
@@ -558,9 +580,16 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
 
         val trackAnchor = cachedTrack?.points?.lastOrNull()
-        val lat = threat?.lat ?: witness?.lat ?: trackAnchor?.first
-        val lon = threat?.lon ?: witness?.lon ?: trackAnchor?.second
-        val isAirOrTrack = threat?.isAircraft == true || (threat == null && cachedTrack != null && agency != KokohoAgency.DRONE && !isDroneHint)
+        val lat = threat?.lat ?: witness?.lat ?: trackAnchor?.first ?: trendSummary?.estimatedLat?.takeIf { it.isFinite() }
+        val lon = threat?.lon ?: witness?.lon ?: trackAnchor?.second ?: trendSummary?.estimatedLon?.takeIf { it.isFinite() }
+        val isAirOrTrack = !isDroneHint && (
+            threat?.isAircraft == true ||
+                cachedTrendCard?.subjectKindHint.equals("AIRCRAFT", ignoreCase = true) ||
+                remoteDetails?.derivedCard?.subjectKindHint.equals("AIRCRAFT", ignoreCase = true) ||
+                trendSummary?.primaryFacetKey?.startsWith("adsb:", ignoreCase = true) == true ||
+                trendSummary?.primaryFacetKey?.startsWith("icao:", ignoreCase = true) == true ||
+                (threat == null && cachedTrack != null && agency != KokohoAgency.DRONE)
+            )
         val isDroneEntity = isDroneHint || agency == KokohoAgency.DRONE
         mapTargetIconKind = when {
             threat?.whatCode.equals("FACILITY", ignoreCase = true) -> MapIcons.BadgeIconKind.CAR
@@ -625,14 +654,25 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
 
         // Unified Entity Summary Card (joins Position & Confidence with Derived Entity Resolution)
-        val updatedMs = threat?.updatedAtMs ?: witness?.updatedAtMs ?: cachedTrack?.endedAtMs?.takeIf { it > 0L } ?: nowMs
+        val updatedMs = threat?.updatedAtMs
+            ?: witness?.updatedAtMs
+            ?: cachedTrack?.endedAtMs?.takeIf { it > 0L }
+            ?: trendSummary?.lastSeenMs?.takeIf { it > 0L }
+            ?: nowMs
         val ageText = KokohoPostureEngine.formatStalenessAge(nowMs - updatedMs)
-        val accText = KokohoPostureEngine.formatAccuracyRadius(this, threat?.uncertaintyRadiusM ?: if (cachedTrack != null) 25 else 40)
+        val accText = KokohoPostureEngine.formatAccuracyRadius(
+            this,
+            threat?.uncertaintyRadiusM
+                ?: trendSummary?.uncertaintyRadiusM?.toInt()?.takeIf { it > 0 }
+                ?: if (cachedTrack != null) 25 else 40
+        )
         val confPct = threat?.combinedConfidence ?: 90
         val confirmedEvidence = threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
 
         val resolvedDerivedCard = threat?.derivedCard
             ?: graphEntity?.derivedCard
+            ?: remoteDetails?.derivedCard
+            ?: cachedTrendCard
             ?: run {
                 val isUnattr = agency == KokohoAgency.UNKNOWN || agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.DRONE
                 val whatFallback = when {
@@ -755,7 +795,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                     lat = lat,
                     lon = lon,
                     isAirborneHint = isAirOrTrack && !isDroneEntity,
-                    isDroneHint = isDroneEntity
+                    isDroneHint = isDroneEntity,
+                    initialDerivedCard = resolvedDerivedCard
                 ) {
                     renderCurrentNode()
                 }
@@ -771,34 +812,139 @@ class DeviceDetailActivity : AppCompatActivity() {
         affiliationRow.addView(affValWrap)
         derivedCardView.addView(affiliationRow)
 
+        val allEntityFacets = ArrayList<String>().apply {
+            threat?.evidenceSources?.forEach { add(it.facetKey) }
+            addAll(cachedTrendFacets)
+            addAll(resolvedDerivedCard.constituentEmitterKeys)
+            resolvedDerivedCard.evidenceDescriptors.forEach { add(it.facetKey) }
+        }
+        fun facetVal(vararg prefixes: String): String? {
+            for (raw in allEntityFacets) {
+                val ft = raw.trim()
+                val fl = ft.lowercase(java.util.Locale.US)
+                for (p in prefixes) {
+                    if (fl.startsWith(p)) {
+                        val v = ft.substring(p.length).trim()
+                        if (v.isNotEmpty()) return v
+                    }
+                }
+            }
+            return null
+        }
+
         val makeModelJoined = listOfNotNull(resolvedDerivedCard.derivedMake, resolvedDerivedCard.derivedModel)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(" ")
-        if (makeModelJoined.isNotBlank()) {
-            addKeyValueRow(derivedCardView, "Make / Model", makeModelJoined)
-        }
         val primaryIdent = threat?.activePlate?.takeIf { it.isNotBlank() }
             ?: graphEntity?.activePlate?.takeIf { it.isNotBlank() }
             ?: resolvedDerivedCard.derivedIdentifier?.takeIf { it.isNotBlank() }
-        if (!primaryIdent.isNullOrBlank()) {
-            addKeyValueRow(derivedCardView, "Identifier / Plate", primaryIdent)
-        }
-        val priorPlatesList = (threat?.priorPlates.orEmpty() + graphEntity?.priorPlates.orEmpty())
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.equals(primaryIdent, ignoreCase = true) }
-            .distinct()
-        if (priorPlatesList.isNotEmpty()) {
-            addKeyValueRow(derivedCardView, "Prior Plates", priorPlatesList.joinToString(", "))
-        }
-        threat?.altitudeFtAgl?.let { altFt ->
-            addKeyValueRow(derivedCardView, "Altitude", if (isDroneEntity) "$altFt ft AGL" else "$altFt ft MSL")
+            ?: facetVal("adsb:tail:")
+        val resolvedOwner = witness?.ownerName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolvedDerivedCard.derivedOwner?.trim()?.takeIf { it.isNotEmpty() }
+            ?: facetVal("air:owner:")
+        val resolvedCallsign = witness?.callsign?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolvedDerivedCard.derivedCallsign?.trim()?.takeIf { it.isNotEmpty() }
+            ?: facetVal("air:callsign:", "adsb:callsign:", "call:")
+        val resolvedIcaoType = witness?.icaoType?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolvedDerivedCard.derivedIcaoType?.trim()?.takeIf { it.isNotEmpty() }
+            ?: facetVal("air:model:", "air:type:")
+        val resolvedIcaoHex = threat?.aircraftHex?.trim()?.takeIf { it.isNotEmpty() }
+            ?: facetVal("adsb:icao:", "icao:")?.uppercase(java.util.Locale.US)
+        val matchSource = facetVal("air:match_source:")
+        val regKind = facetVal("air:reg_kind:")?.lowercase(java.util.Locale.US)?.replace('_', ' ')
+            ?.replaceFirstChar { it.uppercaseChar() }
+
+        if (isAirOrTrack && !isDroneEntity) {
+            if (!primaryIdent.isNullOrBlank()) {
+                addKeyValueRow(derivedCardView, "Tail / Registration", primaryIdent.uppercase(java.util.Locale.US))
+            }
+            if (!resolvedOwner.isNullOrBlank()) {
+                val ownerDisp = if (!regKind.isNullOrBlank() && !resolvedOwner.contains(regKind, ignoreCase = true)) {
+                    "$resolvedOwner ($regKind)"
+                } else {
+                    resolvedOwner
+                }
+                addKeyValueRow(derivedCardView, "Registered Owner", ownerDisp)
+            }
+            val airTypeDisp = when {
+                makeModelJoined.isNotBlank() && !resolvedIcaoType.isNullOrBlank() &&
+                    !makeModelJoined.contains(resolvedIcaoType, ignoreCase = true) ->
+                    "$makeModelJoined ($resolvedIcaoType)"
+                makeModelJoined.isNotBlank() -> makeModelJoined
+                !resolvedIcaoType.isNullOrBlank() -> resolvedIcaoType
+                else -> ""
+            }
+            if (airTypeDisp.isNotBlank()) {
+                addKeyValueRow(derivedCardView, "Aircraft", airTypeDisp)
+            }
+            if (!resolvedCallsign.isNullOrBlank()) {
+                addKeyValueRow(derivedCardView, "Callsign", resolvedCallsign.uppercase(java.util.Locale.US))
+            }
+            if (!resolvedIcaoHex.isNullOrBlank()) {
+                addKeyValueRow(derivedCardView, "ICAO Hex", resolvedIcaoHex)
+            }
+            val flightParts = ArrayList<String>()
+            val altAgl = threat?.altAglFt?.toInt()
+                ?: trendSummary?.altAglFt?.toInt()
+                ?: cachedTrack?.altAglFt?.toInt()
+                ?: facetVal("air:alt_ft_agl:")?.toIntOrNull()
+            val altMsl = threat?.altitudeFtAgl ?: facetVal("air:alt_ft_msl:")?.toIntOrNull()
+            if (altAgl != null && altAgl >= 0) {
+                flightParts += "%,d ft AGL".format(java.util.Locale.US, altAgl)
+            } else if (altMsl != null && altMsl > 0) {
+                flightParts += "%,d ft MSL".format(java.util.Locale.US, altMsl)
+            }
+            val gsKt = facetVal("air:gs_kt:")?.toIntOrNull()
+                ?: (threat?.aircraftSpeedMps ?: trendSummary?.speedMps ?: cachedTrack?.speedMps)
+                    ?.takeIf { it.isFinite() && it > 0.5 }
+                    ?.let { (it * 1.943844).toInt() }
+            if (gsKt != null && gsKt > 0) {
+                flightParts += "$gsKt kt"
+            }
+            val phaseRaw = threat?.flightPhase
+                ?: trendSummary?.flightPhase
+                ?: cachedTrack?.flightPhase
+                ?: facetVal("air:flight_phase:")
+            if (!phaseRaw.isNullOrBlank()) {
+                val prettyPhase = phaseRaw.trim().lowercase(java.util.Locale.US)
+                    .split('_')
+                    .joinToString(" ") { w -> w.replaceFirstChar { it.uppercaseChar() } }
+                flightParts += prettyPhase
+            }
+            if (flightParts.isNotEmpty()) {
+                addKeyValueRow(derivedCardView, "Flight Profile", flightParts.joinToString(" · "))
+            }
+            if (!matchSource.isNullOrBlank()) {
+                addKeyValueRow(derivedCardView, "Attribution Basis", matchSource)
+            }
+        } else {
+            if (makeModelJoined.isNotBlank()) {
+                addKeyValueRow(derivedCardView, "Make / Model", makeModelJoined)
+            }
+            if (!primaryIdent.isNullOrBlank()) {
+                addKeyValueRow(derivedCardView, "Identifier / Plate", primaryIdent)
+            }
+            if (!resolvedOwner.isNullOrBlank()) {
+                addKeyValueRow(derivedCardView, "Owner / Operator", resolvedOwner)
+            }
+            val priorPlatesList = (threat?.priorPlates.orEmpty() + graphEntity?.priorPlates.orEmpty())
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(primaryIdent, ignoreCase = true) }
+                .distinct()
+            if (priorPlatesList.isNotEmpty()) {
+                addKeyValueRow(derivedCardView, "Prior Plates", priorPlatesList.joinToString(", "))
+            }
+            threat?.altitudeFtAgl?.let { altFt ->
+                addKeyValueRow(derivedCardView, "Altitude", if (isDroneEntity) "$altFt ft AGL" else "$altFt ft MSL")
+            }
         }
         addKeyValueRow(derivedCardView, "Accuracy", accText)
         addKeyValueRow(derivedCardView, "Last Detected", ageText)
         addKeyValueRow(derivedCardView, "Confidence", "$confPct% (${KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)})")
-        if (!threat?.capabilities.isNullOrEmpty()) {
-            addKeyValueRow(derivedCardView, "Capabilities", threat!!.capabilities.joinToString(" · "))
+        val allCaps = (threat?.capabilities.orEmpty() + remoteDetails?.capabilities.orEmpty()).distinct()
+        if (allCaps.isNotEmpty()) {
+            addKeyValueRow(derivedCardView, "Capabilities", allCaps.joinToString(" · "))
         }
         bodyContent.addView(derivedCardView)
 
@@ -859,7 +1005,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                             lat,
                             lon,
                             isAirborneHint = isAirOrTrack && !isDroneEntity,
-                            isDroneHint = isDroneEntity
+                            isDroneHint = isDroneEntity,
+                            initialDerivedCard = resolvedDerivedCard
                         )
                     },
                     KokohoJourneyUi.SubjourneyMenuItem("Bug Report") {
@@ -2087,7 +2234,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         lon: Double?,
         isAirborneHint: Boolean = false,
         isDroneHint: Boolean = false,
-        isFacilityHint: Boolean = false
+        isFacilityHint: Boolean = false,
+        initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null
     ) {
         KokohoReportWizard.open(
             activity = this,
@@ -2099,6 +2247,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             isAirborneHint = isAirborneHint,
             isDroneHint = isDroneHint,
             isFacilityHint = isFacilityHint,
+            initialDerivedCard = initialDerivedCard,
             requestPickPhoto = { cb ->
                 pendingPhotoCallback = cb
                 pickPhotoLauncher.launch("image/*")

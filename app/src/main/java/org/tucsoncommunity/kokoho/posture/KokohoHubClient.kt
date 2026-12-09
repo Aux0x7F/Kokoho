@@ -460,16 +460,48 @@ object KokohoHubClient {
         @SerializedName("mac_blocks") val macBlocks: List<RemoteMacBlockDto> = emptyList()
     )
 
+    data class CachedTrendSummary(
+        val entityUuid: String,
+        val primaryFacetKey: String,
+        val category: String,
+        val label: String,
+        val whatCode: String?,
+        val lastSeenMs: Long,
+        val estimatedLat: Double,
+        val estimatedLon: Double,
+        val uncertaintyRadiusM: Double,
+        val flightPhase: String?,
+        val altAglFt: Double?,
+        val speedMps: Double?,
+        val behaviorSummary: String?
+    )
+
     @Volatile private var latestTrendsTracks: List<RemoteFlightTrack> = emptyList()
     @Volatile private var latestHeatmapCells: List<RemoteHeatmapCell> = emptyList()
     @Volatile private var latestCheckpoints: List<KokohoGraphBridge.EpochCheckpoint> = emptyList()
     private val entityPrimaryFacetByUuid = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val entityFacetsByUuid = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private val entityThreatLevelByUuid = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val entityDerivedCardByUuid = java.util.concurrent.ConcurrentHashMap<String, DerivedEntityCardInfo>()
+    private val entityTrendSummaryByUuid = java.util.concurrent.ConcurrentHashMap<String, CachedTrendSummary>()
 
     fun cachedFlightTracks(): List<RemoteFlightTrack> = latestTrendsTracks
     fun cachedHeatmapCells(): List<RemoteHeatmapCell> = latestHeatmapCells
     fun cachedCheckpoints(): List<KokohoGraphBridge.EpochCheckpoint> = latestCheckpoints
+    fun derivedCardForEntity(entityUuid: String): DerivedEntityCardInfo? {
+        val norm = KokohoSignatures.normalizeEntityId(entityUuid)
+        if (norm.isBlank()) return null
+        entityDerivedCardByUuid[norm]?.let { return it }
+        entityDerivedCardByUuid[entityUuid]?.let { return it }
+        objects[norm]?.derivedCard?.normalized()?.let { return it }
+        objects[entityUuid]?.derivedCard?.normalized()?.let { return it }
+        return null
+    }
+    fun trendSummaryForEntity(entityUuid: String): CachedTrendSummary? {
+        val norm = KokohoSignatures.normalizeEntityId(entityUuid)
+        if (norm.isBlank()) return null
+        return entityTrendSummaryByUuid[norm] ?: entityTrendSummaryByUuid[entityUuid]
+    }
     fun threatLevelForEntity(entityUuid: String): Int? {
         if (entityUuid.isBlank()) return null
         entityThreatLevelByUuid[entityUuid]?.takeIf { it in 1..5 }?.let { return it }
@@ -901,6 +933,8 @@ object KokohoHubClient {
         entityPrimaryFacetByUuid.clear()
         entityFacetsByUuid.clear()
         entityThreatLevelByUuid.clear()
+        entityDerivedCardByUuid.clear()
+        entityTrendSummaryByUuid.clear()
         latestTrendsTracks = emptyList()
         latestHeatmapCells = emptyList()
         latestCheckpoints = emptyList()
@@ -920,6 +954,8 @@ object KokohoHubClient {
         entityPrimaryFacetByUuid.clear()
         entityFacetsByUuid.clear()
         entityThreatLevelByUuid.clear()
+        entityDerivedCardByUuid.clear()
+        entityTrendSummaryByUuid.clear()
         latestCheckpoints = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
@@ -1634,7 +1670,7 @@ object KokohoHubClient {
         }
     }
 
-    private fun applyTrendsSnapshotBody(
+    internal fun applyTrendsSnapshotBody(
         app: Context,
         body: String,
         nowMs: Long,
@@ -1796,12 +1832,36 @@ object KokohoHubClient {
                 )
             val allNormFacets = (listOf(normPrimaryFacet) + normFacetsList).filter { it.isNotEmpty() }.distinct()
             if (e.entityUuid.isNotBlank()) {
+                val normUuid = KokohoSignatures.normalizeEntityId(e.entityUuid)
                 if (normPrimaryFacet.isNotBlank()) {
                     entityPrimaryFacetByUuid[e.entityUuid] = normPrimaryFacet
+                    if (normUuid.isNotBlank()) entityPrimaryFacetByUuid[normUuid] = normPrimaryFacet
                 }
                 if (allNormFacets.isNotEmpty()) {
                     entityFacetsByUuid[e.entityUuid] = allNormFacets
+                    if (normUuid.isNotBlank()) entityFacetsByUuid[normUuid] = allNormFacets
                 }
+                e.derivedCard?.normalized()?.let { dc ->
+                    entityDerivedCardByUuid[e.entityUuid] = dc
+                    if (normUuid.isNotBlank()) entityDerivedCardByUuid[normUuid] = dc
+                }
+                val summary = CachedTrendSummary(
+                    entityUuid = normUuid.ifBlank { e.entityUuid },
+                    primaryFacetKey = normPrimaryFacet,
+                    category = resolvedCategory,
+                    label = e.label,
+                    whatCode = e.whatCode,
+                    lastSeenMs = e.lastSeenMs,
+                    estimatedLat = e.estimatedLat,
+                    estimatedLon = e.estimatedLon,
+                    uncertaintyRadiusM = e.uncertaintyRadiusM,
+                    flightPhase = e.flightPhase,
+                    altAglFt = e.altAglFt,
+                    speedMps = e.speedMps,
+                    behaviorSummary = e.behaviorSummary
+                )
+                entityTrendSummaryByUuid[e.entityUuid] = summary
+                if (normUuid.isNotBlank()) entityTrendSummaryByUuid[normUuid] = summary
             }
             val trendSpatialRes = SpatialResolution.fromWire(e.spatialResolution)
             val trendThreatLevel = if (e.threatLevel in 1..5) e.threatLevel else 1
@@ -2690,6 +2750,13 @@ object KokohoHubClient {
                         if (approved != null) {
                             KokohoSignatures.mergeRemoteWitnessReports(app, listOf(approved))
                         }
+                        val normCard = dto.entity?.derivedCard?.normalized()
+                        if (normCard != null) {
+                            val normKey = KokohoSignatures.normalizeEntityId(dto.targetKey.ifBlank { targetKey })
+                            if (normKey.isNotBlank()) {
+                                entityDerivedCardByUuid[normKey] = normCard
+                            }
+                        }
                         FetchedEntityDetails(
                             targetKey = dto.targetKey.ifBlank { targetKey },
                             approvedWitness = approved,
@@ -2698,7 +2765,7 @@ object KokohoHubClient {
                             corroborationCount = dto.entity?.corroborationCount ?: 1,
                             capabilities = dto.capabilities,
                             recentTracks = dto.recentTracks,
-                            derivedCard = dto.entity?.derivedCard?.normalized()
+                            derivedCard = normCard
                         )
                     } else null
                 } else null
