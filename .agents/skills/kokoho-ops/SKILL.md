@@ -51,6 +51,7 @@ sudo bash -c "chown tc-kokoho-hub:root /var/lib/tucsoncommunity/kokoho/hub/kokoh
 
 ## 3. Verification (Positive, Negative, Data & Host Hygiene)
 - Always include `&include_military=1` when checking `/v1/trends`.
+- **Retroactive `reconsider-v3` Parity & Persisted-Entity Proof**: Every newly learned dedup, spatial, or classification fix MUST be wired into `reconsider-v3` so past persisted records are redetermined honestly (no "future-only" fixes). After running `reconsider-v3` on `kokoho-next`, explicitly query live `/v1/trends` for the exact motivating persisted entity UUIDs (confirming ghosts disappeared and inflated radii shrank), AND after USB install + selective cache reset, verify both the phone's resynced `kokoho_v2.db` and real screen render (`adb screencap`) before declaring fixed.
 - Verify `200` on `kokoho-next` `/`, `/healthz`, `/guide`, `/v1/sync/p1-plates`, `/v1/trends?hours=168&include_military=1` (plus `min_threat=4` filter and `spatial_resolution`/`threat_level` coverage).
 - Verify `401` unauthenticated on `/v1/update/next`, `/v1/update/next/kokoho-next-debug.apk`, `/v1/issues`, `/v1/bugs`, `/v1/sync/tier/p2_sector_dir`, AND verify `200` with `seat-006` wallet on BOTH `GET /v1/update/next` (confirming `"version"` and `"version_code"`) AND `HEAD` on the exact `apk_url` returned in that JSON payload.
 - Verify `200` on untouched production `kokoho.tucsoncommunity.online` and sibling tenants (`tucsoncommunity.online`, `foodarmy.tucsoncommunity.online/privacy`, `kindragon.tucsoncommunity.online`).

@@ -1011,7 +1011,7 @@ object KokohoSnapshotPublisher {
                         isDerived = cand.isDerived,
                         localSightings = cand.localSightings,
                         ssidHint = cand.ssidHint,
-                        adapterSource = cand.adapterSource,
+                        adapterSource = KokohoPostureEngine.calibratedGraphAdapterSource(cand.adapterSource),
                         obsTimestampMs = cand.obsTimestampMs
                     )
                 }

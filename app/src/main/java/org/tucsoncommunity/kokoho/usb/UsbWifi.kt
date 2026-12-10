@@ -759,6 +759,8 @@ object UsbWifi {
         s.status = "USB WiFi (${chip.name}) · starting…"
         sessions += s
         UsbSensorSupervisor.onUsbConnected(supervisorSourceId(d.deviceName), context)
+        WifiAdapterCalibrator.init(context)
+        WifiAdapterCalibrator.setActiveUsbAdapter("%04x:%04x".format(d.vendorId, d.productId))
         org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiConnected(d.deviceName, chip.name)
         log("Starting ${chip.name} (${"%04x:%04x".format(d.vendorId, d.productId)}) - Kokoho ${org.tucsoncommunity.kokoho.BuildConfig.VERSION_NAME}, " +
             "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}" +

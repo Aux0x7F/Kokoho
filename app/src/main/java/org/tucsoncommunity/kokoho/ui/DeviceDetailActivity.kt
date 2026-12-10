@@ -1125,11 +1125,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                 .mapNotNull { it.groupValues[1].toIntOrNull() }
                 .maxOrNull()
             val sightingsCount = (threat?.sightingCount ?: 0).coerceAtLeast(0)
-            val nearbyFacilityName = if (lat != null && lon != null) {
+            val nearbyFacilityName = if (lat != null && lon != null &&
+                (threat?.uncertaintyRadiusM ?: Int.MAX_VALUE) <= RfMap.FACILITY_AGENT_MERGE_MAX_UNCERTAINTY_M
+            ) {
                 KokohoDirectory.visibleLocations(this)
                     .filter { !it.isSuspected }
                     .minByOrNull { DeviceRegistry.metersBetween(lat, lon, it.lat, it.lon) }
-                    ?.takeIf { DeviceRegistry.metersBetween(lat, lon, it.lat, it.lon) <= RfMap.FACILITY_AGENT_RADIUS_M }
+                    ?.takeIf { DeviceRegistry.metersBetween(lat, lon, it.lat, it.lon) <= RfMap.FACILITY_AGENT_MERGE_RADIUS_M }
                     ?.title
             } else {
                 null
@@ -1898,7 +1900,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(infoCard)
 
-        // Present Agents (N): live BLE tactical radios and BWCs localized inside this facility's footprint
+        // Present Agents (N): live BLE tactical radios and BWCs localized honestly inside this facility's footprint
         // (strictly distinct from parked vehicles, which remain on streets/parking lots).
         val presentAgents = KokohoPostureEngine.peekImmediateMapSnapshot(this).mapThreats
             .filter { t ->
@@ -1906,7 +1908,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                 val tLon = t.lon
                 tLat != null && tLon != null &&
                     RfMap.isFacilityPresentAgentThreat(t) &&
-                    DeviceRegistry.metersBetween(tLat, tLon, loc.lat, loc.lon) <= RfMap.FACILITY_AGENT_RADIUS_M
+                    t.uncertaintyRadiusM <= RfMap.FACILITY_AGENT_MERGE_MAX_UNCERTAINTY_M &&
+                    DeviceRegistry.metersBetween(tLat, tLon, loc.lat, loc.lon) <= RfMap.FACILITY_AGENT_MERGE_RADIUS_M
             }
             .sortedByDescending { it.lastSeenMs }
         if (presentAgents.isNotEmpty()) {
@@ -1917,7 +1920,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                 val agentTitle = KokohoSignatures.formatHighestOrderTitle(agent, null)
                 val staleness = KokohoPostureEngine.formatStaleness(nowPresentMs, agent.lastSeenMs)
                 val macHint = agent.hardwareIdentifier?.takeIf { it.isNotBlank() }
-                val subText = listOfNotNull(macHint, staleness).joinToString(" · ")
+                val accHint = "±${KokohoPostureEngine.formatShortDistance(this, agent.uncertaintyRadiusM)}"
+                val subText = listOfNotNull(macHint, accHint, staleness).joinToString(" · ")
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL

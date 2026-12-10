@@ -59,14 +59,18 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private val PAREN_CLAUSE_REGEX = Regex("\\s*\\([^)]*\\)")
         private val compactPuckLabelMemo = java.util.concurrent.ConcurrentHashMap<String, String>(256)
 
-        const val FACILITY_AGENT_RADIUS_M = 160.0
+        const val FACILITY_AGENT_MERGE_RADIUS_M = 85.0
+        const val FACILITY_AGENT_RADIUS_M = FACILITY_AGENT_MERGE_RADIUS_M
+        const val FACILITY_AGENT_UNMERGE_RADIUS_M = 95.0
+        const val FACILITY_AGENT_MERGE_MAX_UNCERTAINTY_M = 95
         const val FACILITY_AGENT_SPLIT_ZOOM = 16.5
         const val FACILITY_AGENT_PRECISE_MAX_RADIUS_M = 90
         const val FACILITY_AGENT_MIN_SEPARATION_M = 25.0
 
         internal data class FacilityAgentPartition(
             val visibleGroundThreats: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>,
-            val presentAgentsByFacilityId: Map<String, List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>>
+            val presentAgentsByFacilityId: Map<String, List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>>,
+            val mergedAgentRings: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> = emptyList()
         )
 
         /**
@@ -104,13 +108,18 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
 
         /**
-         * Partitions ground threats against confirmed known facilities for zoom-aware `Present Agents (N)`:
-         * - Below [FACILITY_AGENT_SPLIT_ZOOM] (`16.5`), BLE tactical radios and BWCs within
-         *   [FACILITY_AGENT_RADIUS_M] (`160 m`) of a confirmed facility roll into that facility's
-         *   `Present Agents (N)` count badge instead of stacking overlapping pucks on top of the building.
-         * - At [FACILITY_AGENT_SPLIT_ZOOM] (`>= 16.5`), individual radios that are precise enough
-         *   (`uncertaintyRadiusM <= 90 m`) or separated by `>= 25 m` from sibling radios render distinctly.
-         * - Vehicles ALWAYS stay in [FacilityAgentPartition.visibleGroundThreats] (parking lots / streets / garages).
+         * Partitions ground threats against confirmed known facilities for honest, zoom-aware `Present Agents (N)`:
+         * - A portable radio / BWC only merges into a confirmed facility's `Present Agents (N)` when
+         *   its centroid is within [FACILITY_AGENT_MERGE_RADIUS_M] (`85 m`) AND its uncertainty is
+         *   honest/precise enough (`uncertaintyRadiusM <= 95 m`) so an imprecise `160 m` blob is never
+         *   falsely claimed to be inside the building.
+         * - When a merged agent moves past [FACILITY_AGENT_UNMERGE_RADIUS_M] (`> 95 m`), it naturally
+         *   unmerges into a standalone puck (same proximity/separation semantics as vehicle dismount).
+         * - Even while merged into a facility puck below [FACILITY_AGENT_SPLIT_ZOOM] (`16.5`), every
+         *   merged agent is ALSO returned in [FacilityAgentPartition.mergedAgentRings] so its honest
+         *   accuracy centroid ring remains rendered on the map.
+         * - At [FACILITY_AGENT_SPLIT_ZOOM] (`>= 16.5`), precise or separated radios also render as
+         *   distinct pucks. Vehicles ALWAYS stay in [FacilityAgentPartition.visibleGroundThreats].
          */
         internal fun partitionFacilityPresentAgents(
             groundThreats: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>,
@@ -119,19 +128,20 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         ): FacilityAgentPartition {
             val confirmedFacilities = facilities.filter { !it.isSuspected }
             if (confirmedFacilities.isEmpty() || groundThreats.isEmpty()) {
-                return FacilityAgentPartition(groundThreats, emptyMap())
+                return FacilityAgentPartition(groundThreats, emptyMap(), emptyList())
             }
             val presentByFac = LinkedHashMap<String, MutableList<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>>()
             val assignedFacByUuid = HashMap<String, String>()
             for (t in groundThreats) {
                 if (!isFacilityPresentAgentThreat(t)) continue
+                if (t.uncertaintyRadiusM > FACILITY_AGENT_MERGE_MAX_UNCERTAINTY_M) continue
                 val tLat = t.lat ?: continue
                 val tLon = t.lon ?: continue
                 var bestLoc: org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation? = null
                 var bestDist = Double.MAX_VALUE
                 for (loc in confirmedFacilities) {
                     val d = DeviceRegistry.metersBetween(tLat, tLon, loc.lat, loc.lon)
-                    if (d <= FACILITY_AGENT_RADIUS_M && d < bestDist) {
+                    if (d <= FACILITY_AGENT_MERGE_RADIUS_M && d < bestDist) {
                         bestDist = d
                         bestLoc = loc
                     }
@@ -142,7 +152,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 }
             }
             if (assignedFacByUuid.isEmpty()) {
-                return FacilityAgentPartition(groundThreats, emptyMap())
+                return FacilityAgentPartition(groundThreats, emptyMap(), emptyList())
             }
             val distinctHighZoomUuids = HashSet<String>()
             if (zoom >= FACILITY_AGENT_SPLIT_ZOOM) {
@@ -165,7 +175,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val visibleGround = groundThreats.filter { t ->
                 t.uuid !in assignedFacByUuid || t.uuid in distinctHighZoomUuids
             }
-            return FacilityAgentPartition(visibleGround, presentByFac)
+            val mergedRings = groundThreats.filter { t ->
+                t.uuid in assignedFacByUuid && t.uuid !in distinctHighZoomUuids
+            }
+            return FacilityAgentPartition(visibleGround, presentByFac, mergedRings)
         }
 
         /**
@@ -1103,8 +1116,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         map.setData(source, json)
     }
 
-    /** Devices (and their radius circles); returns what was drawn. */
-    fun drawPins(shown: List<MapPin>) {
+    /** Devices (and their radius circles, plus any merged-agent honest centroid rings); returns what was drawn. */
+    fun drawPins(shown: List<MapPin>, extraCircles: List<MapPin> = emptyList()) {
         if (!ready()) return
         pins = shown.associateBy { it.mac }
         set(DEVICES, shown.map { p ->
@@ -1129,7 +1142,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "isFacility" to isFacPin
             )
         })
-        val circlePins = shown.filter { it.radiusM != null && it.radiusM > 0.0 }
+        val circlePins = shown.filter { it.radiusM != null && it.radiusM > 0.0 } +
+            extraCircles.filter { it.radiusM != null && it.radiusM > 0.0 }
+        val streetZoom = map.camera.zoom >= 15.0
         set(PRECISION, circlePins.map { p ->
             val pRad = p.radiusM!!
             var overlapCount = 0
@@ -1142,12 +1157,20 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 }
             }
             val k = overlapCount.coerceAtLeast(1)
-            // Hard ceiling: k stacked circles composite to 1 - (1 - alpha)^k <= 0.80 (80% maximum opacity).
-            val perCircleFillCap = 1.0 - Math.pow(0.20, 1.0 / k.toDouble())
+            // Keep street-level roads and buildings readable through stacked circles:
+            // street zoom (>= 15.0) caps cumulative stacked fill at <= 0.24 (vs legacy 0.80 solid flood);
+            // wider zoom caps cumulative fill at <= 0.38, while strokes stay crisp.
+            val maxCumFill = if (streetZoom) 0.24 else 0.38
+            val perCircleFillCap = 1.0 - Math.pow(1.0 - maxCumFill, 1.0 / k.toDouble())
             val baseOp = p.opacity.coerceIn(0.0, 1.0)
-            val baseFill = (if (p.isDroneDome) 0.34 else 0.38) * baseOp
-            val fillOpacity = kotlin.math.min(baseFill, perCircleFillCap).coerceIn(0.025, 0.80)
-            val lineOpacity = (0.78 * baseOp / kotlin.math.sqrt(k.toDouble())).coerceIn(0.16, 0.80)
+            val baseFill = (when {
+                streetZoom && p.isDroneDome -> 0.14
+                streetZoom -> 0.11
+                p.isDroneDome -> 0.22
+                else -> 0.20
+            }) * baseOp
+            val fillOpacity = kotlin.math.min(baseFill, perCircleFillCap).coerceIn(0.025, maxCumFill)
+            val lineOpacity = ((if (streetZoom) 0.65 else 0.72) * baseOp / kotlin.math.sqrt(k.toDouble())).coerceIn(0.18, 0.76)
             GeoJson.feature(
                 GeoJson.polygon(MapGeo.circle(p.lat, p.lon, pRad, n = 32)),
                 "color" to hex(p.color),
@@ -2089,8 +2112,36 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     agencyId = "PANIC"
                 )
             }
+        val mergedAgentRingPins = facilityAgentPartition.mergedAgentRings.mapNotNull { t ->
+            val aLat = t.lat ?: return@mapNotNull null
+            val aLon = t.lon ?: return@mapNotNull null
+            val ageMs = (nowMs - t.lastSeenMs).coerceAtLeast(0L)
+            val baseR = t.mapCircleRadiusM.coerceAtLeast(24)
+            val ringOpacity = org.tucsoncommunity.kokoho.posture.KokohoSignatures.mapCorroborationOpacity(
+                activity,
+                ageMs,
+                t.sightingCount.coerceAtLeast(1),
+                t.evidenceCount.coerceAtLeast(1),
+                baseR
+            ).toDouble()
+            MapPin(
+                mac = "kokoho:agent-ring:${t.uuid}",
+                lat = aLat,
+                lon = aLon,
+                label = "",
+                flagged = false,
+                color = t.agency.mapColorArgb,
+                details = "",
+                radiusM = baseR.toDouble(),
+                whereNote = "",
+                showDot = false,
+                opacity = ringOpacity,
+                iconKind = MapIcons.BadgeIconKind.AGENT,
+                agencyId = t.agency.id
+            )
+        }
         val allShownPins = shown + droneDomePins + aircraftDomePins + panicPins
-        drawPins(allShownPins)
+        drawPins(allShownPins, extraCircles = mergedAgentRingPins)
         drawTravelCorridors(windowFilteredThreats)
 
         set(WAZE, emptyList())

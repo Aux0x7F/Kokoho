@@ -52,32 +52,73 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.bearingDeg
  * anchoring, RF-only/pass-by heuristics, stationary Wi-Fi eviction, and monitor proximity gates.
  */
 object KokohoThreatFusionHelpers {
-    fun normalizeWifiSignalDbForAdapter(rawRssiDbm: Int, adapterSource: String?): Int =
-        if (adapterSource.equals("USB_WIFI", ignoreCase = true)) {
-            (rawRssiDbm + USB_WIFI_GAIN_OFFSET_DB).coerceIn(-108, -20)
-        } else {
-            rawRssiDbm
+    /**
+     * Maps raw adapter RSSI onto phone-equivalent calibrated dBm:
+     * - For `USB_WIFI`, prefers a direct concurrent (`<= 4s`) phone-internal Wi-Fi RSSI for the same
+     *   [mac] when available; otherwise subtracts the live per-adapter/per-band gain offset tracked by
+     *   [org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator] (falling back to the cold-start prior).
+     * - All other sources (`INTERNAL_WIFI`, `BLE`, `CALIBRATED_WIFI`, `SDR_SWEEP`) pass through unchanged.
+     */
+    fun normalizeWifiSignalDbForAdapter(
+        rawRssiDbm: Int,
+        adapterSource: String?,
+        freqMhz: Int? = null,
+        mac: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        if (!adapterSource.equals("USB_WIFI", ignoreCase = true)) {
+            return rawRssiDbm
         }
+        val directInternal = mac?.let {
+            org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recentInternalRssi(it, nowMs)
+        }
+        if (directInternal != null) {
+            return directInternal.coerceIn(-108, -20)
+        }
+        return org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.normalizeUsbWifiRssi(
+            rawUsbRssiDbm = rawRssiDbm,
+            freqMhz = freqMhz,
+            nowMs = nowMs
+        )
+    }
+
+    /**
+     * Returns the adapter source tag to pass into `kokoho-graph` and Hub ingest after Android has
+     * ALREADY normalized `USB_WIFI` RSSI via [normalizeWifiSignalDbForAdapter], preventing the legacy
+     * double-subtraction bug where `kokoho-graph` subtracted `-10 dB` a second time.
+     */
+    fun calibratedGraphAdapterSource(rawAdapterSource: String?): String {
+        val s = rawAdapterSource?.trim().orEmpty()
+        return if (s.equals("USB_WIFI", ignoreCase = true)) "CALIBRATED_WIFI" else s.ifEmpty { "INTERNAL_WIFI" }
+    }
 
     fun resolveDeviceAdapterSource(
         snap: DeviceRegistry.Snapshot,
         nowMs: Long = snap.lastSeen
     ): String {
         val normMac = KokohoSignatures.normalizeMac(snap.mac)
+        // Prefer the true latest radio that produced the most recent sample for this MAC so an
+        // internal phone Wi-Fi reading is NEVER mis-tagged as USB_WIFI just because USB heard it earlier.
+        val latest = org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.latestRadioSource(normMac, nowMs)
+            ?: org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.latestRadioSource(snap.mac, nowMs)
+        if (latest != null) {
+            return when (latest) {
+                org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.RadioSource.INTERNAL_WIFI -> "INTERNAL_WIFI"
+                org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.RadioSource.USB_WIFI -> "USB_WIFI"
+                org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.RadioSource.BLE -> "BLE"
+            }
+        }
+        if (snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.BLE &&
+            org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI !in snap.sources
+        ) {
+            return "BLE"
+        }
         val usbHeard = org.tucsoncommunity.kokoho.usb.HeardBy.usb.recent(snap.mac, nowMs) ||
             org.tucsoncommunity.kokoho.usb.HeardBy.usb.recent(normMac, nowMs) ||
-            org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.recent(snap.mac, nowMs) ||
-            org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.recent(normMac, nowMs) ||
             org.tucsoncommunity.kokoho.usb.HeardBy.tag(snap.mac, snap.source, snap.name).contains("USB", ignoreCase = true) ||
             snap.facts.any { (k, v) -> k.contains("USB", ignoreCase = true) || v.contains("USB", ignoreCase = true) }
         if (usbHeard) return "USB_WIFI"
-        return if (snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.BLE &&
-            org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI !in snap.sources
-        ) {
-            "BLE"
-        } else {
-            "INTERNAL_WIFI"
-        }
+        return "INTERNAL_WIFI"
     }
 
     fun snapshotUptimeMs(snap: DeviceRegistry.Snapshot): Long? {

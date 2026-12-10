@@ -357,7 +357,13 @@ object KokohoDroneClassifier {
 
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter)
+            val snapNormRssi = normalizeWifiSignalDbForAdapter(
+                rawRssiDbm = snap.rssi,
+                adapterSource = snapAdapter,
+                freqMhz = snap.advert?.wifi?.frequencyMhz,
+                mac = normMac,
+                nowMs = nowMs
+            )
             val cleanUasId = rid?.uasId?.trim()?.filter { it.isLetterOrDigit() }?.uppercase(Locale.US)?.takeIf { it.length >= 6 }
             val facetKey = "uas:mac:$normMac"
             val droneLat = rid?.latitude ?: snap.place?.lat ?: userLoc?.latitude
@@ -518,7 +524,7 @@ object KokohoDroneClassifier {
                     localSightings = snap.sightings.coerceAtLeast(1),
                     ssidHint = snap.name,
                     obsTimestampMs = snap.lastSeen,
-                    adapterSource = snapAdapter,
+                    adapterSource = KokohoPostureEngine.calibratedGraphAdapterSource(snapAdapter),
                     uptimeMs = snapshotUptimeMs(snap)
                 )
             }

@@ -398,6 +398,12 @@ object SensorHealthSupervisor {
 
     // ---- USB Wi-Fi ----
 
+    private fun formatUsbWifiHealthyDetail(nowMs: Long): String {
+        val chips = activeUsbWifiDevices.values.joinToString(" + ").ifBlank { "USB Wi-Fi" }
+        val cal = org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.formatCalibrationSummary(nowMs)
+        return "$chips · $cal"
+    }
+
     fun onUsbWifiConnected(deviceName: String, chipName: String, nowMs: Long = clockMs()) {
         val snap = synchronized(lock) {
             activeUsbWifiDevices[deviceName] = chipName
@@ -405,7 +411,7 @@ object SensorHealthSupervisor {
                 kind = SensorKind.USB_WIFI,
                 health = SensorHealth.Healthy,
                 active = true,
-                detail = activeUsbWifiDevices.values.joinToString(" + "),
+                detail = formatUsbWifiHealthyDetail(nowMs),
                 nowMs = nowMs
             )
         }
@@ -425,7 +431,7 @@ object SensorHealthSupervisor {
                 kind = SensorKind.USB_WIFI,
                 health = SensorHealth.Healthy,
                 active = true,
-                detail = activeUsbWifiDevices.values.joinToString(" + "),
+                detail = formatUsbWifiHealthyDetail(nowMs),
                 nowMs = nowMs
             )
         }

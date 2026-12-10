@@ -551,6 +551,7 @@ class ScanForegroundService : Service() {
         super.onCreate()
         activeInstance = this
         NotificationHelper.createChannels(this)
+        org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.init(this)
         org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.attachContext(this)
         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.attachToService(this)
         serviceScope.launch(Dispatchers.IO) {
@@ -1022,6 +1023,16 @@ class ScanForegroundService : Service() {
     /** Something the phone's own Bluetooth or Wi-Fi chip heard. */
     private fun processPhone(a: Advert) {
         HeardBy.phone.mark(a.mac)
+        if (a.source == Advert.Source.WIFI) {
+            org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordInternalWifi(
+                mac = a.mac,
+                freqMhz = a.wifi?.frequencyMhz,
+                rssiDbm = a.rssi,
+                nowMs = a.timestamp
+            )
+        } else {
+            org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordBle(a.mac, a.timestamp)
+        }
         process(a)
     }
 
@@ -1264,6 +1275,12 @@ class ScanForegroundService : Service() {
         val now = System.currentTimeMillis()
         val mac = org.tucsoncommunity.kokoho.util.MacUtil.normalize(m.mac)
         org.tucsoncommunity.kokoho.usb.HeardBy.usb.mark(mac, now)
+        org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordUsbWifi(
+            mac = mac,
+            freqMhz = m.frequencyMhz,
+            rssiDbm = m.rssi,
+            nowMs = now
+        )
         if (!m.ssid.isNullOrBlank()) {
             org.tucsoncommunity.kokoho.usb.UsbWifi.onWifiSsidCaptured(mac, now)
         } else if (m.isAccessPoint) {
@@ -1299,6 +1316,7 @@ class ScanForegroundService : Service() {
     private fun processUsbBt(r: org.tucsoncommunity.kokoho.usb.UsbBluetooth.Report) {
         val a = AdvertFactory.fromHci(r)
         org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.mark(a.mac, a.timestamp)
+        org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordBle(a.mac, a.timestamp)
         process(a)
     }
 

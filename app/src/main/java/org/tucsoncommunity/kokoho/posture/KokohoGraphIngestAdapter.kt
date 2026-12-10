@@ -34,6 +34,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveDroneRidLab
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveRfCoords
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.estimateRssiDistanceMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.haversineMeters
+import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.calibratedGraphAdapterSource
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.normalizeWifiSignalDbForAdapter
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveDeviceAdapterSource
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.updatePeakCpaAnchor
@@ -251,14 +252,24 @@ object KokohoGraphIngestAdapter {
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             val groupKey = KokohoSignatures.routerRadioGroupKey(normMac)
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter)
+            val snapGraphAdapter = calibratedGraphAdapterSource(snapAdapter)
+            val snapNormRssi = normalizeWifiSignalDbForAdapter(
+                rawRssiDbm = snap.rssi,
+                adapterSource = snapAdapter,
+                freqMhz = snap.advert?.wifi?.frequencyMhz,
+                mac = normMac,
+                nowMs = nowMs
+            )
             val freshUserLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
             val obsLat = snap.broadcast?.lat ?: snap.located?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: freshUserLoc?.latitude
             val obsLon = snap.broadcast?.lon ?: snap.located?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: freshUserLoc?.longitude
             val directTargetLat = snap.broadcast?.lat ?: snap.located?.lat
             val directTargetLon = snap.broadcast?.lon ?: snap.located?.lon
-            val effObsLat = snap.lastPosition?.lat ?: userLat ?: snap.place?.lat ?: obsLat
-            val effObsLon = snap.lastPosition?.lon ?: userLon ?: snap.place?.lon ?: obsLon
+            // Stale-GPS guard: NEVER fall back to live `userLat`/`userLon` on a stale cached snapshot
+            // (`abs(nowMs - snap.lastSeen) > 5s`); doing so stamps old `-98 dBm` BLE readings onto the
+            // user's current position kilometers down the road!
+            val effObsLat = snap.lastPosition?.lat ?: freshUserLoc?.latitude ?: snap.place?.lat ?: obsLat
+            val effObsLon = snap.lastPosition?.lon ?: freshUserLoc?.longitude ?: snap.place?.lon ?: obsLon
             if (snap.remoteId == null && normMac !in droneNormMacs && KokohoSignatures.isDjiConsumerHandheld(snap.mac, snap.name, snap.vendor)) {
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = snap.lastSeen.coerceAtLeast(1L),
@@ -270,7 +281,7 @@ object KokohoGraphIngestAdapter {
                     observerLon = effObsLon,
                     observerSpeedMps = observerSpeedMps,
                     isFalsePositive = true,
-                    adapterSource = snapAdapter
+                    adapterSource = snapGraphAdapter
                 )
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = snap.lastSeen.coerceAtLeast(1L),
@@ -282,7 +293,7 @@ object KokohoGraphIngestAdapter {
                     observerLon = effObsLon,
                     observerSpeedMps = observerSpeedMps,
                     isFalsePositive = true,
-                    adapterSource = snapAdapter
+                    adapterSource = snapGraphAdapter
                 )
                 continue
             }
@@ -324,7 +335,7 @@ object KokohoGraphIngestAdapter {
                         uptimeMs = uptimeMs,
                         isOpenWifi = isOpenWifi,
                         observerSpeedMps = observerSpeedMps,
-                        adapterSource = snapAdapter
+                        adapterSource = snapGraphAdapter
                     )
                     if (rid?.operatorLatitude != null && rid.operatorLongitude != null) {
                         obsBatch += KokohoGraphBridge.Observation(
@@ -337,7 +348,7 @@ object KokohoGraphIngestAdapter {
                             observerLat = effObsLat,
                             observerLon = effObsLon,
                             observerSpeedMps = observerSpeedMps,
-                            adapterSource = snapAdapter
+                            adapterSource = snapGraphAdapter
                         )
                     }
                 }
@@ -370,7 +381,7 @@ object KokohoGraphIngestAdapter {
                         uptimeMs = uptimeMs,
                         isOpenWifi = isOpenWifi,
                         observerSpeedMps = observerSpeedMps,
-                        adapterSource = snapAdapter
+                        adapterSource = snapGraphAdapter
                     )
                 }
                 continue
@@ -458,7 +469,7 @@ object KokohoGraphIngestAdapter {
                     uptimeMs = uptimeMs,
                     isOpenWifi = isOpenWifi,
                     observerSpeedMps = observerSpeedMps,
-                    adapterSource = snapAdapter
+                    adapterSource = snapGraphAdapter
                 )
                 continue
             }
@@ -520,7 +531,7 @@ object KokohoGraphIngestAdapter {
                             lat = obsLat,
                             lon = obsLon,
                             isFalsePositive = true,
-                            adapterSource = snapAdapter
+                            adapterSource = snapGraphAdapter
                         )
                     }
                     continue
@@ -536,8 +547,15 @@ object KokohoGraphIngestAdapter {
                     }
                 }.ifEmpty { listOf(snap) }
                 val groupAdapter = if (coincidentSiblings.any { resolveDeviceAdapterSource(it, nowMs) == "USB_WIFI" }) "USB_WIFI" else snapAdapter
+                val groupGraphAdapter = calibratedGraphAdapterSource(groupAdapter)
                 val coincidentNormRssi = coincidentSiblings.maxOfOrNull {
-                    normalizeWifiSignalDbForAdapter(it.rssi, resolveDeviceAdapterSource(it, nowMs))
+                    normalizeWifiSignalDbForAdapter(
+                        rawRssiDbm = it.rssi,
+                        adapterSource = resolveDeviceAdapterSource(it, nowMs),
+                        freqMhz = it.advert?.wifi?.frequencyMhz,
+                        mac = KokohoSignatures.normalizeMac(it.mac),
+                        nowMs = nowMs
+                    )
                 } ?: snapNormRssi
                 val coincidentSeenAtMs = snap.lastSeen
                 updatePeakCpaAnchor(
@@ -607,7 +625,7 @@ object KokohoGraphIngestAdapter {
                     uptimeMs = if (isFacilityGroup) null else uptimeMs?.takeIf { (isGenericRouter && !hasColocatedTacticalKit) || it > 48L * 3_600_000L },
                     isOpenWifi = if (isFacilityGroup) false else isOpenWifi,
                     observerSpeedMps = observerSpeedMps,
-                    adapterSource = groupAdapter
+                    adapterSource = groupGraphAdapter
                 )
             }
         }

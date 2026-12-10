@@ -1148,7 +1148,15 @@ object KokohoPostureEngine {
 
     // ---- Facade Delegates -> KokohoThreatFusionHelpers ----
 
-    fun normalizeWifiSignalDbForAdapter(rawRssiDbm: Int, adapterSource: String?): Int = KokohoThreatFusionHelpers.normalizeWifiSignalDbForAdapter(rawRssiDbm, adapterSource)
+    fun normalizeWifiSignalDbForAdapter(
+        rawRssiDbm: Int,
+        adapterSource: String?,
+        freqMhz: Int? = null,
+        mac: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int = KokohoThreatFusionHelpers.normalizeWifiSignalDbForAdapter(rawRssiDbm, adapterSource, freqMhz, mac, nowMs)
+    fun calibratedGraphAdapterSource(rawAdapterSource: String?): String =
+        KokohoThreatFusionHelpers.calibratedGraphAdapterSource(rawAdapterSource)
     fun resolveDeviceAdapterSource(
         snap: DeviceRegistry.Snapshot,
         nowMs: Long = snap.lastSeen

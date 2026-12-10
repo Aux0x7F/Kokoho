@@ -243,14 +243,14 @@ class KokohoV140Next8FixesTest {
         val rawObs = KokohoPostureEngine.latestRawObservationsForTest()
         val usbCand = rawObs.firstOrNull { it.facetKey == "hw:mac:00:30:44:74:AB:80" }
         assertNotNull("Expected normalized /44 Cradlepoint observation", usbCand)
-        assertEquals("USB_WIFI", usbCand!!.adapterSource)
+        assertEquals("CALIBRATED_WIFI", usbCand!!.adapterSource)
         assertEquals(95_000L, usbCand.uptimeMs)
         assertEquals(expectedEpoch, usbCand.epochId)
         assertEquals("USB_WIFI RSSI -54 dBm must normalize by -10 dB to -64 dBm", -64.0, usbCand.signalDb, 0.01)
 
         val graphObs = KokohoGraphBridge.lastIngestedBatchForTest.firstOrNull { it.emitterKey == "hw:mac:00:30:44:74:AB:83" }
         assertNotNull(graphObs)
-        assertEquals("USB_WIFI", graphObs!!.adapterSource)
+        assertEquals("CALIBRATED_WIFI", graphObs!!.adapterSource)
         assertEquals(expectedEpoch, graphObs.epochId)
         assertEquals(-64, graphObs.rssiDbm)
 
@@ -263,7 +263,7 @@ class KokohoV140Next8FixesTest {
         val evalLine = telemetryFiles.flatMap { it.readLines() }.first { it.contains("EVAL_PASS") }
         val evalJson = JSONObject(evalLine)
         val loggedObs = evalJson.getJSONArray("raw_observations").getJSONObject(0)
-        assertEquals("USB_WIFI", loggedObs.getString("adapter_source"))
+        assertEquals("CALIBRATED_WIFI", loggedObs.getString("adapter_source"))
         assertEquals(95_000L, loggedObs.getLong("uptime_ms"))
         assertEquals(expectedEpoch, loggedObs.getLong("epoch_id"))
 
@@ -285,7 +285,7 @@ class KokohoV140Next8FixesTest {
             obsTimestampMs = now
         )
         val hubJson = JSONObject(KokohoHubClient.lastPublishedSensorPayloadJsonForTest!!)
-        assertEquals("USB_WIFI", hubJson.getString("adapter_source"))
+        assertEquals("CALIBRATED_WIFI", hubJson.getString("adapter_source"))
         assertEquals(expectedEpoch, hubJson.getLong("epoch_id"))
     }
 

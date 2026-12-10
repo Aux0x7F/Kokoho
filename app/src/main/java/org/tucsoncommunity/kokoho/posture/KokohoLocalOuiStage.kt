@@ -47,6 +47,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.estimateRssiDistan
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.isHeadingTowardUser
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.haversineMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.bearingDeg
+import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.calibratedGraphAdapterSource
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.normalizeWifiSignalDbForAdapter
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveDeviceAdapterSource
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.snapshotUptimeMs
@@ -98,8 +99,9 @@ object KokohoLocalOuiStage {
             val groupSnaps = snapshotsByRouterGroup[groupKey].orEmpty()
             val (snapObsLat, snapObsLon) = snapshotObsCoords(snap)
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter)
-            val snapNormBestRssi = normalizeWifiSignalDbForAdapter(snap.bestRssi, snapAdapter)
+            val snapFreqMhz = snap.advert?.wifi?.frequencyMhz
+            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter, snapFreqMhz, normMac, nowMs)
+            val snapNormBestRssi = normalizeWifiSignalDbForAdapter(snap.bestRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
             val upSince = snap.upSince ?: snap.advert?.wifi?.upSince
             val uptimeMs = if (upSince != null && snap.lastSeen >= upSince) (snap.lastSeen - upSince) else null
             // Suppress traffic cabinets, >16h TSF uptime fixed routers, and Open [ESS] commercial guest VAP groups
@@ -124,7 +126,7 @@ object KokohoLocalOuiStage {
                         ssidHint = snap.name,
                         isFlagged = false,
                         obsTimestampMs = snap.lastSeen,
-                        adapterSource = snapAdapter,
+                        adapterSource = calibratedGraphAdapterSource(snapAdapter),
                         uptimeMs = uptimeMs
                     )
                 }
@@ -203,7 +205,7 @@ object KokohoLocalOuiStage {
                         ssidHint = snap.name,
                         isFlagged = false,
                         obsTimestampMs = snap.lastSeen,
-                        adapterSource = snapAdapter,
+                        adapterSource = calibratedGraphAdapterSource(snapAdapter),
                         uptimeMs = uptimeMs
                     )
                 }
@@ -542,7 +544,15 @@ object KokohoLocalOuiStage {
             if (!oui.isFacility) {
                 val rawInstRssi = localDevices
                     .filter { KokohoSignatures.routerRadioGroupKey(it.mac) == oui.groupKey && abs(it.lastSeen - oui.lastSeen) <= 2_000L }
-                    .maxOfOrNull { normalizeWifiSignalDbForAdapter(it.advert?.rssi ?: it.rssi, resolveDeviceAdapterSource(it, nowMs)) }
+                    .maxOfOrNull {
+                        normalizeWifiSignalDbForAdapter(
+                            rawRssiDbm = it.advert?.rssi ?: it.rssi,
+                            adapterSource = resolveDeviceAdapterSource(it, nowMs),
+                            freqMhz = it.advert?.wifi?.frequencyMhz,
+                            mac = KokohoSignatures.normalizeMac(it.mac),
+                            nowMs = nowMs
+                        )
+                    }
                     ?: oui.rssi
                 CoMovingTpmsTracker.recordEmitterSample(
                     emitterKey = uuid,
@@ -597,7 +607,7 @@ object KokohoLocalOuiStage {
                     ssidHint = oui.ssid,
                     isFlagged = isFlaggedOui,
                     obsTimestampMs = oui.lastSeen,
-                    adapterSource = oui.adapterSource,
+                    adapterSource = calibratedGraphAdapterSource(oui.adapterSource),
                     uptimeMs = oui.uptimeMs
                 )
             }
@@ -619,7 +629,13 @@ object KokohoLocalOuiStage {
             val tierBUuid = deterministicUuidV5(facetKey)
             val (sLat, sLon) = snapshotObsCoords(snap)
             val tierBAdapter = resolveDeviceAdapterSource(snap, nowMs)
-            val tierBNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, tierBAdapter)
+            val tierBNormRssi = normalizeWifiSignalDbForAdapter(
+                rawRssiDbm = snap.rssi,
+                adapterSource = tierBAdapter,
+                freqMhz = snap.advert?.wifi?.frequencyMhz,
+                mac = normMac,
+                nowMs = nowMs
+            )
             CoMovingTpmsTracker.recordEmitterSample(
                 emitterKey = tierBUuid,
                 timestampMs = snap.lastSeen,
@@ -646,7 +662,7 @@ object KokohoLocalOuiStage {
                     isFlagged = false,
                     obsTimestampMs = snap.lastSeen,
                     tier = KokohoSignatures.WatchlistTier.TIER_B,
-                    adapterSource = tierBAdapter,
+                    adapterSource = calibratedGraphAdapterSource(tierBAdapter),
                     uptimeMs = snapshotUptimeMs(snap)
                 )
             }
@@ -699,7 +715,13 @@ object KokohoLocalOuiStage {
             }
             if (KokohoSignatures.isRetailZebraClusterMember(normMac, snap.name, localDevices, hasNearbyRouter)) continue
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter)
+            val snapNormRssi = normalizeWifiSignalDbForAdapter(
+                rawRssiDbm = snap.rssi,
+                adapterSource = snapAdapter,
+                freqMhz = snap.advert?.wifi?.frequencyMhz,
+                mac = normMac,
+                nowMs = nowMs
+            )
             val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
                 KokohoSignatures.isZebraCitationPrinter(normMac, snap.name, snap.vendor)
             val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
@@ -902,7 +924,13 @@ object KokohoLocalOuiStage {
                     }
                 }
                 val kitAdapter = resolveDeviceAdapterSource(kitSnap, nowMs)
-                val kitNormRssi = normalizeWifiSignalDbForAdapter(kitSnap.rssi, kitAdapter)
+                val kitNormRssi = normalizeWifiSignalDbForAdapter(
+                    rawRssiDbm = kitSnap.rssi,
+                    adapterSource = kitAdapter,
+                    freqMhz = kitSnap.advert?.wifi?.frequencyMhz,
+                    mac = kitMac,
+                    nowMs = nowMs
+                )
                 val nameUp = (kitSnap.name ?: "").uppercase()
                 val isAgnostic = KokohoSignatures.isAxonOrAgencyAgnosticAccessory(kitMac, kitSnap.name, kitSnap.vendor, kitSnap.advert)
                 val primaryPresence = resolvePrimaryAgencyPresence(kitSnap.lastSeen, entry.obsLat, entry.obsLon)
@@ -1035,7 +1063,7 @@ object KokohoLocalOuiStage {
                         localSightings = max(kitSnap.sightings, tri.sampleCount),
                         ssidHint = kitSnap.name,
                         obsTimestampMs = kitSnap.lastSeen,
-                        adapterSource = kitAdapter,
+                        adapterSource = calibratedGraphAdapterSource(kitAdapter),
                         uptimeMs = snapshotUptimeMs(kitSnap)
                     )
                 }
