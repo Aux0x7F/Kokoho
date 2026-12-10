@@ -100,7 +100,7 @@ object KokohoLocalOuiStage {
             val (snapObsLat, snapObsLon) = snapshotObsCoords(snap)
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
             val snapFreqMhz = snap.advert?.wifi?.frequencyMhz
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rssi, snapAdapter, snapFreqMhz, normMac, nowMs)
+            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rawRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
             val snapNormBestRssi = normalizeWifiSignalDbForAdapter(snap.bestRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
             val upSince = snap.upSince ?: snap.advert?.wifi?.upSince
             val uptimeMs = if (upSince != null && snap.lastSeen >= upSince) (snap.lastSeen - upSince) else null

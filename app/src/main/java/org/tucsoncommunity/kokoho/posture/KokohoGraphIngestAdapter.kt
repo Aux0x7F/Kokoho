@@ -254,7 +254,7 @@ object KokohoGraphIngestAdapter {
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
             val snapGraphAdapter = calibratedGraphAdapterSource(snapAdapter)
             val snapNormRssi = normalizeWifiSignalDbForAdapter(
-                rawRssiDbm = snap.rssi,
+                rawRssiDbm = snap.rawRssi,
                 adapterSource = snapAdapter,
                 freqMhz = snap.advert?.wifi?.frequencyMhz,
                 mac = normMac,
@@ -550,7 +550,7 @@ object KokohoGraphIngestAdapter {
                 val groupGraphAdapter = calibratedGraphAdapterSource(groupAdapter)
                 val coincidentNormRssi = coincidentSiblings.maxOfOrNull {
                     normalizeWifiSignalDbForAdapter(
-                        rawRssiDbm = it.rssi,
+                        rawRssiDbm = it.rawRssi,
                         adapterSource = resolveDeviceAdapterSource(it, nowMs),
                         freqMhz = it.advert?.wifi?.frequencyMhz,
                         mac = KokohoSignatures.normalizeMac(it.mac),

@@ -713,8 +713,8 @@ class KokohoV140Next8FixesTest {
         val cbpPass2 = pass2.mapThreats.single { it.agency == KokohoAgency.DHS_CBP }
         val driftM = DeviceRegistry.metersBetween(cpaLat, cpaLon, cbpPass2.lat!!, cbpPass2.lon!!)
         assertEquals(
-            "Receding multi-position pass must resolve as SHIFTED_AREA (half-annulus), not OBSERVER_RING",
-            SpatialResolution.SHIFTED_AREA,
+            "Receding 1D straight-road pass must resolve as TRACK_CONSTRAINED (along route, side ambiguous), not OBSERVER_RING",
+            SpatialResolution.TRACK_CONSTRAINED,
             cbpPass2.spatialResolution
         )
         assertTrue(

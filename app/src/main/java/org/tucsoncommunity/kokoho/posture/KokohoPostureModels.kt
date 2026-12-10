@@ -14,13 +14,15 @@ enum class PostureColor(val colorArgb: Int, val badgeLabel: String) {
 
 enum class SpatialResolution {
     OBSERVER_RING,
+    TRACK_CONSTRAINED,
     SHIFTED_AREA,
     PINPOINT;
 
     companion object {
         fun fromWire(raw: String?): SpatialResolution = when (raw?.trim()?.uppercase(Locale.US)) {
             "PINPOINT" -> PINPOINT
-            "SHIFTED_AREA", "TRIANGULATED", "BUILDING" -> SHIFTED_AREA
+            "SHIFTED_AREA", "TRIANGULATED", "BUILDING", "RESOLVED_AREA" -> SHIFTED_AREA
+            "TRACK_CONSTRAINED" -> TRACK_CONSTRAINED
             "OBSERVER_RING" -> OBSERVER_RING
             else -> OBSERVER_RING
         }

@@ -27,7 +27,8 @@ internal data class MapPin(
     val customIconId: String? = null,
     val groupFacilities: List<org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation> = emptyList(),
     val groupMembers: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> = emptyList(),
-    val isDroneDome: Boolean = false
+    val isDroneDome: Boolean = false,
+    val isTrackConstrained: Boolean = false
 )
 
 internal object MapPins {

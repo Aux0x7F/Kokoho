@@ -43,7 +43,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val FLIGHT_TRENDS = "rf-flight-trends"
         private const val TRACE = "rf-trace"; private const val DRONE_LINES = "rf-drone-lines"
         private const val CCTV = "rf-cctv"; private const val CAMERAS = "rf-cameras"
-        private const val DEVICES = "rf-devices"; private const val DOTS = "rf-device-dots"; private const val LABELS = "rf-device-labels"
+        private const val DEVICES = "rf-devices"; private const val DOTS = "rf-device-dots"; private const val TRACK_MARKERS = "rf-device-track-markers"; private const val LABELS = "rf-device-labels"
         private const val LOCATIONS = "rf-kokoho-locations"; private const val LOCATION_LABELS = "rf-kokoho-location-labels"
         private const val LOCATIONS_UNC = "rf-kokoho-locations-unc"
 
@@ -1021,7 +1021,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             layer(PINGS, "circle", paint = o("circle-color" to color, "circle-radius" to 3.0, "circle-opacity" to 0.8)),
             // Devices: circular agency-colored icon badge when narrow enough to show a point (showDot == true).
             // Facility pucks (directory stations or emerged suspected facilities) always paint on top (sort key 2.0 > 1.0 > 0.0).
-            layer(DOTS, "symbol", DEVICES, filter = a("all", a("==", get("showDot"), true), a("!=", get("droneDome"), true)),
+            // TRACK_CONSTRAINED (1D straight-road pass-by, side unconfirmed) renders as a hollow tappable ring marker
+            // distinct from solid 2D/pinpoint pucks and from dotless OBSERVER_RING circles.
+            layer(TRACK_MARKERS, "circle", DEVICES,
+                filter = a("all", a("==", get("showDot"), true), a("==", get("isTrackConstrained"), true), a("!=", get("droneDome"), true)),
+                paint = o("circle-radius" to 9.0, "circle-color" to "#0F172A", "circle-opacity" to a("*", get("opacity"), 0.26),
+                    "circle-stroke-color" to color, "circle-stroke-width" to 3.0, "circle-stroke-opacity" to get("opacity"))),
+            layer(DOTS, "symbol", DEVICES, filter = a("all", a("==", get("showDot"), true), a("!=", get("isTrackConstrained"), true), a("!=", get("droneDome"), true)),
                 layout = o("icon-image" to get("icon"), "icon-size" to 0.92, *overlap,
                     "symbol-sort-key" to a("case", a("==", get("isFacility"), true), 2.0, flagged, 1.0, 0.0)),
                 paint = o("icon-opacity" to get("opacity"))),
@@ -1137,6 +1143,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "icon" to iconId,
                 "flagged" to p.flagged,
                 "showDot" to p.showDot,
+                "isTrackConstrained" to p.isTrackConstrained,
                 "opacity" to p.opacity,
                 "droneDome" to p.isDroneDome,
                 "isFacility" to isFacPin
@@ -1934,8 +1941,14 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             } else {
                 org.tucsoncommunity.kokoho.posture.KokohoSignatures.mixAgencyColorsArgb(agencyGravity)
             }
-            // Dumb projection over reduced SpatialResolution: OBSERVER_RING never shows a center puck at any zoom.
+            // Dumb projection over reduced SpatialResolution: OBSERVER_RING never shows a center puck at any zoom;
+            // TRACK_CONSTRAINED (1D pass-by, side unconfirmed) renders a hollow tappable ring marker.
             val showCenterDot = (stationIconId != null) || sorted.any { it.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
+            val isTrackConstrainedPin = (stationIconId == null) && showCenterDot &&
+                sorted.none {
+                    it.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.SHIFTED_AREA ||
+                        it.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.PINPOINT
+                }
             val countTag = if (sorted.size > 1) {
                 val facCnt = sorted.count { it.whatCode.equals("FACILITY", ignoreCase = true) }
                 val agentCnt = sorted.count {
@@ -1971,7 +1984,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 agencyId = (leadStation?.agency ?: leadFacilityThreat?.agency ?: lead.agency).id,
                 customIconId = stationIconId,
                 groupFacilities = sortedStations,
-                groupMembers = sorted
+                groupMembers = sorted,
+                isTrackConstrained = isTrackConstrainedPin
             )
         }
         val dp = activity.resources.displayMetrics.density
@@ -2906,6 +2920,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             DRONES to "mac",
             DRONE_OPS to "mac",
             DOTS to "mac",
+            TRACK_MARKERS to "mac",
             "$DRONE_DOME_2D-dots" to "mac",
             "$LOCATIONS-fed" to "id",
             "$LOCATIONS-local" to "id",
@@ -3210,14 +3225,14 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val waze = found[1]
         val drone = found[2]
         val op = found[3]
-        val dots = (found[4] + found[5]).distinct()
-        val locHits = (found[6] + found[7]).distinct()
-        val trackHits = (found[8] + found[9]).filter { it.isNotBlank() }.distinct()
-        val cams = found[10]
-        val cctv = found[11]
-        val wigleHits = found[12]
-        val askedHits = found[13]
-        val precisionHits = (found[14] + found[15]).distinct()
+        val dots = (found[4] + found[5] + found[6]).distinct()
+        val locHits = (found[7] + found[8]).distinct()
+        val trackHits = (found[9] + found[10]).filter { it.isNotBlank() }.distinct()
+        val cams = found[11]
+        val cctv = found[12]
+        val wigleHits = found[13]
+        val askedHits = found[14]
+        val precisionHits = (found[15] + found[16]).distinct()
 
         val selectCb = onSelectTarget
         val tapLat = tapCoord?.first

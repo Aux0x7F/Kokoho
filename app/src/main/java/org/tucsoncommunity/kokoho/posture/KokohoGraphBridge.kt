@@ -232,6 +232,7 @@ object KokohoGraphBridge {
         @SerializedName("last_seen_ms") val lastSeenMs: Long = 0L,
         @SerializedName("derived_card") val derivedCard: DerivedEntityCardInfo? = null,
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
+        @SerializedName("observer_regime") val observerRegime: String? = null,
         @SerializedName("threat_level") val threatLevel: Int = 1,
         @SerializedName("is_intelligence_only") val isIntelligenceOnly: Boolean = false,
         @SerializedName("motion_corridor") val motionCorridor: MotionCorridorDto? = null
@@ -379,6 +380,7 @@ object KokohoGraphBridge {
         @SerializedName("constellation_vec32") val constellationVec32: List<Float> = emptyList(),
         @SerializedName("recent_slices") val recentSlices: List<EncounterSlice> = emptyList(),
         @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution = SpatialResolution.OBSERVER_RING,
+        @SerializedName("observer_regime") val observerRegime: String? = null,
         @SerializedName("threat_level") val threatLevel: Int = 1,
         @SerializedName("is_intelligence_only") val isIntelligenceOnly: Boolean = false,
         @SerializedName("motion_corridor") val motionCorridor: MotionCorridorDto? = null

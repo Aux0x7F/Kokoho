@@ -93,7 +93,9 @@ object DeviceRegistry {
         /** An access point's power-on time (ms since epoch) from its 802.11 beacon TSF clock; null unless heard as a beacon. */
         val upSince: Long? = null,
         /** Where YOUR phone was at the latest observation ([lastSeen]) of this device. */
-        val lastPosition: GeoSample? = null
+        val lastPosition: GeoSample? = null,
+        /** Latest unsmoothed raw packet RSSI for spatial solver ingestion (keeps EMA smoothRssi strictly for UI gauges). */
+        val rawRssi: Int = rssi
     ) {
         val best: Hit? get() = hits.firstOrNull()
         /** Where to put it on a map: the pinpointed spot when there is one, else where YOUR phone heard it strongest. */
@@ -116,6 +118,8 @@ object DeviceRegistry {
         var identity = DeviceIntel.Identity("Device", emptyList())
         var hits: List<Hit> = emptyList()
         var rssi = -127
+        /** Latest raw unsmoothed packet RSSI (fed into kokoho-graph 10 m spatial cell p75 MLE). */
+        var rawRssi = -127
         /** Exponentially smoothed RSSI; raw readings jump by 10 dB between packets. */
         var smoothRssi = Double.NaN
         var bestRssi = -127
@@ -249,7 +253,8 @@ object DeviceRegistry {
                 w.bssid?.let { t.joined = it }
                 if (w.dataBytes > 0) t.dataBytes = w.dataBytes
             }
-            // Smooth for the displayed signal, distance and radar; a jump after a pause is taken as is.
+            // Smooth for the displayed signal, distance and radar; keep raw packet RSSI un-smeared for kokoho-graph.
+            t.rawRssi = a.rssi
             t.smoothRssi = if (t.smoothRssi.isNaN() || now - t.lastSeen > SMOOTH_RESET_MS) a.rssi.toDouble()
                 else t.smoothRssi + RSSI_SMOOTHING * (a.rssi - t.smoothRssi)
             t.rssi = t.smoothRssi.roundToInt()
@@ -719,7 +724,8 @@ object DeviceRegistry {
         located = t.located,
         broadcast = t.broadcast,
         upSince = t.upSince ?: t.advert?.wifi?.upSince,
-        lastPosition = t.lastPosition
+        lastPosition = t.lastPosition,
+        rawRssi = if (t.rawRssi > -127) t.rawRssi else t.rssi
     )
 
     /**
