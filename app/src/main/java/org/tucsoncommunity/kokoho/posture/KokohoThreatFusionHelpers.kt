@@ -587,7 +587,7 @@ object KokohoThreatFusionHelpers {
         val maxEdge = if (isAirRf) maxOf(effRadiusM, MONITOR_AIR_RF_NEARBY_MAX_EDGE_M) else effRadiusM
         val maxCenter = when {
             isAirRf -> maxOf(effRadiusM, MONITOR_AIR_RF_NEARBY_MAX_CENTER_M.toDouble())
-            !heardLocallyLive && ageMs > 15 * 60_000L -> minOf(effRadiusM, MONITOR_STALE_GROUND_NEARBY_MAX_CENTER_M.toDouble())
+            !heardLocallyLive && ageMs > 5 * 60_000L -> minOf(effRadiusM, MONITOR_STALE_GROUND_NEARBY_MAX_CENTER_M.toDouble())
             else -> effRadiusM
         }
         return threat.nearestEdgeDistanceM <= maxEdge && threat.estimatedDistanceM <= maxCenter

@@ -710,13 +710,31 @@ object KokohoSnapshotPublisher {
                     val isConfirmedForMonitor = t.threatLevel >= CautionPolicy.THREAT_VERY_HIGH ||
                         KokohoSignatures.isThreatConfirmedForMap(context, t) ||
                         hasWitnessEvidence
+                    val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
+                    val isSingleUncorrobSuspicious = !isConfirmedForMonitor &&
+                        t.agency == KokohoAgency.SUSPICIOUS &&
+                        t.evidenceSources.size < 2 &&
+                        t.sightingCount <= 2
+                    if (isSingleUncorrobSuspicious && ageMs > 180_000L) {
+                        return@filter false
+                    }
                     if (!isConfirmedForMonitor &&
                         localHeardAt > 0L &&
-                        (nowMs - t.updatedAtMs) > MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS
+                        ageMs > MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS
                     ) {
                         return@filter false
                     }
                     val heardLocallyLive = localHeardAt > 0L && (nowMs - localHeardAt) <= MONITOR_UNCORROBORATED_LOCAL_MAX_AGE_MS
+                    // Non-witness ground detections older than 5 min and no longer heard locally
+                    // expire off Monitor once user moves > 450 m away (still visible on Map).
+                    if (!isConfirmedForMonitor &&
+                        !hasWitnessEvidence &&
+                        !heardLocallyLive &&
+                        ageMs > 5 * 60_000L &&
+                        t.estimatedDistanceM > KokohoPostureEngine.MONITOR_STALE_GROUND_NEARBY_MAX_CENTER_M
+                    ) {
+                        return@filter false
+                    }
                     val anyLeAlarmEnabled = alarmEnabled.any {
                         it.isDhs || it == KokohoAgency.FEDERAL || it == KokohoAgency.STATE_POLICE ||
                             it == KokohoAgency.CITY_POLICE || it == KokohoAgency.COUNTY_SHERIFF
@@ -730,22 +748,46 @@ object KokohoSnapshotPublisher {
                         (t.agency == KokohoAgency.SUSPICIOUS && (t.evidenceSources.size >= 2 || t.shouldPersistLedger) && anyLeAlarmEnabled) ||
                         isVerifiedLiveBodycamAgent
                     val monitorRadiusM = org.tucsoncommunity.kokoho.util.Prefs.cautionRadiusMeters(context)
+                    val effMonitorRadiusM = if (isSingleUncorrobSuspicious) {
+                        minOf(monitorRadiusM, 750.0)
+                    } else {
+                        monitorRadiusM
+                    }
                     groundAlarmAllowed && isGroundOrDroneNearbyForMonitor(
                         threat = t,
                         hasUserLoc = userLoc != null,
                         nowMs = nowMs,
                         heardLocallyLive = heardLocallyLive,
-                        maxRadiusM = monitorRadiusM
+                        maxRadiusM = effMonitorRadiusM
                     )
                 }
             }
             .map { t ->
-                if (t.isAircraft && t.posture == PostureColor.YELLOW) {
-                    val assess = airAssessmentsByUuid[t.uuid]
-                    if (assess?.qualifiesForAlert == true && assess.cpa?.closingIntoObserverZone == true) {
-                        t.copy(posture = PostureColor.ORANGE)
-                    } else t
-                } else t
+                val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
+                when {
+                    t.isAircraft && t.posture == PostureColor.YELLOW -> {
+                        val assess = airAssessmentsByUuid[t.uuid]
+                        if (assess?.qualifiesForAlert == true && assess.cpa?.closingIntoObserverZone == true) {
+                            t.copy(posture = PostureColor.ORANGE)
+                        } else t
+                    }
+                    !t.isAircraft && !t.isDrone && userLoc != null -> {
+                        // Dynamically re-grade ground posture from current distance & staleness
+                        // so departing a detection immediately clears RED/ORANGE lock-in,
+                        // while close-range (<= 250 m / <= 450 m) detections follow MONITOR_RED_MAX_AGE_MS.
+                        val dynamicPosture = when {
+                            t.estimatedDistanceM > 750 -> PostureColor.YELLOW
+                            ageMs > 5 * 60_000L && t.estimatedDistanceM > 450 -> PostureColor.YELLOW
+                            t.estimatedDistanceM <= 250 && ageMs <= KokohoSignatures.MONITOR_RED_MAX_AGE_MS -> PostureColor.RED
+                            t.estimatedDistanceM <= 450 -> PostureColor.ORANGE
+                            t.estimatedDistanceM <= 750 && ageMs <= 5 * 60_000L -> PostureColor.ORANGE
+                            else -> PostureColor.YELLOW
+                        }
+                        val downgraded = if (dynamicPosture.ordinal < t.posture.ordinal) dynamicPosture else t.posture
+                        if (downgraded != t.posture) t.copy(posture = downgraded) else t
+                    }
+                    else -> t
+                }
             }
             .sortedWith(
                 compareBy<EvaluatedThreat> { it.agency.priorityRank }

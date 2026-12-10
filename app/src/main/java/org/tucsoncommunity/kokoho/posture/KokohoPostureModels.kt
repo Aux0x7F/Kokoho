@@ -158,23 +158,66 @@ data class AgencyMonitorGroup(
     val leadThreat: EvaluatedThreat get() = distinctUnits.first()
 
     /**
+     * Actionable headline for Monitor: never leaves a generic "Suspicious" headline when
+     * the lead unit has a concrete What classification (e.g. "Tactical Radio (Bluetooth)", "Bodycam").
+     */
+    fun formatMonitorHeadline(): String {
+        val lead = distinctUnits.firstOrNull()
+        if (agency == KokohoAgency.SUSPICIOUS && lead != null) {
+            val cleanLbl = lead.label.trim()
+                .removePrefix("Suspicious [").removeSuffix("]").trim()
+            if (cleanLbl.isNotEmpty() && !cleanLbl.equals("Suspicious", ignoreCase = true)) {
+                return cleanLbl
+            }
+            return when (lead.whatCode?.uppercase(java.util.Locale.US)) {
+                "TACTICAL_RADIO", "PORTABLE_RADIO" -> "Tactical Radio (Bluetooth)"
+                "BODYCAM" -> "Bodycam"
+                "AGENT" -> "Tactical Radio (Bluetooth)"
+                "EQUIPPED_VEHICLE", "VEHICLE" -> "Equipped Vehicle"
+                else -> agency.friendlyLabel
+            }
+        }
+        return agency.friendlyLabel
+    }
+
+    /**
      * Formats the inline subtext shown directly beneath the agency headline on the Monitor page:
-     * e.g. `x2 · ~400 ft (±0.3 mi) · +1 (~1.1 mi) · 1m ago`
+     * e.g. `x1 · ~0.2 mi N (±180 ft) · 45s ago`
      */
     fun formatMonitorSubtext(context: Context, nowMs: Long = System.currentTimeMillis()): String {
         val countPrefix = "x$primaryCount"
         val leadUnit = distinctUnits.firstOrNull()
+        val userLoc = org.tucsoncommunity.kokoho.service.ScanForegroundService.lastFix
+        val cardinalSuffix = if (leadUnit != null &&
+            leadUnit.lat != null && leadUnit.lon != null &&
+            userLoc != null && leadUnit.estimatedDistanceM >= 35
+        ) {
+            val brg = cardinalDirectionFrom(userLoc.latitude, userLoc.longitude, leadUnit.lat, leadUnit.lon)
+            " $brg"
+        } else {
+            ""
+        }
+        val kindTag = if (agency != KokohoAgency.SUSPICIOUS && leadUnit != null) {
+            when (leadUnit.whatCode?.uppercase(java.util.Locale.US)) {
+                "TACTICAL_RADIO", "PORTABLE_RADIO" -> "Tactical Radio · "
+                "BODYCAM" -> "Bodycam · "
+                "FACILITY" -> "Facility · "
+                else -> ""
+            }
+        } else {
+            ""
+        }
         val accuracyPart = when {
             leadUnit?.isDrone == true && leadUnit.altitudeFtAgl != null -> {
                 val distStr = KokohoPostureEngine.formatAccuracyOrEdge(context, leadUnit)
-                "$distStr · ${leadUnit.altitudeFtAgl} ft AGL"
+                "$distStr$cardinalSuffix · ${leadUnit.altitudeFtAgl} ft AGL"
             }
             leadUnit?.isAircraft == true -> {
                 val distStr = KokohoPostureEngine.formatAccuracyOrEdge(context, leadUnit)
-                if (leadUnit.isCircling) "$distStr · Circling" else distStr
+                if (leadUnit.isCircling) "$distStr$cardinalSuffix · Circling" else "$distStr$cardinalSuffix"
             }
             leadUnit != null -> {
-                KokohoPostureEngine.formatAccuracyOrEdge(context, leadUnit)
+                "${KokohoPostureEngine.formatAccuracyOrEdge(context, leadUnit)}$cardinalSuffix"
             }
             else -> KokohoPostureEngine.formatAccuracyRadius(context, primaryRadiusM)
         }
@@ -184,7 +227,21 @@ data class AgencyMonitorGroup(
             ""
         }
         val agePart = KokohoPostureEngine.formatStalenessAge(nowMs - lastSeenMs)
-        return "$countPrefix · $accuracyPart$widerPart · $agePart"
+        return "$countPrefix · $kindTag$accuracyPart$widerPart · $agePart"
+    }
+
+    companion object {
+        fun cardinalDirectionFrom(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): String {
+            val lat1 = Math.toRadians(fromLat)
+            val lat2 = Math.toRadians(toLat)
+            val dLon = Math.toRadians(toLon - fromLon)
+            val y = kotlin.math.sin(dLon) * kotlin.math.cos(lat2)
+            val x = kotlin.math.cos(lat1) * kotlin.math.sin(lat2) -
+                kotlin.math.sin(lat1) * kotlin.math.cos(lat2) * kotlin.math.cos(dLon)
+            val brg = (Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0
+            val dirs = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+            return dirs[((brg + 22.5) / 45.0).toInt() % 8]
+        }
     }
 }
 

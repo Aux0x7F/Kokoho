@@ -182,6 +182,8 @@ class KokohoViews(
     val vpnNoticePill: MaterialButton
     private val wifiThrottleNoticeWrapper: FrameLayout
     val wifiThrottleNoticePill: MaterialButton
+    private val hotspotAwareNoticeWrapper: FrameLayout
+    val hotspotAwareNoticePill: MaterialButton
     private val bluetoothNoticePill: MaterialButton
     private val postureBadge: TextView
     val postureHeadline: TextView
@@ -415,10 +417,42 @@ class KokohoViews(
             )
         }
 
+        hotspotAwareNoticePill = MaterialButton(activity).apply {
+            text = KokohoLocale.t(
+                activity,
+                org.tucsoncommunity.kokoho.service.NanRemoteId.HOTSPOT_AWARE_NOTICE_TEXT_EN,
+                org.tucsoncommunity.kokoho.service.NanRemoteId.HOTSPOT_AWARE_NOTICE_TEXT_ES
+            )
+            isAllCaps = false
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.HIGHLIGHT_AMBER)
+            setTextColor(org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.SURFACE_DARK)
+            strokeColor = ColorStateList.valueOf(Color.WHITE)
+            strokeWidth = dp(1)
+            setOnClickListener {
+                showHotspotAwareAdvisoryModal(activity) { syncHotspotAwareNoticeVisibility() }
+            }
+        }
+        hotspotAwareNoticeWrapper = FrameLayout(activity).apply {
+            setPadding(dp(14), 0, dp(14), dp(6))
+            visibility = View.GONE
+            addView(
+                hotspotAwareNoticePill,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_HORIZONTAL
+                )
+            )
+        }
+
         rootLinear.addView(topHeaderBar, 0)
         rootLinear.addView(tabRow, 1)
         rootLinear.addView(vpnNoticeWrapper, 2)
         rootLinear.addView(wifiThrottleNoticeWrapper, 3)
+        rootLinear.addView(hotspotAwareNoticeWrapper, 4)
 
         // 3. Build Full-Screen MONITOR View:
         //    - Status pill ("PERIPHERY PRESENCE", "HEADING THIS WAY", "IMMINENT PROXIMITY")
@@ -442,7 +476,7 @@ class KokohoViews(
         }
 
         postureHeadline = TextView(activity).apply {
-            text = "No threats detected"
+            text = "Area clear"
             textSize = 36f
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -1195,9 +1229,23 @@ class KokohoViews(
         wifiThrottleNoticeWrapper.visibility = if (showNotice) View.VISIBLE else View.GONE
     }
 
+    fun syncHotspotAwareNoticeVisibility() {
+        val nextText = KokohoLocale.t(
+            activity,
+            org.tucsoncommunity.kokoho.service.NanRemoteId.HOTSPOT_AWARE_NOTICE_TEXT_EN,
+            org.tucsoncommunity.kokoho.service.NanRemoteId.HOTSPOT_AWARE_NOTICE_TEXT_ES
+        )
+        if (hotspotAwareNoticePill.text?.toString() != nextText) {
+            hotspotAwareNoticePill.text = nextText
+        }
+        val showNotice = org.tucsoncommunity.kokoho.service.NanRemoteId.shouldShowHotspotAwareNotice(activity)
+        hotspotAwareNoticeWrapper.visibility = if (showNotice) View.VISIBLE else View.GONE
+    }
+
     fun updatePosture(nowMs: Long = System.currentTimeMillis(), precomputed: PostureSnapshot? = null) {
         syncVpnNoticeVisibility()
         syncWifiThrottleNoticeVisibility()
+        syncHotspotAwareNoticeVisibility()
         syncHeaderSubtitle()
         refreshSearchTabVisibility()
         syncSharePillState()
@@ -1327,7 +1375,7 @@ class KokohoViews(
                 // Keep postureHeadline / postureDistance populated for the lead agency and render
                 // all active agencies in strict priority rank order (ICE, DHS Air, CBP, HSI, Other Fed, Sheriff/TPD/Drone).
                 val leadGroup = groups.first()
-                postureHeadline.text = leadGroup.agency.friendlyLabel
+                postureHeadline.text = leadGroup.formatMonitorHeadline()
                 postureHeadline.visibility = View.VISIBLE
                 postureHeadline.setOnClickListener {
                     showDistinctAgentsDialog(leadGroup, nowMs)
@@ -1365,7 +1413,7 @@ class KokohoViews(
                         }
                     }
                     val titleTv = TextView(activity).apply {
-                        text = g.agency.friendlyLabel
+                        text = g.formatMonitorHeadline()
                         textSize = 32f
                         typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
                         setTextColor(Color.WHITE)
@@ -1405,7 +1453,7 @@ class KokohoViews(
                 postureBadge.setOnClickListener(null)
                 postureBadge.visibility = View.GONE
             }
-            postureHeadline.text = KokohoLocale.t(activity, "No threats detected", "Sin alertas activas")
+            postureHeadline.text = KokohoLocale.t(activity, "Area clear", "Zona despejada")
             postureHeadline.visibility = View.VISIBLE
             postureHeadline.setOnClickListener(null)
             postureDistance.text = ""
@@ -1973,6 +2021,72 @@ class KokohoViews(
     }
 
     companion object {
+        fun showHotspotAwareAdvisoryModal(
+            activity: AppCompatActivity,
+            onUpdated: (() -> Unit)? = null
+        ) {
+            if (activity.isFinishing || activity.isDestroyed) return
+            org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(
+                activity = activity,
+                title = KokohoLocale.t(
+                    activity,
+                    "Mobile Hotspot Paused Drone Wi-Fi Aware",
+                    "La zona Wi-Fi pauso Wi-Fi Aware de drones"
+                ),
+                subtitle = KokohoLocale.t(
+                    activity,
+                    "Wi-Fi radio concurrency notice",
+                    "Aviso de concurrencia de radio Wi-Fi"
+                )
+            ) { body, dismiss ->
+                val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
+                val inkMuted = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.inkSecondary(activity)
+                val p1 = TextView(activity).apply {
+                    text = KokohoLocale.t(
+                        activity,
+                        "Your phone's mobile hotspot or Wi-Fi sharing is currently holding the Wi-Fi Aware radio. While active, Wi-Fi Aware Remote ID drone detection is paused (Bluetooth Remote ID and Wi-Fi scanning continue where available). Turn off Mobile Hotspot to resume Wi-Fi Aware drone detection.",
+                        "La zona Wi-Fi movil de tu telefono esta ocupando la radio Wi-Fi Aware. Mientras este activa, la deteccion de drones Remote ID por Wi-Fi Aware queda en pausa. Desactiva la zona Wi-Fi para reanudarla."
+                    )
+                    textSize = 13.5f
+                    setTextColor(inkMuted)
+                    setLineSpacing(0f, 1.25f)
+                    setPadding(0, dp(2), 0, dp(12))
+                }
+                val settingsBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.primaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Open Hotspot / Network Settings", "Abrir ajustes de red / zona Wi-Fi")
+                ) {
+                    dismiss()
+                    runCatching {
+                        activity.startActivity(Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))
+                    }.onFailure {
+                        runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+                    }
+                    onUpdated?.invoke()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+                val closeBtn = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.secondaryActionButton(
+                    activity,
+                    KokohoLocale.t(activity, "Dismiss", "Cerrar")
+                ) {
+                    dismiss()
+                    onUpdated?.invoke()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                body.addView(p1)
+                body.addView(settingsBtn)
+                body.addView(closeBtn)
+            }
+        }
+
         fun showWifiThrottleAdvisoryModal(
             activity: AppCompatActivity,
             onUpdated: (() -> Unit)? = null

@@ -520,6 +520,50 @@ object FieldTelemetryLogger {
         KokohoHubClient.uploadFieldTelemetryBatch(appContext, batchPayload.toString())
     }
 
+    /**
+     * Logs a pure pre-adapter, pre-Locator raw sensor frame (`RAW_FRAME`) so the Unified World Lake
+     * can replay real drives end-to-end through the entire Android + JNI + Hub stack without
+     * post-adapter abstraction contamination.
+     */
+    fun logRawSensorFrame(
+        context: Context,
+        sensor: String,
+        identifier: String,
+        ssidOrName: String?,
+        rawRssiDbm: Int?,
+        snrDb: Int?,
+        freqMhz: Int?,
+        userLoc: Location?,
+        broadcastLat: Double? = null,
+        broadcastLon: Double? = null,
+        tsMs: Long = System.currentTimeMillis()
+    ) {
+        if (!isEnabled(context)) return
+        val obj = JSONObject().apply {
+            put("type", "RAW_FRAME")
+            put("session_id", sessionId)
+            put("ts_ms", tsMs)
+            put("sensor", sensor)
+            put("id", identifier)
+            if (!ssidOrName.isNullOrBlank()) put("ssid", ssidOrName)
+            if (rawRssiDbm != null) put("raw_rssi_dbm", rawRssiDbm)
+            if (snrDb != null) put("snr_db", snrDb)
+            if (freqMhz != null) put("freq_mhz", freqMhz)
+            if (userLoc != null) {
+                put("obs_lat", userLoc.latitude)
+                put("obs_lon", userLoc.longitude)
+                if (userLoc.hasSpeed()) put("obs_speed_mps", userLoc.speed.toDouble())
+                if (userLoc.hasBearing()) put("obs_bearing_deg", userLoc.bearing.toDouble())
+                if (userLoc.hasAccuracy()) put("obs_acc_m", userLoc.accuracy.toDouble())
+            }
+            if (broadcastLat != null && broadcastLon != null) {
+                put("broadcast_lat", broadcastLat)
+                put("broadcast_lon", broadcastLon)
+            }
+        }
+        appendJsonLineAsync(context, obj)
+    }
+
     fun getTelemetryDir(context: Context): File {
         val dir = File(context.filesDir, DIR_NAME)
         if (!dir.exists()) dir.mkdirs()

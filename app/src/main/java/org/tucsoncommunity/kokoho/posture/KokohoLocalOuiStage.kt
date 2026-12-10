@@ -468,22 +468,6 @@ object KokohoLocalOuiStage {
                         isPinpointed = true
                     )
                 }
-                oui.locatedFit != null && (!rawTri.isApproximatedPosition || oui.locatedFit.radiusM <= rawTri.uncertaintyRadiusM) -> {
-                    val fitRadM = oui.locatedFit.radiusM.roundToInt().coerceAtLeast(12)
-                    val fitDist = if (userLoc != null) {
-                        haversineMeters(userLoc.latitude, userLoc.longitude, oui.locatedFit.lat, oui.locatedFit.lon).roundToInt()
-                    } else rawTri.estimatedDistanceM
-                    val fitConf = max(rawTri.spatialConfidence, (90 - oui.locatedFit.radiusM * 0.35).roundToInt().coerceIn(68, 92))
-                    rawTri.copy(
-                        centerLat = oui.locatedFit.lat,
-                        centerLon = oui.locatedFit.lon,
-                        estimatedDistanceM = fitDist,
-                        uncertaintyRadiusM = fitRadM,
-                        spatialConfidence = fitConf,
-                        isApproximatedPosition = true,
-                        isPinpointed = fitRadM <= PINPOINT_POINT_RADIUS_M
-                    )
-                }
                 else -> rawTri
             }
 
@@ -982,22 +966,6 @@ object KokohoLocalOuiStage {
                             spatialConfidence = 96,
                             isApproximatedPosition = true,
                             isPinpointed = true
-                        )
-                    }
-                    kitSnap.located != null && (!rawKitTri.isApproximatedPosition || kitSnap.located.radiusM <= rawKitTri.uncertaintyRadiusM) -> {
-                        val fitRadM = kitSnap.located.radiusM.roundToInt().coerceAtLeast(12)
-                        val fitDist = if (userLoc != null) {
-                            haversineMeters(userLoc.latitude, userLoc.longitude, kitSnap.located.lat, kitSnap.located.lon).roundToInt()
-                        } else rawKitTri.estimatedDistanceM
-                        val fitConf = max(rawKitTri.spatialConfidence, (90 - kitSnap.located.radiusM * 0.35).roundToInt().coerceIn(68, 92))
-                        rawKitTri.copy(
-                            centerLat = kitSnap.located.lat,
-                            centerLon = kitSnap.located.lon,
-                            estimatedDistanceM = fitDist,
-                            uncertaintyRadiusM = fitRadM,
-                            spatialConfidence = fitConf,
-                            isApproximatedPosition = true,
-                            isPinpointed = fitRadM <= PINPOINT_POINT_RADIUS_M
                         )
                     }
                     else -> rawKitTri

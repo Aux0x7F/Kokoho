@@ -1067,8 +1067,8 @@ object KokohoLocalRfTpmsStage {
             if (bleKind == null && !KokohoSignatures.isCompanionKitDevice(normMac, snap.name, snap.vendor, snap.advert)) continue
             if (KokohoSignatures.isRetailZebraClusterMember(normMac, snap.name, localDevices, true)) continue
             val freshLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
-            val kLat = snap.broadcast?.lat ?: snap.located?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: freshLoc?.latitude
-            val kLon = snap.broadcast?.lon ?: snap.located?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: freshLoc?.longitude
+            val kLat = snap.broadcast?.lat ?: snap.lastPosition?.lat ?: snap.place?.lat ?: freshLoc?.latitude
+            val kLon = snap.broadcast?.lon ?: snap.lastPosition?.lon ?: snap.place?.lon ?: freshLoc?.longitude
             out += PreindexedKitSnap(
                 normMac = normMac,
                 groupKey = KokohoSignatures.routerRadioGroupKey(normMac),

@@ -198,6 +198,8 @@ class NanRemoteId(private val context: Context, private val onAdvert: (Advert) -
                     subscription = sub
                     consecutiveFailures = 0
                     retryMs = INITIAL_RETRY_MS
+                    isPausedForHotspotConcurrency = false
+                    lastPauseReason = null
                     Log.i(TAG, "Listening for drone Remote ID over Wi-Fi Aware")
                     org.tucsoncommunity.kokoho.util.HwLogs.phone.logStatus(
                         "Wi-Fi Aware",
@@ -243,6 +245,8 @@ class NanRemoteId(private val context: Context, private val onAdvert: (Advert) -
                 "Wi-Fi Aware: $why (retrying in ${delayMs / 1000}s)"
             )
         } else if (consecutiveFailures == CIRCUIT_BREAKER_FAILURES) {
+            isPausedForHotspotConcurrency = true
+            lastPauseReason = why
             Log.i(TAG, "Wi-Fi Aware interface busy ($why x$consecutiveFailures, e.g. Wi-Fi hotspot active); backing off ${delayMs / 60_000}m")
             org.tucsoncommunity.kokoho.util.HwLogs.phone.logStatus(
                 "Wi-Fi Aware",
@@ -261,6 +265,24 @@ class NanRemoteId(private val context: Context, private val onAdvert: (Advert) -
 
     companion object {
         private const val TAG = "NanRemoteId"
+        const val HOTSPOT_AWARE_NOTICE_TEXT_EN = "Hotspot active: Drone Wi-Fi Aware paused"
+        const val HOTSPOT_AWARE_NOTICE_TEXT_ES = "Zona Wi-Fi activa: Wi-Fi Aware de drones en pausa"
+        @Volatile
+        var isPausedForHotspotConcurrency: Boolean = false
+            internal set
+        @Volatile
+        var lastPauseReason: String? = null
+            internal set
+
+        fun shouldShowHotspotAwareNotice(context: Context): Boolean {
+            if (!org.tucsoncommunity.kokoho.posture.KokohoSignatures.isDroneDetectionEnabled(context)) return false
+            return isPausedForHotspotConcurrency
+        }
+
+        internal fun resetHotspotNoticeForTest() {
+            isPausedForHotspotConcurrency = false
+            lastPauseReason = null
+        }
         /** The ASTM F3411 Wi-Fi NAN service name. */
         const val SERVICE = "org.opendroneid.remoteid"
         /** Wi-Fi Aware discovery is on channel 6. */

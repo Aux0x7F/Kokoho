@@ -327,24 +327,19 @@ object KokohoEntityReconciler {
                     upgradedAgency == KokohoAgency.SUSPICIOUS || upgradedAgency == KokohoAgency.UNKNOWN -> ge.shouldPersistLedger
                     else -> primaryAnchor.shouldPersistLedger || ge.shouldPersistLedger || isFacilityEntity
                 }
+                // Single-source spatial ownership in `kokoho-graph` (never override with legacy `Locator.kt`).
                 val rawAnchorRes = (ge.spatialResolution as SpatialResolution?) ?: primaryAnchor.spatialResolution
-                val useLocatedFit = !effectiveIsAir &&
-                    !isDroneEntity &&
-                    exactHardwareGpsRadiusM == null &&
-                    bestLocatedFit != null
                 val mergedRes = when {
-                    rawAnchorRes == SpatialResolution.PINPOINT || primaryAnchor.spatialResolution == SpatialResolution.PINPOINT -> SpatialResolution.PINPOINT
-                    rawAnchorRes == SpatialResolution.SHIFTED_AREA || useLocatedFit -> SpatialResolution.SHIFTED_AREA
+                    rawAnchorRes == SpatialResolution.PINPOINT -> SpatialResolution.PINPOINT
+                    primaryAnchor.spatialResolution == SpatialResolution.PINPOINT &&
+                        (exactHardwareGpsRadiusM != null || effectiveIsAir || isDroneEntity || isFacilityEntity) -> SpatialResolution.PINPOINT
                     else -> rawAnchorRes
                 }
                 val mergedThreatLvl = if (ge.threatLevel in 1..5) ge.threatLevel else primaryAnchor.threatLevel
-                val anchorLat = if (useLocatedFit) bestLocatedFit!!.lat else (ge.lat ?: primaryAnchor.lat)
-                val anchorLon = if (useLocatedFit) bestLocatedFit!!.lon else (ge.lon ?: primaryAnchor.lon)
-                val anchorUncertM = if (useLocatedFit) {
-                    min(ge.uncertaintyRadiusM.roundToInt(), bestLocatedFit!!.radiusM.roundToInt()).coerceAtLeast(20)
-                } else {
-                    primaryAnchor.uncertaintyRadiusM
-                }
+                val anchorLat = ge.lat ?: primaryAnchor.lat
+                val anchorLon = ge.lon ?: primaryAnchor.lon
+                val anchorUncertM = exactHardwareGpsRadiusM
+                    ?: ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
                 val updated = primaryAnchor.copy(
                     agency = upgradedAgency,
                     label = when {
@@ -377,7 +372,7 @@ object KokohoEntityReconciler {
                     spatialResolution = mergedRes,
                     threatLevel = mergedThreatLvl,
                     isIntelligenceOnly = ge.isIntelligenceOnly,
-                    motionCorridor = ge.motionCorridor ?: primaryAnchor.motionCorridor
+                    motionCorridor = ge.motionCorridor
                 )
                 evaluated[primaryAnchor.uuid] = updated
                 if (!effectiveIsAir) {
@@ -470,19 +465,12 @@ object KokohoEntityReconciler {
                                 false
                             }
                         } == true
-                    val useLocatedFit = !isAirEntity &&
-                        !isDroneEntity &&
-                        exactHardwareGpsRadiusM == null &&
-                        bestLocatedFit != null
+                    // Single-source spatial ownership in `kokoho-graph` (never override with legacy `Locator.kt`).
                     val (effGeLat, effGeLon) = if (isAirEntity && latestLocalLat != null && latestLocalLon != null) {
                         // Never dead-reckon local aircraft pucks along KokohoGraph tangent vectors; hold observed fix.
                         val obsAirCoords = latestLocalLat!! to latestLocalLon!!
                         settledGraphCoordsByUuid[ge.entityUuid] = obsAirCoords
                         obsAirCoords
-                    } else if (useLocatedFit) {
-                        val fitCoords = bestLocatedFit!!.lat to bestLocatedFit!!.lon
-                        settledGraphCoordsByUuid[ge.entityUuid] = fitCoords
-                        fitCoords
                     } else if (isGenuineCoMovingTail) {
                         val liveCoords = latestLocalLat!! to latestLocalLon!!
                         settledGraphCoordsByUuid[ge.entityUuid] = liveCoords
@@ -500,16 +488,13 @@ object KokohoEntityReconciler {
                     } else {
                         latestLocalLat to latestLocalLon
                     }
-                    val weakSignalFloorM = if (exactHardwareGpsRadiusM == null && !useLocatedFit && bestLocalRssiDbm != null && bestLocalRssiDbm <= -80) {
+                    val weakSignalFloorM = if (exactHardwareGpsRadiusM == null && bestLocalRssiDbm != null && bestLocalRssiDbm <= -80) {
                         (estimateRssiDistanceMeters(bestLocalRssiDbm) * 0.70).roundToInt().coerceAtLeast(95)
                     } else {
                         20
                     }
                     val minAllowedRadius = exactHardwareGpsRadiusM ?: weakSignalFloorM
                     val uncertM = exactHardwareGpsRadiusM
-                        ?: bestLocatedFit?.takeIf { useLocatedFit }?.let {
-                            min(ge.uncertaintyRadiusM.roundToInt(), it.radiusM.roundToInt()).coerceAtLeast(minAllowedRadius)
-                        }
                         ?: ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(minAllowedRadius)
                     if (!isAirEntity && !isDroneEntity && bestLocalRssiDbm != null && effGeLat != null && effGeLon != null) {
                         updatePeakCpaAnchor(ge.entityUuid, effGeLat, effGeLon, bestLocalRssiDbm, uncertM, ge.lastSeenMs)
@@ -592,7 +577,13 @@ object KokohoEntityReconciler {
                             KokohoSignatures.isHelicopterAirframe(null, ge.agencyCode, ge.displayTitle, resolvedAg, resolvedAirHex)
                         )
                     val rawRes = (ge.spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING
-                    val res = if (rawRes == SpatialResolution.OBSERVER_RING && useLocatedFit) {
+                    val res = if (rawRes == SpatialResolution.PINPOINT &&
+                        exactHardwareGpsRadiusM == null &&
+                        !isAirEntity &&
+                        !isDroneEntity &&
+                        !isFacilityEntity &&
+                        uncertM > 25
+                    ) {
                         SpatialResolution.SHIFTED_AREA
                     } else {
                         rawRes
@@ -1162,7 +1153,9 @@ object KokohoEntityReconciler {
                 local.estimatedDistanceM
             }
             val fusedSpatConf = max(local.spatialConfidence, (92 - fusedSigmaM * 0.15).roundToInt().coerceIn(58, 96))
-            val fusedSpatialRes = if (local.spatialResolution == SpatialResolution.PINPOINT || fusedSigmaM <= PINPOINT_POINT_RADIUS_M) {
+            // Never promote Gaussian product of two rings to PINPOINT unless already PINPOINT
+            // (protocol GPS / witness / confirmed 2D RF convergence <= 25 m).
+            val fusedSpatialRes = if (local.spatialResolution == SpatialResolution.PINPOINT && fusedSigmaM <= 25) {
                 SpatialResolution.PINPOINT
             } else {
                 SpatialResolution.SHIFTED_AREA

@@ -968,7 +968,7 @@ object KokohoJourneyUi {
             )
         }
         val airIcon = ImageView(activity).apply {
-            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = accentText(activity)))
+            setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CAUTION, strokeColor = accentText(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(activity, 18), dp(activity, 18)).apply {
                 marginEnd = dp(activity, 8)
             }
@@ -976,16 +976,18 @@ object KokohoJourneyUi {
         val airTitle = TextView(activity).apply {
             text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                 activity,
-                "Radius",
-                "Radio"
+                "Alert Radius",
+                "Radio de alerta"
             )
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val snapMiles = org.tucsoncommunity.kokoho.util.Prefs.ALERT_RADIUS_SNAP_MILES
+        val initialSnapIdx = org.tucsoncommunity.kokoho.util.Prefs.nearestAlertRadiusSnapIndex(currentAirMiles)
         val airValueBadge = TextView(activity).apply {
-            text = formatAirAlertMiles(currentAirMiles)
+            text = formatAirAlertMiles(snapMiles[initialSnapIdx])
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(accentText(activity))
@@ -995,12 +997,9 @@ object KokohoJourneyUi {
         airHeaderRow.addView(airValueBadge)
         airAlertCard.addView(airHeaderRow)
 
-        val minHalfSteps = org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI * 2
-        val maxHalfSteps = org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI * 2
         val airSeek = SeekBar(activity).apply {
-            max = maxHalfSteps - minHalfSteps
-            progress = (kotlin.math.round(currentAirMiles * 2f).toInt() - minHalfSteps)
-                .coerceIn(0, max)
+            max = snapMiles.lastIndex
+            progress = initialSnapIdx.coerceIn(0, snapMiles.lastIndex)
             progressTintList = ColorStateList.valueOf(accentFill(activity))
             thumbTintList = ColorStateList.valueOf(accentFill(activity))
             progressBackgroundTintList = ColorStateList.valueOf(borderSubtle(activity))
@@ -1012,7 +1011,7 @@ object KokohoJourneyUi {
             }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val miles = (p + minHalfSteps) / 2f
+                    val miles = snapMiles[p.coerceIn(0, snapMiles.lastIndex)]
                     airValueBadge.text = formatAirAlertMiles(miles)
                     if (fromUser) {
                         org.tucsoncommunity.kokoho.util.Prefs.setAircraftAlertMilesFloat(activity, miles)
@@ -1034,30 +1033,49 @@ object KokohoJourneyUi {
             )
         }
         val airMinTv = TextView(activity).apply {
-            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MIN_MI.toFloat())
+            text = formatAirAlertMiles(snapMiles.first())
             textSize = 11f
             setTextColor(inkMuted(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val airMid1Tv = TextView(activity).apply {
+            text = formatAirAlertMiles(3.0f)
+            textSize = 11f
+            setTextColor(inkMuted(activity))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val airMid2Tv = TextView(activity).apply {
+            text = formatAirAlertMiles(10.0f)
+            textSize = 11f
+            setTextColor(inkMuted(activity))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val airMaxTv = TextView(activity).apply {
-            text = formatAirAlertMiles(org.tucsoncommunity.kokoho.util.Prefs.AIRCRAFT_ALERT_MAX_MI.toFloat())
+            text = formatAirAlertMiles(snapMiles.last())
             textSize = 11f
             setTextColor(inkMuted(activity))
             gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         airScaleRow.addView(airMinTv)
+        airScaleRow.addView(airMid1Tv)
+        airScaleRow.addView(airMid2Tv)
         airScaleRow.addView(airMaxTv)
         airAlertCard.addView(airScaleRow)
         filtersSubmenu.addView(airAlertCard)
         themeRestyleHooks += {
             airDivider.setBackgroundColor(borderSubtle(activity))
-            airIcon.setImageDrawable(VectorIconDrawable(activity, VectorIconKind.AIRCRAFT, strokeColor = accentText(activity)))
+            airIcon.setImageDrawable(VectorIconDrawable(activity, VectorIconKind.CAUTION, strokeColor = accentText(activity)))
             airTitle.setTextColor(inkPrimary(activity))
             airValueBadge.setTextColor(accentText(activity))
             airSeek.progressTintList = ColorStateList.valueOf(accentFill(activity))
             airSeek.thumbTintList = ColorStateList.valueOf(accentFill(activity))
             airSeek.progressBackgroundTintList = ColorStateList.valueOf(borderSubtle(activity))
             airMinTv.setTextColor(inkMuted(activity))
+            airMid1Tv.setTextColor(inkMuted(activity))
+            airMid2Tv.setTextColor(inkMuted(activity))
             airMaxTv.setTextColor(inkMuted(activity))
         }
 
@@ -1380,6 +1398,7 @@ object KokohoJourneyUi {
         EYE_VISIBILITY,
         AIRCRAFT,
         AIRCRAFT_ALL,
+        CAUTION,
         WIFI_SIGNAL,
         TOOLBOX,
         GEAR_SETTINGS,
@@ -1546,6 +1565,17 @@ object KokohoJourneyUi {
                         canvas.drawPath(p, fillPaint)
                     }
                     drawPlane(l, t, w, h)
+                }
+                VectorIconKind.CAUTION -> {
+                    val p = Path().apply {
+                        moveTo(cx, t + h * 0.14f)
+                        lineTo(l + w * 0.88f, t + h * 0.84f)
+                        lineTo(l + w * 0.12f, t + h * 0.84f)
+                        close()
+                    }
+                    canvas.drawPath(p, paint)
+                    canvas.drawLine(cx, t + h * 0.40f, cx, t + h * 0.62f, paint)
+                    canvas.drawCircle(cx, t + h * 0.73f, (w * 0.055f).coerceAtLeast(1.4f), fillPaint)
                 }
                 VectorIconKind.AIRCRAFT_ALL -> {
                     // 4 quarter-sized airplane silhouettes arranged 2x2 inside the same icon bounds ("All Aircraft")

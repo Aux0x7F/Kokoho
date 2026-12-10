@@ -95,10 +95,12 @@ object DeviceRegistry {
         /** Where YOUR phone was at the latest observation ([lastSeen]) of this device. */
         val lastPosition: GeoSample? = null,
         /** Latest unsmoothed raw packet RSSI for spatial solver ingestion (keeps EMA smoothRssi strictly for UI gauges). */
-        val rawRssi: Int = rssi
+        val rawRssi: Int = rssi,
+        /** Spatially distinct raw (time, lat, lon, rssi) cell readings captured by DeviceRegistry for full-fidelity graph ingestion. */
+        val rawSpatialReadings: List<Locator.Reading> = emptyList()
     ) {
         val best: Hit? get() = hits.firstOrNull()
-        /** Where to put it on a map: the pinpointed spot when there is one, else where YOUR phone heard it strongest. */
+        /** Legacy UI helper: exact broadcast if present, else Locator estimate if available, else bestPosition. */
         val place: GeoSample? get() = broadcast ?: located?.let { GeoSample(it.time, it.lat, it.lon) } ?: bestPosition
         /**
          * True when this address has no history from an earlier session. The
@@ -725,7 +727,8 @@ object DeviceRegistry {
         broadcast = t.broadcast,
         upSince = t.upSince ?: t.advert?.wifi?.upSince,
         lastPosition = t.lastPosition,
-        rawRssi = if (t.rawRssi > -127) t.rawRssi else t.rssi
+        rawRssi = if (t.rawRssi > -127) t.rawRssi else t.rssi,
+        rawSpatialReadings = t.readings.toList()
     )
 
     /**

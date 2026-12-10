@@ -1252,16 +1252,21 @@ object KokohoDatabaseV2 {
         val app = context.applicationContext ?: context
         val normalized = reports.map { canonicalizeWitnessReport(app, it) }
         runDbWrite(synchronous) {
-            val opened = getDatabase(app) ?: return@runDbWrite
-            opened.beginTransaction()
-            try {
-                opened.execSQL("DELETE FROM user_reports")
-                for (r in normalized) {
-                    insertReportRowSync(opened, r)
+            synchronized(this@KokohoDatabaseV2) {
+                val opened = getDatabase(app) ?: return@runDbWrite
+                if (!opened.isOpen) return@runDbWrite
+                opened.beginTransaction()
+                try {
+                    opened.execSQL("DELETE FROM user_reports")
+                    for (r in normalized) {
+                        insertReportRowSync(opened, r)
+                    }
+                    opened.setTransactionSuccessful()
+                } finally {
+                    if (opened.isOpen && opened.inTransaction()) {
+                        opened.endTransaction()
+                    }
                 }
-                opened.setTransactionSuccessful()
-            } finally {
-                opened.endTransaction()
             }
         }
     }

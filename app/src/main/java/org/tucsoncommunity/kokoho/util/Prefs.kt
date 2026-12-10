@@ -329,10 +329,26 @@ object Prefs {
     const val AIRCRAFT_POLL_MAX = 120
 
     const val AIRCRAFT_ALERT_MIN_MI = 1
-    const val AIRCRAFT_ALERT_MAX_MI = 25
+    const val AIRCRAFT_ALERT_MAX_MI = 50
     const val AIRCRAFT_ALERT_DEFAULT_MI = 2
+    const val ALERT_RADIUS_MIN_MI = 0.5f
+    const val ALERT_RADIUS_MAX_MI = 50.0f
     const val AIRCRAFT_DEFAULT_RADIUS_MI = 1.5f
     const val CAUTION_DEFAULT_RADIUS_MI = AIRCRAFT_DEFAULT_RADIUS_MI
+    val ALERT_RADIUS_SNAP_MILES = floatArrayOf(0.5f, 1.0f, 1.5f, 3.0f, 6.0f, 10.0f, 20.0f, 50.0f)
+
+    fun nearestAlertRadiusSnapIndex(miles: Float): Int {
+        var bestIdx = 2
+        var bestDiff = Float.MAX_VALUE
+        for (i in ALERT_RADIUS_SNAP_MILES.indices) {
+            val d = kotlin.math.abs(ALERT_RADIUS_SNAP_MILES[i] - miles)
+            if (d < bestDiff) {
+                bestDiff = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
     const val CAUTION_DEFAULT_RADIUS_M = 2414.0
     const val AIRCRAFT_NON_CIRCLING_DEFAULT_MI = AIRCRAFT_DEFAULT_RADIUS_MI
     const val METERS_PER_MILE = 1609.344
@@ -383,17 +399,17 @@ object Prefs {
 
     fun cautionRadiusMeters(context: Context): Double = aircraftAlertDistanceMeters(context, isCircling = false)
 
-    /** Single user-configurable observer radius in miles for flight caution visibility and alerts (default 1.5 mi, range 1.0..25.0 mi). */
+    /** Single user-configurable Alert Radius in miles across ground and aircraft (default 1.5 mi, non-linear snaps 0.5..50.0 mi). */
     fun aircraftAlertMilesFloat(context: Context): Float {
         val prefs = sp(context)
         if (prefs.contains("aircraft_alert_miles_v2")) {
             return prefs.getFloat("aircraft_alert_miles_v2", AIRCRAFT_DEFAULT_RADIUS_MI)
-                .coerceIn(AIRCRAFT_ALERT_MIN_MI.toFloat(), AIRCRAFT_ALERT_MAX_MI.toFloat())
+                .coerceIn(ALERT_RADIUS_MIN_MI, ALERT_RADIUS_MAX_MI)
         }
         if (prefs.contains("aircraft_alert_miles")) {
             val legacy = prefs.getInt("aircraft_alert_miles", 3)
             if (legacy != 3) {
-                return legacy.toFloat().coerceIn(AIRCRAFT_ALERT_MIN_MI.toFloat(), AIRCRAFT_ALERT_MAX_MI.toFloat())
+                return legacy.toFloat().coerceIn(ALERT_RADIUS_MIN_MI, ALERT_RADIUS_MAX_MI)
             }
         }
         return AIRCRAFT_DEFAULT_RADIUS_MI
@@ -401,11 +417,11 @@ object Prefs {
 
     fun setAircraftAlertMilesFloat(context: Context, miles: Float) {
         val clamped = (kotlin.math.round(miles * 2f) / 2f)
-            .coerceIn(AIRCRAFT_ALERT_MIN_MI.toFloat(), AIRCRAFT_ALERT_MAX_MI.toFloat())
+            .coerceIn(ALERT_RADIUS_MIN_MI, ALERT_RADIUS_MAX_MI)
         sp(context).edit {
             putFloat("aircraft_alert_miles_v2", clamped)
             putInt("aircraft_alert_miles", kotlin.math.round(clamped).toInt().coerceIn(AIRCRAFT_ALERT_MIN_MI, AIRCRAFT_ALERT_MAX_MI))
-            putInt("aircraft_alert_km", kotlin.math.round(clamped * 1.609344f).toInt().coerceIn(1, 41))
+            putInt("aircraft_alert_km", kotlin.math.round(clamped * 1.609344f).toInt().coerceIn(1, 81))
         }
     }
 

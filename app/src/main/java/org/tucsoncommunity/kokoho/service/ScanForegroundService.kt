@@ -1544,6 +1544,7 @@ class ScanForegroundService : Service() {
     @Volatile private var wifiStartedAt = 0L
     /** Set when the watchdog restarted a scanner; cleared by its next result. */
     @Volatile private var bleWatchdogRestartAt: Long? = null
+    private val bleRestartWindowMs = ArrayDeque<Long>()
     @Volatile private var wifiWatchdogRestartAt: Long? = null
     /** Silence allowed before a restart; doubles after each restart that brought nothing back. */
     @Volatile private var bleSilenceMs = BLE_SILENCE_MS
@@ -1586,6 +1587,25 @@ class ScanForegroundService : Service() {
         if (bleWatchdogRestartAt == null) {
             bleSilenceMs = baseBleSilenceMs
         }
+        // Serialized BLE restart guard respecting Android's 5-starts-per-30s OS scan throttle:
+        // cap at <= 3 restarts per 30 s, enforce >= 10 s gap, and pause 150 ms between stop and start.
+        val restartBleSafely: (String) -> Boolean = { reason ->
+            val tNow = android.os.SystemClock.elapsedRealtime()
+            bleRestartWindowMs.removeAll { tNow - it > 30_000L }
+            val lastRestart = bleRestartWindowMs.lastOrNull() ?: 0L
+            if (bleRestartWindowMs.size >= 3 || (lastRestart > 0L && tNow - lastRestart < 10_000L)) {
+                Log.i(TAG, "Watchdog: BLE restart deferred ($reason; ${bleRestartWindowMs.size} restarts in 30s)")
+                false
+            } else {
+                bleRestartWindowMs.addLast(tNow)
+                val mainH = android.os.Handler(Looper.getMainLooper())
+                mainH.post {
+                    bleEngine.stop()
+                    mainH.postDelayed({ if (bleWanted()) startBle() }, 150L)
+                }
+                true
+            }
+        }
         if (interactive && adapterOn && bleWanted() &&
             now - maxOf(lastBleResultAt, bleStartedAt) > bleSilenceMs
         ) {
@@ -1602,7 +1622,7 @@ class ScanForegroundService : Service() {
                 lastResultAtMs = lastBleResultAt,
                 startedAtMs = bleStartedAt
             ) {
-                android.os.Handler(Looper.getMainLooper()).post { bleEngine.stop(); startBle() }
+                restartBleSafely("silence")
             }
         }
         // Throttled rather than silent: results still trickle in, at a tenth of the usual rate.
@@ -1615,8 +1635,7 @@ class ScanForegroundService : Service() {
             if (bleRate.tick(count, span, now)) {
                 Log.w(TAG, "Watchdog: Bluetooth results down to %.1f/s - restarting the scan".format(count * 1000.0 / span))
                 org.tucsoncommunity.kokoho.util.HwLogs.phone.log("Watchdog: Bluetooth results down to %.1f/s - restarting the scan".format(count * 1000.0 / span))
-                android.os.Handler(Looper.getMainLooper()).post { bleEngine.stop(); startBle() }
-                restarted = true
+                restarted = restartBleSafely("rate-drop")
             }
         } else if (!bleRunning || restarted) bleRate.reset()
         // With the screen off the baseline learned with it on is kept, so a scan that doesn't come back is still spotted.
@@ -1628,7 +1647,7 @@ class ScanForegroundService : Service() {
             if (bleRunning && !restarted && bleEngine.lastUnfilteredAt < screenOnAt && now - bleStartedAt >= SCREEN_ON_CHECK_MS) {
                 Log.w(TAG, "Watchdog: no unfiltered Bluetooth results since the screen came on - restarting the scan")
                 org.tucsoncommunity.kokoho.util.HwLogs.phone.log("Watchdog: no unfiltered Bluetooth results since the screen came on - restarting the scan")
-                android.os.Handler(Looper.getMainLooper()).post { bleEngine.stop(); startBle() }
+                restartBleSafely("screen-on")
             }
         }
         wasInteractive = interactive
