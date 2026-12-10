@@ -1252,18 +1252,24 @@ class MapFragment : Fragment() {
                     radiusM = hit.uncertaintyRadiusM
                 )
             } else {
-                val wit = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getWitnessReport(act, normUuid, approvedOnly = false)
-                val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode)
-                    ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.UNKNOWN
-                RfMap.MapSelection.Detection(
-                    entityUuid = normUuid,
-                    title = ag.friendlyLabel,
-                    subtitle = ag.friendlyLabel,
-                    agencyCode = ag.id,
-                    lat = targetLat,
-                    lon = targetLon,
-                    radiusM = radM
-                )
+                val facLoc = org.tucsoncommunity.kokoho.posture.KokohoDirectory.locationById(act, entityUuid)
+                    ?: org.tucsoncommunity.kokoho.posture.KokohoDirectory.locationById(act, normUuid)
+                if (facLoc != null) {
+                    RfMap.MapSelection.Facility(facLoc)
+                } else {
+                    val wit = org.tucsoncommunity.kokoho.posture.KokohoSignatures.getWitnessReport(act, normUuid, approvedOnly = false)
+                    val ag = org.tucsoncommunity.kokoho.posture.KokohoAgency.fromCode(wit?.agencyCode)
+                        ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.UNKNOWN
+                    RfMap.MapSelection.Detection(
+                        entityUuid = normUuid,
+                        title = ag.friendlyLabel,
+                        subtitle = ag.friendlyLabel,
+                        agencyCode = ag.id,
+                        lat = targetLat,
+                        lon = targetLon,
+                        radiusM = radM
+                    )
+                }
             }
             selectOnMap(sel, openSubmenu = false)
             renderLive()
