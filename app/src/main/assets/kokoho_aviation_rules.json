@@ -35,7 +35,8 @@
       "LOCKHEED MARTIN",
       "BOEING DEFENSE",
       "ANDURIL INDUSTRIES",
-      "TENAX AEROSPACE"
+      "TENAX AEROSPACE",
+      "ISR PLATFORMS"
     ],
     "callsign_prefixes": [
       "ATAC",
@@ -129,7 +130,9 @@
       "TJ AVIATION",
       "OAX AIRBORNE",
       "RANGER RICK AVIATION",
-      "DARK SKY ENTERPRISES"
+      "DARK SKY ENTERPRISES",
+      "PARAGON AIRPLANE LEASING",
+      "HOLLADAY AVIATION"
     ],
     "aerobatic_type_codes": [
       "E300",
@@ -182,13 +185,14 @@
       "SUN COUNTRY",
       "EMBRAER S.A.",
       "HONEYWELL AEROSPACE",
-      "AIRBUS HELICOPTERS",
-      "EUROTEC VERTICAL FLIGHT",
       "AXON ENTERPRISE",
-      "HANGAR ONE AVIONICS",
       "DODSON INTERNATIONAL",
       "PERLAN AVIATION",
       "ROGUE AVIATION",
+      "TAF AERIAL SERVICES",
+      "WORLDWIDE AIRCRAFT SERVICES",
+      "CO FIRE AVIATION",
+      "SABERCAT PRODUCTIONS",
       "WIN WIN AVIATION",
       "COFFEY FX DELIVERY",
       "HALES GUTTER GUYS",
@@ -216,7 +220,6 @@
       "GEOTECH AVIATION",
       "PICTOMETRY",
       "EAGLEVIEW",
-      "DEPT OF THE INTERIOR",
       "BUREAU OF LAND MANAGEMENT",
       "FOREST SERVICE"
     ],
@@ -246,7 +249,8 @@
       "N193SU",
       "N277J",
       "N7194C",
-      "N616DE"
+      "N616DE",
+      "N9257H"
     ],
     "blocked_false_isr_hexes": [
       "A29A6D",
@@ -256,7 +260,30 @@
       "A2C145",
       "A9A063",
       "A80558",
-      "E40090"
+      "E40090",
+      "ACD412"
+    ]
+  },
+  "multi_use_behavioral": {
+    "description": "Multi-use and dual-use operators (helicopter brokers/OEMs/MROs, commercial trustees, multi-mission federal agencies, dual-use charter/survey/ISR contractors) evaluated case-by-case or behaviorally. Never unconditionally attributed as POLICE/DEA on straight-line transit; surface only on confirmed non-shell tail, active agency callsign, or sustained surveillance behavior (orbit, comb-grid, or hover).",
+    "operator_keywords": [
+      "BROWN HELICOPTER",
+      "AIRBUS HELICOPTERS",
+      "EUROTEC VERTICAL FLIGHT",
+      "HANGAR ONE AVIONICS",
+      "DEPT OF THE INTERIOR",
+      "OFFICE OF AVIATION SERVICE",
+      "WESTERN SKY AVIATION",
+      "WESTERN SKY HELICOPTERS",
+      "LASAI AVIATION",
+      "A2G INTERNATIONAL",
+      "MIDWEST AIRMOTIVE",
+      "SOUTHEAST AIRCRAFT LEASING",
+      "TVPX",
+      "BANK OF UTAH TRUSTEE",
+      "WILMINGTON TRUST",
+      "WELLS FARGO TRUST",
+      "AIRCRAFT GUARANTY"
     ]
   },
   "ice_air_policy": {

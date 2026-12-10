@@ -264,32 +264,59 @@ object KokohoLocalOuiStage {
             )
         }
 
-        // Collapse dual-band and sibling VAP BSSIDs (e.g. `00:30:44:74:AD:37` + `00:30:44:74:AD:39` + `06:30:44:74:AD:39`) into one distinct unit
-        val groupedOuis = rawOuiCandidates
-            .groupBy { it.groupKey }
-            .values
+        // Collapse dual-band and sibling VAP BSSIDs (e.g. `00:30:44:74:AD:37` + `00:30:44:74:AD:39` + `06:30:44:74:AD:39`,
+        // AND nibble-rollover siblings like `00:30:44:74:AB:AF` + `00:30:44:74:AB:B1` within <=4 MAC offset & <=380 m) into one distinct unit.
+        val chassisGroups = mutableListOf<MutableList<LocalOuiCandidate>>()
+        for (cand in rawOuiCandidates.sortedBy { it.mac }) {
+            val matchGroup = chassisGroups.firstOrNull { grp ->
+                grp.any { existing ->
+                    val sameKeyOrChassis = existing.groupKey == cand.groupKey ||
+                        KokohoSignatures.sameMultiRadioFleetChassis(existing.mac, cand.mac)
+                    if (!sameKeyOrChassis) {
+                        false
+                    } else {
+                        val lat1 = existing.obsLat ?: existing.lat
+                        val lon1 = existing.obsLon ?: existing.lon
+                        val lat2 = cand.obsLat ?: cand.lat
+                        val lon2 = cand.obsLon ?: cand.lon
+                        lat1 == null || lon1 == null || lat2 == null || lon2 == null ||
+                            haversineMeters(lat1, lon1, lat2, lon2) <= 380.0
+                    }
+                }
+            }
+            if (matchGroup != null) {
+                matchGroup += cand
+            } else {
+                chassisGroups += mutableListOf(cand)
+            }
+        }
+        val groupedOuis = chassisGroups
             .map { group ->
                 val strongest = group.maxBy { it.rssi }
                 val latestInGroup = group.maxBy { it.lastSeen }
+                // Pair live observation coordinates with the SAME radio's RSSI so receding GPS is never paired with an earlier peak RSSI.
+                val obsRadio = if (latestInGroup.obsLat != null && latestInGroup.obsLon != null) latestInGroup else strongest
                 val explicitAgencySibling = group.filter { !it.isGenericRouter && !it.ssid.isNullOrBlank() }.maxByOrNull { it.confidence }
                 val bestNamed = explicitAgencySibling ?: group.filter { !it.ssid.isNullOrBlank() }.maxByOrNull { it.confidence }
                 val primary = bestNamed ?: group.maxBy { it.confidence }
+                val canonicalGroupKey = group.minOf { it.groupKey }
                 val radiosNote = if (group.size > 1) " [${group.size} radios]" else ""
-                val groupAdapter = if (group.any { it.adapterSource == "USB_WIFI" }) "USB_WIFI" else strongest.adapterSource
+                val groupAdapter = if (group.any { it.adapterSource == "USB_WIFI" }) "USB_WIFI" else obsRadio.adapterSource
                 val groupUptime = group.mapNotNull { it.uptimeMs }.maxOrNull()
                 primary.copy(
-                    mac = strongest.groupKey,
+                    mac = canonicalGroupKey,
+                    groupKey = canonicalGroupKey,
                     label = "${primary.label}$radiosNote",
                     confidence = group.maxOf { it.confidence },
-                    rssi = strongest.rssi,
+                    rssi = obsRadio.rssi,
                     sightings = group.maxOf { it.sightings },
                     rising = group.any { it.rising },
                     firstSeen = group.minOf { it.firstSeen },
                     lastSeen = latestInGroup.lastSeen,
                     lat = strongest.lat ?: primary.lat,
                     lon = strongest.lon ?: primary.lon,
-                    obsLat = latestInGroup.obsLat ?: strongest.obsLat ?: strongest.lat,
-                    obsLon = latestInGroup.obsLon ?: strongest.obsLon ?: strongest.lon,
+                    obsLat = obsRadio.obsLat ?: obsRadio.lat,
+                    obsLon = obsRadio.obsLon ?: obsRadio.lon,
                     isGenericRouter = group.all { it.isGenericRouter },
                     hasCorroboratedLearnedMac = group.any { it.hasCorroboratedLearnedMac },
                     broadcastPos = group.mapNotNull { it.broadcastPos }.maxByOrNull { it.time },

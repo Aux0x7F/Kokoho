@@ -1361,9 +1361,9 @@ object KokohoOntologyCatalog {
         getMapTimeWindow(context).windowMs
 
     /**
-     * Rolling confidence-centroid radius projection across `30m`, `3h`, and `24h`:
-     *  - Expands linearly from `1.00x` to `1.25x` (`+25%`) over the first `30m` without observation.
-     *  - Holds that `1.25x` expanded centroid radius across `3h` and `24h`.
+     * Returns the honest spatial uncertainty radius without artificially expanding rings over time.
+     * Aging toward the end of the selected map window is communicated via opacity fade (`mapWindowOpacity`)
+     * rather than growing the circle outward.
      */
     fun projectRollingRadiusM(
         window: MapTimeWindow,
@@ -1372,10 +1372,7 @@ object KokohoOntologyCatalog {
         isPinpointed: Boolean = false
     ): Int {
         if (isPinpointed) return baseRadiusM.coerceAtLeast(15)
-        val clampedBase = baseRadiusM.coerceAtLeast(20)
-        val thirtyMinMs = 30 * 60_000.0
-        val expandFrac = (ageMs.coerceAtLeast(0L).toDouble() / thirtyMinMs).coerceIn(0.0, 1.0)
-        return kotlin.math.round(clampedBase * (1.0 + 0.25 * expandFrac)).toInt().coerceAtLeast(20)
+        return baseRadiusM.coerceAtLeast(20)
     }
 
     /**

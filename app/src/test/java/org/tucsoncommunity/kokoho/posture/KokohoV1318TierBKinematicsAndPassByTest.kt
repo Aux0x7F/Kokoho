@@ -328,13 +328,16 @@ class KokohoV1318TierBKinematicsAndPassByTest {
         val mobileThreat = snapMobile.mapThreats.firstOrNull { it.uuid == mobileUuid || it.hardwareIdentifier == mobileMac }
         assertNotNull(mobileThreat)
         assertTrue(
-            "Expected Mobile Vehicle (Co-Moving TPMS) capability, got ${mobileThreat!!.capabilities}",
-            "Mobile Vehicle (Co-Moving TPMS)" in mobileThreat.capabilities
+            "Expected Vehicle TPMS capability from genuine co-moving wheel match, got ${mobileThreat!!.capabilities}",
+            "Vehicle TPMS" in mobileThreat.capabilities
         )
         val rawMobileObs = KokohoPostureEngine.latestRawObservationsForTest().first { it.facetKey == "hw:mac:$mobileMac" }
         assertTrue(coTireFl.canonicalFacetKey in rawMobileObs.additionalFacets)
         assertTrue(rawMobileObs.additionalFacets.any { it.startsWith("tpms:rssi_corr:") })
-        assertTrue("tpms:disambig:MOBILE_VEHICLE" in rawMobileObs.additionalFacets)
+        assertFalse(
+            "Synthetic tpms:disambig:* facets must never be emitted into persisted facet lists",
+            rawMobileObs.additionalFacets.any { it.startsWith("tpms:disambig:", ignoreCase = true) }
+        )
         assertNotNull(rawMobileObs.rssiCorr)
         assertTrue(rawMobileObs.rssiCorr!! >= 0.70)
 
@@ -385,12 +388,11 @@ class KokohoV1318TierBKinematicsAndPassByTest {
             it.uuid == poleUuid || it.hardwareIdentifier == poleMac || it.hardwareIdentifier == poleGroupMac
         }
         assertNotNull(poleThreat)
-        assertTrue(
-            "Expected Fixed / Pole Infrastructure capability, got ${poleThreat!!.capabilities}",
-            "Fixed / Pole Infrastructure" in poleThreat.capabilities
-        )
         val rawPoleObs = KokohoPostureEngine.latestRawObservationsForTest().first { it.facetKey == "hw:mac:$poleGroupMac" }
-        assertTrue("tpms:disambig:FIXED_INFRA" in rawPoleObs.additionalFacets)
+        assertFalse(
+            "FIXED_INFRA must never emit synthetic tpms:disambig:FIXED_INFRA facets",
+            rawPoleObs.additionalFacets.any { it.startsWith("tpms:disambig:", ignoreCase = true) }
+        )
     }
 
     @Test

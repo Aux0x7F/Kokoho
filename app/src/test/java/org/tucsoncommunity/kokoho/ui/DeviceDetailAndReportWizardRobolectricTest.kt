@@ -316,4 +316,204 @@ class DeviceDetailAndReportWizardRobolectricTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
     }
+
+    @Test
+    fun dec09BleTacticalRadioAtAGlanceDroneTitlesPresentAgentsAndFleetHygiene() {
+        val nowMs = System.currentTimeMillis()
+        val radioUuid = "c9c27690-9045-5b52-88aa-740000000001"
+        val radioMac = "B8:E2:8C:46:0E:6C"
+        val radioThreat = org.tucsoncommunity.kokoho.posture.EvaluatedThreat(
+            uuid = radioUuid,
+            trackUuid = radioUuid,
+            agency = KokohoAgency.SUSPICIOUS,
+            label = "Tactical Radio (Bluetooth)",
+            posture = org.tucsoncommunity.kokoho.posture.PostureColor.YELLOW,
+            overallConfidence = 72,
+            classificationConfidence = 78,
+            spatialConfidence = 66,
+            estimatedDistanceM = 85,
+            uncertaintyRadiusM = 65,
+            bearingDeg = null,
+            closingVelocityMps = null,
+            recurrenceSummary = "Motorola Solutions APX BLE Radio (0xFD8E · -87 dBm)",
+            evidenceSources = listOf(
+                org.tucsoncommunity.kokoho.posture.EvidenceBadge(
+                    kind = "COMPANION_RADIO",
+                    facetKey = "hw:kit:radio:$radioMac",
+                    detail = "Motorola Solutions Tactical Radio (0xFD8E · $radioMac · -87 dBm)",
+                    weight = 0.85,
+                    lastSeenMs = nowMs - 20_000L
+                )
+            ),
+            updatedAtMs = nowMs - 20_000L,
+            lat = 32.34175,
+            lon = -110.97683,
+            isApproximatedPosition = true,
+            isPinpointed = false,
+            hardwareIdentifier = radioMac,
+            sightingCount = 212,
+            capabilities = listOf("Tactical Radio (Bluetooth)"),
+            whatCode = "TACTICAL_RADIO"
+        )
+
+        // 1. Exact title assertions (no vendor in unattributed title, no "Suspicious Unknown Vehicle", no bracket soup)
+        val unattrTitle = KokohoSignatures.formatHighestOrderTitle(radioThreat, null)
+        assertEquals("Tactical Radio (Bluetooth)", unattrTitle)
+        assertEquals(
+            "Tactical Radio (Bluetooth)",
+            KokohoSignatures.formatIdentityWithCapabilities(
+                baseLabel = unattrTitle,
+                witness = null,
+                capabilities = listOf("Tactical Radio (Bluetooth)", "Tactical RF", "Vehicle TPMS", "Mobile Vehicle (Co-Moving TPMS)")
+            )
+        )
+        val sheriffRadioTitle = KokohoSignatures.formatHighestOrderTitle(
+            radioThreat.copy(agency = KokohoAgency.COUNTY_SHERIFF),
+            null
+        )
+        assertEquals("Sheriff Tactical Radio (Bluetooth)", sheriffRadioTitle)
+        val pcsdRadioTitle = KokohoSignatures.formatHighestOrderTitle(
+            radioThreat.copy(agency = KokohoAgency.COUNTY_SHERIFF, label = "PCSD Tactical Radio"),
+            null
+        )
+        assertEquals("PCSD Tactical Radio (Bluetooth)", pcsdRadioTitle)
+
+        // 2. Consumer vs Enterprise Drone titles (never hardcoded "Likely Tactical Drone")
+        val consumerDrone = radioThreat.copy(
+            uuid = "drone-air3s-1",
+            agency = KokohoAgency.DRONE,
+            label = "DJI Air 3S",
+            recurrenceSummary = "Remote ID · DJI Air 3S",
+            evidenceSources = listOf(
+                org.tucsoncommunity.kokoho.posture.EvidenceBadge(
+                    kind = "DRONE_RID",
+                    facetKey = "uas:mac:60:60:1F:11:22:33",
+                    detail = "DJI Air 3S (Remote ID)",
+                    weight = 0.9,
+                    lastSeenMs = nowMs - 10_000L
+                )
+            ),
+            isDrone = true,
+            threatLevel = 2,
+            whatCode = "DRONE",
+            capabilities = emptyList()
+        )
+        assertEquals("Consumer Drone · DJI Air 3S", KokohoSignatures.formatHighestOrderTitle(consumerDrone, null))
+        val enterpriseDrone = consumerDrone.copy(
+            uuid = "drone-m30t-1",
+            label = "DJI Matrice 30T",
+            recurrenceSummary = "Remote ID · DJI Matrice 30T",
+            evidenceSources = listOf(
+                org.tucsoncommunity.kokoho.posture.EvidenceBadge(
+                    kind = "DRONE_RID",
+                    facetKey = "uas:mac:60:60:1F:44:55:66",
+                    detail = "DJI Matrice 30T (Remote ID)",
+                    weight = 0.95,
+                    lastSeenMs = nowMs - 10_000L
+                )
+            ),
+            threatLevel = 4
+        )
+        assertEquals("Enterprise Drone · DJI Matrice 30T", KokohoSignatures.formatHighestOrderTitle(enterpriseDrone, null))
+
+        // 3. Fleet nibble-rollover chassis fusion, TPMS disambig suppression, and TD-Wi-Fi transit filter
+        assertTrue(KokohoSignatures.sameMultiRadioFleetChassis("00:30:44:74:AB:AF", "00:30:44:74:AB:B1"))
+        assertTrue(KokohoSignatures.sameMultiRadioFleetChassis("00:30:44:74:AB:CF", "00:30:44:74:AB:D1"))
+        assertTrue(KokohoSignatures.sameMultiRadioFleetChassis("00:30:44:74:AC:DF", "00:30:44:74:AC:E1"))
+        assertFalse(KokohoSignatures.sameMultiRadioFleetChassis("00:30:44:74:AB:B1", "00:30:44:74:AB:CF"))
+        assertTrue(KokohoSignatures.isIgnoredInfrastructureOrRetail("00:14:3E:35:05:17", "TD-Wi-Fi"))
+        val fixedDisambig = org.tucsoncommunity.kokoho.posture.CoMovingTpmsTracker.EmitterDisambiguation(
+            emitterKey = radioUuid,
+            posture = org.tucsoncommunity.kokoho.posture.CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA,
+            coMovingMatches = emptyList(),
+            spanMs = 60_000L,
+            sampleCount = 6,
+            rssiVarianceDb = 1.5
+        )
+        assertTrue("FIXED_INFRA must never emit synthetic tpms:disambig facets", fixedDisambig.toAdditionalFacets().isEmpty())
+
+        // 4. Zoom-aware Present Agents (N) partition on Known Facility (vehicles stay distinct!)
+        val knownFac = org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation(
+            id = "loc-7400-oracle",
+            title = "CBP Tucson Sector Office",
+            agencyCode = "DHS_CBP",
+            lat = 32.34140,
+            lon = -110.97690,
+            address = "7400 N Oracle Rd",
+            description = "Confirmed federal office facility",
+            locationGroup = "FEDERAL",
+            epistemicStatus = "CONFIRMED"
+        )
+        val parkedCar = radioThreat.copy(
+            uuid = "veh-pcsd-1",
+            agency = KokohoAgency.COUNTY_SHERIFF,
+            label = "PCSD Equipped Vehicle",
+            evidenceSources = listOf(
+                org.tucsoncommunity.kokoho.posture.EvidenceBadge(
+                    kind = "WIFI_BLE_OUI",
+                    facetKey = "hw:mac:00:30:44:74:AB:AF",
+                    detail = "PCSD-Vehicle (00:30:44:74:AB:AF · -62 dBm)",
+                    weight = 0.9,
+                    lastSeenMs = nowMs - 15_000L
+                )
+            ),
+            lat = 32.34160,
+            lon = -110.97685,
+            whatCode = "EQUIPPED_VEHICLE",
+            capabilities = emptyList()
+        )
+        val lowZoomPart = RfMap.partitionFacilityPresentAgents(
+            groundThreats = listOf(radioThreat, parkedCar),
+            facilities = listOf(knownFac),
+            zoom = 15.0
+        )
+        assertEquals(1, lowZoomPart.presentAgentsByFacilityId[knownFac.id]?.size)
+        assertEquals(
+            "Low zoom must roll BLE tactical radio into facility Present Agents (1) while keeping vehicle visible",
+            listOf(parkedCar.uuid),
+            lowZoomPart.visibleGroundThreats.map { it.uuid }
+        )
+        val highZoomPart = RfMap.partitionFacilityPresentAgents(
+            groundThreats = listOf(radioThreat, parkedCar),
+            facilities = listOf(knownFac),
+            zoom = 17.0
+        )
+        assertEquals(
+            "High zoom (>= 16.5) must surface precise BLE tactical radio distinctly alongside vehicle",
+            setOf(radioThreat.uuid, parkedCar.uuid),
+            highZoomPart.visibleGroundThreats.map { it.uuid }.toSet()
+        )
+
+        // 5. Real Robolectric DeviceDetailActivity UI verification for BLE Tactical Radio + At-a-Glance tap-to-scroll
+        org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.localThreatCache[radioUuid] = radioThreat
+        val detailIntent = Intent(ctx, DeviceDetailActivity::class.java)
+            .putExtra(DeviceDetailActivity.EXTRA_MAC, "kokoho:$radioUuid")
+        val ctrl = Robolectric.buildActivity(DeviceDetailActivity::class.java, detailIntent).setup()
+        try {
+            val act = ctrl.get()
+            assertEquals("Tactical Radio (Bluetooth)", act.classificationText.text.toString())
+            val views = collectViews(act.window.decorView)
+            val texts = views.filterIsInstance<TextView>().map { it.text?.toString().orEmpty() }.filter { it.isNotBlank() }
+            assertTrue("Must render AT A GLANCE header: $texts", texts.any { it == "AT A GLANCE" })
+            assertTrue("At-a-Glance must show Bluetooth LE · Motorola Solutions · 0xFD8E: $texts", texts.any {
+                it.contains("Bluetooth LE") && it.contains("Motorola Solutions") && it.contains("0xFD8E")
+            })
+            assertTrue("At-a-Glance must show radio MAC $radioMac: $texts", texts.any { it.contains(radioMac) })
+            assertTrue("At-a-Glance must show -87 dBm peak and 212 sightings: $texts", texts.any {
+                it.contains("-87 dBm peak") && it.contains("212 sightings")
+            })
+            assertFalse(
+                "BLE tactical radio detail must never display Suspicious Unknown Vehicle",
+                texts.any { it.contains("Suspicious Unknown Vehicle", ignoreCase = true) }
+            )
+            val signalRow = views.firstOrNull { it.tag == "at_a_glance_row:Signal" }
+            assertNotNull("At-a-Glance Signal row must exist and be tappable", signalRow)
+            signalRow!!.performClick()
+            assertEquals("section_contributing_evidence", act.lastScrolledSectionTag)
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            ctrl.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
 }

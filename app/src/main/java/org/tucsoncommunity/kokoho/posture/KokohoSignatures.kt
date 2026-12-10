@@ -594,6 +594,7 @@ object KokohoSignatures {
     fun isGenericUnmarkedFleetRouter(mac: String, ssid: String?): Boolean = KokohoHardwareSignatures.isGenericUnmarkedFleetRouter(mac, ssid)
     fun normalizeMac(raw: String): String = KokohoHardwareSignatures.normalizeMac(raw)
     fun routerRadioGroupKey(mac: String): String = KokohoHardwareSignatures.routerRadioGroupKey(mac)
+    fun sameMultiRadioFleetChassis(macA: String, macB: String): Boolean = KokohoHardwareSignatures.sameMultiRadioFleetChassis(macA, macB)
     fun isLowConfidenceDefaultRouterSsid(ssid: String?): Boolean = KokohoHardwareSignatures.isLowConfidenceDefaultRouterSsid(ssid)
     fun isHighValueUnitSsid(ssid: String?): Boolean = KokohoHardwareSignatures.isHighValueUnitSsid(ssid)
     fun isFlockCamera(macOrKey: String?, labelOrName: String?): Boolean = KokohoHardwareSignatures.isFlockCamera(macOrKey, labelOrName)

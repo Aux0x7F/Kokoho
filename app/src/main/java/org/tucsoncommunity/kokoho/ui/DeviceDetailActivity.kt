@@ -128,6 +128,56 @@ class DeviceDetailActivity : AppCompatActivity() {
         private set
     private lateinit var bodyScroll: ScrollView
     private lateinit var bodyContent: LinearLayout
+    internal var lastScrolledSectionTag: String? = null
+        private set
+
+    private fun scrollAndHighlightSection(target: View) {
+        lastScrolledSectionTag = target.tag as? String
+        target.post {
+            val y = target.top.coerceAtLeast(0)
+            bodyScroll.smoothScrollTo(0, y)
+            target.animate().cancel()
+            target.alpha = 0.72f
+            target.animate().alpha(1.0f).setDuration(260L).start()
+        }
+    }
+
+    private fun addAtAGlanceRow(card: LinearLayout, key: String, value: String, targetSection: View) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            tag = "at_a_glance_row:$key"
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setOnClickListener { scrollAndHighlightSection(targetSection) }
+        }
+        val keyTv = TextView(this).apply {
+            text = key
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+            layoutParams = LinearLayout.LayoutParams(dp(106), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val valTv = TextView(this).apply {
+            text = value
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val jumpTv = TextView(this).apply {
+            text = "↓"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+            setPadding(dp(8), 0, 0, 0)
+        }
+        row.addView(keyTv)
+        row.addView(valTv)
+        row.addView(jumpTv)
+        card.addView(row)
+    }
 
     private var mapEngine: MapEngine? = null
     private var rfMap: RfMap? = null
@@ -669,6 +719,11 @@ class DeviceDetailActivity : AppCompatActivity() {
         val confPct = threat?.combinedConfidence ?: 90
         val confirmedEvidence = threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
 
+        val isStandaloneBleRadio = threat?.let { org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.isStandaloneBluetoothTacticalRadio(it) } == true ||
+            graphEntity?.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
+            trendSummary?.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
+            cachedTrendFacets.any { it.startsWith("hw:kit:radio:", ignoreCase = true) }
+
         val resolvedDerivedCard = threat?.derivedCard
             ?: graphEntity?.derivedCard
             ?: remoteDetails?.derivedCard
@@ -676,6 +731,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             ?: run {
                 val isUnattr = agency == KokohoAgency.UNKNOWN || agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.DRONE
                 val whatFallback = when {
+                    isStandaloneBleRadio -> "Tactical Radio (Bluetooth)"
                     isDroneEntity -> KokohoPostureEngine.defaultDroneLabelForThreatLevel(threat?.threatLevel ?: 2)
                     isAirOrTrack && mapTargetIconKind == MapIcons.BadgeIconKind.HELICOPTER -> "Helicopter"
                     isAirOrTrack -> "Fixed-Wing Aircraft"
@@ -695,6 +751,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                     whatResolution = whatFallback,
                     whoResolution = whoFallback,
                     subjectKindHint = when {
+                        isStandaloneBleRadio -> "TACTICAL_RADIO"
                         isDroneEntity -> "DRONE"
                         isAirOrTrack -> "AIRCRAFT"
                         whatFallback == "Agent" -> "AGENT"
@@ -712,7 +769,16 @@ class DeviceDetailActivity : AppCompatActivity() {
                 )
             }
 
-        val derivedCardView = buildCard()
+        // Concise Field-First At-a-Glance Strip (populated below once target sections are created;
+        // tapping any row smoothly scrolls straight to its detailed section below).
+        val atAGlanceCard = buildCard().apply { tag = "section_at_a_glance" }
+        addCardHeader(
+            atAGlanceCard,
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "AT A GLANCE", "RESUMEN RAPIDO")
+        )
+        bodyContent.addView(atAGlanceCard)
+
+        val derivedCardView = buildCard().apply { tag = "section_entity_summary" }
         addCardHeader(
             derivedCardView,
             org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
@@ -738,7 +804,11 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         derivedCardView.addView(coordTv)
 
-        addKeyValueRow(derivedCardView, "Entity Type", resolvedDerivedCard.whatResolution.ifBlank { "Equipped Vehicle" })
+        addKeyValueRow(
+            derivedCardView,
+            "Entity Type",
+            if (isStandaloneBleRadio) "Tactical Radio (Bluetooth)" else resolvedDerivedCard.whatResolution.ifBlank { "Equipped Vehicle" }
+        )
 
         val isUnconfirmedOrSuspicious = (witness == null || !witness.isSighting) && (
             agency == KokohoAgency.SUSPICIOUS ||
@@ -942,15 +1012,25 @@ class DeviceDetailActivity : AppCompatActivity() {
         addKeyValueRow(derivedCardView, "Accuracy", accText)
         addKeyValueRow(derivedCardView, "Last Detected", ageText)
         addKeyValueRow(derivedCardView, "Confidence", "$confPct% (${KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)})")
-        val allCaps = (threat?.capabilities.orEmpty() + remoteDetails?.capabilities.orEmpty()).distinct()
+        val allCaps = (threat?.capabilities.orEmpty() + remoteDetails?.capabilities.orEmpty())
+            .filter { cap ->
+                val l = cap.trim().lowercase(Locale.US)
+                l.isNotEmpty() &&
+                    l != "mobile vehicle (co-moving tpms)" &&
+                    l != "fixed / pole infrastructure" &&
+                    !(isStandaloneBleRadio && (l == "tactical rf" || l == "vehicle tpms"))
+            }
+            .distinct()
         if (allCaps.isNotEmpty()) {
             addKeyValueRow(derivedCardView, "Capabilities", allCaps.joinToString(" · "))
         }
         bodyContent.addView(derivedCardView)
 
         // Witness / Report Card + Linked Person Record
+        var repCardRef: LinearLayout? = null
         if (witness != null) {
-            val repCard = buildCard()
+            val repCard = buildCard().apply { tag = "section_field_report" }
+            repCardRef = repCard
             val headerLabel = when (witness.reportKind) {
                 "FALSE_POSITIVE" -> "FALSE POSITIVE REPORT"
                 "SUSPICION_FEEDBACK" -> "SUSPICION FEEDBACK"
@@ -1023,9 +1103,137 @@ class DeviceDetailActivity : AppCompatActivity() {
         bodyContent.addView(submitReportBtn)
 
         // Contributing Evidence Section - definition-driven Ontology v3 renderer sectioned by Tier
-        val devicesCard = buildCard()
+        val devicesCard = buildCard().apply { tag = "section_contributing_evidence" }
         derivedCardView.setOnClickListener {
-            devicesCard.parent?.requestChildFocus(devicesCard, devicesCard)
+            scrollAndHighlightSection(devicesCard)
+        }
+
+        // Populate concise Field-First At-a-Glance rows (3 to 5 highest-specificity populated fields;
+        // zero empty rows; tapping any row smoothly scrolls straight to its detailed section below).
+        run {
+            val macRegex = Regex("\\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\\b")
+            val rssiRegex = Regex("(-\\d{2,3})\\s*dBm", RegexOption.IGNORE_CASE)
+            val evidenceDetailsText = buildString {
+                threat?.recurrenceSummary?.let { append(it).append(' ') }
+                threat?.evidenceSources?.forEach { append(it.facetKey).append(' ').append(it.detail).append(' ') }
+                allEntityFacets.forEach { append(it).append(' ') }
+            }
+            val extractedMac = threat?.hardwareIdentifier?.takeIf { macRegex.containsMatchIn(it) }
+                ?: allEntityFacets.firstNotNullOfOrNull { f -> macRegex.find(f)?.groupValues?.get(1) }
+                ?: macRegex.find(evidenceDetailsText)?.groupValues?.get(1)
+            val peakRssiDbm = rssiRegex.findAll(evidenceDetailsText)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .maxOrNull()
+            val sightingsCount = (threat?.sightingCount ?: 0).coerceAtLeast(0)
+            val nearbyFacilityName = if (lat != null && lon != null) {
+                KokohoDirectory.visibleLocations(this)
+                    .filter { !it.isSuspected }
+                    .minByOrNull { DeviceRegistry.metersBetween(lat, lon, it.lat, it.lon) }
+                    ?.takeIf { DeviceRegistry.metersBetween(lat, lon, it.lat, it.lon) <= RfMap.FACILITY_AGENT_RADIUS_M }
+                    ?.title
+            } else {
+                null
+            }
+
+            var glanceRows = 0
+            fun emitGlance(key: String, value: String?, target: View) {
+                val clean = value?.trim().orEmpty()
+                if (clean.isEmpty() || glanceRows >= 5) return
+                addAtAGlanceRow(atAGlanceCard, key, clean, target)
+                glanceRows++
+            }
+
+            when {
+                isStandaloneBleRadio -> {
+                    val vendorLabel = when {
+                        evidenceDetailsText.contains("L3Harris", ignoreCase = true) ||
+                            evidenceDetailsText.contains("XL-200P", ignoreCase = true) -> "L3Harris"
+                        evidenceDetailsText.contains("Motorola", ignoreCase = true) ||
+                            evidenceDetailsText.contains("APX", ignoreCase = true) ||
+                            extractedMac?.uppercase(Locale.US)?.let { m ->
+                                m.startsWith("B8:E2:8C") || m.startsWith("00:1F:92") || m.startsWith("4C:CC:34") ||
+                                    m.startsWith("00:18:85") || m.startsWith("00:04:7D") || m.startsWith("10:74:6F") || m.startsWith("9C:86:2B")
+                            } == true -> "Motorola Solutions"
+                        else -> null
+                    }
+                    val sigUuid = when {
+                        evidenceDetailsText.contains("FD8E", ignoreCase = true) || vendorLabel == "Motorola Solutions" -> "0xFD8E"
+                        evidenceDetailsText.contains("FE04", ignoreCase = true) -> "0xFE04"
+                        else -> null
+                    }
+                    val signalSummary = listOfNotNull("Bluetooth LE", vendorLabel, sigUuid).joinToString(" · ")
+                    emitGlance("Signal", signalSummary, devicesCard)
+                    emitGlance("Address", extractedMac?.uppercase(Locale.US), devicesCard)
+                    val strengthText = listOfNotNull(
+                        peakRssiDbm?.let { "$it dBm peak" },
+                        sightingsCount.takeIf { it > 0 }?.let { "$it sightings" }
+                    ).joinToString(" · ")
+                    emitGlance("Strength", strengthText, devicesCard)
+                    val locText = listOfNotNull(
+                        nearbyFacilityName?.let { "Near $it" },
+                        accText,
+                        ageText
+                    ).joinToString(" · ")
+                    emitGlance("Location", locText, derivedCardView)
+                }
+                isAirOrTrack && !isDroneEntity -> {
+                    val tailOwner = listOfNotNull(
+                        primaryIdent?.uppercase(Locale.US),
+                        resolvedOwner
+                    ).joinToString(" · ")
+                    emitGlance("Tail / Owner", tailOwner, derivedCardView)
+                    val airDisp = listOfNotNull(
+                        makeModelJoined.takeIf { it.isNotBlank() },
+                        resolvedIcaoType?.takeIf { makeModelJoined.isBlank() || !makeModelJoined.contains(it, ignoreCase = true) }
+                    ).joinToString(" · ")
+                    emitGlance("Aircraft", airDisp, derivedCardView)
+                    val altGlance = (threat?.altAglFt?.toInt() ?: trendSummary?.altAglFt?.toInt() ?: cachedTrack?.altAglFt?.toInt())
+                        ?.takeIf { it >= 0 }?.let { "%,d ft AGL".format(Locale.US, it) }
+                        ?: threat?.altitudeFtAgl?.takeIf { it > 0 }?.let { "%,d ft MSL".format(Locale.US, it) }
+                    val phaseGlance = (threat?.flightPhase ?: trendSummary?.flightPhase ?: cachedTrack?.flightPhase)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.lowercase(Locale.US)
+                        ?.split('_')
+                        ?.joinToString(" ") { it.replaceFirstChar { c -> c.uppercaseChar() } }
+                    emitGlance("Profile", listOfNotNull(altGlance, phaseGlance).joinToString(" · "), derivedCardView)
+                    emitGlance("Attribution", matchSource ?: affiliationText, derivedCardView)
+                }
+                isDroneEntity -> {
+                    emitGlance("Drone", highestTitle, derivedCardView)
+                    emitGlance("Remote ID", primaryIdent ?: threat?.hardwareIdentifier, devicesCard)
+                    threat?.altitudeFtAgl?.let { emitGlance("Altitude", "$it ft AGL", derivedCardView) }
+                    emitGlance("Last Seen", "$accText · $ageText", derivedCardView)
+                }
+                else -> {
+                    emitGlance("Affiliation", affiliationText, derivedCardView)
+                    val ssidHint = threat?.evidenceSources
+                        ?.firstNotNullOfOrNull { b ->
+                            Regex("·\\s*([^(\\[]+)").find(b.detail)?.groupValues?.get(1)?.trim()
+                        }
+                        ?.takeIf { it.isNotBlank() && !it.contains("dBm", ignoreCase = true) }
+                    val identGlance = primaryIdent ?: ssidHint ?: extractedMac?.uppercase(Locale.US)
+                    emitGlance("Identifier", identGlance, devicesCard)
+                    val kitGlance = makeModelJoined.ifBlank { allCaps.take(2).joinToString(" · ") }
+                    emitGlance("Equipment", kitGlance, derivedCardView)
+                    val posGlance = listOfNotNull(
+                        nearbyFacilityName?.let { "Near $it" },
+                        accText,
+                        ageText
+                    ).joinToString(" · ")
+                    emitGlance("Position", posGlance, derivedCardView)
+                    if (witness != null && repCardRef != null) {
+                        val repSummary = listOfNotNull(
+                            witness.agentName.takeIf { it.isNotBlank() },
+                            witness.vehicleNumber.takeIf { it.isNotBlank() }?.let { "Veh #$it" },
+                            witness.plateNumber.takeIf { it.isNotBlank() }?.let { "Plate $it" }
+                        ).joinToString(" · ").ifBlank { "Field report attached" }
+                        emitGlance("Report", repSummary, repCardRef!!)
+                    }
+                }
+            }
+            if (glanceRows == 0) {
+                atAGlanceCard.visibility = View.GONE
+            }
         }
         addCardHeader(
             devicesCard,
@@ -1689,6 +1897,71 @@ class DeviceDetailActivity : AppCompatActivity() {
             infoCard.addView(descTv)
         }
         bodyContent.addView(infoCard)
+
+        // Present Agents (N): live BLE tactical radios and BWCs localized inside this facility's footprint
+        // (strictly distinct from parked vehicles, which remain on streets/parking lots).
+        val presentAgents = KokohoPostureEngine.peekImmediateMapSnapshot(this).mapThreats
+            .filter { t ->
+                val tLat = t.lat
+                val tLon = t.lon
+                tLat != null && tLon != null &&
+                    RfMap.isFacilityPresentAgentThreat(t) &&
+                    DeviceRegistry.metersBetween(tLat, tLon, loc.lat, loc.lon) <= RfMap.FACILITY_AGENT_RADIUS_M
+            }
+            .sortedByDescending { it.lastSeenMs }
+        if (presentAgents.isNotEmpty()) {
+            val agentsCard = buildCard().apply { tag = "section_present_agents" }
+            addCardHeader(agentsCard, "PRESENT AGENTS (${presentAgents.size})")
+            val nowPresentMs = System.currentTimeMillis()
+            for (agent in presentAgents) {
+                val agentTitle = KokohoSignatures.formatHighestOrderTitle(agent, null)
+                val staleness = KokohoPostureEngine.formatStaleness(nowPresentMs, agent.lastSeenMs)
+                val macHint = agent.hardwareIdentifier?.takeIf { it.isNotBlank() }
+                val subText = listOfNotNull(macHint, staleness).joinToString(" · ")
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    setOnClickListener { pushNode(DetailNode.Entity(agent.uuid)) }
+                }
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(
+                    TextView(this).apply {
+                        text = agentTitle
+                        textSize = 14.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                    }
+                )
+                if (subText.isNotBlank()) {
+                    col.addView(
+                        TextView(this).apply {
+                            text = subText
+                            textSize = 12.5f
+                            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                            setPadding(0, dp(2), 0, 0)
+                        }
+                    )
+                }
+                row.addView(col)
+                row.addView(
+                    TextView(this).apply {
+                        text = "▸"
+                        textSize = 18f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+                        setPadding(dp(8), 0, 0, 0)
+                    }
+                )
+                agentsCard.addView(row)
+            }
+            bodyContent.addView(agentsCard)
+        }
 
         if (loc.evidenceFacets.isNotEmpty() || loc.isSuspected) {
             val evCard = buildCard()

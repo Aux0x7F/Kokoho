@@ -70,7 +70,7 @@ object KokohoHardwareSignatures {
     )
 
     private val MUNICIPAL_TRAFFIC_OR_TRANSIT_SSID_REGEX = Regex(
-        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|SunTran.*|SunLink.*|CatTran.*|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*)\\s*$"
+        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*)\\s*$"
     )
 
     /** Fixed indoor branch/failover router SSIDs (NEVER R920/R980/R1900/IBR900/IBR1700, which are ruggedized IN-VEHICLE patrol routers!). */
@@ -82,7 +82,7 @@ object KokohoHardwareSignatures {
     internal val KARR_DEALER_BLE_ALARM_REGEX = Regex("^\\s*(DR|QT)\\s+[0-9A-Fa-f]{8}\\s*$")
 
     private val IGNORED_INFRA_OR_RETAIL_SSID_REGEX = Regex(
-        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
+        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Job\\s*Air\\s*CP|PPCSec|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
     )
 
     /** Inseego / Novatel 5G FWA & MiFi OUIs widely deployed as Verizon/T-Mobile business broadband gateways. */
@@ -495,6 +495,39 @@ object KokohoHardwareSignatures {
             }
         }
         return norm
+    }
+
+    /**
+     * Parses a canonicalized fleet router MAC into `(oui, u48)` for arithmetic sibling-band comparison.
+     * Clears the locally-administered / multi-BSSID virtual-AP bit (`0x02`) via [canonicalHardwareOuiMac].
+     */
+    fun parseEffectiveFleetMacU48(mac: String): Pair<String, Long>? {
+        val raw = normalizeMac(mac).removePrefix("HW:MAC:")
+        val norm = canonicalHardwareOuiMac(raw)
+        if (norm.length != 17 || norm[2] != ':' || norm[5] != ':' || norm[8] != ':' || norm[11] != ':' || norm[14] != ':') {
+            return null
+        }
+        val oui = norm.substring(0, 8)
+        if (oui !in MULTI_RADIO_ROUTER_OUIs) return null
+        var acc = 0L
+        for (idx in intArrayOf(0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16)) {
+            val d = hexDigitVal(norm[idx])
+            if (d < 0) return null
+            acc = (acc shl 4) or d.toLong()
+        }
+        return oui to acc
+    }
+
+    /**
+     * Returns true when two multi-radio fleet router BSSIDs belong to the same physical router chassis,
+     * handling Cradlepoint IBR1700/R1900 2.4 GHz + 5 GHz nibble rollovers (e.g. `:AF` / `:B1`, `:CF` / `:D1`,
+     * `:DF` / `:E1`, numeric 48-bit MAC distance `<= 4` on the same fleet router OUI).
+     */
+    fun sameMultiRadioFleetChassis(macA: String, macB: String): Boolean {
+        if (routerRadioGroupKey(macA) == routerRadioGroupKey(macB)) return true
+        val (ouiA, uA) = parseEffectiveFleetMacU48(macA) ?: return false
+        val (ouiB, uB) = parseEffectiveFleetMacU48(macB) ?: return false
+        return ouiA == ouiB && abs(uA - uB) <= 4L
     }
 
     fun isLowConfidenceDefaultRouterSsid(ssid: String?): Boolean =
@@ -1247,22 +1280,13 @@ object KokohoHardwareSignatures {
             caps.add("Citation Printer")
         }
         if (facets.any { it.startsWith("hw:kit:radio:", ignoreCase = true) }) {
-            caps.add("Portable Radio")
+            caps.add("Tactical Radio (Bluetooth)")
         }
         if (facets.any { it.startsWith("hw:kit:mdt:", ignoreCase = true) }) {
             caps.add("Patrol MDT")
         }
-        if (facets.any { it.startsWith("hw:kit:tpms:", ignoreCase = true) }) {
+        if (facets.any { it.startsWith("hw:kit:tpms:", ignoreCase = true) && !it.contains("DISAMBIG", ignoreCase = true) }) {
             caps.add("Vehicle TPMS")
-        }
-        val hasMobileTpmsDisambig = facets.any { it.equals("tpms:disambig:MOBILE_VEHICLE", ignoreCase = true) } ||
-            details.any { it.contains("Mobile Vehicle (Co-Moving TPMS)", ignoreCase = true) || it.contains("MOBILE_VEHICLE", ignoreCase = true) }
-        val hasFixedInfraDisambig = facets.any { it.equals("tpms:disambig:FIXED_INFRA", ignoreCase = true) } ||
-            details.any { it.contains("Fixed / Pole Infrastructure", ignoreCase = true) || it.contains("FIXED_INFRA", ignoreCase = true) }
-        if (hasMobileTpmsDisambig) {
-            caps.add("Mobile Vehicle (Co-Moving TPMS)")
-        } else if (hasFixedInfraDisambig && "Vehicle TPMS" !in caps) {
-            caps.add("Fixed / Pole Infrastructure")
         }
         val combined = (facets + details).joinToString(" ").uppercase()
         val sanitizedBodycam = combined
@@ -1283,8 +1307,8 @@ object KokohoHardwareSignatures {
         if ("Citation Printer" !in caps && ("ZEBRA" in combined || "POCKETJET" in combined || "RJ-4" in combined || "PJ-7" in combined || "PJ-8" in combined || "PRINTER" in combined)) {
             caps.add("Citation Printer")
         }
-        if ("Portable Radio" !in caps && ("MOTOROLA SOLUTIONS" in combined || "APX" in combined || "XL-200P" in combined)) {
-            caps.add("Portable Radio")
+        if ("Tactical Radio (Bluetooth)" !in caps && ("MOTOROLA SOLUTIONS" in combined || "APX" in combined || "XL-200P" in combined)) {
+            caps.add("Tactical Radio (Bluetooth)")
         }
         if ("Patrol MDT" !in caps && ("TOUGHBOOK" in combined || "PANASONIC CONNECT" in combined || "B8:20:8E" in combined || "4C:36:4E" in combined || "BC:3E:0B" in combined || "CYBERKAR" in combined)) {
             caps.add("Patrol MDT")

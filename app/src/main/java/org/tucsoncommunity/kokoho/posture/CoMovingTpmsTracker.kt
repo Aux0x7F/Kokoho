@@ -77,16 +77,18 @@ object CoMovingTpmsTracker {
         fun toAdditionalFacets(): List<String> {
             return when (posture) {
                 ChassisPosture.MOBILE_VEHICLE -> {
-                    val out = ArrayList<String>(coMovingMatches.size + 2)
+                    if (coMovingMatches.isEmpty()) return emptyList()
+                    val out = ArrayList<String>(coMovingMatches.size + 1)
                     for (m in coMovingMatches.take(4)) {
                         out += m.tpmsFacetKey
                     }
                     val topCorr = coMovingMatches.maxOfOrNull { max(it.rssiCorrelation, it.coMovingScore) } ?: 0.75
                     out += String.format(Locale.US, "tpms:rssi_corr:%.3f", topCorr.coerceIn(-1.0, 1.0))
-                    out += "tpms:disambig:MOBILE_VEHICLE"
                     out
                 }
-                ChassisPosture.FIXED_INFRA -> listOf("tpms:disambig:FIXED_INFRA")
+                // Never emit synthetic `tpms:disambig:*` facets into persisted entity facet lists;
+                // stationary/fixed inference lives in the kinematic IMM/GRU state, not fake TPMS facets.
+                ChassisPosture.FIXED_INFRA -> emptyList()
                 ChassisPosture.UNKNOWN -> emptyList()
             }
         }

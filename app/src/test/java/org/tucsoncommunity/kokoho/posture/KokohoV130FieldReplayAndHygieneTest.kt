@@ -330,12 +330,12 @@ class KokohoV130FieldReplayAndHygieneTest {
         DeviceRegistry.clear()
         RadioLog.clear()
 
-        // 1. Rolling radius expansion (+25% over 30m, held steady across 3h and 24h)
+        // 1. Honest static uncertainty radius across rolling windows (ZERO artificial outward growth; aging fades alpha only)
         assertEquals(200, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.MIN_30, 0L, 200))
-        assertEquals(225, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.MIN_30, 15 * 60_000L, 200))
-        assertEquals(250, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.MIN_30, 30 * 60_000L, 200))
-        assertEquals(250, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.HOURS_3, 120 * 60_000L, 200))
-        assertEquals(250, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.HOURS_24, 18L * 3600_000L, 200))
+        assertEquals(200, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.MIN_30, 15 * 60_000L, 200))
+        assertEquals(200, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.MIN_30, 30 * 60_000L, 200))
+        assertEquals(200, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.HOURS_3, 120 * 60_000L, 200))
+        assertEquals(200, KokohoSignatures.projectRollingRadiusM(KokohoSignatures.MapTimeWindow.HOURS_24, 18L * 3600_000L, 200))
 
         // 2. Window-specific rolling opacity curves (30m continuous fade; 3h tail fade 150..180m; 24h tail fade 23..24h, ZERO midnight reset!)
         assertEquals(1.0f, KokohoSignatures.mapWindowOpacity(KokohoSignatures.MapTimeWindow.MIN_30, 0L), 0.01f)

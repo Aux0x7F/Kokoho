@@ -273,11 +273,20 @@ object KokohoTitleFormatter {
                 "$regionalAgencyLabel Facility"
             }
         }
+        val isStandaloneBleRadio = isStandaloneBluetoothTacticalRadio(threat)
+        if (isStandaloneBleRadio) {
+            return if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
+                "Tactical Radio (Bluetooth)"
+            } else {
+                "$regionalAgencyLabel Tactical Radio (Bluetooth)"
+            }
+        }
         val isAgentEntity = threat.whatCode.equals("AGENT", ignoreCase = true) ||
             ("Bodycam" in threat.capabilities && !threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) && !threat.whatCode.equals("VEHICLE", ignoreCase = true) && threat.evidenceSources.none { it.facetKey.startsWith("hw:mac:", ignoreCase = true) })
         val isGroundVehicleCandidate = !threat.isAircraft &&
             !threat.isDrone &&
             !isAgentEntity &&
+            !isStandaloneBleRadio &&
             !threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true)
         if (isGroundVehicleCandidate) {
             val vehicleMake = extractVehicleMakeFromFacets(
@@ -329,8 +338,10 @@ object KokohoTitleFormatter {
                 threat.label.contains("Private Military Contractor", ignoreCase = true) ||
                 threat.derivedCard?.whoResolution?.contains("Private Military Contractor", ignoreCase = true) == true
             )
+        if (threat.isDrone) {
+            return formatDroneTitle(threat, regionalAgencyLabel)
+        }
         val subject = when {
-            threat.isDrone -> "Tactical Drone"
             threat.isAircraft && threat.agency == KokohoAgency.MILITARY && threat.whatCode.equals("UAS", ignoreCase = true) ->
                 "Military UAS${threat.aircraftHex?.let { " ($it)" } ?: ""}"
             threat.isAircraft && isPmcThreat && threat.isHelicopter ->
@@ -341,7 +352,8 @@ object KokohoTitleFormatter {
             threat.isAircraft -> "$regionalAgencyLabel Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
             isAgentEntity -> "$regionalAgencyLabel Agent"
             "Citation Printer" in threat.capabilities && threat.evidenceSources.size == 1 -> "$regionalAgencyLabel Agent (Citation Printer)"
-            "Portable Radio" in threat.capabilities && threat.evidenceSources.size == 1 -> "$regionalAgencyLabel Agent (Radio)"
+            ("Portable Radio" in threat.capabilities || "Tactical Radio (Bluetooth)" in threat.capabilities) && threat.evidenceSources.size == 1 ->
+                "$regionalAgencyLabel Tactical Radio (Bluetooth)"
             "Patrol MDT" in threat.capabilities -> "$regionalAgencyLabel Equipped Vehicle"
             summary.contains("Fleet Router", ignoreCase = true) || summary.contains("IBR", ignoreCase = true) || summary.contains("R920", ignoreCase = true) || summary.contains("R1900", ignoreCase = true) || summary.contains("Cradlepoint", ignoreCase = true) || summary.contains("Sierra", ignoreCase = true) || summary.contains("Peplink", ignoreCase = true) ->
                 "$regionalAgencyLabel Equipped Vehicle"
@@ -363,6 +375,115 @@ object KokohoTitleFormatter {
         }
     }
 
+    /**
+     * Returns true when [threat] represents a standalone Bluetooth tactical radio (e.g. Motorola APX
+     * `hw:kit:radio:*` / SIG UUID `0xFD8E`/`0xFE04`), not fused into a ground vehicle, aircraft, drone,
+     * facility, or body-worn camera agent entity.
+     */
+    fun isStandaloneBluetoothTacticalRadio(threat: EvaluatedThreat): Boolean {
+        if (threat.isAircraft || threat.isDrone || threat.whatCode.equals("FACILITY", ignoreCase = true)) {
+            return false
+        }
+        val hasVehicleOrBodycam = threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) ||
+            threat.whatCode.equals("VEHICLE", ignoreCase = true) ||
+            threat.evidenceSources.any { b ->
+                b.facetKey.startsWith("hw:mac:", ignoreCase = true) ||
+                    b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true) ||
+                    b.facetKey.startsWith("rf:chan:", ignoreCase = true) ||
+                    b.facetKey.startsWith("rf:rid:", ignoreCase = true) ||
+                    b.facetKey.startsWith("rf:tg:", ignoreCase = true)
+            }
+        if (hasVehicleOrBodycam) return false
+        return threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
+            threat.evidenceSources.any { it.facetKey.startsWith("hw:kit:radio:", ignoreCase = true) } ||
+            threat.derivedCard?.constituentEmitterKeys?.any { it.startsWith("hw:kit:radio:", ignoreCase = true) } == true
+    }
+
+    private val ENTERPRISE_DRONE_MODEL_REGEX = Regex(
+        "(?i)(?:matrice|\\bm3[05]0\\b|\\bm30t?\\b|skydio\\s*x(?:2|10)|brinc|lemur|teledyne|flir|anafi\\s*usa|freefly|alta\\s*x|shield\\s*ai|v-?bat|aeryon|evo\\s*max|dragonfish|inspire\\s*3|tactical\\s*drone)"
+    )
+
+    private val CONSUMER_DRONE_MODEL_REGEX = Regex(
+        "(?i)(?:dji\\s*(?:air\\s*3s?|air\\s*2s?|mini\\s*[234]?\\s*(?:pro)?|mavic\\s*[23]?\\s*(?:pro|classic|cine)?|avata\\s*2?|neo|flip|fpv|spark|phantom)|autel\\s*(?:nano|evo\\s*lite)|holy\\s*stone|potensic|hubsan|fimi|tello|skydio\\s*2|consumer\\s*drone)"
+    )
+
+    private fun extractCleanDroneModel(threat: EvaluatedThreat): String? {
+        val dc = threat.derivedCard
+        val makeModel = listOfNotNull(
+            dc?.derivedMake?.trim()?.takeIf { it.isNotEmpty() },
+            dc?.derivedModel?.trim()?.takeIf { it.isNotEmpty() }
+        ).joinToString(" ").trim()
+        if (makeModel.isNotEmpty() &&
+            !makeModel.equals("Tactical Drone", ignoreCase = true) &&
+            !makeModel.equals("Drone", ignoreCase = true)
+        ) {
+            return makeModel
+        }
+        val candidates = listOfNotNull(
+            threat.label.trim().takeIf { it.isNotEmpty() },
+            threat.recurrenceSummary.trim().takeIf { it.isNotEmpty() }
+        ) + threat.evidenceSources.map { it.detail.trim() }
+        for (raw in candidates) {
+            val cleaned = raw
+                .replace(Regex("(?i)^(?:confirmed|likely|suspected)\\s+"), "")
+                .replace(Regex("(?i)^(?:consumer|enterprise|tactical)\\s+drone\\s*(?:[·:]\\s*)?"), "")
+                .replace(Regex("(?i)^remote\\s+id\\s+(?:tactical\\s+)?drone\\s*(?:[·:]\\s*)?"), "")
+                .replace(Regex("\\s*\\([^)]*\\)\\s*$"), "")
+                .trim()
+            if (cleaned.isNotEmpty() &&
+                !cleaned.equals("Drone", ignoreCase = true) &&
+                !cleaned.equals("Tactical Drone", ignoreCase = true) &&
+                !cleaned.equals("Consumer Drone", ignoreCase = true) &&
+                !cleaned.equals("Enterprise Drone", ignoreCase = true) &&
+                !cleaned.equals("sUAS", ignoreCase = true) &&
+                !cleaned.startsWith("uas:", ignoreCase = true)
+            ) {
+                return cleaned
+            }
+        }
+        return null
+    }
+
+    private fun formatDroneTitle(threat: EvaluatedThreat, regionalAgencyLabel: String): String {
+        val model = extractCleanDroneModel(threat)
+        val blob = buildString {
+            if (model != null) append(model).append(' ')
+            append(threat.label).append(' ')
+            append(threat.recurrenceSummary).append(' ')
+            threat.derivedCard?.whatResolution?.let { append(it).append(' ') }
+            for (b in threat.evidenceSources) {
+                append(b.facetKey).append(' ').append(b.detail).append(' ')
+            }
+        }
+        val isExplicitAgencyDrone = threat.agency != KokohoAgency.DRONE &&
+            threat.agency != KokohoAgency.SUSPICIOUS &&
+            threat.agency != KokohoAgency.UNKNOWN
+        val isEnterprise = ENTERPRISE_DRONE_MODEL_REGEX.containsMatchIn(blob) &&
+            !CONSUMER_DRONE_MODEL_REGEX.containsMatchIn(blob)
+        val isConsumer = CONSUMER_DRONE_MODEL_REGEX.containsMatchIn(blob) ||
+            (!isEnterprise && !isExplicitAgencyDrone && threat.threatLevel <= 2)
+        val prefix = when {
+            isExplicitAgencyDrone -> "$regionalAgencyLabel Drone"
+            isConsumer -> "Consumer Drone"
+            isEnterprise -> "Enterprise Drone"
+            else -> "Drone"
+        }
+        return if (!model.isNullOrBlank() && !prefix.contains(model, ignoreCase = true)) {
+            "$prefix · $model"
+        } else {
+            prefix
+        }
+    }
+
+    private val INTERNAL_TITLE_NOISE_CAPABILITIES = setOf(
+        "mobile vehicle (co-moving tpms)",
+        "fixed / pole infrastructure",
+        "vehicle tpms",
+        "tactical rf",
+        "portable radio",
+        "tactical radio (bluetooth)"
+    )
+
     fun formatIdentityWithCapabilities(
         baseLabel: String,
         witness: WitnessReportRecord?,
@@ -380,11 +501,14 @@ object KokohoTitleFormatter {
         if (veh.isNotEmpty() && (agentName.isNotEmpty() || badge.isNotEmpty()) && !core.contains(veh)) {
             core = "$core · Veh $veh"
         }
-        val missing = capabilities.filter {
-            it.isNotBlank() &&
-                !it.equals(CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA.label, ignoreCase = true) &&
-                !core.contains(it, ignoreCase = true)
-        }
+        val missing = capabilities.filter { cap ->
+            val clean = cap.trim()
+            val lower = clean.lowercase(java.util.Locale.US)
+            clean.isNotBlank() &&
+                lower !in INTERNAL_TITLE_NOISE_CAPABILITIES &&
+                !clean.equals(CoMovingTpmsTracker.ChassisPosture.FIXED_INFRA.label, ignoreCase = true) &&
+                !core.contains(clean, ignoreCase = true)
+        }.take(2)
         if (missing.isEmpty()) return core
         val closeIdx = core.lastIndexOf(']')
         return if (closeIdx > 0 && core.substring(0, closeIdx).contains('[')) {

@@ -59,6 +59,115 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private val PAREN_CLAUSE_REGEX = Regex("\\s*\\([^)]*\\)")
         private val compactPuckLabelMemo = java.util.concurrent.ConcurrentHashMap<String, String>(256)
 
+        const val FACILITY_AGENT_RADIUS_M = 160.0
+        const val FACILITY_AGENT_SPLIT_ZOOM = 16.5
+        const val FACILITY_AGENT_PRECISE_MAX_RADIUS_M = 90
+        const val FACILITY_AGENT_MIN_SEPARATION_M = 25.0
+
+        internal data class FacilityAgentPartition(
+            val visibleGroundThreats: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>,
+            val presentAgentsByFacilityId: Map<String, List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>>
+        )
+
+        /**
+         * Returns true when [t] is a portable agent/radio emitter (BLE tactical radio `hw:kit:radio:*`
+         * or bodycam `hw:kit:bwc:*` / `AGENT` / `TACTICAL_RADIO`) eligible to roll into a known facility's
+         * `Present Agents (N)` count. Ground vehicles (`hw:mac:` / `VEHICLE` / `EQUIPPED_VEHICLE`),
+         * aircraft, drones, and facility entities ALWAYS return false so they remain distinct on the map.
+         */
+        internal fun isFacilityPresentAgentThreat(
+            t: org.tucsoncommunity.kokoho.posture.EvaluatedThreat
+        ): Boolean {
+            if (t.isAircraft || t.isDrone) return false
+            if (t.whatCode.equals("FACILITY", ignoreCase = true) ||
+                t.whatCode.equals("VEHICLE", ignoreCase = true) ||
+                t.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true)
+            ) {
+                return false
+            }
+            val hasVehicleHardware = t.evidenceSources.any { b ->
+                b.facetKey.startsWith("hw:mac:", ignoreCase = true) ||
+                    b.facetKey.startsWith("hw:kit:mdt:", ignoreCase = true)
+            }
+            if (hasVehicleHardware) return false
+            return t.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
+                t.whatCode.equals("AGENT", ignoreCase = true) ||
+                t.evidenceSources.any { b ->
+                    b.kind == "COMPANION_BODY_CAM" ||
+                        b.facetKey.startsWith("hw:kit:radio:", ignoreCase = true) ||
+                        b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                } ||
+                t.derivedCard?.constituentEmitterKeys?.any { k ->
+                    k.startsWith("hw:kit:radio:", ignoreCase = true) ||
+                        k.startsWith("hw:kit:bwc:", ignoreCase = true)
+                } == true
+        }
+
+        /**
+         * Partitions ground threats against confirmed known facilities for zoom-aware `Present Agents (N)`:
+         * - Below [FACILITY_AGENT_SPLIT_ZOOM] (`16.5`), BLE tactical radios and BWCs within
+         *   [FACILITY_AGENT_RADIUS_M] (`160 m`) of a confirmed facility roll into that facility's
+         *   `Present Agents (N)` count badge instead of stacking overlapping pucks on top of the building.
+         * - At [FACILITY_AGENT_SPLIT_ZOOM] (`>= 16.5`), individual radios that are precise enough
+         *   (`uncertaintyRadiusM <= 90 m`) or separated by `>= 25 m` from sibling radios render distinctly.
+         * - Vehicles ALWAYS stay in [FacilityAgentPartition.visibleGroundThreats] (parking lots / streets / garages).
+         */
+        internal fun partitionFacilityPresentAgents(
+            groundThreats: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>,
+            facilities: List<org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation>,
+            zoom: Double
+        ): FacilityAgentPartition {
+            val confirmedFacilities = facilities.filter { !it.isSuspected }
+            if (confirmedFacilities.isEmpty() || groundThreats.isEmpty()) {
+                return FacilityAgentPartition(groundThreats, emptyMap())
+            }
+            val presentByFac = LinkedHashMap<String, MutableList<org.tucsoncommunity.kokoho.posture.EvaluatedThreat>>()
+            val assignedFacByUuid = HashMap<String, String>()
+            for (t in groundThreats) {
+                if (!isFacilityPresentAgentThreat(t)) continue
+                val tLat = t.lat ?: continue
+                val tLon = t.lon ?: continue
+                var bestLoc: org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation? = null
+                var bestDist = Double.MAX_VALUE
+                for (loc in confirmedFacilities) {
+                    val d = DeviceRegistry.metersBetween(tLat, tLon, loc.lat, loc.lon)
+                    if (d <= FACILITY_AGENT_RADIUS_M && d < bestDist) {
+                        bestDist = d
+                        bestLoc = loc
+                    }
+                }
+                if (bestLoc != null) {
+                    presentByFac.getOrPut(bestLoc.id) { mutableListOf() }.add(t)
+                    assignedFacByUuid[t.uuid] = bestLoc.id
+                }
+            }
+            if (assignedFacByUuid.isEmpty()) {
+                return FacilityAgentPartition(groundThreats, emptyMap())
+            }
+            val distinctHighZoomUuids = HashSet<String>()
+            if (zoom >= FACILITY_AGENT_SPLIT_ZOOM) {
+                for ((_, agents) in presentByFac) {
+                    for (a in agents) {
+                        val isPrecise = a.uncertaintyRadiusM <= FACILITY_AGENT_PRECISE_MAX_RADIUS_M
+                        val aLat = a.lat
+                        val aLon = a.lon
+                        val isSeparated = agents.size > 1 && aLat != null && aLon != null &&
+                            agents.all { other ->
+                                other.uuid == a.uuid || other.lat == null || other.lon == null ||
+                                    DeviceRegistry.metersBetween(aLat, aLon, other.lat, other.lon) >= FACILITY_AGENT_MIN_SEPARATION_M
+                            }
+                        if (isPrecise || isSeparated) {
+                            distinctHighZoomUuids += a.uuid
+                        }
+                    }
+                }
+            }
+            val visibleGround = groundThreats.filter { t ->
+                t.uuid !in assignedFacByUuid || t.uuid in distinctHighZoomUuids
+            }
+            return FacilityAgentPartition(visibleGround, presentByFac)
+        }
+
         /**
          * Formats map airborne puck labels onto one compact, high-contrast line (`<= ~24 chars`),
          * stripping verbose headlines ("Unattributed Circling - Verify"), FAA owner names, and staleness strings.
@@ -1189,14 +1298,22 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     /** Draws civic/facility Location pins, skipping GeoJSON rebuilds whenever visibility filters and merged exclusions are unchanged. */
-    fun drawLocations(excludedIds: Set<String> = emptySet()) {
+    fun drawLocations(
+        excludedIds: Set<String> = emptySet(),
+        presentAgentCountsByLocationId: Map<String, Int> = emptyMap()
+    ) {
         if (!ready()) return
         val visible = org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity)
         locationsById = visible.associateBy { it.id }
         val excludedKey = if (excludedIds.isEmpty()) "" else excludedIds.sorted().joinToString(",")
+        val presentKey = if (presentAgentCountsByLocationId.isEmpty()) {
+            ""
+        } else {
+            presentAgentCountsByLocationId.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }
+        }
         val suspSig = visible.filter { it.isSuspected }
             .joinToString(";") { "${it.id}:${"%.5f".format(it.lat)},${"%.5f".format(it.lon)}:${it.positionMode}:${it.uncertaintyRadiusM?.toInt() ?: 0}" }
-        val key = "${visible.size}|$suspSig|${visible.firstOrNull()?.id.orEmpty()}|${visible.lastOrNull()?.id.orEmpty()}|$excludedKey"
+        val key = "${visible.size}|$suspSig|${visible.firstOrNull()?.id.orEmpty()}|${visible.lastOrNull()?.id.orEmpty()}|$excludedKey|$presentKey"
         if (key == locationsDrawnKey) return
         locationsDrawnKey = key
         val drawn = if (excludedIds.isEmpty()) visible else visible.filter { it.id !in excludedIds }
@@ -1222,10 +1339,16 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     "color" to hexColor
                 )
             }
+            val presentAgents = presentAgentCountsByLocationId[loc.id] ?: 0
+            val locLabel = if (presentAgents > 0) {
+                "${loc.title.take(28)} · Present Agents ($presentAgents)"
+            } else {
+                loc.title.take(44)
+            }
             GeoJson.feature(
                 GeoJson.point(loc.lat, loc.lon),
                 "id" to loc.id,
-                "label" to loc.title.take(44),
+                "label" to locLabel,
                 "icon" to iconId,
                 "federal" to isFed
             )
@@ -1435,6 +1558,18 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
         val zoom = map.camera.zoom
         val zoomMergeM = org.tucsoncommunity.kokoho.posture.KokohoSignatures.zoomGravityMergeRadiusM(zoom)
+        val visibleFacilitiesForAgents = if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapLocationsVisible(activity)) {
+            org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity)
+        } else {
+            emptyList()
+        }
+        val facilityAgentPartition = partitionFacilityPresentAgents(
+            groundThreats = groundThreats,
+            facilities = visibleFacilitiesForAgents,
+            zoom = zoom
+        )
+        val activeGroundThreats = facilityAgentPartition.visibleGroundThreats
+        val presentAgentCountsByLocationId = facilityAgentPartition.presentAgentsByFacilityId.mapValues { it.value.size }
 
         data class ThreatNode(
             val threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat,
@@ -1454,7 +1589,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         )
 
         val clusters = mutableListOf<MergedCluster>()
-        for (t in groundThreats) {
+        for (t in activeGroundThreats) {
             val rawLat = t.lat ?: fallbackLat
             val rawLon = t.lon ?: fallbackLon
             val lat = rawLat
@@ -1606,7 +1741,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
         }
 
-        drawLocations(excludedIds = mergedStationIds)
+        drawLocations(
+            excludedIds = mergedStationIds,
+            presentAgentCountsByLocationId = presentAgentCountsByLocationId
+        )
 
         val nextGroundCoords = HashMap<String, Pair<Double, Double>>(clusters.size * 2)
         for (c in clusters) {
