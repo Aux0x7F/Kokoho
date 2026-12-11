@@ -459,6 +459,16 @@ object KokohoDirectory {
         return locationsMap[canon] ?: locationsMap[id.trim()] ?: locationsMap[bare]
     }
 
+    internal fun putLocationForTest(context: Context, loc: FacilityLocation) {
+        ensureLoaded(context)
+        val canon = canonicalLocationId(loc.id)
+        val normalized = loc.copy(id = canon)
+        locationsMap = locationsMap + mapOf(
+            canon to normalized,
+            canon.removePrefix("loc:") to normalized
+        )
+    }
+
     fun stationedPersonnelCount(context: Context, locationId: String): Int {
         if (!DeviceTrustManager.hasIntelligenceAccess(context) || PriorityVault.isScreenOffOrLocked(context)) return 0
         ensureLoaded(context)

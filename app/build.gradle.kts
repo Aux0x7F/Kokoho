@@ -5,9 +5,9 @@ plugins {
 }
 
 // Bump both for every release or staged next build. versionName ends up in the APK file name.
-val baseVersionCode = 1482
-val baseVersionName = "1.5.6"
-val nextIteration = 2
+val baseVersionCode = 1483
+val baseVersionName = "1.6.0"
+val nextIteration = 1
 val releaseChannel = "public"
 val appVersionCode = baseVersionCode
 val appVersionName = baseVersionName
@@ -160,6 +160,14 @@ dependencies {
     // where the phone has it and OpenGL ES everywhere else (the plain build is Vulkan-only and crashes the app on phones
     // without Vulkan, e.g. Android 9 phones with a PowerVR GE8320).
     implementation("org.maplibre.gl:android-sdk-vulkan-opengl:13.6.1")
+
+    // FOSS CameraX viewfinder & image capture + MIT ONNX Runtime for offline Capture CV (zero Play Services).
+    val cameraxVersion = "1.4.2"
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")

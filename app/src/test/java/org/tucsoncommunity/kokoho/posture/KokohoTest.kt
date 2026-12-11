@@ -130,8 +130,8 @@ class KokohoTest {
         assertTrue(distFt.startsWith("Distance: ~") && distFt.contains("±500 ft"))
         assertEquals("±500 ft", KokohoPostureEngine.formatAccuracyRadius(activity, 150))
 
-        // Verify top-level tabs enum (Monitor, Map, Search; Search gated to internal channel via visibleTabs)
-        assertEquals(listOf("Monitor", "Map", "Search"), KokohoViews.Tab.values().map { it.title })
+        // Verify top-level tabs enum (Monitor, Map, Capture, Search)
+        assertEquals(listOf("Monitor", "Map", "Capture", "Search"), KokohoViews.Tab.values().map { it.title })
 
         // Metric option in Settings
         KokohoSignatures.setImperialUnits(activity, false)

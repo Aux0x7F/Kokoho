@@ -158,17 +158,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             if (zoom >= FACILITY_AGENT_SPLIT_ZOOM) {
                 for ((_, agents) in presentByFac) {
                     for (a in agents) {
-                        val isPrecise = a.uncertaintyRadiusM <= FACILITY_AGENT_PRECISE_MAX_RADIUS_M
-                        val aLat = a.lat
-                        val aLon = a.lon
-                        val isSeparated = agents.size > 1 && aLat != null && aLon != null &&
-                            agents.all { other ->
-                                other.uuid == a.uuid || other.lat == null || other.lon == null ||
-                                    DeviceRegistry.metersBetween(aLat, aLon, other.lat, other.lon) >= FACILITY_AGENT_MIN_SEPARATION_M
-                            }
-                        if (isPrecise || isSeparated) {
-                            distinctHighZoomUuids += a.uuid
-                        }
+                        distinctHighZoomUuids += a.uuid
                     }
                 }
             }

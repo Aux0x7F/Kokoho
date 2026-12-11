@@ -137,7 +137,7 @@ class Slice45UiAndSensorsTest {
         try {
             assertFalse("Test must start unseated", DeviceTrustManager.isEnrolled(act))
             assertEquals(
-                listOf(KokohoViews.Tab.MONITOR, KokohoViews.Tab.MAP, KokohoViews.Tab.SEARCH),
+                listOf(KokohoViews.Tab.MONITOR, KokohoViews.Tab.MAP, KokohoViews.Tab.CAPTURE, KokohoViews.Tab.SEARCH),
                 views.visibleTabs
             )
             assertNotNull("Public user must see Search tab button", views.tabButton(KokohoViews.Tab.SEARCH))

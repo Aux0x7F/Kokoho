@@ -128,6 +128,30 @@ class MainActivity : AppCompatActivity() {
     }
     private var demoMode = false
 
+    private val captureCameraPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (::kokohoViews.isInitialized) {
+            kokohoViews.captureView?.onCameraPermissionResult(granted)
+        }
+    }
+
+    fun requestCaptureCameraPermission() {
+        captureCameraPermLauncher.launch(android.Manifest.permission.CAMERA)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+            (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            ::kokohoViews.isInitialized &&
+            kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.CAPTURE
+        ) {
+            if (kokohoViews.handleVolumeKeyShutter()) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {

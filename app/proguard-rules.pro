@@ -25,6 +25,10 @@
 # Keep JNI entrypoint class and native method signatures for Rust kokoho-graph.
 -keep class org.tucsoncommunity.kokoho.posture.KokohoGraphNative { *; }
 
+# Keep ONNX Runtime JNI classes for offline Capture CV.
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
 # Gson-serialized models: obfuscate all DTO class names into 'o.*' while keeping constructors & exact JSON field names.
 -keep,allowobfuscation class
     org.tucsoncommunity.kokoho.posture.EvidenceRefRecord,

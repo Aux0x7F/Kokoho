@@ -134,7 +134,9 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         assertTrue(BuildConfig.VERSION_CODE >= 1447)
         assertTrue(
             "Version name must be 1.4.x or newer, got ${BuildConfig.VERSION_NAME}",
-            BuildConfig.VERSION_NAME.startsWith("1.4.") || BuildConfig.VERSION_NAME.startsWith("1.5.")
+            BuildConfig.VERSION_NAME.startsWith("1.4.") ||
+                BuildConfig.VERSION_NAME.startsWith("1.5.") ||
+                BuildConfig.VERSION_NAME.startsWith("1.6.")
         )
         assertFalse("Trunked P25Hunt must remain OFF by default", Prefs.sdrP25(ctx))
 

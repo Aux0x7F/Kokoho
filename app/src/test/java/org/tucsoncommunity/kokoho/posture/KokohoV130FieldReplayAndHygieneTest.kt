@@ -1058,8 +1058,8 @@ class KokohoV130FieldReplayAndHygieneTest {
         assertNull("Returning to Share must clear icon again", views.shareToggleButton.icon)
         if (!KokohoDirectory.hasExtendedDirectoryCapability(ctx)) {
             assertEquals(
-                "Public build exposes Monitor, Map, and Search tabs (public plates + local sightings)",
-                listOf("Monitor", "Map", "Search"),
+                "Public build exposes Monitor, Map, Capture, and Search tabs (public plates + local sightings)",
+                listOf("Monitor", "Map", "Capture", "Search"),
                 views.visibleTabs.map { it.title }
             )
             assertNotNull("Public build instantiates Search tab button", views.tabButton(KokohoViews.Tab.SEARCH))
@@ -1069,8 +1069,8 @@ class KokohoV130FieldReplayAndHygieneTest {
             views.selectTab(KokohoViews.Tab.MONITOR)
         } else {
             assertEquals(
-                "Extended directory build must expose Monitor, Map, and Search tabs",
-                listOf("Monitor", "Map", "Search"),
+                "Extended directory build must expose Monitor, Map, Capture, and Search tabs",
+                listOf("Monitor", "Map", "Capture", "Search"),
                 views.visibleTabs.map { it.title }
             )
             val sv = views.searchView!!

@@ -343,6 +343,35 @@ object KokohoDatabaseV2 {
             """.trimIndent()
         )
         opened.execSQL("CREATE INDEX IF NOT EXISTS idx_stationary_clutter_last_seen ON stationary_clutter(last_seen_ms DESC)")
+
+        opened.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS capture_shots (
+                shot_id               TEXT PRIMARY KEY,
+                captured_at_ms        INTEGER NOT NULL,
+                lat                   REAL,
+                lon                   REAL,
+                accuracy_m            REAL,
+                azimuth_deg           REAL,
+                pitch_deg             REAL,
+                hfov_deg              REAL,
+                matched_entity_uuid   TEXT,
+                photo_path            TEXT NOT NULL,
+                plate_text            TEXT NOT NULL DEFAULT '',
+                plate_conf            REAL NOT NULL DEFAULT 0,
+                vehicle_make          TEXT NOT NULL DEFAULT '',
+                vehicle_model         TEXT NOT NULL DEFAULT '',
+                vehicle_year          TEXT NOT NULL DEFAULT '',
+                vehicle_body_type     TEXT NOT NULL DEFAULT '',
+                vehicle_color         TEXT NOT NULL DEFAULT '',
+                mmr_conf              REAL NOT NULL DEFAULT 0,
+                visual_embedding_b64  TEXT NOT NULL DEFAULT '',
+                concurrent_uuids_json TEXT NOT NULL DEFAULT '[]',
+                submitted_report_key  TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        opened.execSQL("CREATE INDEX IF NOT EXISTS idx_capture_shots_time ON capture_shots(captured_at_ms DESC)")
     }
 
     private fun hasPendingEpistemicRebuildDetections(app: Context): Boolean {
@@ -1727,6 +1756,120 @@ object KokohoDatabaseV2 {
         }
 
         return results.sortedBy { it.timestampMs }
+    }
+
+    data class CaptureShotRecord(
+        val shotId: String,
+        val capturedAtMs: Long,
+        val lat: Double?,
+        val lon: Double?,
+        val accuracyM: Float?,
+        val azimuthDeg: Float?,
+        val pitchDeg: Float?,
+        val hfovDeg: Float?,
+        val matchedEntityUuid: String?,
+        val photoPath: String,
+        val plateText: String = "",
+        val plateConf: Float = 0f,
+        val vehicleMake: String = "",
+        val vehicleModel: String = "",
+        val vehicleYear: String = "",
+        val vehicleBodyType: String = "",
+        val vehicleColor: String = "",
+        val mmrConf: Float = 0f,
+        val visualEmbeddingB64: String = "",
+        val concurrentUuidsJson: String = "[]",
+        val submittedReportKey: String = ""
+    )
+
+    fun saveCaptureShot(context: Context, rec: CaptureShotRecord) {
+        val opened = getDatabase(context) ?: return
+        runCatching {
+            val cv = ContentValues().apply {
+                put("shot_id", rec.shotId)
+                put("captured_at_ms", rec.capturedAtMs)
+                if (rec.lat != null) put("lat", rec.lat) else putNull("lat")
+                if (rec.lon != null) put("lon", rec.lon) else putNull("lon")
+                if (rec.accuracyM != null) put("accuracy_m", rec.accuracyM) else putNull("accuracy_m")
+                if (rec.azimuthDeg != null) put("azimuth_deg", rec.azimuthDeg) else putNull("azimuth_deg")
+                if (rec.pitchDeg != null) put("pitch_deg", rec.pitchDeg) else putNull("pitch_deg")
+                if (rec.hfovDeg != null) put("hfov_deg", rec.hfovDeg) else putNull("hfov_deg")
+                if (rec.matchedEntityUuid != null) put("matched_entity_uuid", rec.matchedEntityUuid) else putNull("matched_entity_uuid")
+                put("photo_path", rec.photoPath)
+                put("plate_text", rec.plateText)
+                put("plate_conf", rec.plateConf)
+                put("vehicle_make", rec.vehicleMake)
+                put("vehicle_model", rec.vehicleModel)
+                put("vehicle_year", rec.vehicleYear)
+                put("vehicle_body_type", rec.vehicleBodyType)
+                put("vehicle_color", rec.vehicleColor)
+                put("mmr_conf", rec.mmrConf)
+                put("visual_embedding_b64", rec.visualEmbeddingB64)
+                put("concurrent_uuids_json", rec.concurrentUuidsJson)
+                put("submitted_report_key", rec.submittedReportKey)
+            }
+            opened.insertWithOnConflict("capture_shots", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun recentCaptureShots(context: Context, limit: Int = 50): List<CaptureShotRecord> {
+        val opened = getDatabase(context) ?: return emptyList()
+        val out = ArrayList<CaptureShotRecord>()
+        runCatching {
+            opened.rawQuery(
+                "SELECT shot_id, captured_at_ms, lat, lon, accuracy_m, azimuth_deg, pitch_deg, hfov_deg, " +
+                    "matched_entity_uuid, photo_path, plate_text, plate_conf, vehicle_make, vehicle_model, " +
+                    "vehicle_year, vehicle_body_type, vehicle_color, mmr_conf, visual_embedding_b64, " +
+                    "concurrent_uuids_json, submitted_report_key FROM capture_shots ORDER BY captured_at_ms DESC LIMIT ?",
+                arrayOf(limit.coerceIn(1, 500).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += CaptureShotRecord(
+                        shotId = c.getString(0),
+                        capturedAtMs = c.getLong(1),
+                        lat = if (c.isNull(2)) null else c.getDouble(2),
+                        lon = if (c.isNull(3)) null else c.getDouble(3),
+                        accuracyM = if (c.isNull(4)) null else c.getFloat(4),
+                        azimuthDeg = if (c.isNull(5)) null else c.getFloat(5),
+                        pitchDeg = if (c.isNull(6)) null else c.getFloat(6),
+                        hfovDeg = if (c.isNull(7)) null else c.getFloat(7),
+                        matchedEntityUuid = if (c.isNull(8)) null else c.getString(8),
+                        photoPath = c.getString(9),
+                        plateText = c.getString(10).orEmpty(),
+                        plateConf = c.getFloat(11),
+                        vehicleMake = c.getString(12).orEmpty(),
+                        vehicleModel = c.getString(13).orEmpty(),
+                        vehicleYear = c.getString(14).orEmpty(),
+                        vehicleBodyType = c.getString(15).orEmpty(),
+                        vehicleColor = c.getString(16).orEmpty(),
+                        mmrConf = c.getFloat(17),
+                        visualEmbeddingB64 = c.getString(18).orEmpty(),
+                        concurrentUuidsJson = c.getString(19).orEmpty(),
+                        submittedReportKey = c.getString(20).orEmpty()
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    fun findSimilarCaptureShots(
+        context: Context,
+        queryEmbedding: FloatArray,
+        minCosine: Float = 0.78f,
+        limit: Int = 3
+    ): List<Pair<CaptureShotRecord, Float>> {
+        if (queryEmbedding.isEmpty()) return emptyList()
+        val recent = recentCaptureShots(context, limit = 150)
+        val matches = ArrayList<Pair<CaptureShotRecord, Float>>()
+        for (shot in recent) {
+            val emb = CaptureCvAnalyzer.decodeEmbeddingBase64(shot.visualEmbeddingB64) ?: continue
+            val sim = CaptureCvAnalyzer.cosineSimilarity(queryEmbedding, emb)
+            if (sim >= minCosine) {
+                matches += shot to sim
+            }
+        }
+        return matches.sortedByDescending { it.second }.take(limit)
     }
 
     fun clearIntentionalHistory(context: Context, synchronous: Boolean = isSynchronousEnv()) {

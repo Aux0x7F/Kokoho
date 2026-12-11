@@ -24,3 +24,6 @@ HANDOFF.md
 
 # graphify knowledge graph (local only)
 graphify-out/
+
+# Downloaded / Colab-trained ONNX CV model pack (served via Hub /v1/models/cv-pack/*)
+cv-pack/

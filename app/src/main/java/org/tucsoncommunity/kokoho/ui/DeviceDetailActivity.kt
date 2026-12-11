@@ -1967,6 +1967,82 @@ class DeviceDetailActivity : AppCompatActivity() {
             bodyContent.addView(agentsCard)
         }
 
+        // Facility & Nearby Detections (N): co-located tactical RF emissions (<= 250 m) and
+        // parked/affiliated vehicles (<= 160 m) observed at this facility, distinct from BLE Present Agents.
+        val presentAgentIds = presentAgents.map { it.uuid }.toHashSet()
+        val facilityDetections = KokohoPostureEngine.peekImmediateMapSnapshot(this).mapThreats
+            .filter { t ->
+                val tLat = t.lat
+                val tLon = t.lon
+                if (tLat == null || tLon == null || t.uuid in presentAgentIds) return@filter false
+                if (t.isAircraft || t.isDrone || t.whatCode.equals("FACILITY", ignoreCase = true)) return@filter false
+                val hwL = t.hardwareIdentifier.orEmpty().lowercase(Locale.US)
+                val isRf = hwL.startsWith("rf:") || hwL.startsWith("freq:") ||
+                    t.evidenceSources.any {
+                        val fk = it.facetKey.lowercase(Locale.US)
+                        fk.startsWith("rf:chan:") || fk.startsWith("rf:freq:")
+                    }
+                val maxDistM = if (isRf) 250.0 else 160.0
+                DeviceRegistry.metersBetween(tLat, tLon, loc.lat, loc.lon) <= maxDistM
+            }
+            .sortedByDescending { it.lastSeenMs }
+        if (facilityDetections.isNotEmpty()) {
+            val detCard = buildCard().apply { tag = "section_facility_detections" }
+            addCardHeader(detCard, "FACILITY & NEARBY DETECTIONS (${facilityDetections.size})")
+            val nowDetMs = System.currentTimeMillis()
+            for (det in facilityDetections.take(12)) {
+                val detTitle = KokohoSignatures.formatHighestOrderTitle(det, null)
+                val staleness = KokohoPostureEngine.formatStaleness(nowDetMs, det.lastSeenMs)
+                val dMeters = DeviceRegistry.metersBetween(det.lat!!, det.lon!!, loc.lat, loc.lon).toInt()
+                val distHint = KokohoPostureEngine.formatShortDistance(this, dMeters)
+                val accHint = "±${KokohoPostureEngine.formatShortDistance(this, det.uncertaintyRadiusM)}"
+                val subText = listOfNotNull(det.hardwareIdentifier?.takeIf { it.isNotBlank() }, "$distHint away", accHint, staleness)
+                    .joinToString(" · ")
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    setOnClickListener { pushNode(DetailNode.Entity(det.uuid)) }
+                }
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(
+                    TextView(this).apply {
+                        text = detTitle
+                        textSize = 14.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                    }
+                )
+                if (subText.isNotBlank()) {
+                    col.addView(
+                        TextView(this).apply {
+                            text = subText
+                            textSize = 12.5f
+                            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                            setPadding(0, dp(2), 0, 0)
+                        }
+                    )
+                }
+                row.addView(col)
+                row.addView(
+                    TextView(this).apply {
+                        text = "▸"
+                        textSize = 18f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(KokohoJourneyUi.accentText(this@DeviceDetailActivity))
+                        setPadding(dp(8), 0, 0, 0)
+                    }
+                )
+                detCard.addView(row)
+            }
+            bodyContent.addView(detCard)
+        }
+
         if (loc.evidenceFacets.isNotEmpty() || loc.isSuspected) {
             val evCard = buildCard()
             addCardHeader(evCard, "SUPPORTING RF EVIDENCE (${loc.evidenceFacets.size})")

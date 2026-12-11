@@ -1,7 +1,11 @@
 package org.tucsoncommunity.kokoho.posture
 
 import android.content.Context
+import android.content.Intent
 import android.location.Location
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -11,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.tucsoncommunity.kokoho.detect.Advert
@@ -20,6 +25,8 @@ import org.tucsoncommunity.kokoho.sdr.RadioLog
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.service.NanRemoteId
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
+import org.tucsoncommunity.kokoho.ui.DeviceDetailActivity
+import org.tucsoncommunity.kokoho.ui.RfMap
 import org.tucsoncommunity.kokoho.util.Prefs
 
 /**
@@ -237,5 +244,151 @@ class KokohoDec10FullStackProvingGroundTest {
         assertTrue(NanRemoteId.shouldShowHotspotAwareNotice(ctx))
         NanRemoteId.resetHotspotNoticeForTest()
         assertFalse(NanRemoteId.shouldShowHotspotAwareNotice(ctx))
+    }
+
+    @Test
+    fun phase15ZeroShadowFiltersPresentAgents2AndFacilityDetectionsSurfaceEndToEnd() {
+        val nowMs = System.currentTimeMillis()
+        // Real staging /v1/trends JSON containing BOTH Mission Support Motorola radios (07b63c27 + bce5bc8f 10:74:6F sc=1),
+        // nearby vehicle 6cb611f3, and Speedway Unit 20 f9cae6a5 (15m SHIFTED_AREA, NOT ringless PINPOINT).
+        val trendsJson = """
+            {
+              "server_time_ms": $nowMs,
+              "catalog_revision": ${nowMs + 1000L},
+              "entities": [
+                {
+                  "entity_uuid": "07b63c27-d932-58d9-93e1-9506a1ec32dc",
+                  "primary_facet_key": "hw:kit:radio:B8:E2:8C:45:8F:2A",
+                  "category": "SUSPICIOUS",
+                  "label": "Tactical Radio (Bluetooth)",
+                  "first_seen_ms": ${nowMs - 600_000L},
+                  "last_seen_ms": ${nowMs - 60_000L},
+                  "sighting_count": 38,
+                  "corroboration_count": 2,
+                  "estimated_lat": 32.29219,
+                  "estimated_lon": -110.97805,
+                  "uncertainty_radius_m": 52,
+                  "facets": ["hw:kit:radio:B8:E2:8C:45:8F:2A"],
+                  "visibility_set": "OPTIMIZED",
+                  "what_code": "TACTICAL_RADIO",
+                  "spatial_resolution": "SHIFTED_AREA",
+                  "threat_level": 3
+                },
+                {
+                  "entity_uuid": "bce5bc8f-94c1-5547-99d4-03b2d74db7a1",
+                  "primary_facet_key": "hw:kit:radio:10:74:6F:E6:42:40",
+                  "category": "SUSPICIOUS",
+                  "label": "Tactical Radio (Bluetooth)",
+                  "first_seen_ms": ${nowMs - 120_000L},
+                  "last_seen_ms": ${nowMs - 120_000L},
+                  "sighting_count": 1,
+                  "corroboration_count": 1,
+                  "estimated_lat": 32.29214,
+                  "estimated_lon": -110.97808,
+                  "uncertainty_radius_m": 52,
+                  "facets": ["hw:kit:radio:10:74:6F:E6:42:40"],
+                  "visibility_set": "OPTIMIZED",
+                  "what_code": "TACTICAL_RADIO",
+                  "spatial_resolution": "OBSERVER_RING",
+                  "threat_level": 3
+                },
+                {
+                  "entity_uuid": "6cb611f3-1111-5555-8888-000000000003",
+                  "primary_facet_key": "hw:mac:00:30:44:2A:44:B0",
+                  "category": "SUSPICIOUS",
+                  "label": "Suspicious",
+                  "first_seen_ms": ${nowMs - 180_000L},
+                  "last_seen_ms": ${nowMs - 90_000L},
+                  "sighting_count": 3,
+                  "corroboration_count": 2,
+                  "estimated_lat": 32.29205,
+                  "estimated_lon": -110.97820,
+                  "uncertainty_radius_m": 145,
+                  "facets": ["hw:mac:00:30:44:2A:44:B0"],
+                  "visibility_set": "OPTIMIZED",
+                  "what_code": "EQUIPPED_VEHICLE",
+                  "spatial_resolution": "OBSERVER_RING",
+                  "threat_level": 3
+                },
+                {
+                  "entity_uuid": "f9cae6a5-fc7f-59a2-9ea5-032ed6f868be",
+                  "primary_facet_key": "hw:mac:D4:13:F8:61:29:68",
+                  "category": "DHS_HSI",
+                  "label": "HSI [Tactical RF]",
+                  "first_seen_ms": ${nowMs - 300_000L},
+                  "last_seen_ms": ${nowMs - 30_000L},
+                  "sighting_count": 66,
+                  "corroboration_count": 6,
+                  "estimated_lat": 32.23645,
+                  "estimated_lon": -110.90225,
+                  "uncertainty_radius_m": 15,
+                  "facets": ["hw:mac:D4:13:F8:61:29:68", "ssid:Unit 20", "rf:chan:165925000:169"],
+                  "visibility_set": "OPTIMIZED",
+                  "what_code": "EQUIPPED_VEHICLE",
+                  "spatial_resolution": "SHIFTED_AREA",
+                  "threat_level": 4
+                }
+              ],
+              "tracks": [],
+              "heatmap_cells": []
+            }
+        """.trimIndent()
+
+        KokohoHubClient.applyTrendsSnapshotBody(
+            app = ctx,
+            body = trendsJson,
+            nowMs = nowMs,
+            minThreat = 1,
+            includeMilitary = true,
+            explicitWindowMs = 86_400_000L
+        )
+        val snap = KokohoPostureEngine.peekImmediateMapSnapshot(ctx)
+        val uuids = snap.mapThreats.map { it.uuid }.toSet()
+        assertTrue("07b63c27 must be present in mapThreats", "07b63c27-d932-58d9-93e1-9506a1ec32dc" in uuids)
+        assertTrue(
+            "bce5bc8f (10:74:6F sc=1 Motorola radio) must NOT be shadow-filtered on Android",
+            "bce5bc8f-94c1-5547-99d4-03b2d74db7a1" in uuids
+        )
+        val u20 = snap.mapThreats.firstOrNull { it.uuid == "f9cae6a5-fc7f-59a2-9ea5-032ed6f868be" }
+        assertNotNull("Unit 20 must be present", u20)
+        assertEquals(SpatialResolution.SHIFTED_AREA, u20!!.spatialResolution)
+        assertFalse("15 m (+/- 50 ft) Unit 20 must NOT be ringless PINPOINT", u20.isPinpointed)
+
+        // Verify high-zoom split at zoom >= 16.5 surfaces BOTH radios individually
+        val missionSupport = KokohoDirectory.FacilityLocation(
+            id = "loc:dhs:mission-support",
+            title = "Mission Support",
+            agencyCode = "DHS_CBP",
+            address = "4730-4760 N Oracle Rd, Tucson, AZ",
+            lat = 32.292656,
+            lon = -110.977695,
+            description = "CBP Mission Support"
+        )
+        val partLow = RfMap.partitionFacilityPresentAgents(snap.mapThreats, listOf(missionSupport), zoom = 14.5)
+        assertEquals(2, partLow.presentAgentsByFacilityId["loc:dhs:mission-support"]?.size)
+        val partHigh = RfMap.partitionFacilityPresentAgents(snap.mapThreats, listOf(missionSupport), zoom = 17.0)
+        assertEquals(2, partHigh.presentAgentsByFacilityId["loc:dhs:mission-support"]?.size)
+        assertTrue(
+            "Both merged radios must split visibly at zoom >= 16.5",
+            partHigh.visibleGroundThreats.count { it.uuid.startsWith("07b63c27") || it.uuid.startsWith("bce5bc8f") } == 2
+        )
+
+        // Verify real DeviceDetailActivity surface for Mission Support renders PRESENT AGENTS (2) & FACILITY DETECTIONS (1)
+        KokohoDirectory.putLocationForTest(ctx, missionSupport)
+        val controller = Robolectric.buildActivity(
+            DeviceDetailActivity::class.java,
+            Intent(ctx, DeviceDetailActivity::class.java).putExtra(DeviceDetailActivity.EXTRA_MAC, "loc:dhs:mission-support")
+        ).create().start().resume()
+        val root = controller.get().window.decorView
+        val allTexts = ArrayList<String>()
+        fun collectText(v: View) {
+            if (v is TextView && !v.text.isNullOrBlank()) allTexts += v.text.toString()
+            if (v is ViewGroup) for (i in 0 until v.childCount) collectText(v.getChildAt(i))
+        }
+        collectText(root)
+        val joined = allTexts.joinToString("\n")
+        assertTrue("Mission Support detail must render PRESENT AGENTS (2), got:\n$joined", joined.contains("PRESENT AGENTS (2)"))
+        assertTrue("Mission Support detail must render FACILITY & NEARBY DETECTIONS (1), got:\n$joined", joined.contains("FACILITY & NEARBY DETECTIONS (1)"))
+        controller.pause().stop().destroy()
     }
 }

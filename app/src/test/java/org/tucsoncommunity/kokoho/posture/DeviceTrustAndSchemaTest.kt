@@ -606,13 +606,13 @@ class DeviceTrustAndSchemaTest {
         val views = KokohoViews(act, binding, onSwitchPanes = {}, onFilterChanged = {})
         try {
             assertTrue(PriorityVault.isSearchAvailable(ctx))
-            assertEquals(listOf("Monitor", "Map", "Search"), views.visibleTabs.map { it.title })
+            assertEquals(listOf("Monitor", "Map", "Capture", "Search"), views.visibleTabs.map { it.title })
             assertNotNull(views.tabButton(KokohoViews.Tab.SEARCH))
 
             // 1. Enroll Intelligence seat -> Search tab remains visible and selectable!
             DeviceTrustManager.setEnrolledForTest(ctx, seatId = "seat-unit-01", slug = "inv-unit-test", roles = listOf("INTELLIGENCE"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf("Monitor", "Map", "Search"), views.visibleTabs.map { it.title })
+            assertEquals(listOf("Monitor", "Map", "Capture", "Search"), views.visibleTabs.map { it.title })
             assertNotNull(views.tabButton(KokohoViews.Tab.SEARCH))
             views.selectTab(KokohoViews.Tab.SEARCH)
             assertEquals(KokohoViews.Tab.SEARCH, views.currentTab)
@@ -737,7 +737,7 @@ class DeviceTrustAndSchemaTest {
 
             // Search tab remains available for public plates/local sightings even after seat revocation (private P2/P3 records wiped above)
             assertTrue(PriorityVault.isSearchAvailable(ctx))
-            assertEquals(listOf("Monitor", "Map", "Search"), views.visibleTabs.map { it.title })
+            assertEquals(listOf("Monitor", "Map", "Capture", "Search"), views.visibleTabs.map { it.title })
             assertNotNull(views.tabButton(KokohoViews.Tab.SEARCH))
 
             // seat_identity.json MUST remain intact for future Restore in Permissions!

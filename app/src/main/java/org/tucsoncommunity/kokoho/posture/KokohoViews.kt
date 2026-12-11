@@ -70,6 +70,7 @@ class KokohoViews(
     enum class Tab(val title: String, val esTitle: String) {
         MONITOR("Monitor", "Monitor"),
         MAP("Map", "Mapa"),
+        CAPTURE("Capture", "Capturar"),
         SEARCH("Search", "Buscar")
     }
 
@@ -158,6 +159,7 @@ class KokohoViews(
     private val topHeaderBar: LinearLayout
     private val headerLogo: ImageView
     private val headerTitle: TextView
+    val stagingChannelPill: TextView
     val headerSubtitle: TextView
     val shareToggleButton: MaterialButton
     val menuButton: MaterialButton
@@ -169,6 +171,8 @@ class KokohoViews(
     fun tabButton(tab: Tab): TextView? = tabButtons[tab]
 
     private val monitorContainer: LinearLayout
+    var captureView: org.tucsoncommunity.kokoho.ui.KokohoCaptureView? = null
+        private set
     var searchView: org.tucsoncommunity.kokoho.ui.KokohoSearchView? = null
         private set
     private var unregisterTrustListener: (() -> Unit)? = null
@@ -238,11 +242,31 @@ class KokohoViews(
         }
 
         headerTitle = TextView(activity).apply {
-            text = if (isDebugBuild) "KOKOHO DEBUG" else "KOKOHO"
+            text = "KOKOHO"
             textSize = 16f
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             letterSpacing = 0.06f
             setSingleLine(true)
+        }
+
+        stagingChannelPill = TextView(activity).apply {
+            text = "STAGING"
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.06f
+            setTextColor(0xFFFBBF24.toInt())
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(0x33F59E0B)
+                setStroke(dp(1), 0xAAF59E0B.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) }
+            val isStagingHost = KokohoHubClient.hubUrl(activity).contains("kokoho-next", ignoreCase = true)
+            visibility = if (isStagingHost || isDebugBuild) View.VISIBLE else View.GONE
         }
 
         headerSubtitle = TextView(activity).apply {
@@ -254,10 +278,17 @@ class KokohoViews(
             ellipsize = TextUtils.TruncateAt.END
         }
 
+        val titleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(headerTitle)
+            addView(stagingChannelPill)
+        }
+
         val titleCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addView(headerTitle)
+            addView(titleRow)
             addView(headerSubtitle)
         }
 
@@ -958,18 +989,36 @@ class KokohoViews(
         stopSharePulse()
         stopPanicPulse()
         panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+        captureView?.destroy()
+        captureView = null
         searchView?.destroy()
         searchView = null
     }
 
+    fun handleVolumeKeyShutter(): Boolean =
+        currentTab == Tab.CAPTURE && (captureView?.triggerShutter() == true)
+
     fun refreshSearchTabVisibility() {
         if (destroyed || activity.isDestroyed || activity.isFinishing) return
-        // Plates are public: Monitor | Map | Search is always available to all users (unseated and seated alike).
+        // Plates are public: Monitor | Map | Capture | Search is always available to all users.
         val wantSearch = PriorityVault.isSearchAvailable(activity)
         val nextTabs = if (wantSearch) {
-            listOf(Tab.MONITOR, Tab.MAP, Tab.SEARCH)
+            listOf(Tab.MONITOR, Tab.MAP, Tab.CAPTURE, Tab.SEARCH)
         } else {
-            listOf(Tab.MONITOR, Tab.MAP)
+            listOf(Tab.MONITOR, Tab.MAP, Tab.CAPTURE)
+        }
+
+        if (captureView == null) {
+            val cv = org.tucsoncommunity.kokoho.ui.KokohoCaptureView(
+                activity = activity,
+                onRequestCameraPermission = {
+                    (activity as? org.tucsoncommunity.kokoho.MainActivity)?.requestCaptureCameraPermission()
+                },
+                onSubmittedReport = { updatePosture() }
+            )
+            cv.root.visibility = View.GONE
+            captureView = cv
+            binding.contentArea.addView(cv.root)
         }
 
         if (wantSearch && searchView == null) {
@@ -1139,13 +1188,16 @@ class KokohoViews(
     fun selectTab(tab: Tab) {
         if (tab == Tab.SEARCH && searchView == null) return
         val wasSearch = currentTab == Tab.SEARCH
+        val wasCapture = currentTab == Tab.CAPTURE
         currentTab = tab
         (binding.filterChips.parent as? View)?.visibility = View.GONE
 
         when (tab) {
             Tab.MONITOR -> {
                 if (wasSearch) searchView?.onTabUnselected()
+                if (wasCapture) captureView?.onTabUnselected()
                 searchView?.root?.visibility = View.GONE
+                captureView?.root?.visibility = View.GONE
                 onSwitchPanes(emptySet())
                 binding.mapPane.visibility = View.GONE
                 binding.radarPane.visibility = View.GONE
@@ -1155,12 +1207,29 @@ class KokohoViews(
             }
             Tab.MAP -> {
                 if (wasSearch) searchView?.onTabUnselected()
+                if (wasCapture) captureView?.onTabUnselected()
                 searchView?.root?.visibility = View.GONE
+                captureView?.root?.visibility = View.GONE
                 monitorContainer.visibility = View.GONE
                 onSwitchPanes(setOf("map"))
             }
+            Tab.CAPTURE -> {
+                if (wasSearch) searchView?.onTabUnselected()
+                searchView?.root?.visibility = View.GONE
+                monitorContainer.visibility = View.GONE
+                onSwitchPanes(emptySet())
+                binding.mapPane.visibility = View.GONE
+                binding.radarPane.visibility = View.GONE
+                binding.listFrame.visibility = View.GONE
+                captureView?.let { cv ->
+                    cv.root.visibility = View.VISIBLE
+                    cv.onTabSelected()
+                }
+            }
             Tab.SEARCH -> {
                 val sv = searchView ?: return
+                if (wasCapture) captureView?.onTabUnselected()
+                captureView?.root?.visibility = View.GONE
                 monitorContainer.visibility = View.GONE
                 onSwitchPanes(emptySet())
                 binding.mapPane.visibility = View.GONE
@@ -1189,7 +1258,10 @@ class KokohoViews(
         binding.listFrame.setBackgroundColor(snapColor)
         org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.applyThemedBrandIcon(activity, headerLogo, radiusDp = 7, padDp = 4)
         headerTitle.setTextColor(Color.WHITE)
+        val isStagingHost = KokohoHubClient.hubUrl(activity).contains("kokoho-next", ignoreCase = true)
+        stagingChannelPill.visibility = if (isStagingHost || org.tucsoncommunity.kokoho.BuildConfig.DEBUG) View.VISIBLE else View.GONE
         syncHeaderSubtitle()
+        captureView?.applyTheme()
         searchView?.applyTheme()
 
         for ((t, btn) in tabButtons) {

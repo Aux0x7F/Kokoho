@@ -1709,12 +1709,6 @@ object KokohoHubClient {
                 latestTrendsTracks = merged.values.toList()
             }
             org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishHubFlights(latestTrendsTracks, app)
-            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSyncCompleted(
-                source = "trends",
-                seq = lastSeq,
-                completedAtMs = nowMs,
-                context = app
-            )
             val incomingHeatmap = if (milAllowed) {
                 snap.heatmapCells
             } else {
@@ -1785,19 +1779,9 @@ object KokohoHubClient {
                 KokohoEntityLedger.remove(app, e.entityUuid)
                 continue
             }
-            if (KokohoEntityLedger.isSuppressedFalsePositiveRow(
-                    uuid = e.entityUuid,
-                    hwRaw = normPrimaryFacet,
-                    summaryRaw = e.label,
-                    extraText = normFacetsList.joinToString(" "),
-                    whatCode = e.whatCode,
-                    isIntelligenceOnly = isIntelOnly
-                )
-            ) {
-                objects.remove(e.entityUuid)
-                KokohoEntityLedger.remove(app, e.entityUuid)
-                continue
-            }
+            // Single-source suppression authority: Hub `/v1/trends` + `reconsider-v3` owns entity
+            // suppression. Never run duplicate client-side OUI/sighting-count blacklists on
+            // Hub-authoritative entities (apply only explicit user toggles such as Military/Flock).
             if (KokohoSignatures.isFlockCamera(normPrimaryFacet, e.label)) continue
             if (KokohoSignatures.isAnomalousUnattributedAirRecord(
                     primaryKey = normPrimaryFacet,
@@ -2158,6 +2142,15 @@ object KokohoHubClient {
         } else if (ledgerHydrated.isNotEmpty()) {
             KokohoEntityLedger.upsertBatch(app, ledgerHydrated, nowMs)
         }
+        // Mutate-Before-Notify law: emit sync completion AFTER `objects` and
+        // `KokohoEntityLedger.reconcileAuthoritativeHubWindow` have converged so an open
+        // Map tab immediately redraws updated coordinates, radii, and catalog revisions.
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSyncCompleted(
+            source = "trends",
+            seq = lastSeq,
+            completedAtMs = nowMs,
+            context = app
+        )
         if (catalogRevAdvanced && explicitWindowMs != 0L) {
             // A windowed or incremental response observed a newer Hub catalog_revision for this
             // caller scope: trigger a complete `since_ms=0` authoritative reconciliation so older

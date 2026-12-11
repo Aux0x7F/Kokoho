@@ -236,8 +236,11 @@ object KokohoEntityLedger {
                 }
             }
 
-            // Single-hit bare 10:74:6F (sighting_count <= 2) in ledger
-            if (forLedgerPersistence && sightingCount <= 2 &&
+            // Single-hit bare Wi-Fi/BLE 10:74:6F (sighting_count <= 2) in local ledger;
+            // NEVER suppress genuine multi-hit or classified Motorola Solutions tactical radio kits (`whatCode = TACTICAL_RADIO`).
+            val isClassifiedMotorolaRadioKit = whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
+                ((hwRaw.orEmpty().trim().startsWith("hw:kit:radio:", ignoreCase = true) || combinedUp.contains("HW:KIT:RADIO:")) && sightingCount >= 2)
+            if (forLedgerPersistence && !isClassifiedMotorolaRadioKit && sightingCount <= 2 &&
                 (hwClean.startsWith("10:74:6F:") || canonHwMac.startsWith("10:74:6F:") || combinedUp.contains("10:74:6F:"))
             ) {
                 val hasNon10746fVehicleOrUnit = Regex("(?i)(?:\\bhw:mac:(?!10:74:6F)[0-9A-F]{2}:|\\brf:rid:|\\bp25:unit:|\\buas:)").containsMatchIn(combined)
@@ -246,13 +249,20 @@ object KokohoEntityLedger {
                 }
             }
 
-            // Exclusively RF:CHAN:* or RADIO * MHZ rows (no hw:mac:, hw:kit:, plate:, witness:, uas:, rf:rid:, p25:unit:)
+            // Uncorroborated single-hit bare RF:CHAN:* / RADIO * MHZ noise rows;
+            // keep multi-hit corroborated tactical RF clusters (sightingCount >= 2) while
+            // continuing to reject solo unanchored single-hit RF poison rows locally.
             val isMacHw = hwClean.length == 17 && hwClean.count { it == ':' } == 5 &&
                 hwClean.all { it == ':' || it in '0'..'9' || it in 'A'..'F' }
             val hasDurableNonChanAnchor = isMacHw ||
                 hwClean.startsWith("RID ") ||
                 nonChanDurableFacetRegex.containsMatchIn(combined)
-            if (forLedgerPersistence && !hasDurableNonChanAnchor && rfChanOrRadioMhzRegex.containsMatchIn(combined)) {
+            val isMultiHitCorroboratedRf = sightingCount >= 2
+            if (forLedgerPersistence &&
+                !hasDurableNonChanAnchor &&
+                !isMultiHitCorroboratedRf &&
+                rfChanOrRadioMhzRegex.containsMatchIn(combined)
+            ) {
                 return true
             }
         }

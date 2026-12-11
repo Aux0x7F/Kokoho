@@ -445,6 +445,11 @@ object KokohoReportWizard {
         isDroneHint: Boolean = false,
         isFacilityHint: Boolean = false,
         initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null,
+        initialPhotos: List<String> = emptyList(),
+        initialCaptureCv: org.tucsoncommunity.kokoho.posture.CaptureCvAnalyzer.CaptureCvResult? = null,
+        initialCaptureLos: org.tucsoncommunity.kokoho.posture.CaptureLosMatcher.LosCandidate? = null,
+        initialCaptureMetadataJson: String? = null,
+        allowFastSkipSubmit: Boolean = false,
         onSubmitted: (entityKey: String) -> Unit
     ): android.app.Dialog {
         val cat = KokohoReportCatalog.load(activity)
@@ -619,23 +624,31 @@ object KokohoReportWizard {
         )
 
         var subjectKind = prefill.subjectKind
-        var catalogMake = prefill.catalogMake
-        var catalogModel = prefill.catalogModel
+        var catalogMake = prefill.catalogMake.ifBlank {
+            initialCaptureLos?.aircraftMake?.takeIf { it.isNotBlank() }
+                ?: initialCaptureCv?.vehicleMake.orEmpty()
+        }
+        var catalogModel = prefill.catalogModel.ifBlank {
+            initialCaptureLos?.aircraftModel?.takeIf { it.isNotBlank() }
+                ?: initialCaptureCv?.vehicleModel.orEmpty()
+        }
         var catalogVersion = prefill.catalogVersion
-        var catalogAirframe = prefill.catalogAirframe
-        var catalogIcao = prefill.catalogIcao
+        var catalogAirframe = prefill.catalogAirframe.ifBlank {
+            initialCaptureCv?.vehicleBodyType?.takeIf { it.isNotBlank() && !it.equals("Vehicle", ignoreCase = true) }.orEmpty()
+        }
+        var catalogIcao = prefill.catalogIcao.ifBlank { initialCaptureLos?.aircraftIcaoType.orEmpty() }
         val customTags = ArrayList<String>().apply { existing?.customTags?.let { addAll(it) } }
         var catalogQuery = ""
 
-        var plateNumber = prefill.plateNumber
+        var plateNumber = prefill.plateNumber.ifBlank { initialCaptureCv?.plateText.orEmpty() }
         var plateState = prefill.plateState
         var partialPlate = prefill.partialPlate
         var vehicleNumber = prefill.vehicleNumber
-        var vehicleYear = prefill.vehicleYear
-        var vehicleColor = prefill.vehicleColor
-        var ownerName = prefill.ownerName
-        var aircraftTail = prefill.aircraftTail
-        var aircraftCallsign = prefill.aircraftCallsign
+        var vehicleYear = prefill.vehicleYear.ifBlank { initialCaptureCv?.vehicleYear.orEmpty() }
+        var vehicleColor = prefill.vehicleColor.ifBlank { initialCaptureCv?.dominantColor.orEmpty() }
+        var ownerName = prefill.ownerName.ifBlank { initialCaptureLos?.aircraftOwner.orEmpty() }
+        var aircraftTail = prefill.aircraftTail.ifBlank { initialCaptureLos?.aircraftTail.orEmpty() }
+        var aircraftCallsign = prefill.aircraftCallsign.ifBlank { initialCaptureLos?.aircraftCallsign.orEmpty() }
         var droneSerial = prefill.droneSerial
         var agentName = prefill.agentName
         var agentRole = prefill.agentRole
@@ -657,7 +670,12 @@ object KokohoReportWizard {
         }
 
         var notesText = existing?.notes.orEmpty()
-        val attachedPhotos = ArrayList<String>().apply { existing?.allPhotos()?.let { addAll(it) } }
+        val attachedPhotos = ArrayList<String>().apply {
+            existing?.allPhotos()?.let { addAll(it) }
+            for (p in initialPhotos) {
+                if (p.isNotBlank() && p !in this && size < MAX_PHOTOS) add(p)
+            }
+        }
 
         // ============================================================
         // SECTION 1: AFFILIATION (Pills + Suspicion Slider + Confidence)
@@ -1534,10 +1552,21 @@ object KokohoReportWizard {
                 lat = parsedCoords?.first,
                 lon = parsedCoords?.second,
                 nearbySignals = RecentSignalRingBuffer.snapshotDtosForReport(context = activity, includeAmbient = false).takeIf { it.isNotEmpty() },
-                packetSnapshotJson = RecentSignalRingBuffer.buildWitnessContextSnapshotJson(
-                    context = activity,
-                    includeAmbient = includeAmbientContext
-                )
+                packetSnapshotJson = run {
+                    val baseSnap = RecentSignalRingBuffer.buildWitnessContextSnapshotJson(
+                        context = activity,
+                        includeAmbient = includeAmbientContext
+                    )
+                    if (initialCaptureMetadataJson.isNullOrBlank()) {
+                        baseSnap
+                    } else {
+                        runCatching {
+                            val obj = if (baseSnap.isNullOrBlank()) org.json.JSONObject() else org.json.JSONObject(baseSnap)
+                            obj.put("capture_metadata", org.json.JSONObject(initialCaptureMetadataJson))
+                            obj.toString()
+                        }.getOrDefault(baseSnap ?: initialCaptureMetadataJson)
+                    }
+                }
             )
 
             KokohoSignatures.saveWitnessReport(activity, record, syncRemote = true)
@@ -1573,6 +1602,20 @@ object KokohoReportWizard {
             ).show()
             dialog.dismiss()
             onSubmitted(targetUuid)
+        }
+        if (allowFastSkipSubmit && attachedPhotos.isNotEmpty()) {
+            val fastBtn = KokohoJourneyUi.secondaryActionButton(
+                activity,
+                t(activity, "Skip details & submit", "Omitir detalles y enviar")
+            ) {
+                submitBtn.performClick()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(activity, 8) }
+            }
+            body.addView(fastBtn, 0)
         }
         footerRow.addView(cancelBtn)
         footerRow.addView(submitBtn)

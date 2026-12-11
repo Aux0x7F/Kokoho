@@ -87,3 +87,11 @@ Load the matching reference procedure:
 - Whole-drive splits (`TRAIN`/`VAL`/`HOLDOUT`, segmented on `> 20 min` gaps) are locked in `drive_splits`; never split frames inside the same drive.
 - `evolve_world_lake.py` optimizes on `TRAIN`, selects Pareto champions on `VAL`, enforces hard feasibility (`contract_violations == 0`, `honesty_violations == 0`), and unlocks `HOLDOUT` (`GOLD_HUMAN` + physics only) once per experiment.
 - Evolved genomes and compact neural weights are **never auto-committed**: store under `C:\projects\kokoho-world-lake\experiments\<run_id>\` for human + `Analyze` review first.
+
+---
+
+## Anti-Split-Brain, Ghost-Filter & Real-Device Proof Invariants (Mandatory)
+1. **Zero Client-Side Shadow Suppression Lists**: Never run duplicate OUI/RF/sighting-count blacklists (such as `KokohoEntityLedger.isSuppressedFalsePositiveRow`) over Hub-authoritative `/v1/trends` entities. Suppression lives once in `kokoho_ontology.json` + `kokoho-graph` + Hub `reconsider-v3`; clients apply only explicit user toggles (Military, Flock, Caution Level).
+2. **Single-Source Physics & Threshold Tables**: Every physical threshold (`pinpoint_max_radius_m = 3.0 m`, RSSI-distance propagation profiles, canonical facet-to-modality lookup) lives once in `kokoho_ontology.json` (`emitter_physics_profiles` + `thresholds`) and `kokoho-graph::solve_emitter_posterior`, never re-hardcoded as ad-hoc string checks across Hub, Web, and Android.
+3. **Mutate-Before-Notify Sync Law**: Never emit UI redraw or `publishSyncCompleted` events before in-memory mirrors and SQLite ledger reconciliations finish.
+4. **Real-Device ADB Proof Before Declaring Done**: Whenever a phone is attached via USB debugging, verify UI, map, and detail fixes by operating the real app on the phone (`adb` tap/navigate + `adb exec-out screencap` + `kokoho_v2.db` inspection) and visually checking every target screen before calling work done. Never guess or ask the user what their screen shows when you can inspect it directly.
