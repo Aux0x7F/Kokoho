@@ -652,6 +652,43 @@ object CaptureCvAnalyzer {
     }
 
     /**
+     * Returns false for pitch-black / lens-covered / flat blank frames so downstream CV models
+     * never hallucinate a vehicle make/model/color from softmax bias terms.
+     */
+    fun hasUsableVisualSignal(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return false
+        val x0 = (w * 0.1f).toInt()
+        val y0 = (h * 0.1f).toInt()
+        val x1 = (w * 0.9f).toInt().coerceAtLeast(x0 + 1)
+        val y1 = (h * 0.9f).toInt().coerceAtLeast(y0 + 1)
+        val steps = 16
+        var n = 0
+        var sum = 0.0
+        var sumSq = 0.0
+        var maxLuma = 0.0
+        for (gy in 0 until steps) {
+            val y = y0 + ((y1 - y0) * gy) / steps
+            for (gx in 0 until steps) {
+                val x = x0 + ((x1 - x0) * gx) / steps
+                val c = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                val luma = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                sum += luma
+                sumSq += luma * luma
+                if (luma > maxLuma) maxLuma = luma
+                n++
+            }
+        }
+        if (n == 0) return false
+        val mean = sum / n
+        val variance = (sumSq / n - mean * mean).coerceAtLeast(0.0)
+        val std = kotlin.math.sqrt(variance)
+        // Reject near-black / covered-lens frames with negligible contrast.
+        return !(maxLuma < 24.0 && std < 6.0) && !(mean < 6.0 && std < 5.0)
+    }
+
+    /**
      * Full multi-entity offline Capture CV pipeline on a captured shutter [bitmap].
      */
     fun analyzeBitmap(
@@ -659,7 +696,8 @@ object CaptureCvAnalyzer {
         bitmap: Bitmap,
         effectiveHfovDeg: Float = 62f
     ): CaptureCvResult {
-        val color = estimateDominantBodyColor(bitmap)
+        val usableSignal = hasUsableVisualSignal(bitmap)
+        val color = if (usableSignal) estimateDominantBodyColor(bitmap) else ""
         var plateText = ""
         var plateConf = 0f
         var plateWidthPx: Double? = null
@@ -681,7 +719,7 @@ object CaptureCvAnalyzer {
         val h = bitmap.height.coerceAtLeast(1).toFloat()
         val fPx = focalLengthPx(bitmap.width, effectiveHfovDeg)
 
-        if (ensureOnnxSessions(context)) {
+        if (usableSignal && ensureOnnxSessions(context)) {
             val env = cachedOrtEnv
             val det = cachedDetSession
             val ocr = cachedOcrSession
@@ -823,14 +861,26 @@ object CaptureCvAnalyzer {
                     }
                 }
 
-                // Fallback full-frame MMR when scene detector found no vehicle box (e.g., tight closeup or cv1 pack)
-                if (make.isBlank()) {
+                // Fallback full-frame MMR only when scene detector is absent (cv1), a plate was detected
+                // on a tight crop, or a tight full-frame vehicle closeup clears a strict confidence gate.
+                val hasSceneModel = cachedSceneSession != null
+                val allowFullFrameMmr = make.isBlank() && (
+                    !hasSceneModel ||
+                        plateText.isNotBlank() ||
+                        sceneObjs.isEmpty()
+                    )
+                if (allowFullFrameMmr) {
                     runCatching {
                         val mmrRes = runVehicleMmr(env, mmr, cachedClasses, cachedMakes, bitmap)
                         topPreds = mmrRes.preds
                         emb = mmrRes.embedding
                         val best = mmrRes.preds.firstOrNull()
-                        if (best != null && best.confidence >= 0.16f) {
+                        val minConf = when {
+                            plateText.isNotBlank() -> 0.25f
+                            hasSceneModel -> 0.55f
+                            else -> 0.30f
+                        }
+                        if (best != null && best.confidence >= minConf) {
                             make = best.make
                             model = best.model
                             year = best.year
@@ -838,7 +888,9 @@ object CaptureCvAnalyzer {
                             mmrConf = best.confidence
                             makeConf = mmrRes.makeConfidence
                         }
-                        if (detectedEntities.none { it.kind == "VEHICLE" }) {
+                        if ((make.isNotBlank() || plateText.isNotBlank()) &&
+                            detectedEntities.none { it.kind == "VEHICLE" }
+                        ) {
                             detectedEntities += DetectedFrameEntity(
                                 detId = "veh-full",
                                 kind = "VEHICLE",
@@ -846,7 +898,7 @@ object CaptureCvAnalyzer {
                                 y1Norm = 0.12f,
                                 x2Norm = 0.92f,
                                 y2Norm = 0.88f,
-                                confidence = mmrConf.coerceAtLeast(0.5f),
+                                confidence = mmrConf.coerceAtLeast(plateConf).coerceAtLeast(0.5f),
                                 plateWidthPx = plateWidthPx,
                                 plateText = plateText,
                                 plateConfidence = plateConf,

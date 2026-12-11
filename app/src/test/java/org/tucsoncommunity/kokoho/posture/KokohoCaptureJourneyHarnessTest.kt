@@ -389,4 +389,31 @@ class KokohoCaptureJourneyHarnessTest {
         assertEquals("N441CB", callouts.first().label)
         assertTrue("Callout should sit near center of 3x telephoto frame", callouts.first().xNorm in 0.35f..0.65f)
     }
+
+    @Test
+    fun journeyE_blankOrDarkFrameDoesNotHallucinateVehicleOrColor() {
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val pitchBlack = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.rgb(2, 2, 2))
+            }
+            val litScene = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.rgb(180, 190, 200))
+                setPixel(20, 20, Color.rgb(30, 30, 30))
+            }
+            assertFalse("Pitch-black frame must be flagged as lacking visual signal", CaptureCvAnalyzer.hasUsableVisualSignal(pitchBlack))
+            assertTrue("Lit scene must pass visual signal check", CaptureCvAnalyzer.hasUsableVisualSignal(litScene))
+
+            val res = CaptureCvAnalyzer.analyzeBitmap(activity, pitchBlack)
+            assertEquals("Blank/dark frame must not invent a vehicle color", "", res.dominantColor)
+            assertEquals("Blank/dark frame must not invent a make", "", res.vehicleMake)
+            assertEquals("Blank/dark frame must not invent a model", "", res.vehicleModel)
+            assertTrue("Blank/dark frame must emit zero detectedEntities", res.detectedEntities.isEmpty())
+            pitchBlack.recycle()
+            litScene.recycle()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 }

@@ -5,9 +5,9 @@ plugins {
 }
 
 // Bump both for every release or staged next build. versionName ends up in the APK file name.
-val baseVersionCode = 1484
+val baseVersionCode = 1485
 val baseVersionName = "1.6.0"
-val nextIteration = 2
+val nextIteration = 3
 val releaseChannel = "public"
 val appVersionCode = baseVersionCode
 val appVersionName = baseVersionName
@@ -98,9 +98,9 @@ android {
         }
     }
 
-    // Native libraries stored compressed: a much smaller APK to download (unpacked once at install).
+    // Store native libraries uncompressed and 16 KB page-aligned for Android 15/16 16 KB device compatibility.
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs { useLegacyPackaging = false }
         resources {
             excludes += setOf(
                 "DebugProbesKt.bin",
@@ -167,7 +167,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
