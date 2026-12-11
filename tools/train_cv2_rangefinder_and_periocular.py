@@ -517,11 +517,10 @@ class CasiaFaceDataset(Dataset):
 
     def __getitem__(self, i):
         path, lbl = self.rows[i]
-        im = Image.open(path).convert("RGB")
-        # 50% masked training so both full-face and periocular branches handle real masks natively
-        if self.rng.random() < 0.50:
-            im = apply_synthetic_mask(im, self.rng)
-        return self.tfm(im), lbl
+        im_clean = Image.open(path).convert("RGB")
+        # Return BOTH clean unmasked face AND masked face of the same person for cross-modal distillation!
+        im_masked = apply_synthetic_mask(im_clean, self.rng)
+        return self.tfm(im_clean), self.tfm(im_masked), lbl
 
 
 class CosFaceHead(nn.Module):
@@ -549,10 +548,10 @@ class DualFacePeriocularNet(nn.Module):
     def __init__(self, emb_dim: int = 128):
         super().__init__()
         self.full_backbone = timm.create_model("mobilenetv3_large_100", pretrained=True, num_classes=0)
-        self.peri_backbone = timm.create_model("mobilenetv3_small_100", pretrained=True, num_classes=0)
+        self.peri_backbone = timm.create_model("mobilenetv3_large_100", pretrained=True, num_classes=0)
         with torch.no_grad():
             full_dim = int(self.full_backbone(torch.zeros(1, 3, 112, 112)).shape[1])
-            peri_dim = int(self.peri_backbone(torch.zeros(1, 3, 64, 112)).shape[1])
+            peri_dim = int(self.peri_backbone(torch.zeros(1, 3, 112, 112)).shape[1])
         self.full_proj = nn.Sequential(
             nn.Linear(full_dim, emb_dim),
             nn.BatchNorm1d(emb_dim),
@@ -563,24 +562,28 @@ class DualFacePeriocularNet(nn.Module):
         )
 
     def forward(self, face_rgb):
-        # Upper-face periocular slice: y in [10..68] out of 112 (eyebrows + eyes + orbital + upper nose)
-        # Resized cleanly to 64x112 via bilinear interpolation (fully ONNX-compatible!)
-        peri_slice = face_rgb[:, :, 10:68, :]
-        peri_in = F.interpolate(peri_slice, size=(64, 112), mode="bilinear", align_corners=False)
+        # Upper-face periocular slice: y in [6..66] out of 112 (forehead + eyebrows + eyes + orbital + nose bridge)
+        peri_slice = face_rgb[:, :, 6:66, :]
+        peri_in = F.interpolate(peri_slice, size=(112, 112), mode="bilinear", align_corners=False)
         full_emb = F.normalize(self.full_proj(self.full_backbone(face_rgb)), p=2, dim=1)
         peri_emb = F.normalize(self.peri_proj(self.peri_backbone(peri_in)), p=2, dim=1)
         return full_emb, peri_emb
 
 
 def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, epochs: int = 10):
-    print("[FACE] Streaming CASIA-WebFace subset (top ~1,600 identities for crisp L4 training)...", flush=True)
+    print("[FACE] Downloading 3 CASIA-WebFace parquet shards directly (fast, zero HF streaming hang)...", flush=True)
     face_dir = work_dir / "casia_faces"
     face_dir.mkdir(parents=True, exist_ok=True)
 
-    ds = load_dataset("SaffalPoosh/casia_web_face", split="train", streaming=True)
+    # List actual parquet shard paths via HF API and download only the first 3 shards (~350 MB, ~15s!)
+    with urllib.request.urlopen("https://huggingface.co/api/datasets/SaffalPoosh/casia_web_face/tree/main/data", timeout=15) as r:
+        shard_files = sorted(x["path"] for x in json.loads(r.read()) if x["path"].endswith(".parquet"))
+    use_shards = [f"https://huggingface.co/datasets/SaffalPoosh/casia_web_face/resolve/main/{p}" for p in shard_files[:5]]
+    print(f"[FACE] Loading {len(use_shards)} parquet shards directly...", flush=True)
+    ds = load_dataset("parquet", data_files={"train": use_shards}, split="train")
     by_id = defaultdict(list)
     saved = 0
-    for idx, item in enumerate(ds):
+    for item in ds:
         lbl = int(item["label"])
         if len(by_id) >= 1800 and lbl not in by_id:
             continue
@@ -594,7 +597,7 @@ def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, e
             saved += 1
         except Exception:
             continue
-        if saved >= 65000:
+        if saved >= 60000:
             break
 
     # Keep identities with >= 18 images
@@ -616,7 +619,7 @@ def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, e
         transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
     ])
 
-    tr_loader = DataLoader(CasiaFaceDataset(rows, tr_tfm), batch_size=128, shuffle=True, num_workers=0, pin_memory=True, drop_last=True)
+    tr_loader = DataLoader(CasiaFaceDataset(rows, tr_tfm), batch_size=256, shuffle=True, num_workers=2, pin_memory=True, drop_last=True)
 
     net = DualFacePeriocularNet(emb_dim=128).to(device)
     full_head = CosFaceHead(128, len(valid_ids)).to(device)
@@ -632,13 +635,26 @@ def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, e
         full_head.train()
         peri_head.train()
         loss_sum = 0.0
-        for x, y in tr_loader:
-            x = x.to(device, non_blocking=True)
+        for x_clean, x_masked, y in tr_loader:
+            x_clean = x_clean.to(device, non_blocking=True)
+            x_masked = x_masked.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
-                f_emb, p_emb = net(x)
-                loss = F.cross_entropy(full_head(f_emb, y), y) + F.cross_entropy(peri_head(p_emb, y), y)
+                f_clean, p_clean = net(x_clean)
+                _, p_masked = net(x_masked)
+                loss_id = (
+                    F.cross_entropy(full_head(f_clean, y), y)
+                    + F.cross_entropy(peri_head(p_clean, y), y)
+                    + F.cross_entropy(peri_head(p_masked, y), y)
+                )
+                # Teacher-student distillation: align masked & unmasked periocular vectors to full-face identity space!
+                loss_distill = (
+                    (1.0 - (p_masked * f_clean.detach()).sum(dim=1)).mean()
+                    + (1.0 - (p_clean * f_clean.detach()).sum(dim=1)).mean()
+                    + (1.0 - (p_masked * p_clean.detach()).sum(dim=1)).mean()
+                )
+                loss = loss_id + 4.0 * loss_distill
             scaler.scale(loss).backward()
             scaler.step(opt)
             scaler.update()
@@ -692,8 +708,11 @@ def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, e
         y0 = (h - s) // 2
         return im.crop((x0, y0, x0 + s, y0 + s)).resize((112, 112), Image.BILINEAR)
 
-    max_eval = min(600, len(lfw_pairs))
-    for idx in range(max_eval):
+    # LFW pairs test split is ordered (first half same=1, second half same=0) -> sample balanced 300+300!
+    n_tot = len(lfw_pairs)
+    eval_indices = list(range(min(300, n_tot // 2))) + list(range(max(n_tot // 2, n_tot - 300), n_tot))
+    max_eval = len(eval_indices)
+    for idx in eval_indices:
         row = lfw_pairs[idx]
         same = int(row["pair"])
         im0 = center_face_crop(row["img_0"].convert("RGB"))
@@ -730,7 +749,7 @@ def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, e
         f"Unmasked AUC={auc_uu:.4f} | Masked-vs-Unmasked Periocular AUC={auc_mu:.4f} | Masked-vs-Masked Periocular AUC={auc_mm:.4f}",
         flush=True,
     )
-    assert auc_uu >= 0.85 and auc_mu >= 0.78, f"Face/periocular AUC below floor: uu={auc_uu:.3f}, mu={auc_mu:.3f}"
+    assert auc_uu >= 0.88 and auc_mu >= 0.78, f"Face/periocular AUC below floor: uu={auc_uu:.3f}, mu={auc_mu:.3f}"
 
     return {
         "file": int8_p.name,
@@ -755,6 +774,7 @@ def train_face_periocular(out_dir: Path, work_dir: Path, device: torch.device, e
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default="/content/kokoho_cv2_rf_face")
+    ap.add_argument("--only", choices=["all", "rangefinder", "face"], default="all")
     ap.add_argument("--rf-epochs", type=int, default=16)
     ap.add_argument("--face-epochs", type=int, default=10)
     args = ap.parse_args()
@@ -764,25 +784,35 @@ def main():
     work_dir = Path("/content/work_rf_face")
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[CV2-RF-FACE] Device={device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu'})", flush=True)
+    assert torch.cuda.is_available(), "CUDA GPU required (refusing silent CPU fallback!)"
+    device = torch.device("cuda")
+    print(f"[CV2-RF-FACE] only={args.only} Device={device} ({torch.cuda.get_device_name(0)})", flush=True)
 
     det_info, yolox_sess = prepare_detectors(out_dir)
-    rf_info = train_rangefinder(out_dir, work_dir, device, yolox_sess, epochs=args.rf_epochs)
-    face_info = train_face_periocular(out_dir, work_dir, device, epochs=args.face_epochs)
-
     summary = {
         "scene_detector": det_info["scene_detector"],
         "face_detector": det_info["face_detector"],
-        "rangefinder": rf_info,
-        "face_periocular": face_info,
     }
-    (out_dir / "rf_face_metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     import tarfile
-    with tarfile.open(out_dir / "holdout_rf_face.tar.gz", "w:gz") as tf:
-        tf.add(out_dir / "holdout_rangefinder", arcname="holdout_rangefinder")
-        tf.add(out_dir / "holdout_faces", arcname="holdout_faces")
-    print("[CV2-RF-FACE] ALL MODELS VERIFIED AND EXPORTED!", flush=True)
+    if args.only in ("all", "rangefinder"):
+        summary["rangefinder"] = train_rangefinder(out_dir, work_dir, device, yolox_sess, epochs=args.rf_epochs)
+        with tarfile.open(out_dir / "holdout_rangefinder.tar.gz", "w:gz") as tf:
+            tf.add(out_dir / "holdout_rangefinder", arcname="holdout_rangefinder")
+        (out_dir / "rf_metrics.json").write_text(json.dumps({
+            "scene_detector": det_info["scene_detector"],
+            "rangefinder": summary["rangefinder"],
+        }, indent=2), encoding="utf-8")
+    if args.only in ("all", "face"):
+        summary["face_periocular"] = train_face_periocular(out_dir, work_dir, device, epochs=args.face_epochs)
+        with tarfile.open(out_dir / "holdout_faces.tar.gz", "w:gz") as tf:
+            tf.add(out_dir / "holdout_faces", arcname="holdout_faces")
+        (out_dir / "face_metrics.json").write_text(json.dumps({
+            "face_detector": det_info["face_detector"],
+            "face_periocular": summary["face_periocular"],
+        }, indent=2), encoding="utf-8")
+    if args.only == "all":
+        (out_dir / "rf_face_metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"[CV2-RF-FACE] DONE ({args.only})!", flush=True)
 
 
 if __name__ == "__main__":

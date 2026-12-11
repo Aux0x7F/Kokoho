@@ -571,9 +571,9 @@ def build_unified_dataset(work_dir: Path):
                     continue
                 mk, md, yb, ymid, bt, l_m, w_m, h_m = meta
                 is_domain = (mk, md) in DOMAIN_FLEET_MODELS
-                cap = 90 if is_domain else 36
+                cap = 75 if is_domain else 28
                 dkey = (mk, md, yb)
-                if per_dir_cap[dkey] >= cap:
+                if per_dir_cap[dkey] >= cap or u293_count >= 24000:
                     continue
                 out_f = u293_dir / f"{ztag}_{u293_count:06d}.jpg"
                 try:
@@ -592,13 +592,24 @@ def build_unified_dataset(work_dir: Path):
                 samples.append((str(out_f), mk, md, yb, ymid, bt, "unit293"))
     print(f"[DATA 1/4] Unit293/car_models_3887 extracted {u293_count} US/modern images", flush=True)
 
-    # --- Source 2: tanganke/stanford_cars (16,185 real US street photos with exact year) ---
-    print("[DATA 2/4] Loading tanganke/stanford_cars...", flush=True)
+    # --- Source 2: tanganke/stanford_cars (ONLY train + test parquet -> 1.9 GB instead of 12 GB corruption splits!) ---
+    print("[DATA 2/4] Loading tanganke/stanford_cars (train + test parquet only)...", flush=True)
     sc_dir = img_root / "stanford_cars"
     sc_dir.mkdir(exist_ok=True)
-    sc_train = load_dataset("tanganke/stanford_cars", split="train")
-    sc_test = load_dataset("tanganke/stanford_cars", split="test")
-    sc_names = sc_train.features["label"].names
+    sc_base = "https://huggingface.co/datasets/tanganke/stanford_cars/resolve/main"
+    sc_d = load_dataset(
+        "parquet",
+        data_files={
+            "train": [f"{sc_base}/data/train-00000-of-00002.parquet", f"{sc_base}/data/train-00001-of-00002.parquet"],
+            "test": [f"{sc_base}/data/test-00000-of-00002.parquet", f"{sc_base}/data/test-00001-of-00002.parquet"],
+        },
+    )
+    sc_train, sc_test = sc_d["train"], sc_d["test"]
+    # Class names are stored in dataset metadata or fetched from HF info endpoint
+    sc_names = getattr(sc_train.features.get("label"), "names", None)
+    if not sc_names:
+        with urllib.request.urlopen("https://datasets-server.huggingface.co/info?dataset=tanganke/stanford_cars", timeout=15) as r:
+            sc_names = json.loads(r.read())["dataset_info"]["default"]["features"]["label"]["names"]
     sc_count = 0
     for split_tag, ds in [("tr", sc_train), ("te", sc_test)]:
         for idx, item in enumerate(ds):
@@ -632,7 +643,7 @@ def build_unified_dataset(work_dir: Path):
             samples.append((str(out_f), mk, md, yb, ymid, bt, "stanford_cars"))
     print(f"[DATA 2/4] Stanford Cars extracted {sc_count} real US street images", flush=True)
 
-    # --- Source 3: venetis/VMMRdb_make_model (real US parking-lot / street photos) ---
+    # --- Source 3: venetis/VMMRdb_make_model (fast direct sample of real US street photos) ---
     print("[DATA 3/4] Loading venetis/VMMRdb_make_model (real US street photos)...", flush=True)
     vm_dir = img_root / "vmmrdb"
     vm_dir.mkdir(exist_ok=True)
@@ -641,9 +652,9 @@ def build_unified_dataset(work_dir: Path):
     try:
         vm_ds = load_dataset("venetis/VMMRdb_make_model", split="train", streaming=True)
         vm_names = vm_ds.features["label"].names
-        # Target up to 45k real street images prioritized on US fleet / high-value classes
+        t_vm = time.time()
         for idx, item in enumerate(vm_ds):
-            if idx >= 120000 or vm_count >= 28000:
+            if idx >= 45000 or vm_count >= 12000 or (time.time() - t_vm) > 150.0:
                 break
             raw_cls = vm_names[int(item["label"])]
             parts = raw_cls.split("_")
@@ -782,8 +793,9 @@ def main():
     work_dir = Path("/content/work_mmr_v2")
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[MMR-v2] Device={device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu'})", flush=True)
+    assert torch.cuda.is_available(), "CUDA GPU required (refusing silent CPU fallback!)"
+    device = torch.device("cuda")
+    print(f"[MMR-v2] Device={device} ({torch.cuda.get_device_name(0)})", flush=True)
 
     random.seed(42)
     np.random.seed(42)
@@ -871,8 +883,14 @@ def main():
     va_loader = DataLoader(va_ds, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True)
 
     model = VehicleMmrV2Net(len(selected_keys), len(makes), len(BODY_TYPES), emb_dim=128).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=1.2e-3, weight_decay=2e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-5)
+    opt = torch.optim.AdamW(model.parameters(), lr=2.0e-3, weight_decay=2e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(
+        opt,
+        max_lr=2.2e-3,
+        epochs=args.epochs,
+        steps_per_epoch=max(1, len(tr_loader)),
+        pct_start=0.15,
+    )
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda"))
 
     best_score = -1.0
@@ -903,8 +921,8 @@ def main():
             scaler.scale(loss).backward()
             scaler.step(opt)
             scaler.update()
+            sched.step()
             running_loss += float(loss.item())
-        sched.step()
 
         # Validation
         model.eval()
@@ -986,10 +1004,12 @@ def main():
         op_types_to_quantize=["MatMul", "Gemm"],
     )
 
-    # Verify quantized ONNX on 200 strictly held-out val samples
+    # Verify quantized ONNX on 200 randomly stratified held-out val samples
     sess = ort.InferenceSession(str(int8_onnx), providers=["CPUExecutionProvider"])
     q_top1 = q_top5 = q_make = 0
-    spot = val_rows[:200]
+    spot = list(val_rows)
+    random.Random(42).shuffle(spot)
+    spot = spot[:200]
     for r in spot:
         img = Image.open(r[0]).convert("RGB")
         arr = val_tfm(img).unsqueeze(0).numpy()

@@ -157,7 +157,12 @@ def build_cv2_manifest(pack_v2: Path, pack_v1: Path):
 
     v1_man = json.loads((pack_v1 / "manifest.json").read_text(encoding="utf-8"))
     mmr_m = json.loads((pack_v2 / "mmr_v2_metrics.json").read_text(encoding="utf-8"))
-    rf_m = json.loads((pack_v2 / "rf_face_metrics.json").read_text(encoding="utf-8"))
+    if (pack_v2 / "rf_face_metrics.json").is_file():
+        rf_m = json.loads((pack_v2 / "rf_face_metrics.json").read_text(encoding="utf-8"))
+    else:
+        rf_m = {}
+        rf_m.update(json.loads((pack_v2 / "rf_metrics.json").read_text(encoding="utf-8")))
+        rf_m.update(json.loads((pack_v2 / "face_metrics.json").read_text(encoding="utf-8")))
 
     models = {
         "scene_detector": rf_m["scene_detector"],
