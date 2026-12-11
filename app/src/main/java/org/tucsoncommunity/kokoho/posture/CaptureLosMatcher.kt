@@ -36,7 +36,8 @@ object CaptureLosMatcher {
         val aircraftOwner: String = "",
         val aircraftMake: String = "",
         val aircraftModel: String = "",
-        val aircraftIcaoType: String = ""
+        val aircraftIcaoType: String = "",
+        val altitudeFtAgl: Double? = null
     )
 
     fun trueNorthAzimuth(
@@ -160,7 +161,8 @@ object CaptureLosMatcher {
                     aircraftOwner = t.derivedCard?.derivedOwner.orEmpty(),
                     aircraftMake = t.derivedCard?.derivedMake.orEmpty(),
                     aircraftModel = t.derivedCard?.derivedModel.orEmpty(),
-                    aircraftIcaoType = t.derivedCard?.derivedIcaoType.orEmpty()
+                    aircraftIcaoType = t.derivedCard?.derivedIcaoType.orEmpty(),
+                    altitudeFtAgl = t.altitudeFtAgl?.toDouble()
                 )
             )
         }
@@ -200,7 +202,8 @@ object CaptureLosMatcher {
                         aircraftOwner = ac.owner.trim(),
                         aircraftMake = ac.make.trim(),
                         aircraftModel = ac.model.trim(),
-                        aircraftIcaoType = ac.icaoType.trim()
+                        aircraftIcaoType = ac.icaoType.trim(),
+                        altitudeFtAgl = ac.altFt
                     )
                 )
             }

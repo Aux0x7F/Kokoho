@@ -147,6 +147,9 @@ object KokohoGraphNative {
     @JvmStatic
     external fun nativeEvaluateFlightPhaseJson(inputJson: String): String
 
+    @JvmStatic
+    external fun nativeCorrelateVisualReelJson(inputJson: String): String
+
     /**
      * Graceful wrapper around [nativeEvaluateFlightPhaseJson] that returns null only when the
      * native library is unavailable.
@@ -155,6 +158,17 @@ object KokohoGraphNative {
         if (!ensureLoaded()) return null
         return runCatching {
             nativeEvaluateFlightPhaseJson(inputJson)
+        }.getOrNull()
+    }
+
+    /**
+     * Single-source Rust multimodal Capture Reel corroboration, pass-by trajectory-to-RF/TPMS
+     * correlation, TPMS make LLR disambiguation, and ADS-B sky trajectory matching.
+     */
+    fun correlateVisualReelJsonSafe(inputJson: String): String? {
+        if (!ensureLoaded()) return null
+        return runCatching {
+            nativeCorrelateVisualReelJson(inputJson)
         }.getOrNull()
     }
 
