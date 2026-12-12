@@ -112,6 +112,7 @@ object KokohoTitleFormatter {
         KokohoAgency.STATE_POLICE -> "State Police"
         KokohoAgency.COUNTY_SHERIFF -> "Sheriff"
         KokohoAgency.CITY_POLICE -> "Police"
+        KokohoAgency.CAMPUS_POLICE -> "Campus Police"
         KokohoAgency.FIRE -> "Fire"
         KokohoAgency.DHS_INTEROP -> "DHS"
         else -> agency.shortName
@@ -156,6 +157,10 @@ object KokohoTitleFormatter {
                 up.contains("UAPD") || up.contains("UNIV OF AZ") -> "UAPD"
                 up.contains("TPD") || up.contains("TUCSON PD") || up.contains("TUCSON POLICE") -> "TPD"
                 else -> "Police"
+            }
+            KokohoAgency.CAMPUS_POLICE -> when {
+                up.contains("UAPD") || up.contains("UA PD") || up.contains("UNIV OF AZ") || up.contains("UNIVERSITY OF ARIZONA") -> "UAPD"
+                else -> "Campus Police"
             }
             KokohoAgency.FIRE -> when {
                 up.contains("TFD") || up.contains("TUCSON FIRE") -> "TFD"

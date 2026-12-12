@@ -49,6 +49,7 @@ class KokohoFieldSimulationSandboxTest {
         KokohoPostureEngine.clearLocalState()
         KokohoHubClient.clearCachedObjects()
         DeviceRegistry.clear()
+        DeviceRegistry.startSession(0L)
         RadioLog.clear()
         TpmsLog.clear()
         ScanForegroundService.setLastFixForTest(null)
@@ -64,6 +65,7 @@ class KokohoFieldSimulationSandboxTest {
         KokohoPostureEngine.clearLocalState()
         KokohoHubClient.clearCachedObjects()
         DeviceRegistry.clear()
+        DeviceRegistry.startSession(0L)
         RadioLog.clear()
         TpmsLog.clear()
         ScanForegroundService.setLastFixForTest(null)
@@ -132,8 +134,18 @@ class KokohoFieldSimulationSandboxTest {
     fun motorolaRandomStaticBleRadioIsPreservedAsPortableRadioInGraphIngest() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val nowMs = 1_796_328_800_000L
-        // Random Static BLE MAC ((0xD4 & 0xC0) == 0xC0) carrying Motorola Solutions BLE company ID 0x04EC + tactical service UUID 0xFD8E
-        val motoAdvert = Advert(
+        // Genuine Motorola public-OUI BLE radio (B8:E2:8C, bit 1 = 0, not random-static) MUST enter graph ingest as PORTABLE_RADIO,
+        // while random-static / locally-administered BLE MACs (D4:11:22:33:44:55, 02:E2:8C:11:22:33) MUST be skipped for Hub parity.
+        val publicMotoAdvert = Advert(
+            mac = "B8:E2:8C:45:8F:2A",
+            source = Advert.Source.BLE,
+            rssi = -72,
+            name = "APX8000",
+            serviceUuids = listOf(Advert.uuid16(0xFD8E)),
+            manufacturerData = mapOf(0x04EC to byteArrayOf(0x01, 0x02, 0x03, 0x04)),
+            timestamp = nowMs
+        )
+        val randomMotoAdvert = Advert(
             mac = "D4:11:22:33:44:55",
             source = Advert.Source.BLE,
             rssi = -72,
@@ -144,7 +156,17 @@ class KokohoFieldSimulationSandboxTest {
         )
         val geo = DeviceRegistry.GeoSample(nowMs, 32.23615, -110.93550)
         DeviceRegistry.report(
-            motoAdvert,
+            publicMotoAdvert,
+            emptyList(),
+            DeviceIntel.Identity("Motorola Solutions radio", emptyList()),
+            "Motorola Solutions",
+            null,
+            geo,
+            nowMs,
+            here = geo
+        )
+        DeviceRegistry.report(
+            randomMotoAdvert,
             emptyList(),
             DeviceIntel.Identity("Motorola Solutions radio", emptyList()),
             "Motorola Solutions",
@@ -171,12 +193,18 @@ class KokohoFieldSimulationSandboxTest {
             facilityFallbacksByGroupKey = HashMap(),
             obsBatch = obsBatch
         )
-        val radioObs = obsBatch.firstOrNull { it.emitterKey.contains("D4:11:22:33:44:55", ignoreCase = true) }
-        assertTrue("Expected Motorola random-static BLE advert to enter graph ingest", radioObs != null)
+        val publicRadioObs = obsBatch.firstOrNull { it.emitterKey.contains("B8:E2:8C:45:8F:2A", ignoreCase = true) }
+        assertTrue("Expected genuine Motorola public-OUI BLE advert to enter graph ingest", publicRadioObs != null)
         assertEquals(
-            "Motorola random-static BLE radio must retain PORTABLE_RADIO emitterKind",
+            "Genuine Motorola public-OUI BLE radio must retain PORTABLE_RADIO emitterKind",
             KokohoGraphBridge.EmitterKind.PORTABLE_RADIO,
-            radioObs!!.emitterKind
+            publicRadioObs!!.emitterKind
+        )
+        val randomRadioObs = obsBatch.firstOrNull { it.emitterKey.contains("D4:11:22:33:44:55", ignoreCase = true) }
+        assertEquals(
+            "Random-static BLE MAC D4:11:22:33:44:55 must NOT ingest locally as a ghost radio",
+            null,
+            randomRadioObs
         )
     }
 

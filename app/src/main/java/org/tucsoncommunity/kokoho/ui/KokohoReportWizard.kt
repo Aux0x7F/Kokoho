@@ -558,6 +558,7 @@ object KokohoReportWizard {
             "COUNTY_SHERIFF", "SHERIFF" -> "Sheriff"
             "PCSO" -> "PCSD"
             "CITY_POLICE", "POLICE" -> "Police"
+            "CAMPUS_POLICE", "UAPD" -> "UAPD"
             "OCCUPYING_FORCE" -> "Occupying Force"
             "FEDERAL" -> "Federal"
             "FIRE", "SAR", "FIRE/EMS", "EMS" -> "Firefighter/EMS"

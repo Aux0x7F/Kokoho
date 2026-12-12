@@ -47,8 +47,8 @@ import java.util.Locale
  * shows a saved trace. Devices are drawn where YOUR phone was when their signal was strongest -
  * an approximation - unless pinpointed.
  *
- * The map button turns it: north up -> heading up -> 3D driving view (a real 3D camera that
- * follows your heading, your arrow low on the screen, closer in town and further ahead at speed).
+ * The compass button tracks the live map bearing and resets the map camera smoothly to flat
+ * North-Up (`bearing = 0`, `pitch = 0`).
  *
  * Shown full screen by [MapActivity] (a saved trace, a place to look at, a notification) and
  * embedded in the main screen's Map view, where the main screen's filter chips drive it and

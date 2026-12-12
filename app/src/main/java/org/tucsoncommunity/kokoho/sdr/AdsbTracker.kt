@@ -107,6 +107,26 @@ class AdsbTracker {
         }
 
     /**
+     * True when at least one active aircraft received a fresh single CPR frame (even or odd,
+     * missing its complementary mate within [PAIR_MS]) at or after [sinceMs] and has not yet
+     * resolved a position lock during the current slice.
+     */
+    fun hasPendingHalfCprFrame(now: Long, sinceMs: Long): Boolean {
+        for (p in planes.values) {
+            if (p.lastSeen < sinceMs || now - p.lastSeen > PAIR_MS) continue
+            if (p.positionAt >= sinceMs) continue
+            val e = p.even
+            val o = p.odd
+            val hasFreshEven = e != null && e.at >= sinceMs && now - e.at <= PAIR_MS
+            val hasFreshOdd = o != null && o.at >= sinceMs && now - o.at <= PAIR_MS
+            if (hasFreshEven == hasFreshOdd) continue
+            val hasPairedMate = e != null && o != null && kotlin.math.abs(e.at - o.at) <= PAIR_MS
+            if (!hasPairedMate) return true
+        }
+        return false
+    }
+
+    /**
      * True when a recently heard (<= [PENDING_TACTICAL_MS]) aircraft still lacks a fresh CPR position
      * lock and matches a non-suppressed LE/DHS/GOV entry in [KokohoReferenceTables] or tactical callsign.
      */

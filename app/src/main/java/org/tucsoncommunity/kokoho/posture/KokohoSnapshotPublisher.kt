@@ -737,7 +737,8 @@ object KokohoSnapshotPublisher {
                     }
                     val anyLeAlarmEnabled = alarmEnabled.any {
                         it.isDhs || it == KokohoAgency.FEDERAL || it == KokohoAgency.STATE_POLICE ||
-                            it == KokohoAgency.CITY_POLICE || it == KokohoAgency.COUNTY_SHERIFF
+                            it == KokohoAgency.CITY_POLICE || it == KokohoAgency.CAMPUS_POLICE ||
+                            it == KokohoAgency.COUNTY_SHERIFF
                     }
                     val isVerifiedLiveBodycamAgent = t.agency == KokohoAgency.SUSPICIOUS &&
                         t.whatCode.equals("AGENT", ignoreCase = true) &&

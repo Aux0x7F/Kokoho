@@ -369,6 +369,7 @@ object KokohoOntologyCatalog {
         } ?: return 1.0
         val entry = table[resolvedMake] ?: return 1.0
         val isMarkedPatrol = agency == KokohoAgency.CITY_POLICE ||
+            agency == KokohoAgency.CAMPUS_POLICE ||
             agency == KokohoAgency.COUNTY_SHERIFF ||
             agency == KokohoAgency.STATE_POLICE
         return if (isMarkedPatrol) entry.markedPatrol else entry.unmarkedFederal
@@ -467,7 +468,7 @@ object KokohoOntologyCatalog {
         val parsed = saved.mapNotNull { KokohoAgency.fromCode(it) }.toMutableSet()
         if (!prefs.getBoolean("ontology_v2_alert_migrated", false)) {
             if (KokohoAgency.CITY_POLICE in parsed || KokohoAgency.STATE_POLICE in parsed) {
-                for (ag in listOf(KokohoAgency.STATE_POLICE, KokohoAgency.COUNTY_SHERIFF, KokohoAgency.CITY_POLICE)) {
+                for (ag in listOf(KokohoAgency.STATE_POLICE, KokohoAgency.COUNTY_SHERIFF, KokohoAgency.CITY_POLICE, KokohoAgency.CAMPUS_POLICE)) {
                     if (ag.defaultEnabled) parsed.add(ag)
                 }
             }
@@ -479,10 +480,21 @@ object KokohoOntologyCatalog {
             if (KokohoAgency.SUSPICIOUS.defaultEnabled) parsed.add(KokohoAgency.SUSPICIOUS)
             prefs.edit {
                 putBoolean("ontology_v2_alert_migrated", true)
+                putBoolean("campus_police_alert_migrated", true)
                 putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
             }
-        } else if (saved.any { it == "AZDPS" || it == "SHERIFF" || it == "POLICE" }) {
-            prefs.edit { putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet()) }
+        } else {
+            if (!prefs.getBoolean("campus_police_alert_migrated", false)) {
+                if (KokohoAgency.CITY_POLICE in parsed && KokohoAgency.CAMPUS_POLICE.defaultEnabled) {
+                    parsed.add(KokohoAgency.CAMPUS_POLICE)
+                }
+                prefs.edit {
+                    putBoolean("campus_police_alert_migrated", true)
+                    putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet())
+                }
+            } else if (saved.any { it == "AZDPS" || it == "SHERIFF" || it == "POLICE" }) {
+                prefs.edit { putStringSet(KEY_ENABLED_AGENCIES, parsed.map { it.id }.toSet()) }
+            }
         }
         return parsed
     }
@@ -503,12 +515,25 @@ object KokohoOntologyCatalog {
 
     /** Resolves all organizational unit agencies an entity/aircraft belongs to (supports multi-unit assets like County Sheriff + SAR). */
     fun memberAgenciesForEntity(primary: KokohoAgency, label: String): Set<KokohoAgency> {
-        val out = linkedSetOf(primary)
         val up = label.uppercase()
+        val isCampusLabel = up.contains("UAPD") || up.contains("UA PD") || up.contains("UA POLICE") ||
+            up.contains("CAMPUS POLICE") || up.contains("CAMPUS & TRANSIT") ||
+            up.contains("UNIV OF AZ") || up.contains("UNIVERSITY OF ARIZONA POLICE")
+        val out = linkedSetOf<KokohoAgency>()
+        // Keep legacy CITY_POLICE entities carrying explicit UAPD / Campus labels cleanly isolated under Campus Police.
+        if (primary == KokohoAgency.CITY_POLICE && isCampusLabel) {
+            out.add(KokohoAgency.CAMPUS_POLICE)
+        } else {
+            out.add(primary)
+        }
         if (up.contains("SARA") || up.contains("RESCUE") || up.contains("SAR")) out.add(KokohoAgency.SAR)
         if (up.contains("SHERIFF") || up.contains("PCSD") || up.contains("PCSO") || up.contains("MCSO")) out.add(KokohoAgency.COUNTY_SHERIFF)
         if (up.contains("AZDPS") || up.contains("STATE POLICE") || up.contains("TROOPER") || up.contains("HIGHWAY PATROL")) out.add(KokohoAgency.STATE_POLICE)
-        if (up.contains("POLICE") || up.contains("TPD") || up.contains("UAPD") || up.contains("OVPD") || up.contains("SUN ")) out.add(KokohoAgency.CITY_POLICE)
+        if (isCampusLabel) {
+            out.add(KokohoAgency.CAMPUS_POLICE)
+        } else if (up.contains("POLICE") || up.contains("TPD") || up.contains("OVPD") || up.contains("SUN ")) {
+            out.add(KokohoAgency.CITY_POLICE)
+        }
         if (up.contains("FIRE") || up.contains("TFD")) out.add(KokohoAgency.FIRE)
         return out
     }
@@ -608,7 +633,7 @@ object KokohoOntologyCatalog {
                     id = "LOCAL_CAMPUS_TRANSIT",
                     genericLabel = "Campus & Transit Police",
                     regionLabels = mapOf("AZ" to "Campus & Transit Police"),
-                    agencies = setOf(KokohoAgency.CITY_POLICE)
+                    agencies = setOf(KokohoAgency.CAMPUS_POLICE)
                 ),
                 OrgUnitNode(
                     id = "LOCAL_FIRE",
@@ -627,6 +652,7 @@ object KokohoOntologyCatalog {
 
     fun setEnabledAgencies(context: Context, agencies: Set<KokohoAgency>) {
         KokohoPrefsStore.settings(context).edit {
+            putBoolean("campus_police_alert_migrated", true)
             putStringSet(KEY_ENABLED_AGENCIES, agencies.map { it.id }.toSet())
         }
         runCatching {
@@ -675,7 +701,7 @@ object KokohoOntologyCatalog {
         val parsed = saved.mapNotNull { KokohoAgency.fromCode(it) }.toMutableSet()
         if (!prefs.getBoolean("ontology_v2_map_migrated", false)) {
             if (KokohoAgency.CITY_POLICE in parsed || KokohoAgency.STATE_POLICE in parsed) {
-                for (ag in listOf(KokohoAgency.STATE_POLICE, KokohoAgency.COUNTY_SHERIFF, KokohoAgency.CITY_POLICE)) {
+                for (ag in listOf(KokohoAgency.STATE_POLICE, KokohoAgency.COUNTY_SHERIFF, KokohoAgency.CITY_POLICE, KokohoAgency.CAMPUS_POLICE)) {
                     if (ag.defaultEnabled) parsed.add(ag)
                 }
             }
@@ -688,15 +714,27 @@ object KokohoOntologyCatalog {
             prefs.edit {
                 putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet())
                 putBoolean("ontology_v2_map_migrated", true)
+                putBoolean("campus_police_map_migrated", true)
             }
-        } else if (saved.any { it == "AZDPS" || it == "SHERIFF" || it == "POLICE" }) {
-            prefs.edit { putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet()) }
+        } else {
+            if (!prefs.getBoolean("campus_police_map_migrated", false)) {
+                if (KokohoAgency.CITY_POLICE in parsed && KokohoAgency.CAMPUS_POLICE.defaultEnabled) {
+                    parsed.add(KokohoAgency.CAMPUS_POLICE)
+                }
+                prefs.edit {
+                    putBoolean("campus_police_map_migrated", true)
+                    putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet())
+                }
+            } else if (saved.any { it == "AZDPS" || it == "SHERIFF" || it == "POLICE" }) {
+                prefs.edit { putStringSet(KEY_MAP_VISIBLE_AGENCIES, parsed.map { it.id }.toSet()) }
+            }
         }
         return parsed
     }
 
     fun setMapVisibleAgencies(context: Context, agencies: Set<KokohoAgency>) {
         KokohoPrefsStore.settings(context).edit {
+            putBoolean("campus_police_map_migrated", true)
             putStringSet(KEY_MAP_VISIBLE_AGENCIES, agencies.map { it.id }.toSet())
         }
         runCatching {

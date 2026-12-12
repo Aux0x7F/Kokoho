@@ -7,7 +7,7 @@ package org.tucsoncommunity.kokoho.posture
  *  3. [DHS_CBP] ("CBP")
  *  4. [DHS_HSI] ("HSI")
  *  5. Other Federal ([DHS_FPS] opt-in, [FBI], [DEA], [USMS], [DOJ], [FEDERAL], [DHS_INTEROP])
- *  6. State, County & Municipal ([STATE_POLICE], [COUNTY_SHERIFF], [CITY_POLICE], [DRONE])
+ *  6. State, County & Municipal ([STATE_POLICE], [COUNTY_SHERIFF], [CITY_POLICE], [CAMPUS_POLICE], [DRONE])
  *  7. Emergency ([FIRE], [SAR])
  *
  * Detection, alert, map, and aircraft defaults derive strictly from `kokoho_ontology.json`
@@ -39,6 +39,7 @@ enum class KokohoAgency(
     STATE_POLICE("STATE_POLICE", "State Police", "State Police", "State Police / Highway Patrol", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF60A5FA.toInt(), mapColorHex = "#60A5FA"),
     COUNTY_SHERIFF("COUNTY_SHERIFF", "Sheriff", "Sheriff", "Sheriff (County)", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
     CITY_POLICE("CITY_POLICE", "Police", "Police", "Police (Municipal)", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
+    CAMPUS_POLICE("CAMPUS_POLICE", "Campus Police", "Campus Police", "Campus & Transit Police", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF38BDF8.toInt(), mapColorHex = "#38BDF8"),
     DRONE("DRONE", "Drone", "Tactical Drone", "Agency Tactical Drone Accessory", isDhs = false, fallbackThreatLeaning = true, priorityRank = 6, mapColorArgb = 0xFF06B6D4.toInt(), mapColorHex = "#06B6D4"),
     FIRE("FIRE", "Fire", "Fire", "Fire / EMS", isDhs = false, fallbackThreatLeaning = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
     SAR("SAR", "SAR", "SAR", "SAR (Search & Rescue)", isDhs = false, fallbackThreatLeaning = false, priorityRank = 7, mapColorArgb = 0xFF10B981.toInt(), mapColorHex = "#10B981"),
@@ -84,7 +85,10 @@ enum class KokohoAgency(
                 "PIMA COUNTY SHERIFF", "PINAL COUNTY SHERIFF", "MARICOPA COUNTY SHERIFF" -> COUNTY_SHERIFF
                 "CITY_POLICE", "CITY POLICE", "POLICE", "TPD", "TPD-CSO", "MUNICIPAL_POLICE", "MUNICIPAL POLICE",
                 "TUCSON POLICE", "PHOENIX POLICE", "FLORENCE POLICE", "CASA GRANDE POLICE",
-                "OVPD", "MARANA PD", "UAPD", "CSO" -> CITY_POLICE
+                "OVPD", "MARANA PD", "CSO" -> CITY_POLICE
+                "CAMPUS_POLICE", "CAMPUS POLICE", "CAMPUS", "UAPD", "UA PD", "UA POLICE",
+                "UNIVERSITY OF ARIZONA POLICE", "U OF A POLICE", "LOCAL_CAMPUS", "LOCAL_CAMPUS_TRANSIT",
+                "TRANSIT_POLICE", "TRANSIT POLICE" -> CAMPUS_POLICE
                 "DRONE", "UAS", "TACTICAL_DRONE", "TACTICAL DRONE" -> DRONE
                 "FIRE", "TFD" -> FIRE
                 "SAR", "CIVIL_AIR_PATROL" -> SAR

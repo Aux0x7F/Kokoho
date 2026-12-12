@@ -709,10 +709,10 @@ object KokohoLocalOuiStage {
             val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
                 KokohoSignatures.isZebraCitationPrinter(normMac, snap.name, snap.vendor)
             val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
-            val isPortableRadio = !isRandomStaticBle && (
-                bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                    (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
-                )
+            val looksLikeMotorolaRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+            if (isRandomStaticBle && looksLikeMotorolaRadio) continue
+            val isPortableRadio = !isRandomStaticBle && looksLikeMotorolaRadio
             val isPatrolMdt = !isPrinter && !isPortableRadio &&
                 KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
             val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt && (

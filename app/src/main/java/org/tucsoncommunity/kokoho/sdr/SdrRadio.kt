@@ -1358,7 +1358,8 @@ object SdrRadio {
             isDeviceGone = { gone(name) },
             location = location,
             onAircraft = cb,
-            logAll = logAll
+            logAll = logAll,
+            cprHoldExtendMs = ADSB_CPR_HOLD_EXTEND_MS
         )
         adsbMessages += decoded
         return true

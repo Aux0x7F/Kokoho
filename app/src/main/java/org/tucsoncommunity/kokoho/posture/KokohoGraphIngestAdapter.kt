@@ -274,12 +274,13 @@ object KokohoGraphIngestAdapter {
                 KokohoSignatures.isZebraCitationPrinter(tk.normMac, tk.snap.name, tk.snap.vendor)
             if (tkIsPrinter) continue
             val tkIsRandomStaticBle = tk.snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(tk.normMac)
-            val tkIsRadio = !tkIsRandomStaticBle && (
-                tk.bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                    MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${tk.snap.name.orEmpty()} ${tk.snap.vendor.orEmpty()}")
+            val tkLooksLikeRadio = tk.bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${tk.snap.name.orEmpty()} ${tk.snap.vendor.orEmpty()}")
+            val tkIsRadio = !tkIsRandomStaticBle && tkLooksLikeRadio
+            val tkIsBodycam = !(tkIsRandomStaticBle && tkLooksLikeRadio) && (
+                tk.bleKind == KokohoSignatures.BleTacticalKind.AXON_BODYCAM ||
+                    KokohoSignatures.isAxonOrAgencyAgnosticAccessory(tk.normMac, tk.snap.name, tk.snap.vendor, tk.snap.advert)
                 )
-            val tkIsBodycam = tk.bleKind == KokohoSignatures.BleTacticalKind.AXON_BODYCAM ||
-                KokohoSignatures.isAxonOrAgencyAgnosticAccessory(tk.normMac, tk.snap.name, tk.snap.vendor, tk.snap.advert)
             if (tkIsRadio || tkIsBodycam) {
                 printerCorroboratingAnchors += Triple(tk.lat, tk.lon, tk.snap.lastSeen)
             }
@@ -490,8 +491,14 @@ object KokohoGraphIngestAdapter {
                     continue
                 }
                 val isRandomStaticBle = snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(normMac)
-                val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                    (!isRandomStaticBle && !isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                val looksLikeMotorolaRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                    (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap.name.orEmpty()} ${snap.vendor.orEmpty()}"))
+                if (isRandomStaticBle && looksLikeMotorolaRadio) {
+                    // Parity with Hub kokoho-graph / reconsider-v3 (is_random_ble_mac): random or locally-administered
+                    // BLE MACs are purged on Hub sync, so do not ingest ghost portable radios locally.
+                    continue
+                }
+                val isPortableRadio = !isRandomStaticBle && looksLikeMotorolaRadio
                 val isPatrolMdt = !isPrinter && !isPortableRadio &&
                     KokohoSignatures.isPatrolMdtDevice(normMac, snap.name, snap.vendor)
                 val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt && (
@@ -501,6 +508,7 @@ object KokohoGraphIngestAdapter {
                 val nameUp = (snap.name ?: "").uppercase(Locale.US)
                 val explicitKitAgency = when {
                     nameUp.contains("SHERIFF") || nameUp.contains("PCSO") || nameUp.contains("PCSD") -> KokohoAgency.SHERIFF.id
+                    nameUp.contains("UAPD") || nameUp.contains("UA PD") || nameUp.contains("CAMPUS POLICE") -> KokohoAgency.CAMPUS_POLICE.id
                     nameUp.contains("TPD") || nameUp.contains("POLICE") -> KokohoAgency.POLICE.id
                     else -> null
                 }
@@ -1171,8 +1179,12 @@ object KokohoGraphIngestAdapter {
                             resolvedKitMac = resolvedKitMac ?: mac
                             val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
                                 KokohoSignatures.isZebraCitationPrinter(mac, snap?.name, snap?.vendor)
-                            val isPortableRadio = bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
-                                (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap?.name.orEmpty()} ${snap?.vendor.orEmpty()}"))
+                            val isRandomStaticBle = (snap == null || snap.advert?.isBle == true) &&
+                                KokohoSignatures.isRandomStaticBleMac(mac)
+                            val isPortableRadio = !isRandomStaticBle && (
+                                bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                                    (!isPrinter && MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${snap?.name.orEmpty()} ${snap?.vendor.orEmpty()}"))
+                                )
                             val isPatrolMdt = !isPrinter && !isPortableRadio &&
                                 KokohoSignatures.isPatrolMdtDevice(mac, snap?.name, snap?.vendor)
                             val isBodycam = !isPrinter && !isPortableRadio && !isPatrolMdt

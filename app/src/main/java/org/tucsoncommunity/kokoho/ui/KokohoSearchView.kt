@@ -1118,6 +1118,7 @@ class KokohoSearchView(
         if (t.agency.shortName.lowercase(Locale.US).contains(tok)) return true
         if (t.agency.id.lowercase(Locale.US).contains(tok)) return true
         if (tok == "police" && t.agency == KokohoAgency.POLICE) return true
+        if ((tok == "campus" || tok == "uapd" || tok == "ua pd") && t.agency == KokohoAgency.CAMPUS_POLICE) return true
         if ((tok == "sheriff" || tok == "pcsd") && t.agency == KokohoAgency.SHERIFF) return true
         if (tok == "fire" && t.agency == KokohoAgency.FIRE) return true
         if (tok == "drone" && (t.isDrone || t.agency == KokohoAgency.DRONE)) return true
@@ -1168,6 +1169,7 @@ class KokohoSearchView(
         if (loc.agencyCode.lowercase(Locale.US).contains(tok)) return true
         if (loc.locationGroup.lowercase(Locale.US).contains(tok)) return true
         if (tok == "police" && loc.agency == KokohoAgency.POLICE) return true
+        if ((tok == "campus" || tok == "uapd" || tok == "ua pd") && loc.agency == KokohoAgency.CAMPUS_POLICE) return true
         if ((tok == "sheriff" || tok == "pcsd") && loc.agency == KokohoAgency.SHERIFF) return true
         if (tok == "fire" && (loc.locationGroup.equals("FIRE", true) || loc.agency == KokohoAgency.FIRE)) return true
         return false

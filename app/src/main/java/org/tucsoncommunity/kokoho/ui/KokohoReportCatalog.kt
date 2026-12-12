@@ -231,8 +231,9 @@ object KokohoReportCatalog {
             "pcsd" in has || "pcso" in has || "mcso" in has || "sheriff" in has ||
                 "santa cruz sheriff" in has || "cochise sheriff" in has || "pinal sheriff" in has || "yavapai sheriff" in has ||
                 "sccso" in has || "ccso" in has || "ycso" in has -> "COUNTY_SHERIFF"
+            "uapd" in has || "campus police" in has || "campus" in has -> "CAMPUS_POLICE"
             "tpd" in has || "police" in has || "local le" in has ||
-                "uapd" in has || "marana pd" in has || "oro valley pd" in has || "sahuarita pd" in has ||
+                "marana pd" in has || "oro valley pd" in has || "sahuarita pd" in has ||
                 "south tucson pd" in has || "nogales pd" in has || "sierra vista pd" in has ||
                 "benson pd" in has || "casa grande pd" in has || "phoenix pd" in has || "mesa pd" in has -> "CITY_POLICE"
             "federal" in has || "occupying force" in has -> "FEDERAL"
@@ -317,6 +318,7 @@ object KokohoReportCatalog {
             "PCSD", "PCSO" -> listOf("Local LE", "PCSD")
             "MCSO" -> listOf("Local LE", "MCSO")
             "CITY_POLICE", "POLICE" -> listOf("Local LE", "Police")
+            "CAMPUS_POLICE", "UAPD" -> listOf("Local LE", "UAPD")
             "TPD" -> listOf("Local LE", "TPD")
             "FIRE", "SAR", "FIREFIGHTER/EMS" -> listOf("Firefighter/EMS")
             "MILITARY" -> listOf("Military")

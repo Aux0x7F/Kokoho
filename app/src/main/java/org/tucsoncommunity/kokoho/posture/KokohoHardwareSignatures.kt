@@ -930,8 +930,10 @@ object KokohoHardwareSignatures {
 
     private val STATE_POLICE_SSID_REGEX =
         Regex("(?i)\\b(AZDPS|ARIZONA_?DPS|DPS_?PATROL|TROOPER|STATE_?PATROL|STATE_?POLICE|HIGHWAY_?PATROL)\\b")
+    private val CAMPUS_POLICE_SSID_REGEX =
+        Regex("(?i)(?:\\b(UAPD|UA_?PD|CAMPUS_?POLICE|UNIV(?:ERSITY)?_?POLICE)\\b|(?:^|[^A-Z0-9])UAPD[_-])")
     private val LAW_ENFORCEMENT_SSID_REGEX =
-        Regex("(?i)(?:\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|PHOENIX_?PD|MESA_?PD|TEMPE_?PD|SCOTTSDALE_?PD|FLORENCE_?PD|CASA_?GRANDE_?PD|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|UAPD|COMMUNITY\\s+SERVICE(?:\\s+OFFICER)?)\\b|(?:^|[^A-Z0-9])(TPD_|TPD-CSO|CSO[-_]|[_-]CSO(?:$|[^A-Z0-9])))")
+        Regex("(?i)(?:\\b(TUCSON_?PD|TPD_?[A-Z0-9]*|PHOENIX_?PD|MESA_?PD|TEMPE_?PD|SCOTTSDALE_?PD|FLORENCE_?PD|CASA_?GRANDE_?PD|ANTI_?GANG|SWAT|NARCOTICS|OVPD|ORO_?VALLEY_?PD|MARANA_?PD|SAHUARITA_?PD|COMMUNITY\\s+SERVICE(?:\\s+OFFICER)?)\\b|(?:^|[^A-Z0-9])(TPD_|TPD-CSO|CSO[-_]|[_-]CSO(?:$|[^A-Z0-9])))")
     private val SHERIFF_SSID_REGEX =
         Regex("(?i)(?:\\b(PCSO|PCSD|MCSO|PIMA_?SHERIFF|PINAL_?SHERIFF|MARICOPA_?SHERIFF|SHERIFF_?TAC|SHERIFF)\\b|(?:^|[^A-Z0-9])(PCSD_|PCSD-|MCSO_|MCSO-))")
     private val FED_ICE_SSID_REGEX = Regex("(?:\\b(ICE|ERO)\\b|(?:^|[^A-Z0-9])(ICE_|ICE-ERO|ICE-TAC))")
@@ -985,6 +987,7 @@ object KokohoHardwareSignatures {
                 upSsid.startsWith("FPS_") || upSsid.startsWith("FPS-") -> return KokohoAgency.DHS_FPS to KokohoAgency.DHS_FPS.friendlyLabel
                 upSsid.startsWith("DHS_") || upSsid.startsWith("DHS-") -> return KokohoAgency.FEDERAL to KokohoAgency.FEDERAL.friendlyLabel
                 upSsid.startsWith("TPD_") || upSsid.startsWith("TPD-") -> return KokohoAgency.CITY_POLICE to KokohoAgency.CITY_POLICE.friendlyLabel
+                upSsid.startsWith("UAPD_") || upSsid.startsWith("UAPD-") -> return KokohoAgency.CAMPUS_POLICE to KokohoAgency.CAMPUS_POLICE.friendlyLabel
                 upSsid.startsWith("PCSD_") || upSsid.startsWith("PCSD-") || upSsid.startsWith("MCSO_") || upSsid.startsWith("MCSO-") ->
                     return KokohoAgency.COUNTY_SHERIFF to KokohoAgency.COUNTY_SHERIFF.friendlyLabel
                 upSsid.startsWith("AZDPS") ->
@@ -992,6 +995,9 @@ object KokohoHardwareSignatures {
             }
             if (STATE_POLICE_SSID_REGEX.containsMatchIn(cleanSsid)) {
                 return KokohoAgency.STATE_POLICE to KokohoAgency.STATE_POLICE.friendlyLabel
+            }
+            if (CAMPUS_POLICE_SSID_REGEX.containsMatchIn(cleanSsid)) {
+                return KokohoAgency.CAMPUS_POLICE to KokohoAgency.CAMPUS_POLICE.friendlyLabel
             }
             if (LAW_ENFORCEMENT_SSID_REGEX.containsMatchIn(cleanSsid)) {
                 return KokohoAgency.CITY_POLICE to KokohoAgency.CITY_POLICE.friendlyLabel
@@ -1087,11 +1093,15 @@ object KokohoHardwareSignatures {
         "(?i)(?:AXON|TASER|BWC|X8[0-9A-Z]|SIGNAL|BODY|VIEVU|WATCHGUARD|MOTOROLA|APX|MOTO|ZEBRA|ZQ\\d|QLN|PJ-?[78]|RJ-?4|DIRECT-|DFN[0-9A-Z]{5,})"
     )
 
-    /** True when the MAC is a BLE Random Static address (`(firstByte & 0xC0) == 0xC0`, e.g. `FC:81:DF:...`). */
+    /**
+     * True when the MAC is a BLE random static address (`(firstByte & 0xC0) == 0xC0`, e.g. `FC:81:DF:...`)
+     * or carries the IEEE locally-administered bit (`(firstByte & 0x02) != 0`, e.g. `02:E2:8C:...`),
+     * matching Hub `reconsider_v3.rs::is_random_ble_mac` 1:1.
+     */
     fun isRandomStaticBleMac(mac: String): Boolean {
         val clean = normalizeMac(mac)
         val firstOctet = clean.substringBefore(':').toIntOrNull(16) ?: return false
-        return (firstOctet and 0xC0) == 0xC0
+        return (firstOctet and 0xC0) == 0xC0 || (firstOctet and 0x02) != 0
     }
 
     /** True when the device name/vendor identifies a stationary desktop/retail Zebra label printer (e.g. ZD421). */
@@ -1155,12 +1165,13 @@ object KokohoHardwareSignatures {
         if (hasAxonUuid || (allowMfgOnly && BLE_COMPANY_TASER_AXON in advert.manufacturerData.keys)) {
             return BleTacticalKind.AXON_BODYCAM
         }
-        val hasExplicitMotoName = cleanName.isNotEmpty() &&
-            Regex("(?i)(?:MOTOROLA|APX|MOTO\\s*TRBO|XPR|SRX)").containsMatchIn(cleanName)
-        // Block unnamed random-static BLE addresses ((firstByte & 0xC0) == 0xC0, e.g. FC:81:DF:4F:D7:CF) from
-        // classifying as hw:kit:radio:*, while preserving named Motorola/APX radios broadcasting SIG UUIDs 0xFD8E/0xFE04.
-        if ((hasMotoUuid && (!isRandomStaticBle || hasExplicitMotoName)) ||
-            (!isRandomStaticBle && !advert.randomBle && BLE_COMPANY_MOTOROLA_SOLUTIONS in advert.manufacturerData.keys)
+        // Block random/locally-administered BLE addresses ((firstByte & 0xC0) == 0xC0 or (firstByte & 0x02) != 0)
+        // from classifying as MOTOROLA_RADIO so Android and Hub reconsider-v3 stay in 1:1 parity
+        // (Hub purges any hw:kit:radio:* whose MAC matches is_random_ble_mac).
+        if (!isRandomStaticBle && (
+            hasMotoUuid ||
+                (!advert.randomBle && BLE_COMPANY_MOTOROLA_SOLUTIONS in advert.manufacturerData.keys)
+            )
         ) {
             return BleTacticalKind.MOTOROLA_RADIO
         }
