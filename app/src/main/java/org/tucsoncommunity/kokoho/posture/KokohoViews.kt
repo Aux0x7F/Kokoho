@@ -433,6 +433,11 @@ class KokohoViews(
         landscapeRail.setCollapsed(initialRailCollapsed)
 
         (binding.contentArea.parent as? ViewGroup)?.removeView(binding.contentArea)
+        // Hide ALL remaining legacy XML children in rootLinear (including the unnamed threatBanner
+        // FrameLayout wrapper) so none can keep width=MATCH_PARENT and collapse rightMainColumn in landscape.
+        for (i in 0 until rootLinear.childCount) {
+            rootLinear.getChildAt(i).visibility = View.GONE
+        }
         binding.contentArea.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             0,
@@ -960,6 +965,18 @@ class KokohoViews(
         } else {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
+        monitorContainer.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        captureView?.root?.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        searchView?.root?.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
 
         // Compact Monitor vertical spacing in landscape so headlines, agency stack, and PANIC fit cleanly without clipping
         if (landscape) {

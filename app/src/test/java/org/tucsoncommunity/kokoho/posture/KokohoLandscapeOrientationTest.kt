@@ -228,6 +228,38 @@ class KokohoLandscapeOrientationTest {
             assertEquals(View.GONE, act1.kokohoViews.topHeaderBar.visibility)
             assertEquals(View.VISIBLE, act1.kokohoViews.landscapeRail.root.visibility)
 
+            // Prove real landscape measure+layout gives rightMainColumn and active Capture full width/height
+            // (regression guard against hidden legacy XML FrameLayout wrappers stealing MATCH_PARENT width).
+            val rootLinear = act1.kokohoViews.landscapeRail.root.parent as LinearLayout
+            val visibleRootChildren = (0 until rootLinear.childCount)
+                .map { rootLinear.getChildAt(it) }
+                .filter { it.visibility == View.VISIBLE }
+            assertEquals(
+                "Only landscapeRail and rightMainColumn may be VISIBLE in rootLinear during landscape",
+                2,
+                visibleRootChildren.size
+            )
+            act1.kokohoViews.selectTab(KokohoViews.Tab.CAPTURE)
+            rootLinear.measure(
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            )
+            rootLinear.layout(0, 0, 2400, 1080)
+            val rightCol = visibleRootChildren[1]
+            assertTrue(
+                "rightMainColumn must receive non-zero width in landscape, got ${rightCol.measuredWidth}",
+                rightCol.measuredWidth > 1800
+            )
+            val cvMeasured = act1.kokohoViews.captureView!!.root
+            assertTrue(
+                "Capture root must receive full landscape width, got ${cvMeasured.measuredWidth}",
+                cvMeasured.measuredWidth > 1800
+            )
+            assertTrue(
+                "Capture root must receive full landscape height, got ${cvMeasured.measuredHeight}",
+                cvMeasured.measuredHeight > 900
+            )
+
             // Switch to Capture, collapse rail, and add a captured shot
             act1.kokohoViews.selectTab(KokohoViews.Tab.CAPTURE)
             act1.kokohoViews.setLandscapeRailCollapsed(true)
