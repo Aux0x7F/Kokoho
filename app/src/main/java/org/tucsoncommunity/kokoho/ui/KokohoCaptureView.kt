@@ -952,7 +952,7 @@ class KokohoCaptureView(
             renderLosChip()
             return
         }
-        val threats = runCatching { KokohoPostureEngine.evaluate(activity).threats }.getOrDefault(emptyList())
+        val threats = KokohoPostureEngine.snapshotFlow.value?.threats.orEmpty()
         val ambient = KokohoHubClient.cachedAmbientAircraft()
         val visibleHfov = currentVisibleHfovDeg
         val cands = CaptureLosMatcher.scoreCandidates(

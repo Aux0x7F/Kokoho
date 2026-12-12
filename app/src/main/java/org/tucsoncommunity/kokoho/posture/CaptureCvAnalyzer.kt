@@ -24,6 +24,8 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.write
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
@@ -237,6 +239,7 @@ object CaptureCvAnalyzer {
         }
     }
 
+    private val sessionLock = ReentrantReadWriteLock()
     private var cachedOrtEnv: OrtEnvironment? = null
     private var cachedDetSession: OrtSession? = null
     private var cachedOcrSession: OrtSession? = null
@@ -368,29 +371,97 @@ object CaptureCvAnalyzer {
 
         items.forEachIndexed { idx, (fileName, expectedSha) ->
             val pct = 10 + ((idx * 85) / items.size.coerceAtLeast(1))
-            onProgress("Downloading $fileName...", pct)
-            val bytes = httpGetBytes("$base/v1/models/cv-pack/$fileName")
-            val actualSha = sha256Hex(bytes)
-            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                throw IllegalStateException("SHA-256 mismatch for $fileName")
+            val existing = File(dir, fileName)
+            val stagedFile = File(stage, fileName)
+            if (existing.isFile && sha256FileHex(existing).equals(expectedSha, ignoreCase = true)) {
+                onProgress("Reusing verified $fileName...", pct)
+                existing.copyTo(stagedFile, overwrite = true)
+            } else {
+                onProgress("Downloading $fileName...", pct)
+                val actualSha = httpDownloadToFileWithSha256(
+                    urlStr = "$base/v1/models/cv-pack/$fileName",
+                    destFile = stagedFile
+                )
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    stagedFile.delete()
+                    throw IllegalStateException("SHA-256 mismatch for $fileName")
+                }
             }
-            FileOutputStream(File(stage, fileName)).use { it.write(bytes) }
         }
         FileOutputStream(File(stage, FILE_MANIFEST)).use { it.write(manifestBytes) }
 
-        dir.mkdirs()
-        stage.listFiles()?.forEach { f ->
-            val target = File(dir, f.name)
-            if (target.exists()) target.delete()
-            if (!f.renameTo(target)) {
-                f.copyTo(target, overwrite = true)
-                f.delete()
+        sessionLock.write {
+            dir.mkdirs()
+            stage.listFiles()?.forEach { f ->
+                val target = File(dir, f.name)
+                if (target.exists()) target.delete()
+                if (!f.renameTo(target)) {
+                    f.copyTo(target, overwrite = true)
+                    f.delete()
+                }
             }
+            stage.deleteRecursively()
+            resetCachedSessionsLocked()
         }
-        stage.deleteRecursively()
-        resetCachedSessions()
         onProgress("Offline CV pack ready", 100)
         manifestJson.optString("pack_version", "1.6.0-cv2")
+    }.onFailure { err ->
+        runCatching { android.util.Log.w("CaptureCvAnalyzer", "downloadPack failed: ${err.message}", err) }
+    }
+
+    private fun httpDownloadToFileWithSha256(
+        urlStr: String,
+        destFile: File,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 180_000
+    ): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("User-Agent", "Kokoho-Android")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code downloading $urlStr")
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            conn.inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                        output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            bytesToHex(digest.digest())
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sha256FileHex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return bytesToHex(digest.digest())
+    }
+
+    private fun bytesToHex(digest: ByteArray): String {
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
+        return sb.toString()
     }
 
     private fun httpGetBytes(
@@ -415,15 +486,79 @@ object CaptureCvAnalyzer {
         }
     }
 
-    private fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val sb = StringBuilder(digest.size * 2)
-        for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
-        return sb.toString()
+    private fun sha256Hex(bytes: ByteArray): String = bytesToHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    fun resetCachedSessions() {
+        sessionLock.write {
+            resetCachedSessionsLocked()
+        }
     }
 
-    @Synchronized
-    fun resetCachedSessions() {
+    /** Test & internal hook: executes [block] while holding the session read lock. */
+    internal inline fun <T> withSessionReadLock(block: () -> T): T {
+        val rl = sessionLock.readLock()
+        rl.lock()
+        return try {
+            block()
+        } finally {
+            rl.unlock()
+        }
+    }
+
+    /**
+     * Runs [block] while holding `sessionLock.readLock()` with fresh ONNX sessions guaranteed
+     * not to be closed by a concurrent `downloadPack()` / `resetCachedSessions()` call.
+     * Uses Java `ReentrantReadWriteLock` write-to-read lock downgrading so there is never an
+     * invalid read-to-write upgrade deadlock and no gap between session load and inference.
+     */
+    private inline fun <T> withLoadedSessions(
+        context: Context,
+        fallback: T,
+        block: () -> T
+    ): T {
+        val rl = sessionLock.readLock()
+        rl.lock()
+        if (areSessionsFreshLocked(context)) {
+            return try {
+                block()
+            } finally {
+                rl.unlock()
+            }
+        }
+        rl.unlock()
+
+        val wl = sessionLock.writeLock()
+        wl.lock()
+        val loaded = try {
+            if (areSessionsFreshLocked(context)) {
+                true
+            } else {
+                loadOnnxSessionsLocked(context)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+        if (!loaded) {
+            wl.unlock()
+            return fallback
+        }
+        // Safe lock downgrade: acquire read lock before releasing write lock.
+        rl.lock()
+        wl.unlock()
+        return try {
+            block()
+        } finally {
+            rl.unlock()
+        }
+    }
+
+    private fun areSessionsFreshLocked(context: Context): Boolean {
+        if (cachedDetSession == null || cachedOcrSession == null || cachedMmrSession == null) return false
+        val manifest = File(modelDir(context), FILE_MANIFEST)
+        return manifest.isFile && manifest.lastModified() == cachedPackStamp
+    }
+
+    private fun resetCachedSessionsLocked() {
         runCatching { cachedDetSession?.close() }
         runCatching { cachedOcrSession?.close() }
         runCatching { cachedMmrSession?.close() }
@@ -593,8 +728,7 @@ object CaptureCvAnalyzer {
         }.getOrNull()
     }
 
-    @Synchronized
-    private fun ensureOnnxSessions(context: Context): Boolean {
+    private fun loadOnnxSessionsLocked(context: Context): Boolean {
         if (!isPackInstalled(context)) return false
         val dir = modelDir(context)
         val stamp = File(dir, FILE_MANIFEST).lastModified()
@@ -602,7 +736,7 @@ object CaptureCvAnalyzer {
             return true
         }
         return runCatching {
-            resetCachedSessions()
+            resetCachedSessionsLocked()
             val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
             val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
 
@@ -881,9 +1015,8 @@ object CaptureCvAnalyzer {
         context: Context,
         bitmap: Bitmap,
         effectiveHfovDeg: Float
-    ): LiveFrameResult {
-        if (!ensureOnnxSessions(context)) return LiveFrameResult(emptyList(), null)
-        val env = cachedOrtEnv ?: return LiveFrameResult(emptyList(), null)
+    ): LiveFrameResult = withLoadedSessions(context, LiveFrameResult(emptyList(), null)) {
+        val env = cachedOrtEnv ?: return@withLoadedSessions LiveFrameResult(emptyList(), null)
         val w = bitmap.width.coerceAtLeast(1).toFloat()
         val h = bitmap.height.coerceAtLeast(1).toFloat()
         val fPx = focalLengthPx(bitmap.width, effectiveHfovDeg)
@@ -1174,7 +1307,7 @@ object CaptureCvAnalyzer {
                 viewH = bitmap.height.toFloat()
             )
         }
-        return LiveFrameResult(out, centerDistanceM)
+        return@withLoadedSessions LiveFrameResult(out, centerDistanceM)
     }
 
     /**
@@ -1247,74 +1380,75 @@ object CaptureCvAnalyzer {
         val h = bitmap.height.coerceAtLeast(1).toFloat()
         val fPx = focalLengthPx(bitmap.width, effectiveHfovDeg)
 
-        if (usableSignal && ensureOnnxSessions(context)) {
-            val env = cachedOrtEnv
-            val det = cachedDetSession
-            val ocr = cachedOcrSession
-            val mmr = cachedMmrSession
-            if (env != null && det != null && ocr != null && mmr != null) {
-                usedOnnx = true
+        var primaryVehicleColor = ""
+        if (usableSignal) {
+            withLoadedSessions(context, Unit) {
+                val env = cachedOrtEnv
+                val det = cachedDetSession
+                val ocr = cachedOcrSession
+                val mmr = cachedMmrSession
+                if (env != null && det != null && ocr != null && mmr != null) {
+                    usedOnnx = true
 
-                // Stage 1: Upright multi-entity Scene Detector + optional dense metric depth
-                val sceneObjs = cachedSceneSession?.let { s ->
-                    runCatching { runActiveSceneDetector(env, s, bitmap) }.getOrDefault(emptyList())
-                }.orEmpty()
-                val depthMap = cachedDepthSession?.let { depthSess ->
-                    runCatching {
-                        CaptureCvOnnxRunners.runMetricDepth(env, depthSess, bitmap, effectiveHfovDeg, cachedDepthRefHfovDeg)
-                    }.getOrNull()
-                }
-                val hasSceneModel = cachedSceneSession != null
-                val hasAnyPerson = sceneObjs.any { it.kind == "PERSON" }
-
-                var plateIdx = 0
-                fun recordPlateCandidate(
-                    gx1: Int,
-                    gy1: Int,
-                    gx2: Int,
-                    gy2: Int,
-                    detScore: Float,
-                    parentDetId: String?,
-                    txt: String,
-                    conf: Float
-                ) {
-                    val pw = (gx2 - gx1).coerceAtLeast(1).toDouble()
-                    val dPlate = estimatePlateDistanceM(pw, fPx)
-                    val cleanTxt = if (txt.length in 4..8 && conf >= 0.42f) txt else ""
-                    val cleanConf = if (cleanTxt.isNotEmpty()) conf else 0f
-                    detectedEntities += DetectedFrameEntity(
-                        detId = "pl-${plateIdx++}",
-                        kind = "PLATE",
-                        x1Norm = (gx1 / w).coerceIn(0f, 1f),
-                        y1Norm = (gy1 / h).coerceIn(0f, 1f),
-                        x2Norm = (gx2 / w).coerceIn(0f, 1f),
-                        y2Norm = (gy2 / h).coerceIn(0f, 1f),
-                        confidence = detScore,
-                        parentDetId = parentDetId,
-                        rangefinderM = dPlate,
-                        rangefinderSigmaM = max(0.35, dPlate * 0.18),
-                        plateWidthPx = pw,
-                        plateText = cleanTxt,
-                        plateConfidence = cleanConf
-                    )
-                    if (cleanConf > plateConf || (plateText.isBlank() && plateWidthPx == null)) {
-                        if (cleanTxt.isNotBlank()) {
-                            plateText = cleanTxt
-                            plateConf = cleanConf
-                        }
-                        plateWidthPx = pw
-                        estDistM = dPlate
-                        estDistSigM = max(0.35, dPlate * 0.18)
+                    // Stage 1: Upright multi-entity Scene Detector + optional dense metric depth
+                    val sceneObjs = cachedSceneSession?.let { s ->
+                        runCatching { runActiveSceneDetector(env, s, bitmap) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    val depthMap = cachedDepthSession?.let { depthSess ->
+                        runCatching {
+                            CaptureCvOnnxRunners.runMetricDepth(env, depthSess, bitmap, effectiveHfovDeg, cachedDepthRefHfovDeg)
+                        }.getOrNull()
                     }
-                }
+                    val hasSceneModel = cachedSceneSession != null
+                    val hasAnyPerson = sceneObjs.any { it.kind == "PERSON" }
 
-                // Stage 2: Per-entity MMR + Vehicle-ROI ALPR cascade
-                var vehIdx = 0
-                var personIdx = 0
-                var airIdx = 0
-                var bestVehicleArea = 0f
-                var primaryVehicleColor = ""
-                if (sceneObjs.isNotEmpty()) {
+                    var plateIdx = 0
+                    fun recordPlateCandidate(
+                        gx1: Int,
+                        gy1: Int,
+                        gx2: Int,
+                        gy2: Int,
+                        detScore: Float,
+                        parentDetId: String?,
+                        txt: String,
+                        conf: Float
+                    ) {
+                        val pw = (gx2 - gx1).coerceAtLeast(1).toDouble()
+                        val dPlate = estimatePlateDistanceM(pw, fPx)
+                        val cleanTxt = if (txt.length in 4..8 && conf >= 0.42f) txt else ""
+                        val cleanConf = if (cleanTxt.isNotEmpty()) conf else 0f
+                        detectedEntities += DetectedFrameEntity(
+                            detId = "pl-${plateIdx++}",
+                            kind = "PLATE",
+                            x1Norm = (gx1 / w).coerceIn(0f, 1f),
+                            y1Norm = (gy1 / h).coerceIn(0f, 1f),
+                            x2Norm = (gx2 / w).coerceIn(0f, 1f),
+                            y2Norm = (gy2 / h).coerceIn(0f, 1f),
+                            confidence = detScore,
+                            parentDetId = parentDetId,
+                            rangefinderM = dPlate,
+                            rangefinderSigmaM = max(0.35, dPlate * 0.18),
+                            plateWidthPx = pw,
+                            plateText = cleanTxt,
+                            plateConfidence = cleanConf
+                        )
+                        if (cleanConf > plateConf || (plateText.isBlank() && plateWidthPx == null)) {
+                            if (cleanTxt.isNotBlank()) {
+                                plateText = cleanTxt
+                                plateConf = cleanConf
+                            }
+                            plateWidthPx = pw
+                            estDistM = dPlate
+                            estDistSigM = max(0.35, dPlate * 0.18)
+                        }
+                    }
+
+                    // Stage 2: Per-entity MMR + Vehicle-ROI ALPR cascade
+                    var vehIdx = 0
+                    var personIdx = 0
+                    var airIdx = 0
+                    var bestVehicleArea = 0f
+                    if (sceneObjs.isNotEmpty()) {
                     for (o in sceneObjs.take(8)) {
                         val x1n = (o.x1 / w).coerceIn(0f, 1f)
                         val y1n = (o.y1 / h).coerceIn(0f, 1f)
@@ -1617,47 +1751,18 @@ object CaptureCvAnalyzer {
                         }
                     }
                 }
-                if (primaryVehicleColor.isNotBlank()) {
-                    // Prefer color estimated directly from the largest detected vehicle crop
-                    // rather than full-frame background pixels.
-                    val finalEmb = emb ?: computeFallbackVisualEmbedding(bitmap)
-                    val priorMatch = runCatching {
-                        KokohoDatabaseV2.findSimilarCaptureShots(context, finalEmb, minCosine = 0.80f, limit = 1).firstOrNull()
-                    }.getOrNull()
-                    return CaptureCvResult(
-                        dominantColor = primaryVehicleColor,
-                        plateText = plateText,
-                        plateConfidence = plateConf,
-                        plateWidthPx = plateWidthPx,
-                        vehicleMake = make,
-                        vehicleModel = model,
-                        vehicleYear = year,
-                        vehicleBodyType = bodyType,
-                        mmrConfidence = mmrConf,
-                        makeConfidence = makeConf,
-                        estimatedDistanceM = estDistM,
-                        estimatedDistanceSigmaM = estDistSigM,
-                        topPredictions = topPreds,
-                        embedding128 = finalEmb,
-                        periocularEmbedding128 = periEmb,
-                        matchedPriorShotId = priorMatch?.first?.shotId,
-                        matchedPriorSimilarity = priorMatch?.second ?: 0f,
-                        usedOnnxPack = usedOnnx,
-                        detectedEntities = detectedEntities,
-                        aircraftType = aircraftType,
-                        aircraftModel = aircraftModel
-                    )
                 }
             }
         }
 
+        val finalColor = primaryVehicleColor.ifBlank { color }
         val finalEmb = emb ?: computeFallbackVisualEmbedding(bitmap)
         val priorMatch = runCatching {
             KokohoDatabaseV2.findSimilarCaptureShots(context, finalEmb, minCosine = 0.80f, limit = 1).firstOrNull()
         }.getOrNull()
 
         return CaptureCvResult(
-            dominantColor = color,
+            dominantColor = finalColor,
             plateText = plateText,
             plateConfidence = plateConf,
             plateWidthPx = plateWidthPx,

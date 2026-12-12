@@ -601,4 +601,44 @@ class KokohoCv4AndRelationalFacilitiesTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun resetCachedSessionsWaitsForInFlightInferenceReadLockWithoutDeadlock() {
+        val readerEntered = java.util.concurrent.CountDownLatch(1)
+        val allowReaderExit = java.util.concurrent.CountDownLatch(1)
+        val writerCompleted = java.util.concurrent.CountDownLatch(1)
+        val writerFinishedWhileReaderActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val readerThread = Thread {
+            CaptureCvAnalyzer.withSessionReadLock {
+                readerEntered.countDown()
+                allowReaderExit.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                if (writerCompleted.count == 0L) {
+                    writerFinishedWhileReaderActive.set(true)
+                }
+            }
+        }
+        val writerThread = Thread {
+            assertTrue(readerEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            CaptureCvAnalyzer.resetCachedSessions()
+            writerCompleted.countDown()
+        }
+
+        readerThread.start()
+        writerThread.start()
+        assertTrue("Reader must acquire session read lock", readerEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        // Writer MUST remain blocked while inference read lock is held
+        assertFalse(
+            "resetCachedSessions() must NOT close sessions while inference holds readLock",
+            writerCompleted.await(120, java.util.concurrent.TimeUnit.MILLISECONDS)
+        )
+        allowReaderExit.countDown()
+        assertTrue(
+            "resetCachedSessions() must complete promptly once inference releases readLock",
+            writerCompleted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        )
+        readerThread.join(2_000)
+        writerThread.join(2_000)
+        assertFalse("Writer must never finish before reader exits", writerFinishedWhileReaderActive.get())
+    }
 }
