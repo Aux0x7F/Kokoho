@@ -9,6 +9,7 @@ import android.view.LayoutInflater
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -380,7 +381,8 @@ class KokohoLandscapeOrientationTest {
             assertTrue(captureView.submitArrowButton.isEnabled)
             assertEquals("1 ->", captureView.submitArrowButton.text.toString())
             val landThumbCard = captureView.thumbnailStripRow.getChildAt(0) as LinearLayout
-            val landThumbIv = landThumbCard.getChildAt(0) as ImageView
+            val landThumbFrame = landThumbCard.getChildAt(0) as FrameLayout
+            val landThumbIv = landThumbFrame.getChildAt(0) as ImageView
             assertEquals(
                 "Landscape reel thumbnail must use crop-to-fill CENTER_CROP",
                 ImageView.ScaleType.CENTER_CROP,
@@ -400,7 +402,8 @@ class KokohoLandscapeOrientationTest {
             assertEquals(LinearLayout.HORIZONTAL, captureView.zoomPillsRow.orientation)
             assertTrue(isDescendantOf(captureView.shutterButton, captureView.portraitBottomDock))
             val portThumbCard = captureView.thumbnailStripRow.getChildAt(0) as LinearLayout
-            val portThumbIv = portThumbCard.getChildAt(0) as ImageView
+            val portThumbFrame = portThumbCard.getChildAt(0) as FrameLayout
+            val portThumbIv = portThumbFrame.getChildAt(0) as ImageView
             assertEquals(
                 "Portrait reel thumbnail must use crop-to-fill CENTER_CROP",
                 ImageView.ScaleType.CENTER_CROP,

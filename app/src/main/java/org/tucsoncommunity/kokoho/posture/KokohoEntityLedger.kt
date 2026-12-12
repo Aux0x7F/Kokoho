@@ -69,7 +69,7 @@ object KokohoEntityLedger {
         "${t.updatedAtMs}|${t.agency.id}|${t.label}|${t.sightingCount}|${t.uncertaintyRadiusM}|${t.isPinpointed}|${t.lat}|${t.lon}|${t.operatorLat}|${t.operatorLon}|${t.altitudeFtAgl}|${t.evidenceSources.size}|${t.capabilities.size}|${t.activePlate}|${t.priorPlates.size}|${t.whatCode}|${t.operationId}|${t.derivedCard?.whatResolution}|${t.derivedCard?.whoResolution}|${t.spatialResolution.name}|${t.threatLevel}"
 
     private val suppressedLedgerTextRegex = Regex(
-        "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b)"
+        "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b|\\bSOFA[0-9A-Z]{6,}\\b|\\bPairlink\\b)"
     )
 
     private val verifiedP25NacFacetRegex = Regex("(?i)(?:\\brf:chan:\\d+:(?!ANY\\b|NONE\\b)[0-9A-F]{1,4}\\b|\\bNAC[\\s:=]+0x?[0-9A-F]{1,4}\\b|\\bRF_P25\\b)")
@@ -111,6 +111,103 @@ object KokohoEntityLedger {
             val clean = fk.trim()
             clean.startsWith("adsb:", ignoreCase = true) || clean.startsWith("ICAO:", ignoreCase = true)
         }
+    }
+
+    enum class FacilityDeviceRole {
+        FIXTURE,
+        RECURRING,
+        TRANSIENT
+    }
+
+    data class FacilityAssociatedDeviceCounts(
+        val fixtureCount: Int = 0,
+        val recurringCount: Int = 0,
+        val transientCount: Int = 0
+    ) {
+        val totalCount: Int get() = fixtureCount + recurringCount + transientCount
+    }
+
+    fun facilityAnchorIdOf(threat: EvaluatedThreat): String? {
+        for (b in threat.evidenceSources) {
+            val fk = b.facetKey.trim()
+            if (fk.startsWith("fac:anchor:", ignoreCase = true)) {
+                return fk.substring(11).trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        threat.derivedCard?.constituentEmitterKeys?.forEach { raw ->
+            val fk = raw.trim()
+            if (fk.startsWith("fac:anchor:", ignoreCase = true)) {
+                return fk.substring(11).trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    fun facilityRoleOf(threat: EvaluatedThreat): FacilityDeviceRole? {
+        val candidates = ArrayList<String>(threat.evidenceSources.size + 4)
+        for (b in threat.evidenceSources) candidates += b.facetKey
+        threat.derivedCard?.constituentEmitterKeys?.let { candidates.addAll(it) }
+        for (raw in candidates) {
+            val fk = raw.trim()
+            if (fk.startsWith("fac:role:", ignoreCase = true)) {
+                return when (fk.substring(9).trim().uppercase()) {
+                    "FIXTURE" -> FacilityDeviceRole.FIXTURE
+                    "RECURRING" -> FacilityDeviceRole.RECURRING
+                    "TRANSIENT" -> FacilityDeviceRole.TRANSIENT
+                    else -> null
+                }
+            }
+        }
+        return null
+    }
+
+    /** Permanent facility fixtures (anchored FIXTURE APs or intelligence facility anchors) never trigger mobile patrol alarms. */
+    fun isPermanentFacilityFixture(threat: EvaluatedThreat): Boolean =
+        facilityRoleOf(threat) == FacilityDeviceRole.FIXTURE ||
+            (threat.whatCode.equals("FACILITY", ignoreCase = true) && threat.isIntelligenceOnly)
+
+    /** Pure relational derivation of per-window associated device counts (`FIXTURE` / `RECURRING` / `TRANSIENT`) for a facility anchor. */
+    fun deriveFacilityAssociatedDeviceCounts(
+        threats: Collection<EvaluatedThreat>,
+        facilityId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        windowMs: Long = 24L * 3_600_000L
+    ): FacilityAssociatedDeviceCounts {
+        val targetId = facilityId.trim()
+        if (targetId.isEmpty()) return FacilityAssociatedDeviceCounts()
+        val cutoff = if (windowMs > 0L) nowMs - windowMs else 0L
+        var fixtures = 0
+        var recurring = 0
+        var transient = 0
+        val seenUuids = HashSet<String>()
+        for (t in threats) {
+            if (!seenUuids.add(t.uuid)) continue
+            val anchor = facilityAnchorIdOf(t) ?: continue
+            if (!anchor.equals(targetId, ignoreCase = true)) continue
+            val role = facilityRoleOf(t) ?: FacilityDeviceRole.TRANSIENT
+            val inWindow = role == FacilityDeviceRole.FIXTURE || windowMs <= 0L || t.updatedAtMs >= cutoff
+            if (!inWindow) continue
+            when (role) {
+                FacilityDeviceRole.FIXTURE -> fixtures++
+                FacilityDeviceRole.RECURRING -> recurring++
+                FacilityDeviceRole.TRANSIENT -> transient++
+            }
+        }
+        return FacilityAssociatedDeviceCounts(
+            fixtureCount = fixtures,
+            recurringCount = recurring,
+            transientCount = transient
+        )
+    }
+
+    fun getFacilityAssociatedDeviceCounts(
+        context: Context?,
+        facilityId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        windowMs: Long = 24L * 3_600_000L
+    ): FacilityAssociatedDeviceCounts {
+        if (context != null) ensureDb(context)
+        return deriveFacilityAssociatedDeviceCounts(memoryMirror.values, facilityId, nowMs, windowMs)
     }
 
     private val attestedFacilityPrefixes = listOf(
@@ -163,23 +260,39 @@ object KokohoEntityLedger {
             return true
         }
 
-        // Suppress unverified INFRASTRUCTURE, known-quiet attested facility sub-blocks, and visitor/guest
-        // Wi-Fi APs. Newly emerged Intelligence suspected agency facilities (`whatCode == "FACILITY"`
-        // with `isIntelligenceOnly` or `"Suspected Facility"`) are explicitly preserved so they render
-        // as a single facility puck on Intelligence devices.
+        // Suppress unverified INFRASTRUCTURE, known-quiet attested facility sub-blocks, and generic
+        // visitor/guest Wi-Fi APs. Newly emerged Intelligence suspected agency facilities
+        // (`whatCode == "FACILITY"` with `isIntelligenceOnly` or `"Suspected Facility"`) and
+        // uncataloged enterprise-AP `CBP_HOME` / `CBP_GUEST_M` (`!nearKnown`) plus relationally
+        // anchored facility devices (`fac:anchor:` / `fac:role:`) are preserved while keeping
+        // permanent fixtures non-alerting for mobile patrol alarms.
         if (!hasWitnessOrPlate) {
-            val isVisitorOrGuestFacility = combinedUp.contains("GUEST") ||
+            val matchesFacilitySubblock = attestedFacilityPrefixes.any { pfx ->
+                hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains(pfx)
+            }
+            val isNearKnownFacility = matchesFacilitySubblock ||
+                combinedUp.contains("FAC:NEAR_KNOWN") ||
+                combinedUp.contains("NEAR_KNOWN:TRUE")
+            val isEnterpriseAgencyAp = KokohoSignatures.isEnterpriseFacilityAp(hwClean, combined) ||
+                KokohoSignatures.isEnterpriseFacilityAp(canonHwMac, combined) ||
+                KokohoSignatures.containsEnterpriseFacilityApMac(combined)
+            val isCbpEnterpriseFacilitySsid = combinedUp.contains("CBP_HOME") ||
+                combinedUp.contains("CBP-HOME") ||
+                combinedUp.contains("CBP_GUEST") ||
+                combinedUp.contains("CBP-GUEST")
+            val isVisitorOrGuestFacility = (combinedUp.contains("GUEST") ||
                 combinedUp.contains("CBP_HOME") ||
-                combinedUp.contains("CBP-HOME")
-            val isAllowedIntelFacility = !isVisitorOrGuestFacility &&
+                combinedUp.contains("CBP-HOME")) &&
+                !(isEnterpriseAgencyAp && isCbpEnterpriseFacilitySsid && !isNearKnownFacility)
+            val hasRelationalFacilityRole = combinedUp.contains("FAC:ANCHOR:") ||
+                combinedUp.contains("FAC:ROLE:")
+            val isAllowedIntelFacility = (!isVisitorOrGuestFacility &&
                 whatCode.equals("FACILITY", ignoreCase = true) &&
                 (isIntelligenceOnly ||
                     summaryRaw.orEmpty().contains("Suspected Facility", ignoreCase = true) ||
-                    extraText.contains("what:FACILITY", ignoreCase = true))
+                    extraText.contains("what:FACILITY", ignoreCase = true))) ||
+                hasRelationalFacilityRole
             if (!isAllowedIntelFacility) {
-                val matchesFacilitySubblock = attestedFacilityPrefixes.any { pfx ->
-                    hwClean.startsWith(pfx) || canonHwMac.startsWith(pfx) || combinedUp.contains(pfx)
-                }
                 val isFacilityOrInfra = matchesFacilitySubblock ||
                     whatCode.equals("FACILITY", ignoreCase = true) ||
                     whatCode.equals("INFRASTRUCTURE", ignoreCase = true) ||

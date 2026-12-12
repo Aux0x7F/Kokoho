@@ -57,12 +57,23 @@ object CaptureCvAnalyzer {
     private const val FILE_PLATE_DET = "plate_detector.onnx"
     private const val FILE_PLATE_OCR = "plate_ocr.onnx"
     private const val FILE_PLATE_OCR_CFG = "plate_ocr_config.json"
+    private const val FILE_GROUND_VMMR_V4 = "ground_vmmr_v4_int8.onnx"
+    private const val FILE_GROUND_PROTOTYPES_V4 = "ground_prototypes_v4.fp16"
+    private const val FILE_GROUND_CLASSES_V4 = "ground_classes_v4.txt"
+    private const val FILE_GROUND_MAKES_V4 = "ground_makes_v4.txt"
+    private const val FILE_GROUND_BODY_TYPES_V4 = "ground_body_types_v4.txt"
+    private const val FILE_AIRCRAFT_V4 = "aircraft_v4_int8.onnx"
+    private const val FILE_AIRCRAFT_PROTOTYPES_V4 = "aircraft_prototypes_v4.fp16"
+    private const val FILE_AIRCRAFT_CLASSES_V4 = "aircraft_classes_v4.txt"
+    private const val FILE_AIRCRAFT_TYPES_V4 = "aircraft_types_v4.txt"
+    private const val FILE_AIRCRAFT_MFRS_V4 = "aircraft_mfrs_v4.txt"
     private const val FILE_VEHICLE_MMR_V3 = "vehicle_mmr_v3_int8.onnx"
     private const val FILE_VEHICLE_MMR_V2 = "vehicle_mmr_v2_int8.onnx"
     private const val FILE_VEHICLE_MMR_V1 = "vehicle_mmr_int8.onnx"
     private const val FILE_VEHICLE_CLASSES = "vehicle_classes.txt"
     private const val FILE_VEHICLE_MAKES = "vehicle_makes.txt"
     private const val FILE_VEHICLE_BODY_TYPES = "vehicle_body_types.txt"
+    private const val FILE_SCENE_DET_V4 = "scene_detector_v4_int8.onnx"
     private const val FILE_SCENE_DET = "scene_detector.onnx"
     private const val FILE_RANGEFINDER = "rangefinder_int8.onnx"
     private const val FILE_DEPTH_METRIC = "depth_metric_int8.onnx"
@@ -162,7 +173,9 @@ object CaptureCvAnalyzer {
         val matchedPriorShotId: String? = null,
         val matchedPriorSimilarity: Float = 0f,
         val usedOnnxPack: Boolean = false,
-        val detectedEntities: List<DetectedFrameEntity> = emptyList()
+        val detectedEntities: List<DetectedFrameEntity> = emptyList(),
+        val aircraftType: String = "",
+        val aircraftModel: String = ""
     ) {
         fun badgeSummary(useMetric: Boolean = !org.tucsoncommunity.kokoho.util.Units.imperial): String {
             val parts = ArrayList<String>()
@@ -170,6 +183,8 @@ object CaptureCvAnalyzer {
             val mm = listOf(vehicleMake, vehicleModel).filter { it.isNotBlank() }.joinToString(" ")
             if (mm.isNotBlank()) {
                 parts += if (vehicleYear.isNotBlank()) "$vehicleYear $mm" else mm
+            } else if (aircraftModel.isNotBlank()) {
+                parts += if (aircraftType.isNotBlank()) "$aircraftType · $aircraftModel" else aircraftModel
             } else if (dominantColor.isNotBlank()) {
                 parts += if (vehicleBodyType.isNotBlank() && vehicleBodyType != "Vehicle") {
                     "$dominantColor $vehicleBodyType"
@@ -180,9 +195,45 @@ object CaptureCvAnalyzer {
             estimatedDistanceM?.takeIf { it.isFinite() && it > 0.25 }?.let { d ->
                 parts += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.formatHudDistance(d, useMetric)
             }
-            val extras = detectedEntities.count { it.kind == "VEHICLE" || it.kind == "PERSON" }
+            val extras = detectedEntities.count {
+                it.kind == "VEHICLE" || it.kind == "TACTICAL_APC" || it.kind == "PERSON"
+            }
             if (extras > 1) parts += "${extras}x"
             return parts.joinToString(" · ")
+        }
+
+        /**
+         * Single clean token for narrow Capture reel thumbnail footers (zero dangling `·` separators):
+         * prefers plate text, else aircraft model, else vehicle make/model, else aircraft type,
+         * else year, else distance, else `Shot N`.
+         */
+        fun compactThumbnailLabel(
+            useMetric: Boolean = !org.tucsoncommunity.kokoho.util.Units.imperial,
+            shotIndex: Int = 1
+        ): String {
+            val cleanPlate = plateText.trim()
+            if (cleanPlate.isNotEmpty()) return cleanPlate
+            val cleanAirModel = aircraftModel.trim()
+            if (cleanAirModel.isNotEmpty()) return cleanAirModel
+            val cleanMake = vehicleMake.trim()
+            val cleanModel = vehicleModel.trim()
+            val makeModel = when {
+                cleanMake.isNotEmpty() && cleanModel.isNotEmpty() ->
+                    if (cleanModel.startsWith(cleanMake, ignoreCase = true)) cleanModel else "$cleanMake $cleanModel"
+                cleanModel.isNotEmpty() -> cleanModel
+                cleanMake.isNotEmpty() -> cleanMake
+                else -> ""
+            }
+            if (makeModel.isNotEmpty()) return makeModel
+            val cleanAirType = aircraftType.trim()
+            if (cleanAirType.isNotEmpty()) return cleanAirType
+            val cleanYear = vehicleYear.trim()
+            if (cleanYear.isNotEmpty()) return cleanYear
+            val dist = estimatedDistanceM?.takeIf { it.isFinite() && it > 0.25 }
+            if (dist != null) {
+                return org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.formatHudDistance(dist, useMetric)
+            }
+            return "Shot ${shotIndex.coerceAtLeast(1)}"
         }
     }
 
@@ -190,7 +241,22 @@ object CaptureCvAnalyzer {
     private var cachedDetSession: OrtSession? = null
     private var cachedOcrSession: OrtSession? = null
     private var cachedMmrSession: OrtSession? = null
+    private var cachedMmrIsV4: Boolean = false
+    private var cachedGroundPrototypeBank: CapturePrototypeBank? = null
+    private var cachedGroundMinCosine: Float = CapturePrototypeBank.DEFAULT_MIN_COSINE
+    private var cachedGroundMinMargin: Float = CapturePrototypeBank.DEFAULT_MIN_MARGIN
+    private var cachedGroundMaxBgProb: Float = CapturePrototypeBank.DEFAULT_MAX_BG_PROB
+    private var cachedAircraftSession: OrtSession? = null
+    private var cachedAircraftInputSize: Int = 224
+    private var cachedAircraftPrototypeBank: CapturePrototypeBank? = null
+    private var cachedAircraftClasses: List<CaptureCvOnnxRunners.AircraftClassEntry> = emptyList()
+    private var cachedAircraftTypes: List<String> = emptyList()
+    private var cachedAircraftMfrs: List<String> = emptyList()
+    private var cachedAircraftMinCosine: Float = CapturePrototypeBank.DEFAULT_MIN_COSINE
+    private var cachedAircraftMinMargin: Float = CapturePrototypeBank.DEFAULT_MIN_MARGIN
+    private var cachedAircraftMaxBgProb: Float = CapturePrototypeBank.DEFAULT_MAX_BG_PROB
     private var cachedSceneSession: OrtSession? = null
+    private var cachedSceneIsV4: Boolean = false
     private var cachedRangefinderSession: OrtSession? = null
     private var cachedDepthSession: OrtSession? = null
     private var cachedDepthRefHfovDeg: Float = 55f
@@ -205,9 +271,11 @@ object CaptureCvAnalyzer {
     private var cachedMmrInputSize: Int = 224
     private var cachedPackStamp: Long = -1L
     private val livePlateGate = CaptureCvPolicy.LivePlateTemporalGate()
+    private val liveLabelTracker = CaptureCvPolicy.LiveLabelHysteresisTracker()
 
     fun resetLivePlateTemporalGate() {
         livePlateGate.reset()
+        liveLabelTracker.reset()
     }
 
     fun modelDir(context: Context): File = File(context.applicationContext.filesDir, MODEL_DIR_NAME)
@@ -215,15 +283,18 @@ object CaptureCvAnalyzer {
     fun isPackInstalled(context: Context): Boolean {
         val dir = modelDir(context)
         val hasPlateDet = File(dir, FILE_PLATE_DET_V3).isFile || File(dir, FILE_PLATE_DET).isFile
-        val hasMmr = File(dir, FILE_VEHICLE_MMR_V3).isFile ||
+        val hasMmrV4 = File(dir, FILE_GROUND_VMMR_V4).isFile &&
+            File(dir, FILE_GROUND_PROTOTYPES_V4).isFile &&
+            File(dir, FILE_GROUND_CLASSES_V4).isFile
+        val hasMmrLegacy = (File(dir, FILE_VEHICLE_MMR_V3).isFile ||
             File(dir, FILE_VEHICLE_MMR_V2).isFile ||
-            File(dir, FILE_VEHICLE_MMR_V1).isFile
+            File(dir, FILE_VEHICLE_MMR_V1).isFile) &&
+            File(dir, FILE_VEHICLE_CLASSES).isFile
         return File(dir, FILE_MANIFEST).isFile &&
             hasPlateDet &&
             File(dir, FILE_PLATE_OCR).isFile &&
             File(dir, FILE_PLATE_OCR_CFG).isFile &&
-            hasMmr &&
-            File(dir, FILE_VEHICLE_CLASSES).isFile
+            (hasMmrV4 || hasMmrLegacy)
     }
 
     fun packVersionLabel(context: Context): String? {
@@ -241,9 +312,42 @@ object CaptureCvAnalyzer {
         JSONObject(String(bytes, Charsets.UTF_8)).optString("pack_version").trim().takeIf { it.isNotEmpty() }
     }.getOrNull()
 
+    /** Collects all main model files and auxiliary files (including `prototypes_file` / `prototypes_sha256`) from `manifest.json`. */
+    internal fun collectManifestDownloadItems(manifestJson: JSONObject): List<Pair<String, String>> {
+        val models = manifestJson.optJSONObject("models") ?: return emptyList()
+        val items = ArrayList<Pair<String, String>>()
+        val seen = HashSet<String>()
+        val keys = models.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val obj = models.optJSONObject(k) ?: continue
+            val mainFile = obj.optString("file").trim()
+            val mainSha = obj.optString("sha256").trim()
+            if (mainFile.isNotEmpty() && mainSha.isNotEmpty() && seen.add(mainFile)) {
+                items += mainFile to mainSha
+            }
+            for ((fKey, sKey) in listOf(
+                "config_file" to "config_sha256",
+                "classes_file" to "classes_sha256",
+                "makes_file" to "makes_sha256",
+                "body_types_file" to "body_types_sha256",
+                "prototypes_file" to "prototypes_sha256",
+                "airframe_types_file" to "airframe_types_sha256",
+                "manufacturers_file" to "manufacturers_sha256"
+            )) {
+                val auxFile = obj.optString(fKey).trim()
+                val auxSha = obj.optString(sKey).trim()
+                if (auxFile.isNotEmpty() && auxSha.isNotEmpty() && seen.add(auxFile)) {
+                    items += auxFile to auxSha
+                }
+            }
+        }
+        return items
+    }
+
     /**
      * Dynamically downloads and SHA-256 verifies ALL model & auxiliary files listed in Hub
-     * `/v1/models/cv-pack/manifest.json` (supports both `1.6.0-cv1` and full `1.6.0-cv2` packs).
+     * `/v1/models/cv-pack/manifest.json` (supports `1.6.0-cv1`, `cv2`, `cv3`, and `1.6.0-cv4` packs).
      */
     fun downloadPack(
         context: Context,
@@ -254,31 +358,7 @@ object CaptureCvAnalyzer {
         onProgress("Fetching CV pack manifest...", 5)
         val manifestBytes = httpGetBytes(manifestUrl)
         val manifestJson = JSONObject(String(manifestBytes, Charsets.UTF_8))
-        val models = manifestJson.getJSONObject("models")
-
-        val items = ArrayList<Pair<String, String>>() // (filename, expectedSha256)
-        val keys = models.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val obj = models.optJSONObject(k) ?: continue
-            val mainFile = obj.optString("file").trim()
-            val mainSha = obj.optString("sha256").trim()
-            if (mainFile.isNotEmpty() && mainSha.isNotEmpty()) {
-                items += mainFile to mainSha
-            }
-            for ((fKey, sKey) in listOf(
-                "config_file" to "config_sha256",
-                "classes_file" to "classes_sha256",
-                "makes_file" to "makes_sha256",
-                "body_types_file" to "body_types_sha256"
-            )) {
-                val auxFile = obj.optString(fKey).trim()
-                val auxSha = obj.optString(sKey).trim()
-                if (auxFile.isNotEmpty() && auxSha.isNotEmpty()) {
-                    items += auxFile to auxSha
-                }
-            }
-        }
+        val items = collectManifestDownloadItems(manifestJson)
         if (items.isEmpty()) throw IllegalStateException("CV pack manifest listed zero models")
 
         val dir = modelDir(context)
@@ -347,6 +427,7 @@ object CaptureCvAnalyzer {
         runCatching { cachedDetSession?.close() }
         runCatching { cachedOcrSession?.close() }
         runCatching { cachedMmrSession?.close() }
+        runCatching { cachedAircraftSession?.close() }
         runCatching { cachedSceneSession?.close() }
         runCatching { cachedRangefinderSession?.close() }
         runCatching { cachedDepthSession?.close() }
@@ -355,7 +436,22 @@ object CaptureCvAnalyzer {
         cachedDetSession = null
         cachedOcrSession = null
         cachedMmrSession = null
+        cachedMmrIsV4 = false
+        cachedGroundPrototypeBank = null
+        cachedGroundMinCosine = CapturePrototypeBank.DEFAULT_MIN_COSINE
+        cachedGroundMinMargin = CapturePrototypeBank.DEFAULT_MIN_MARGIN
+        cachedGroundMaxBgProb = CapturePrototypeBank.DEFAULT_MAX_BG_PROB
+        cachedAircraftSession = null
+        cachedAircraftInputSize = 224
+        cachedAircraftPrototypeBank = null
+        cachedAircraftClasses = emptyList()
+        cachedAircraftTypes = emptyList()
+        cachedAircraftMfrs = emptyList()
+        cachedAircraftMinCosine = CapturePrototypeBank.DEFAULT_MIN_COSINE
+        cachedAircraftMinMargin = CapturePrototypeBank.DEFAULT_MIN_MARGIN
+        cachedAircraftMaxBgProb = CapturePrototypeBank.DEFAULT_MAX_BG_PROB
         cachedSceneSession = null
+        cachedSceneIsV4 = false
         cachedRangefinderSession = null
         cachedDepthSession = null
         cachedDepthRefHfovDeg = 55f
@@ -366,6 +462,7 @@ object CaptureCvAnalyzer {
         cachedBodyTypes = emptyList()
         cachedPackStamp = -1L
         livePlateGate.reset()
+        liveLabelTracker.reset()
     }
 
     fun focalLengthPx(imageWidthPx: Int, effectiveHfovDeg: Float): Double {
@@ -512,16 +609,81 @@ object CaptureCvAnalyzer {
             val plateDetFile = File(dir, FILE_PLATE_DET_V3).takeIf { it.isFile } ?: File(dir, FILE_PLATE_DET)
             cachedDetSession = env.createSession(plateDetFile.absolutePath, opts)
             cachedOcrSession = env.createSession(File(dir, FILE_PLATE_OCR).absolutePath, opts)
-            val mmrFile = File(dir, FILE_VEHICLE_MMR_V3).takeIf { it.isFile }
-                ?: File(dir, FILE_VEHICLE_MMR_V2).takeIf { it.isFile }
-                ?: File(dir, FILE_VEHICLE_MMR_V1)
-            cachedMmrSession = env.createSession(mmrFile.absolutePath, opts)
+
+            val manifestJson = runCatching {
+                JSONObject(File(dir, FILE_MANIFEST).readText(Charsets.UTF_8))
+            }.getOrNull()
+            val modelsJson = manifestJson?.optJSONObject("models")
+
+            val groundV4File = File(dir, FILE_GROUND_VMMR_V4).takeIf { it.isFile }
+            val groundV4Proto = File(dir, FILE_GROUND_PROTOTYPES_V4).takeIf { it.isFile }
+            val groundV4Classes = File(dir, FILE_GROUND_CLASSES_V4).takeIf { it.isFile }
+            if (groundV4File != null && groundV4Proto != null && groundV4Classes != null) {
+                cachedMmrSession = env.createSession(groundV4File.absolutePath, opts)
+                cachedGroundPrototypeBank = CapturePrototypeBank.load(groundV4Proto)
+                cachedMmrIsV4 = true
+                val gMeta = modelsJson?.optJSONObject("ground_vmmr") ?: modelsJson?.optJSONObject("vehicle_mmr")
+                cachedGroundMinCosine = gMeta?.optDouble("min_cosine", CapturePrototypeBank.DEFAULT_MIN_COSINE.toDouble())
+                    ?.takeIf { it.isFinite() && it in 0.1..0.99 }?.toFloat()
+                    ?: CapturePrototypeBank.DEFAULT_MIN_COSINE
+                cachedGroundMinMargin = gMeta?.optDouble("min_margin", CapturePrototypeBank.DEFAULT_MIN_MARGIN.toDouble())
+                    ?.takeIf { it.isFinite() && it in 0.0..0.5 }?.toFloat()
+                    ?: CapturePrototypeBank.DEFAULT_MIN_MARGIN
+                cachedGroundMaxBgProb = gMeta?.optDouble("max_bg_prob", CapturePrototypeBank.DEFAULT_MAX_BG_PROB.toDouble())
+                    ?.takeIf { it.isFinite() && it in 0.05..0.99 }?.toFloat()
+                    ?: CapturePrototypeBank.DEFAULT_MAX_BG_PROB
+            } else {
+                val mmrFile = File(dir, FILE_VEHICLE_MMR_V3).takeIf { it.isFile }
+                    ?: File(dir, FILE_VEHICLE_MMR_V2).takeIf { it.isFile }
+                    ?: File(dir, FILE_VEHICLE_MMR_V1)
+                cachedMmrSession = env.createSession(mmrFile.absolutePath, opts)
+                cachedMmrIsV4 = false
+            }
             val mmrInfo = cachedMmrSession?.inputInfo?.values?.firstOrNull()?.info as? TensorInfo
             cachedMmrInputSize = mmrInfo?.shape?.getOrNull(2)?.toInt()?.takeIf { it in 128..384 } ?: 224
 
-            File(dir, FILE_SCENE_DET).takeIf { it.isFile }?.let {
-                cachedSceneSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
+            val sceneV4File = File(dir, FILE_SCENE_DET_V4).takeIf { it.isFile }
+            if (sceneV4File != null) {
+                cachedSceneSession = runCatching { env.createSession(sceneV4File.absolutePath, opts) }.getOrNull()
+                cachedSceneIsV4 = cachedSceneSession != null
+            } else {
+                File(dir, FILE_SCENE_DET).takeIf { it.isFile }?.let {
+                    cachedSceneSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
+                }
+                cachedSceneIsV4 = false
             }
+
+            val airV4File = File(dir, FILE_AIRCRAFT_V4).takeIf { it.isFile }
+            val airV4Proto = File(dir, FILE_AIRCRAFT_PROTOTYPES_V4).takeIf { it.isFile }
+            val airV4Classes = File(dir, FILE_AIRCRAFT_CLASSES_V4).takeIf { it.isFile }
+            if (airV4File != null && airV4Proto != null && airV4Classes != null) {
+                runCatching {
+                    val airSess = env.createSession(airV4File.absolutePath, opts)
+                    val airBank = CapturePrototypeBank.load(airV4Proto)
+                    cachedAircraftSession = airSess
+                    cachedAircraftPrototypeBank = airBank
+                    val airInfo = airSess.inputInfo.values.firstOrNull()?.info as? TensorInfo
+                    cachedAircraftInputSize = airInfo?.shape?.getOrNull(2)?.toInt()?.takeIf { it in 128..384 } ?: 224
+                    cachedAircraftClasses = parseAircraftClassFile(airV4Classes)
+                    cachedAircraftTypes = File(dir, FILE_AIRCRAFT_TYPES_V4).takeIf { it.isFile }
+                        ?.readLines(Charsets.UTF_8)?.map { it.trim() }?.filter { it.isNotEmpty() }
+                        ?: emptyList()
+                    cachedAircraftMfrs = File(dir, FILE_AIRCRAFT_MFRS_V4).takeIf { it.isFile }
+                        ?.readLines(Charsets.UTF_8)?.map { it.trim() }?.filter { it.isNotEmpty() }
+                        ?: emptyList()
+                    val aMeta = modelsJson?.optJSONObject("aircraft_v4") ?: modelsJson?.optJSONObject("aircraft")
+                    cachedAircraftMinCosine = aMeta?.optDouble("min_cosine", CapturePrototypeBank.DEFAULT_MIN_COSINE.toDouble())
+                        ?.takeIf { it.isFinite() && it in 0.1..0.99 }?.toFloat()
+                        ?: CapturePrototypeBank.DEFAULT_MIN_COSINE
+                    cachedAircraftMinMargin = aMeta?.optDouble("min_margin", CapturePrototypeBank.DEFAULT_MIN_MARGIN.toDouble())
+                        ?.takeIf { it.isFinite() && it in 0.0..0.5 }?.toFloat()
+                        ?: CapturePrototypeBank.DEFAULT_MIN_MARGIN
+                    cachedAircraftMaxBgProb = aMeta?.optDouble("max_bg_prob", CapturePrototypeBank.DEFAULT_MAX_BG_PROB.toDouble())
+                        ?.takeIf { it.isFinite() && it in 0.05..0.99 }?.toFloat()
+                        ?: CapturePrototypeBank.DEFAULT_MAX_BG_PROB
+                }
+            }
+
             File(dir, FILE_RANGEFINDER).takeIf { it.isFile }?.let {
                 cachedRangefinderSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
             }
@@ -534,10 +696,7 @@ object CaptureCvAnalyzer {
             File(dir, FILE_FACE_PERI).takeIf { it.isFile }?.let {
                 cachedFacePeriSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
             }
-            val manifestJson = runCatching {
-                JSONObject(File(dir, FILE_MANIFEST).readText(Charsets.UTF_8))
-            }.getOrNull()
-            val depthMeta = manifestJson?.optJSONObject("models")?.optJSONObject("depth_metric")
+            val depthMeta = modelsJson?.optJSONObject("depth_metric")
             cachedDepthRefHfovDeg = depthMeta
                 ?.optDouble("ref_hfov_deg", 55.0)
                 ?.takeIf { it.isFinite() && it >= 0.0 }
@@ -560,32 +719,23 @@ object CaptureCvAnalyzer {
                 alphabet = cfgJson.optString("alphabet", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_"),
                 padChar = cfgJson.optString("pad_char", "_").firstOrNull() ?: '_'
             )
-            cachedClasses = File(dir, FILE_VEHICLE_CLASSES).readLines(Charsets.UTF_8)
-                .mapNotNull { line ->
-                    val parts = line.split('|')
-                    if (parts.size >= 4) {
-                        CaptureCvOnnxRunners.ClassEntry(
-                            make = parts[0].trim(),
-                            model = parts[1].trim(),
-                            year = parts[2].trim(),
-                            bodyType = parts[3].trim(),
-                            lengthM = parts.getOrNull(4)?.toDoubleOrNull() ?: 4.85,
-                            widthM = parts.getOrNull(5)?.toDoubleOrNull() ?: 1.92,
-                            heightM = parts.getOrNull(6)?.toDoubleOrNull() ?: 1.65
-                        )
-                    } else null
-                }
-            cachedMakes = File(dir, FILE_VEHICLE_MAKES).takeIf { it.isFile }
+            val classesFile = if (cachedMmrIsV4) File(dir, FILE_GROUND_CLASSES_V4) else File(dir, FILE_VEHICLE_CLASSES)
+            cachedClasses = parseGroundClassFile(classesFile)
+            val makesFile = if (cachedMmrIsV4) {
+                File(dir, FILE_GROUND_MAKES_V4).takeIf { it.isFile } ?: File(dir, FILE_VEHICLE_MAKES)
+            } else {
+                File(dir, FILE_VEHICLE_MAKES)
+            }
+            cachedMakes = makesFile.takeIf { it.isFile }
                 ?.readLines(Charsets.UTF_8)
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?: emptyList()
-            val bodyTypesFileName = manifestJson?.optJSONObject("models")
-                ?.optJSONObject("vehicle_mmr")
+            val bodyTypesFileName = (modelsJson?.optJSONObject("ground_vmmr") ?: modelsJson?.optJSONObject("vehicle_mmr"))
                 ?.optString("body_types_file")
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?: FILE_VEHICLE_BODY_TYPES
+                ?: if (cachedMmrIsV4) FILE_GROUND_BODY_TYPES_V4 else FILE_VEHICLE_BODY_TYPES
             cachedBodyTypes = File(dir, bodyTypesFileName).takeIf { it.isFile }
                 ?.readLines(Charsets.UTF_8)
                 ?.map { it.trim() }
@@ -594,6 +744,120 @@ object CaptureCvAnalyzer {
             cachedPackStamp = stamp
             true
         }.getOrDefault(false)
+    }
+
+    private fun parseGroundClassFile(file: File): List<CaptureCvOnnxRunners.ClassEntry> =
+        file.readLines(Charsets.UTF_8).mapNotNull { line ->
+            val parts = line.split('|')
+            if (parts.size >= 2) {
+                CaptureCvOnnxRunners.ClassEntry(
+                    make = parts[0].trim(),
+                    model = parts[1].trim(),
+                    year = parts.getOrNull(2)?.trim().orEmpty(),
+                    bodyType = parts.getOrNull(3)?.trim().orEmpty(),
+                    lengthM = parts.getOrNull(4)?.toDoubleOrNull() ?: 4.85,
+                    widthM = parts.getOrNull(5)?.toDoubleOrNull() ?: 1.92,
+                    heightM = parts.getOrNull(6)?.toDoubleOrNull() ?: 1.65
+                )
+            } else null
+        }
+
+    private fun parseAircraftClassFile(file: File): List<CaptureCvOnnxRunners.AircraftClassEntry> =
+        file.readLines(Charsets.UTF_8).mapNotNull { line ->
+            val clean = line.trim()
+            if (clean.isEmpty()) return@mapNotNull null
+            val parts = clean.split('|')
+            when {
+                parts.size >= 3 -> CaptureCvOnnxRunners.AircraftClassEntry(
+                    airframeType = parts[0].trim(),
+                    manufacturer = parts[1].trim(),
+                    model = parts[2].trim(),
+                    role = parts.getOrNull(3)?.trim().orEmpty()
+                )
+                parts.size == 2 -> CaptureCvOnnxRunners.AircraftClassEntry(
+                    airframeType = parts[0].trim(),
+                    manufacturer = "",
+                    model = parts[1].trim()
+                )
+                else -> CaptureCvOnnxRunners.AircraftClassEntry(
+                    airframeType = "Aircraft",
+                    manufacturer = "",
+                    model = clean
+                )
+            }
+        }
+
+    private fun runActiveSceneDetector(
+        env: OrtEnvironment,
+        session: OrtSession,
+        bitmap: Bitmap
+    ): List<CaptureCvOnnxRunners.SceneBox> = if (cachedSceneIsV4) {
+        CaptureCvOnnxRunners.detectSceneObjectsV4(env, session, bitmap)
+    } else {
+        CaptureCvOnnxRunners.detectSceneObjects(env, session, bitmap)
+    }
+
+    private fun runActiveGroundMmr(
+        env: OrtEnvironment,
+        session: OrtSession,
+        crop: Bitmap
+    ): CaptureCvOnnxRunners.MmrRunOutput {
+        val bank = cachedGroundPrototypeBank
+        return if (cachedMmrIsV4 && bank != null) {
+            CaptureCvOnnxRunners.runGroundVmmrV4(
+                env = env,
+                session = session,
+                inputSize = cachedMmrInputSize,
+                prototypeBank = bank,
+                classes = cachedClasses,
+                makes = cachedMakes,
+                bodyTypes = cachedBodyTypes,
+                bitmap = crop
+            )
+        } else {
+            CaptureCvOnnxRunners.runVehicleMmr(
+                env = env,
+                session = session,
+                inputSize = cachedMmrInputSize,
+                classes = cachedClasses,
+                makes = cachedMakes,
+                bodyTypes = cachedBodyTypes,
+                bitmap = crop
+            )
+        }
+    }
+
+    private fun resolveActiveGroundDecision(
+        mmrRes: CaptureCvOnnxRunners.MmrRunOutput?,
+        cocoClass: Int?,
+        isTacticalApc: Boolean
+    ): CaptureCvPolicy.HierarchicalMmrDecision {
+        val match = mmrRes?.prototypeMatch
+        return if (mmrRes != null && mmrRes.isPrototypeV4 && match != null) {
+            CaptureCvPolicy.resolvePrototypeMmrDecision(
+                match = match,
+                classes = cachedClasses,
+                makeConf = mmrRes.makeConfidence,
+                bestMake = mmrRes.bestMake,
+                bodyConf = mmrRes.bodyConfidence,
+                bestBodyType = mmrRes.bestBodyType,
+                yearEst = mmrRes.yearEst,
+                bgProb = mmrRes.bgProb,
+                minCosine = cachedGroundMinCosine,
+                minMargin = cachedGroundMinMargin,
+                maxBgProb = cachedGroundMaxBgProb,
+                isTacticalApc = isTacticalApc
+            )
+        } else {
+            CaptureCvPolicy.resolveHierarchicalMmrDecision(
+                preds = mmrRes?.preds.orEmpty(),
+                makeConf = mmrRes?.makeConfidence ?: 0f,
+                bestMake = mmrRes?.bestMake.orEmpty(),
+                bodyConf = mmrRes?.bodyConfidence ?: 0f,
+                bestBodyType = mmrRes?.bestBodyType.orEmpty(),
+                yoloxCocoClass = if (cachedSceneIsV4) null else cocoClass
+            )
+        }
     }
 
     /**
@@ -641,16 +905,24 @@ object CaptureCvAnalyzer {
             )
         }
 
-        // Stage 1: Upright scene detector first
+        // Stage 1: Upright scene detector first (cv4 D-FINE 6-class or cv3 YOLOX-Nano fallback)
         val sceneObjs = cachedSceneSession?.let { sceneSess ->
-            runCatching { CaptureCvOnnxRunners.detectSceneObjects(env, sceneSess, bitmap) }.getOrDefault(emptyList())
+            runCatching { runActiveSceneDetector(env, sceneSess, bitmap) }.getOrDefault(emptyList())
         }.orEmpty()
+
+        val liveNowMs = System.currentTimeMillis()
+        val liveFrameIdx = liveLabelTracker.nextFrameIndex(liveNowMs)
+        val mmrSess = cachedMmrSession
+        val airSess = cachedAircraftSession
+        val airBank = cachedAircraftPrototypeBank
+        var classifiedLiveTargets = 0
 
         for (o in sceneObjs.take(6)) {
             val x1n = (o.x1 / w).coerceIn(0f, 1f)
             val y1n = (o.y1 / h).coerceIn(0f, 1f)
             val x2n = (o.x2 / w).coerceIn(0f, 1f)
             val y2n = (o.y2 / h).coerceIn(0f, 1f)
+            val normBox = CaptureCvPolicy.NormBox(x1n, y1n, x2n, y2n)
             val depthDist = depthMap?.let { dm ->
                 CaptureCvPolicy.sampleBoxInteriorMedianM(
                     dm.data,
@@ -672,10 +944,80 @@ object CaptureCvAnalyzer {
             val distM = depthDist ?: cachedRangefinderSession?.let { rfSess ->
                 runCatching { CaptureCvOnnxRunners.predictRangefinder(env, rfSess, bitmap, o, fPx).first }.getOrNull()
             }
-            val lbl = when (o.kind) {
+            val fallbackLbl = when (o.kind) {
                 "PERSON" -> "Person"
+                "TACTICAL_APC" -> "APC"
+                "HELICOPTER" -> "Helicopter"
+                "DRONE" -> "Drone"
                 "AIRCRAFT" -> "Aircraft"
-                else -> if (o.cocoClass == 5 || o.cocoClass == 7) "Truck/Van" else "Vehicle"
+                else -> if (!cachedSceneIsV4 && (o.cocoClass == 5 || o.cocoClass == 7)) "Truck/Van" else "Vehicle"
+            }
+            val isGroundClassifiable = o.kind == "VEHICLE" || o.kind == "TACTICAL_APC"
+            val isAirClassifiable = o.kind == "AIRCRAFT" || o.kind == "HELICOPTER" || o.kind == "DRONE"
+            var lbl = fallbackLbl
+            if (isGroundClassifiable && mmrSess != null) {
+                if (classifiedLiveTargets < 2 && liveLabelTracker.shouldClassify(normBox, o.kind, liveFrameIdx, liveNowMs)) {
+                    classifiedLiveTargets++
+                    val crop = CaptureCvOnnxRunners.cropWithMargin(
+                        bitmap, o.x1.toInt(), o.y1.toInt(), o.x2.toInt(), o.y2.toInt(), 0.06f, 0.06f
+                    )
+                    val vehColor = estimateDominantBodyColor(crop)
+                    val mmrRes = runCatching { runActiveGroundMmr(env, mmrSess, crop) }.getOrNull()
+                    if (crop !== bitmap) crop.recycle()
+                    val decision = resolveActiveGroundDecision(mmrRes, o.cocoClass, o.kind == "TACTICAL_APC")
+                    if (decision.rejectedAsBackground) continue
+                    val candLbl = CaptureCvPolicy.formatLiveVehicleBadgeLabel(
+                        kind = o.kind,
+                        make = decision.make,
+                        model = decision.model,
+                        year = decision.year,
+                        bodyType = decision.bodyType,
+                        color = vehColor,
+                        cocoClass = if (cachedSceneIsV4) null else o.cocoClass
+                    )
+                    lbl = liveLabelTracker.observeClassification(
+                        normBox, o.kind, candLbl, fallbackLbl, liveFrameIdx, liveNowMs
+                    )
+                } else {
+                    lbl = liveLabelTracker.cachedLabel(normBox, o.kind, fallbackLbl, liveNowMs)
+                }
+            } else if (isAirClassifiable && airSess != null && airBank != null) {
+                if (classifiedLiveTargets < 2 && liveLabelTracker.shouldClassify(normBox, o.kind, liveFrameIdx, liveNowMs)) {
+                    classifiedLiveTargets++
+                    val crop = CaptureCvOnnxRunners.cropWithMargin(
+                        bitmap, o.x1.toInt(), o.y1.toInt(), o.x2.toInt(), o.y2.toInt(), 0.08f, 0.08f
+                    )
+                    val airRes = runCatching {
+                        CaptureCvOnnxRunners.runAircraftV4(
+                            env = env,
+                            session = airSess,
+                            inputSize = cachedAircraftInputSize,
+                            prototypeBank = airBank,
+                            classes = cachedAircraftClasses,
+                            airframeTypes = cachedAircraftTypes,
+                            manufacturers = cachedAircraftMfrs,
+                            bitmap = crop,
+                            minCosine = cachedAircraftMinCosine,
+                            minMargin = cachedAircraftMinMargin,
+                            maxBgProb = cachedAircraftMaxBgProb
+                        )
+                    }.getOrNull()
+                    if (crop !== bitmap) crop.recycle()
+                    val candLbl = if (airRes != null) {
+                        CaptureCvPolicy.formatLiveAircraftBadgeLabel(
+                            kind = o.kind,
+                            airframeType = airRes.airframeType,
+                            model = if (airRes.accepted) airRes.model else ""
+                        )
+                    } else {
+                        fallbackLbl
+                    }
+                    lbl = liveLabelTracker.observeClassification(
+                        normBox, o.kind, candLbl, fallbackLbl, liveFrameIdx, liveNowMs
+                    )
+                } else {
+                    lbl = liveLabelTracker.cachedLabel(normBox, o.kind, fallbackLbl, liveNowMs)
+                }
             }
             out += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
                 x1Norm = x1n,
@@ -691,7 +1033,7 @@ object CaptureCvAnalyzer {
         // Stage 2: Two-stage Vehicle-ROI ALPR cascade (+ strict close-up tailgate exception)
         cachedDetSession?.let { plateDet ->
             val ocrSess = cachedOcrSession
-            val vehicleBoxes = sceneObjs.filter { it.kind == "VEHICLE" }
+            val vehicleBoxes = sceneObjs.filter { it.kind == "VEHICLE" || it.kind == "TACTICAL_APC" }
             val hasAnyPerson = sceneObjs.any { it.kind == "PERSON" }
             val rawPlateCands = ArrayList<CaptureCvPolicy.LivePlateCandidate>()
 
@@ -889,6 +1231,8 @@ object CaptureCvAnalyzer {
         var model = ""
         var year = ""
         var bodyType = ""
+        var aircraftType = ""
+        var aircraftModel = ""
         var mmrConf = 0f
         var makeConf = 0f
         var estDistM: Double? = null
@@ -913,7 +1257,7 @@ object CaptureCvAnalyzer {
 
                 // Stage 1: Upright multi-entity Scene Detector + optional dense metric depth
                 val sceneObjs = cachedSceneSession?.let { s ->
-                    runCatching { CaptureCvOnnxRunners.detectSceneObjects(env, s, bitmap) }.getOrDefault(emptyList())
+                    runCatching { runActiveSceneDetector(env, s, bitmap) }.getOrDefault(emptyList())
                 }.orEmpty()
                 val depthMap = cachedDepthSession?.let { depthSess ->
                     runCatching {
@@ -1002,7 +1346,7 @@ object CaptureCvAnalyzer {
                             }
                         }
                         when (o.kind) {
-                            "VEHICLE" -> {
+                            "VEHICLE", "TACTICAL_APC" -> {
                                 val cropRect = CaptureCvPolicy.cropRectWithMargin(
                                     bitmap.width,
                                     bitmap.height,
@@ -1015,22 +1359,11 @@ object CaptureCvAnalyzer {
                                 )
                                 val crop = Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
                                 val vehColor = estimateDominantBodyColor(crop)
-                                val mmrRes = runCatching {
-                                    CaptureCvOnnxRunners.runVehicleMmr(
-                                        env, mmr, cachedMmrInputSize, cachedClasses, cachedMakes, cachedBodyTypes, crop
-                                    )
-                                }.getOrNull()
+                                val mmrRes = runCatching { runActiveGroundMmr(env, mmr, crop) }.getOrNull()
                                 val localPb = runCatching { CaptureCvOnnxRunners.detectPlateBox(env, det, crop) }.getOrNull()
                                 if (crop !== bitmap) crop.recycle()
 
-                                val decision = CaptureCvPolicy.resolveHierarchicalMmrDecision(
-                                    preds = mmrRes?.preds.orEmpty(),
-                                    makeConf = mmrRes?.makeConfidence ?: 0f,
-                                    bestMake = mmrRes?.bestMake.orEmpty(),
-                                    bodyConf = mmrRes?.bodyConfidence ?: 0f,
-                                    bestBodyType = mmrRes?.bestBodyType.orEmpty(),
-                                    yoloxCocoClass = o.cocoClass
-                                )
+                                val decision = resolveActiveGroundDecision(mmrRes, o.cocoClass, o.kind == "TACTICAL_APC")
                                 if (decision.rejectedAsBackground) continue
 
                                 val detId = "veh-${vehIdx++}"
@@ -1059,7 +1392,7 @@ object CaptureCvAnalyzer {
 
                                 val ent = DetectedFrameEntity(
                                     detId = detId,
-                                    kind = "VEHICLE",
+                                    kind = o.kind,
                                     x1Norm = x1n,
                                     y1Norm = y1n,
                                     x2Norm = x2n,
@@ -1132,23 +1465,78 @@ object CaptureCvAnalyzer {
                                     periocularEmbedding128 = pPeri
                                 )
                             }
-                            "AIRCRAFT" -> {
+                            "AIRCRAFT", "HELICOPTER", "DRONE" -> {
+                                val airSess = cachedAircraftSession
+                                val airBank = cachedAircraftPrototypeBank
+                                var resAirType = when (o.kind) {
+                                    "HELICOPTER" -> "Helicopter"
+                                    "DRONE" -> "Drone"
+                                    else -> "Aircraft"
+                                }
+                                var resAirMfr = ""
+                                var resAirModel = ""
+                                var resAirConf = 0f
+                                var resAirEmb: FloatArray? = null
+                                if (airSess != null && airBank != null) {
+                                    val crop = CaptureCvOnnxRunners.cropWithMargin(
+                                        bitmap, o.x1.toInt(), o.y1.toInt(), o.x2.toInt(), o.y2.toInt(), 0.08f, 0.08f
+                                    )
+                                    val airRes = runCatching {
+                                        CaptureCvOnnxRunners.runAircraftV4(
+                                            env = env,
+                                            session = airSess,
+                                            inputSize = cachedAircraftInputSize,
+                                            prototypeBank = airBank,
+                                            classes = cachedAircraftClasses,
+                                            airframeTypes = cachedAircraftTypes,
+                                            manufacturers = cachedAircraftMfrs,
+                                            bitmap = crop,
+                                            minCosine = cachedAircraftMinCosine,
+                                            minMargin = cachedAircraftMinMargin,
+                                            maxBgProb = cachedAircraftMaxBgProb
+                                        )
+                                    }.getOrNull()
+                                    if (crop !== bitmap) crop.recycle()
+                                    if (airRes != null) {
+                                        if (airRes.airframeType.isNotBlank()) resAirType = airRes.airframeType
+                                        resAirMfr = airRes.manufacturer
+                                        if (airRes.accepted) {
+                                            resAirModel = airRes.model
+                                            resAirConf = airRes.topCosine
+                                        }
+                                        resAirEmb = airRes.embedding
+                                    }
+                                }
                                 detectedEntities += DetectedFrameEntity(
                                     detId = "air-${airIdx++}",
-                                    kind = "AIRCRAFT",
+                                    kind = o.kind,
                                     x1Norm = x1n,
                                     y1Norm = y1n,
                                     x2Norm = x2n,
                                     y2Norm = y2n,
-                                    confidence = o.score
+                                    confidence = o.score,
+                                    rangefinderM = rfPred?.first,
+                                    rangefinderSigmaM = rfPred?.second,
+                                    vehicleMake = resAirMfr,
+                                    vehicleModel = resAirModel,
+                                    vehicleBodyType = resAirType,
+                                    mmrConfidence = resAirConf,
+                                    embedding128 = resAirEmb
                                 )
+                                if (aircraftModel.isBlank() && resAirModel.isNotBlank()) {
+                                    aircraftType = resAirType
+                                    aircraftModel = resAirModel
+                                    if (emb == null && resAirEmb != null) emb = resAirEmb
+                                } else if (aircraftType.isBlank()) {
+                                    aircraftType = resAirType
+                                }
                             }
                         }
                     }
                 }
 
-                // Close-up tailgate exception (when YOLOX finds no VEHICLE and no PERSON) or legacy cv1 ALPR
-                val hasAnyVehicle = sceneObjs.any { it.kind == "VEHICLE" }
+                // Close-up tailgate exception (when scene detector finds no VEHICLE and no PERSON) or legacy cv1 ALPR
+                val hasAnyVehicle = sceneObjs.any { it.kind == "VEHICLE" || it.kind == "TACTICAL_APC" }
                 if (!hasAnyVehicle) {
                     runCatching {
                         if (hasSceneModel) {
@@ -1189,19 +1577,10 @@ object CaptureCvAnalyzer {
                     )
                 if (allowFullFrameMmr) {
                     runCatching {
-                        val mmrRes = CaptureCvOnnxRunners.runVehicleMmr(
-                            env, mmr, cachedMmrInputSize, cachedClasses, cachedMakes, cachedBodyTypes, bitmap
-                        )
+                        val mmrRes = runActiveGroundMmr(env, mmr, bitmap)
                         topPreds = mmrRes.preds
                         emb = mmrRes.embedding
-                        val decision = CaptureCvPolicy.resolveHierarchicalMmrDecision(
-                            preds = mmrRes.preds,
-                            makeConf = mmrRes.makeConfidence,
-                            bestMake = mmrRes.bestMake,
-                            bodyConf = mmrRes.bodyConfidence,
-                            bestBodyType = mmrRes.bestBodyType,
-                            yoloxCocoClass = null
-                        )
+                        val decision = resolveActiveGroundDecision(mmrRes, null, isTacticalApc = false)
                         if (!decision.rejectedAsBackground) {
                             make = decision.make
                             model = decision.model
@@ -1264,7 +1643,9 @@ object CaptureCvAnalyzer {
                         matchedPriorShotId = priorMatch?.first?.shotId,
                         matchedPriorSimilarity = priorMatch?.second ?: 0f,
                         usedOnnxPack = usedOnnx,
-                        detectedEntities = detectedEntities
+                        detectedEntities = detectedEntities,
+                        aircraftType = aircraftType,
+                        aircraftModel = aircraftModel
                     )
                 }
             }
@@ -1294,7 +1675,9 @@ object CaptureCvAnalyzer {
             matchedPriorShotId = priorMatch?.first?.shotId,
             matchedPriorSimilarity = priorMatch?.second ?: 0f,
             usedOnnxPack = usedOnnx,
-            detectedEntities = detectedEntities
+            detectedEntities = detectedEntities,
+            aircraftType = aircraftType,
+            aircraftModel = aircraftModel
         )
     }
 }

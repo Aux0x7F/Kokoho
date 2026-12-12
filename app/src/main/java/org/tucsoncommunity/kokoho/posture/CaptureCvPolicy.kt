@@ -18,10 +18,20 @@ object CaptureCvPolicy {
 
     private val NEGATIVE_TOKENS = setOf(
         "NOT_A_VEHICLE",
+        "NOT_AN_AIRCRAFT",
         "BACKGROUND",
         "NON_VEHICLE",
+        "NON_AIRCRAFT",
         "NONE",
         "UNKNOWN"
+    )
+
+    private val TACTICAL_APC_BODY_TOKENS = setOf(
+        "APC", "MRAP", "ARMORED", "ARMORED_VEHICLE"
+    )
+
+    private val MILITARY_GROUND_BODY_TOKENS = setOf(
+        "MILITARY", "TACTICAL", "TANK", "IFV", "HMMWV", "JLTV"
     )
 
     data class NormBox(
@@ -302,6 +312,318 @@ object CaptureCvPolicy {
             makeConfidence = 0f,
             widthM = null
         )
+    }
+
+    /**
+     * Open-set prototype-bank Ground VMMR v4 decision:
+     * 1. Rejects when `bgProb >= maxBgProb` or matched class is a negative/background token.
+     * 2. Accepts full Make + Model + Year strictly when [CapturePrototypeBank.acceptsOpenSet] holds.
+     * 3. Falls back cleanly to make-only (`makeConf >= 0.62`) or body-type-only (`bodyConf >= 0.55`)
+     *    when open-set cosine or margin abstains, never hallucinating a model.
+     */
+    internal fun resolvePrototypeMmrDecision(
+        match: CapturePrototypeBank.MatchResult,
+        classes: List<CaptureCvOnnxRunners.ClassEntry>,
+        makeConf: Float,
+        bestMake: String,
+        bodyConf: Float,
+        bestBodyType: String,
+        yearEst: Float? = null,
+        bgProb: Float = 0f,
+        minCosine: Float = CapturePrototypeBank.DEFAULT_MIN_COSINE,
+        minMargin: Float = CapturePrototypeBank.DEFAULT_MIN_MARGIN,
+        maxBgProb: Float = CapturePrototypeBank.DEFAULT_MAX_BG_PROB,
+        isTacticalApc: Boolean = false
+    ): HierarchicalMmrDecision {
+        if (bgProb >= maxBgProb) {
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = true,
+                make = "",
+                model = "",
+                year = "",
+                bodyType = "",
+                mmrConfidence = 0f,
+                makeConfidence = 0f,
+                widthM = null
+            )
+        }
+        val matchedEntry = classes.getOrNull(match.classIdx)
+        if (matchedEntry != null &&
+            (isNegativeClassToken(matchedEntry.make) || isNegativeClassToken(matchedEntry.model))
+        ) {
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = true,
+                make = "",
+                model = "",
+                year = "",
+                bodyType = "",
+                mmrConfidence = 0f,
+                makeConfidence = 0f,
+                widthM = null
+            )
+        }
+
+        val cleanMake = bestMake.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val cleanBody = bestBodyType.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val fallbackBody = when {
+            bodyConf >= 0.55f && cleanBody.isNotEmpty() -> cleanBody
+            isTacticalApc -> "APC"
+            else -> ""
+        }
+
+        if (matchedEntry != null && CapturePrototypeBank.acceptsOpenSet(match, minCosine, minMargin, bgProb, maxBgProb)) {
+            val resolvedYear = matchedEntry.year.trim().ifBlank {
+                yearEst?.takeIf { it.isFinite() && it in 1990f..2027f }?.roundToInt()?.toString().orEmpty()
+            }
+            val resolvedBody = matchedEntry.bodyType.trim().takeIf { !isNegativeClassToken(it) }
+                ?: fallbackBody
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = false,
+                make = matchedEntry.make.trim(),
+                model = matchedEntry.model.trim(),
+                year = resolvedYear,
+                bodyType = resolvedBody,
+                mmrConfidence = match.topCosine.coerceIn(0f, 1f),
+                makeConfidence = max(makeConf, match.topCosine.coerceIn(0f, 1f)),
+                widthM = matchedEntry.widthM
+            )
+        }
+
+        if (makeConf >= 0.62f && cleanMake.isNotEmpty()) {
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = false,
+                make = cleanMake,
+                model = "",
+                year = "",
+                bodyType = fallbackBody,
+                mmrConfidence = match.topCosine.coerceIn(0f, 1f),
+                makeConfidence = makeConf,
+                widthM = matchedEntry?.widthM
+            )
+        }
+
+        return HierarchicalMmrDecision(
+            rejectedAsBackground = false,
+            make = "",
+            model = "",
+            year = "",
+            bodyType = fallbackBody,
+            mmrConfidence = 0f,
+            makeConfidence = 0f,
+            widthM = null
+        )
+    }
+
+    /**
+     * Formats the live HUD bounding-box label (before the overlay appends ` · <distance> ft`)
+     * for `VEHICLE` and `TACTICAL_APC` detections:
+     * - Confident civilian vehicle: `Vehicle · 2014 Mazda CX-5` (HUD renders `Vehicle · 2014 Mazda CX-5 · 8 ft`)
+     * - Confident tactical APC: `APC · Lenco BearCat` (HUD renders `APC · Lenco BearCat · 45 ft`)
+     * - Confident military vehicle: `Military · Oshkosh JLTV`
+     * - Abstaining vehicle: `Vehicle` (or `White Van` when body color + body type are known)
+     */
+    fun formatLiveVehicleBadgeLabel(
+        kind: String,
+        make: String,
+        model: String,
+        year: String = "",
+        bodyType: String = "",
+        color: String = "",
+        cocoClass: Int? = null
+    ): String {
+        val cleanMake = make.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val cleanModel = model.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val cleanYear = year.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val cleanBody = bodyType.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val cleanColor = color.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val bodyUp = cleanBody.uppercase().replace(' ', '_').replace('-', '_')
+        val isApcKind = kind.equals("TACTICAL_APC", ignoreCase = true)
+        val isApcBody = bodyUp in TACTICAL_APC_BODY_TOKENS
+        val isMilBody = bodyUp in MILITARY_GROUND_BODY_TOKENS
+
+        val prefix = when {
+            isApcBody -> "APC"
+            isMilBody -> "Military"
+            isApcKind -> "APC"
+            else -> "Vehicle"
+        }
+
+        if (cleanMake.isNotEmpty() && cleanModel.isNotEmpty()) {
+            val mm = if (cleanModel.startsWith(cleanMake, ignoreCase = true)) {
+                cleanModel
+            } else {
+                "$cleanMake $cleanModel"
+            }
+            val includeYear = cleanYear.isNotEmpty() && prefix == "Vehicle"
+            return if (includeYear) "$prefix · $cleanYear $mm" else "$prefix · $mm"
+        }
+        if (cleanMake.isNotEmpty()) {
+            return if (cleanBody.isNotEmpty() &&
+                !cleanBody.equals("Vehicle", ignoreCase = true) &&
+                !cleanBody.equals(prefix, ignoreCase = true)
+            ) {
+                "$prefix · $cleanMake $cleanBody"
+            } else {
+                "$prefix · $cleanMake"
+            }
+        }
+        if (prefix != "Vehicle") return prefix
+        if (cleanColor.isNotEmpty() && cleanBody.isNotEmpty() && !cleanBody.equals("Vehicle", ignoreCase = true)) {
+            return "$cleanColor $cleanBody"
+        }
+        if (cocoClass == 5 || cocoClass == 7) return "Truck/Van"
+        return "Vehicle"
+    }
+
+    /**
+     * Formats the live HUD bounding-box label (before the overlay appends optional ` · <distance> ft`)
+     * for `AIRCRAFT`, `HELICOPTER`, and `DRONE` detections:
+     * - Confident: `<Aircraft type> · <Model>` (e.g., `Helicopter · AS350`, `Military Jet · A-10`)
+     * - Abstaining: `Helicopter`, `Aircraft`, or `Drone`
+     */
+    fun formatLiveAircraftBadgeLabel(
+        kind: String,
+        airframeType: String,
+        model: String
+    ): String {
+        val cleanType = airframeType.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val typeLabel = cleanType.ifEmpty {
+            when (kind.trim().uppercase()) {
+                "HELICOPTER" -> "Helicopter"
+                "DRONE" -> "Drone"
+                else -> "Aircraft"
+            }
+        }
+        val cleanModel = model.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        return if (cleanModel.isNotEmpty()) "$typeLabel · $cleanModel" else typeLabel
+    }
+
+    /**
+     * 2-frame temporal hysteresis + IoU box cache for live HUD classification labels so live
+     * viewfinder boxes stay smooth and never flicker between frames.
+     */
+    class LiveLabelHysteresisTracker(
+        private val minHitsToCommit: Int = 2,
+        private val maxAgeMs: Long = 2_500L,
+        private val minIou: Float = 0.35f,
+        private val classifyEveryNFrames: Int = 2
+    ) {
+        private data class Track(
+            var box: NormBox,
+            var kind: String,
+            var committedLabel: String,
+            var pendingLabel: String,
+            var pendingHits: Int,
+            var lastClassifiedFrame: Long,
+            var lastSeenMs: Long
+        )
+
+        private val tracks = ArrayList<Track>()
+        private var frameCounter: Long = 0L
+
+        @Synchronized
+        fun reset() {
+            tracks.clear()
+            frameCounter = 0L
+        }
+
+        @Synchronized
+        fun nextFrameIndex(nowMs: Long = System.currentTimeMillis()): Long {
+            frameCounter++
+            tracks.removeAll { nowMs - it.lastSeenMs > maxAgeMs }
+            return frameCounter
+        }
+
+        private fun findBestTrack(box: NormBox, kind: String): Track? {
+            var best: Track? = null
+            var bestIou = minIou
+            for (t in tracks) {
+                if (!kindsCompatible(t.kind, kind)) continue
+                val iou = normBoxIou(t.box, box)
+                if (iou >= bestIou) {
+                    bestIou = iou
+                    best = t
+                }
+            }
+            return best
+        }
+
+        private fun kindsCompatible(a: String, b: String): Boolean {
+            if (a.equals(b, ignoreCase = true)) return true
+            val ground = setOf("VEHICLE", "TACTICAL_APC")
+            val air = setOf("AIRCRAFT", "HELICOPTER", "DRONE")
+            val ua = a.uppercase()
+            val ub = b.uppercase()
+            return (ua in ground && ub in ground) || (ua in air && ub in air)
+        }
+
+        @Synchronized
+        fun shouldClassify(
+            box: NormBox,
+            kind: String,
+            frameIdx: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            val t = findBestTrack(box, kind) ?: return true
+            t.box = box
+            t.lastSeenMs = nowMs
+            if (t.pendingHits > 0 && t.pendingHits < minHitsToCommit) return true
+            return (frameIdx - t.lastClassifiedFrame) >= classifyEveryNFrames.coerceAtLeast(1)
+        }
+
+        @Synchronized
+        fun cachedLabel(box: NormBox, kind: String, fallbackLabel: String, nowMs: Long = System.currentTimeMillis()): String {
+            val t = findBestTrack(box, kind) ?: return fallbackLabel
+            t.box = box
+            t.lastSeenMs = nowMs
+            return t.committedLabel.ifBlank { fallbackLabel }
+        }
+
+        @Synchronized
+        fun observeClassification(
+            box: NormBox,
+            kind: String,
+            candidateLabel: String,
+            fallbackLabel: String,
+            frameIdx: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): String {
+            val existing = findBestTrack(box, kind)
+            if (existing == null) {
+                val initialCommitted = if (minHitsToCommit <= 1) candidateLabel else fallbackLabel
+                val initialPendingHits = if (candidateLabel == initialCommitted) 0 else 1
+                tracks += Track(
+                    box = box,
+                    kind = kind,
+                    committedLabel = initialCommitted,
+                    pendingLabel = candidateLabel,
+                    pendingHits = initialPendingHits,
+                    lastClassifiedFrame = frameIdx,
+                    lastSeenMs = nowMs
+                )
+                return initialCommitted
+            }
+            existing.box = box
+            existing.kind = kind
+            existing.lastClassifiedFrame = frameIdx
+            existing.lastSeenMs = nowMs
+            if (candidateLabel == existing.committedLabel) {
+                existing.pendingLabel = candidateLabel
+                existing.pendingHits = 0
+                return existing.committedLabel
+            }
+            if (candidateLabel == existing.pendingLabel) {
+                existing.pendingHits++
+            } else {
+                existing.pendingLabel = candidateLabel
+                existing.pendingHits = 1
+            }
+            if (existing.pendingHits >= minHitsToCommit) {
+                existing.committedLabel = candidateLabel
+                existing.pendingHits = 0
+            }
+            return existing.committedLabel
+        }
     }
 
     /**

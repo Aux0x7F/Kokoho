@@ -49,6 +49,23 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.reconcileColocated
  * synthesis adapter.
  */
 object KokohoGraphIngestAdapter {
+    internal const val PRINTER_CORROBORATION_MAX_DIST_M = 80.0
+    internal const val PRINTER_CORROBORATION_MAX_DT_MS = 60_000L
+
+    internal fun hasColocatedPrinterCorroboration(
+        printerLat: Double?,
+        printerLon: Double?,
+        printerTsMs: Long,
+        anchors: List<Triple<Double?, Double?, Long>>
+    ): Boolean {
+        if (anchors.isEmpty()) return false
+        return anchors.any { (aLat, aLon, aTs) ->
+            abs(printerTsMs - aTs) <= PRINTER_CORROBORATION_MAX_DT_MS &&
+                (printerLat == null || printerLon == null || aLat == null || aLon == null ||
+                    haversineMeters(printerLat, printerLon, aLat, aLon) <= PRINTER_CORROBORATION_MAX_DIST_M)
+        }
+    }
+
     internal fun runGraphFusionPass(
         context: Context,
         nowMs: Long,
@@ -227,24 +244,44 @@ object KokohoGraphIngestAdapter {
                 }
             }
         }
-        // Pre-identify active fleet router coordinates so standalone Patrol MDTs know whether to embark or anchor
+        // Pre-identify active fleet routers, attested agency emitters, bodycams, and tactical radios
+        // so Patrol MDTs know whether to embark/anchor and standalone Zebra/TI BLE printers require
+        // colocated corroboration (<= 80 m and <= 60 s) before promotion into citation printer observations.
         val activeRouterCoords = ArrayList<Pair<Double, Double>>()
+        val printerCorroboratingAnchors = ArrayList<Triple<Double?, Double?, Long>>()
         for (snap in localDevices) {
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
             val grp = KokohoSignatures.routerRadioGroupKey(normMac)
             if (normMac in droneNormMacs || grp in droneGroupKeys) continue
-            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name)) continue
+            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name, snap.vendor)) continue
             if (KokohoSignatures.isFacilityCandidate(normMac, snap.name)) continue
             if (KokohoSignatures.isTierBInvestigativeOuiOnly(normMac) && !KokohoSignatures.isExplicitAgencyOrTacticalSsid(snap.name, normMac)) continue
-            if (KokohoSignatures.matchOui(normMac, snap.name) != null ||
+            val isFleetOrAgencyEmitter = KokohoSignatures.isAttestedAgencySubblock(normMac) ||
+                KokohoSignatures.matchOui(normMac, snap.name) != null ||
                 KokohoSignatures.matchOuiOrSsid(normMac, snap.name, snap.vendor, hasRemoteId = false) != null
-            ) {
+            if (isFleetOrAgencyEmitter) {
                 val freshLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
                 val rLat = snap.broadcast?.lat ?: snap.lastPosition?.lat ?: snap.bestPosition?.lat ?: freshLoc?.latitude
                 val rLon = snap.broadcast?.lon ?: snap.lastPosition?.lon ?: snap.bestPosition?.lon ?: freshLoc?.longitude
                 if (rLat != null && rLon != null) {
                     activeRouterCoords += (rLat to rLon)
                 }
+                printerCorroboratingAnchors += Triple(rLat, rLon, snap.lastSeen)
+            }
+        }
+        for (tk in preindexedTacticalKits) {
+            val tkIsPrinter = tk.bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
+                KokohoSignatures.isZebraCitationPrinter(tk.normMac, tk.snap.name, tk.snap.vendor)
+            if (tkIsPrinter) continue
+            val tkIsRandomStaticBle = tk.snap.advert?.isBle == true && KokohoSignatures.isRandomStaticBleMac(tk.normMac)
+            val tkIsRadio = !tkIsRandomStaticBle && (
+                tk.bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                    MOTOROLA_APX_PORTABLE_REGEX.containsMatchIn("${tk.snap.name.orEmpty()} ${tk.snap.vendor.orEmpty()}")
+                )
+            val tkIsBodycam = tk.bleKind == KokohoSignatures.BleTacticalKind.AXON_BODYCAM ||
+                KokohoSignatures.isAxonOrAgencyAgnosticAccessory(tk.normMac, tk.snap.name, tk.snap.vendor, tk.snap.advert)
+            if (tkIsRadio || tkIsBodycam) {
+                printerCorroboratingAnchors += Triple(tk.lat, tk.lon, tk.snap.lastSeen)
             }
         }
 
@@ -375,7 +412,7 @@ object KokohoGraphIngestAdapter {
             val isWatched = KokohoSignatures.isEntityWatched(context, deterministicUuidV5("hw:mac:$groupKey"))
             val isStaticFamiliar = !isWatched && KokohoSignatures.isStaticBaselineRouter(context, normMac, obsLat, obsLon)
             val isDisconfirmingInfra = !isWatched && (
-                KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name) ||
+                KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name, snap.vendor) ||
                     KokohoSignatures.isStationaryOrCommercialRouterGroup(groupSnaps, context)
                 )
             if (isDisconfirmingInfra) {
@@ -430,6 +467,20 @@ object KokohoGraphIngestAdapter {
                 }
                 if (isPrinter && KokohoSignatures.isDesktopOrRetailZebraPrinter(snap.name, snap.vendor)) {
                     continue
+                }
+                if (isPrinter) {
+                    val hasCorroboratingEmitter = hasColocatedPrinterCorroboration(
+                        printerLat = obsLat,
+                        printerLon = obsLon,
+                        printerTsMs = snap.lastSeen,
+                        anchors = printerCorroboratingAnchors
+                    )
+                    if (!hasCorroboratingEmitter) {
+                        // Standalone retail/warehouse Zebra or TI BLE/Wi-Fi printer without colocated
+                        // fleet router, tactical radio, bodycam, or attested agency emitter (<= 80 m, <= 60 s):
+                        // remain cached passively in DeviceRegistry without alerting or uploading.
+                        continue
+                    }
                 }
                 if (isPrinter && !hasColocatedRouter &&
                     snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.WIFI &&

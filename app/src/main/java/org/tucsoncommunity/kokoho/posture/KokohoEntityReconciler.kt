@@ -58,6 +58,53 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.buildFallbackDeriv
  * deduplication and merging.
  */
 object KokohoEntityReconciler {
+    internal fun isStandalonePrinterOnlyConstituents(constituentKeys: Collection<String>, activePlate: String?): Boolean {
+        if (!activePlate.isNullOrBlank() || constituentKeys.isEmpty()) return false
+        return constituentKeys.all { k ->
+            k.trim().startsWith("hw:kit:printer:", ignoreCase = true)
+        }
+    }
+
+    internal fun hasColocatedPrinterCorroborationInScene(
+        entityLat: Double?,
+        entityLon: Double?,
+        entityTsMs: Long,
+        evaluated: Map<String, EvaluatedThreat>,
+        snapshotsByNormMac: Map<String, DeviceRegistry.Snapshot>
+    ): Boolean {
+        val corroboratedByEvaluated = evaluated.values.any { other ->
+            !other.isAircraft && !other.isDrone &&
+                !isFacilityEvaluatedThreat(other) &&
+                !isStandalonePrinterOnlyConstituents(other.evidenceSources.map { it.facetKey }, other.activePlate) &&
+                abs(other.updatedAtMs - entityTsMs) <= KokohoGraphIngestAdapter.PRINTER_CORROBORATION_MAX_DT_MS &&
+                (entityLat == null || entityLon == null || other.lat == null || other.lon == null ||
+                    haversineMeters(entityLat, entityLon, other.lat, other.lon) <= KokohoGraphIngestAdapter.PRINTER_CORROBORATION_MAX_DIST_M)
+        }
+        if (corroboratedByEvaluated) return true
+        return snapshotsByNormMac.values.any { snap ->
+            val nm = KokohoSignatures.normalizeMac(snap.mac)
+            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(nm, snap.name, snap.vendor)) return@any false
+            val bleKind = KokohoSignatures.classifyBleTacticalPayload(snap.advert)
+            val isPrinter = bleKind == KokohoSignatures.BleTacticalKind.ZEBRA_PRINTER ||
+                KokohoSignatures.isZebraCitationPrinter(nm, snap.name, snap.vendor)
+            if (isPrinter) return@any false
+            val isCorroborating = KokohoSignatures.isAttestedAgencySubblock(nm) ||
+                (!KokohoSignatures.isFacilityCandidate(nm, snap.name) && (
+                    KokohoSignatures.matchOui(nm, snap.name) != null ||
+                        KokohoSignatures.matchOuiOrSsid(nm, snap.name, snap.vendor, hasRemoteId = false) != null
+                    )) ||
+                bleKind == KokohoSignatures.BleTacticalKind.AXON_BODYCAM ||
+                bleKind == KokohoSignatures.BleTacticalKind.MOTOROLA_RADIO ||
+                KokohoSignatures.isAxonOrAgencyAgnosticAccessory(nm, snap.name, snap.vendor, snap.advert)
+            if (!isCorroborating) return@any false
+            if (abs(snap.lastSeen - entityTsMs) > KokohoGraphIngestAdapter.PRINTER_CORROBORATION_MAX_DT_MS) return@any false
+            val sLat = snap.broadcast?.lat ?: snap.lastPosition?.lat ?: snap.bestPosition?.lat
+            val sLon = snap.broadcast?.lon ?: snap.lastPosition?.lon ?: snap.bestPosition?.lon
+            entityLat == null || entityLon == null || sLat == null || sLon == null ||
+                haversineMeters(entityLat, entityLon, sLat, sLon) <= KokohoGraphIngestAdapter.PRINTER_CORROBORATION_MAX_DIST_M
+        }
+    }
+
     internal fun reconcileSingleGraphEntity(
         context: Context,
         nowMs: Long,
@@ -219,6 +266,24 @@ object KokohoEntityReconciler {
             val entityAltFtAgl = synth.entityAltFtAgl
             val isFacilityEntity = synth.isFacilityEntity
             val effectiveWhatCode = synth.effectiveWhatCode
+
+            // Guard on standalone uncorroborated Zebra/TI BLE printer entities (`hw:kit:printer:*`):
+            // require colocated corroboration (fleet router, tactical radio, bodycam, or attested agency
+            // emitter within <= 80 m and <= 60 s) before promoting into a standalone police citation printer.
+            if (!isAirEntity && !isDroneEntity &&
+                isStandalonePrinterOnlyConstituents(rawConstituentKeys, ge.activePlate) &&
+                !hasColocatedPrinterCorroborationInScene(
+                    entityLat = ge.lat ?: latestLocalLat,
+                    entityLon = ge.lon ?: latestLocalLon,
+                    entityTsMs = ge.lastSeenMs,
+                    evaluated = evaluated,
+                    snapshotsByNormMac = snapshotsByNormMac
+                )
+            ) {
+                evaluated.remove(ge.entityUuid)
+                localThreatCache.remove(ge.entityUuid)
+                return
+            }
 
             // Guard on graph-surfaced solo RF-only ground entities:
             //  - Sustained hostile-band RF proximity ramps surfaced by kokoho-graph are preserved (never deleted by allUnverifiedAny).

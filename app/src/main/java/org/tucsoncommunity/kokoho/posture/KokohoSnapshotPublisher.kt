@@ -683,7 +683,7 @@ object KokohoSnapshotPublisher {
                         else -> (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true) && policyAlert
                     }
                 } else {
-                    if (isDisconnectedExternalSensorThreat(t)) {
+                    if (isDisconnectedExternalSensorThreat(t) || KokohoEntityLedger.isPermanentFacilityFixture(t)) {
                         return@filter false
                     }
                     val whatUp = t.whatCode?.trim()?.uppercase().orEmpty()

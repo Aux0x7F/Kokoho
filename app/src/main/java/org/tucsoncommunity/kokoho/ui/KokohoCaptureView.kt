@@ -12,6 +12,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
 import android.view.ScaleGestureDetector
@@ -1281,7 +1282,13 @@ class KokohoCaptureView(
         submitArrowButton.text = "${capturedShots.size} ->"
 
         val thumbPx = if (isLandscapeControlsActive) dp(52) else dp(64)
+        val useMetric = KokohoLocale.useMetricUnits(activity)
         capturedShots.forEachIndexed { idx, shot ->
+            val removeShot: () -> Unit = {
+                if (capturedShots.remove(shot)) {
+                    renderThumbnailStrip()
+                }
+            }
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1299,26 +1306,57 @@ class KokohoCaptureView(
                         marginEnd = dp(8)
                     }
                 }
-                setOnClickListener {
-                    capturedShots.removeAt(idx)
-                    renderThumbnailStrip()
-                }
+                setOnClickListener { removeShot() }
+            }
+            val thumbContainer = FrameLayout(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(thumbPx, thumbPx)
             }
             val iv = ImageView(activity).apply {
                 setImageBitmap(shot.thumbnail)
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = LinearLayout.LayoutParams(thumbPx, thumbPx)
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             }
-            val badgeText = shot.cvResult.badgeSummary(KokohoLocale.useMetricUnits(activity))
-                .ifBlank { "Shot ${idx + 1} ×" }
+            val removeBadgeSize = dp(18)
+            val removeBadge = TextView(activity).apply {
+                text = "x"
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                tag = "thumb_remove_badge"
+                contentDescription = "Remove shot ${idx + 1}"
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xCC0F172A.toInt())
+                    setStroke(dp(1), Color.WHITE)
+                }
+                layoutParams = FrameLayout.LayoutParams(removeBadgeSize, removeBadgeSize).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    topMargin = dp(2)
+                    marginEnd = dp(2)
+                }
+                setOnClickListener { removeShot() }
+            }
+            thumbContainer.addView(iv)
+            thumbContainer.addView(removeBadge)
+
+            val badgeText = shot.cvResult.compactThumbnailLabel(useMetric = useMetric, shotIndex = idx + 1)
             val lbl = TextView(activity).apply {
                 text = badgeText
                 textSize = if (isLandscapeControlsActive) 9.5f else 10f
                 setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER_HORIZONTAL
                 maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                tag = "thumb_footer_label"
+                layoutParams = LinearLayout.LayoutParams(thumbPx, ViewGroup.LayoutParams.WRAP_CONTENT)
                 setPadding(dp(2), dp(2), dp(2), 0)
             }
-            card.addView(iv)
+            card.addView(thumbContainer)
             card.addView(lbl)
             thumbnailStripRow.addView(card)
         }

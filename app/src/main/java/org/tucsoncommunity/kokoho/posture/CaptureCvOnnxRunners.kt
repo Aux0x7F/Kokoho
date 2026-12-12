@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
+import java.nio.LongBuffer
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
@@ -77,7 +78,41 @@ internal object CaptureCvOnnxRunners {
         val bodyConfidence: Float,
         val bestBodyType: String,
         val yearEst: Float?,
-        val embedding: FloatArray
+        val embedding: FloatArray,
+        val prototypeMatch: CapturePrototypeBank.MatchResult? = null,
+        val bgProb: Float = 0f,
+        val isPrototypeV4: Boolean = false
+    )
+
+    data class AircraftClassEntry(
+        val airframeType: String,
+        val manufacturer: String,
+        val model: String,
+        val role: String = ""
+    )
+
+    data class AircraftRunOutput(
+        val airframeType: String,
+        val manufacturer: String,
+        val model: String,
+        val topCosine: Float,
+        val margin: Float,
+        val bgProb: Float,
+        val airframeTypeConfidence: Float,
+        val embedding: FloatArray,
+        val accepted: Boolean
+    )
+
+    internal val DEFAULT_AIRFRAME_TYPES = listOf(
+        "Helicopter",
+        "Military Jet",
+        "Military Transport",
+        "Airliner",
+        "Prop / GA",
+        "Business Jet",
+        "UAV / Drone",
+        "Tiltrotor",
+        "NOT_AN_AIRCRAFT"
     )
 
     fun cropWithMargin(
@@ -191,6 +226,170 @@ internal object CaptureCvOnnxRunners {
             }
         }
         return kept
+    }
+
+    /**
+     * Decodes Apache-2.0 D-FINE Nano 6-class `scene_detector_v4_int8.onnx`
+     * (`0=VEHICLE`, `1=TACTICAL_APC`, `2=AIRCRAFT`, `3=HELICOPTER`, `4=DRONE`, `5=PERSON`)
+     * outputting `[1, N, 6]` (`[x1, y1, x2, y2, score, class_id]`) with automatic detection of
+     * normalized `[0..1]` vs input-pixel coordinates.
+     */
+    fun detectSceneObjectsV4(
+        env: OrtEnvironment,
+        session: OrtSession,
+        bitmap: Bitmap
+    ): List<SceneBox> {
+        val inputNames = session.inputNames.toList()
+        val imgInputName = inputNames.firstOrNull { !it.contains("size", ignoreCase = true) }
+            ?: inputNames.firstOrNull()
+            ?: return emptyList()
+        val info = session.inputInfo[imgInputName]?.info as? TensorInfo
+        val shape = info?.shape
+        val inH = shape?.getOrNull(2)?.toInt()?.takeIf { it in 128..1280 } ?: 640
+        val inW = shape?.getOrNull(3)?.toInt()?.takeIf { it in 128..1280 } ?: 640
+
+        val scale = min(inW.toFloat() / bitmap.width.toFloat(), inH.toFloat() / bitmap.height.toFloat())
+        val nw = (bitmap.width * scale).roundToInt().coerceIn(1, inW)
+        val nh = (bitmap.height * scale).roundToInt().coerceIn(1, inH)
+        val padX = (inW - nw) / 2
+        val padY = (inH - nh) / 2
+        val resized = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+        val px = IntArray(nw * nh)
+        resized.getPixels(px, 0, nw, 0, 0, nw, nh)
+        if (resized !== bitmap) resized.recycle()
+
+        val plane = inW * inH
+        val buf = FloatArray(3 * plane) { 114f / 255f }
+        for (y in 0 until nh) {
+            val dstRow = (y + padY) * inW + padX
+            val srcRow = y * nw
+            for (x in 0 until nw) {
+                val c = px[srcRow + x]
+                val idx = dstRow + x
+                buf[idx] = Color.red(c) / 255f
+                buf[plane + idx] = Color.green(c) / 255f
+                buf[2 * plane + idx] = Color.blue(c) / 255f
+            }
+        }
+
+        val sizeInputName = inputNames.firstOrNull { it != imgInputName && it.contains("size", ignoreCase = true) }
+        val imgTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, inH.toLong(), inW.toLong()))
+        val sizeTensor = sizeInputName?.let {
+            OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(inW.toLong(), inH.toLong())), longArrayOf(1, 2))
+        }
+        try {
+            val feeds = LinkedHashMap<String, OnnxTensor>(2)
+            feeds[imgInputName] = imgTensor
+            if (sizeInputName != null && sizeTensor != null) {
+                feeds[sizeInputName] = sizeTensor
+            }
+            session.run(feeds).use { res ->
+                val rows = extract2dFloatRows(res[0].value)
+                return decodeSceneV4Rows(
+                    rows = rows,
+                    imgW = bitmap.width,
+                    imgH = bitmap.height,
+                    inputW = inW,
+                    inputH = inH,
+                    scale = scale,
+                    padX = padX,
+                    padY = padY
+                )
+            }
+        } finally {
+            imgTensor.close()
+            sizeTensor?.close()
+        }
+    }
+
+    /** Pure D-FINE Nano 6-class row decoder supporting both normalized `[0..1]` and pixel `[0..inputW]` boxes. */
+    internal fun decodeSceneV4Rows(
+        rows: List<FloatArray>,
+        imgW: Int,
+        imgH: Int,
+        inputW: Int,
+        inputH: Int,
+        scale: Float,
+        padX: Int,
+        padY: Int,
+        minScore: Float = 0.35f
+    ): List<SceneBox> {
+        if (rows.isEmpty() || imgW <= 0 || imgH <= 0 || scale <= 0f) return emptyList()
+        var maxCoord = 0f
+        for (row in rows) {
+            if (row.size < 6) continue
+            if (row[4] < minScore) continue
+            maxCoord = max(maxCoord, max(max(row[0], row[1]), max(row[2], row[3])))
+        }
+        val isNormalized = maxCoord in 0.001f..1.5f
+
+        val rawCands = ArrayList<SceneBox>()
+        for (row in rows) {
+            if (row.size < 6) continue
+            val score = row[4]
+            if (!score.isFinite() || score < minScore) continue
+            val clsId = row[5].roundToInt()
+            val (kind, rfCat) = when (clsId) {
+                0 -> "VEHICLE" to 0
+                1 -> "TACTICAL_APC" to 1
+                2 -> "AIRCRAFT" to 0
+                3 -> "HELICOPTER" to 0
+                4 -> "DRONE" to 0
+                5 -> "PERSON" to 2
+                else -> continue
+            }
+            var rx1 = row[0]
+            var ry1 = row[1]
+            var rx2 = row[2]
+            var ry2 = row[3]
+            if (isNormalized) {
+                rx1 *= inputW.toFloat()
+                ry1 *= inputH.toFloat()
+                rx2 *= inputW.toFloat()
+                ry2 *= inputH.toFloat()
+            }
+            val x1 = ((rx1 - padX) / scale).coerceIn(0f, imgW.toFloat())
+            val y1 = ((ry1 - padY) / scale).coerceIn(0f, imgH.toFloat())
+            val x2 = ((rx2 - padX) / scale).coerceIn(0f, imgW.toFloat())
+            val y2 = ((ry2 - padY) / scale).coerceIn(0f, imgH.toFloat())
+            val minSide = if (kind == "DRONE" || kind == "AIRCRAFT" || kind == "HELICOPTER") 10f else 16f
+            if ((x2 - x1) < minSide || (y2 - y1) < minSide) continue
+            rawCands += SceneBox(
+                x1 = x1,
+                y1 = y1,
+                x2 = x2,
+                y2 = y2,
+                score = score,
+                cocoClass = clsId,
+                kind = kind,
+                rfCat = rfCat
+            )
+        }
+        rawCands.sortByDescending { it.score }
+        val kept = ArrayList<SceneBox>()
+        for (c in rawCands) {
+            if (kept.none { it.kind == c.kind && boxIou(it, c) > 0.45f }) {
+                kept += c
+            }
+        }
+        return kept
+    }
+
+    private fun extract2dFloatRows(raw: Any?): List<FloatArray> {
+        val out = ArrayList<FloatArray>()
+        if (raw is Array<*>) {
+            for (item in raw) {
+                when (item) {
+                    is FloatArray -> out += item
+                    is Array<*> -> {
+                        for (sub in item) {
+                            if (sub is FloatArray) out += sub
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun boxIou(a: SceneBox, b: SceneBox): Float {
@@ -453,10 +652,16 @@ internal object CaptureCvOnnxRunners {
                     }
                 }
                 val box = bestBox ?: return null
-                val x1 = ((box[0] - padX) / scale).roundToInt().coerceIn(0, bitmap.width - 2)
-                val y1 = ((box[1] - padY) / scale).roundToInt().coerceIn(0, bitmap.height - 2)
-                val x2 = ((box[2] - padX) / scale).roundToInt().coerceIn(x1 + 2, bitmap.width)
-                val y2 = ((box[3] - padY) / scale).roundToInt().coerceIn(y1 + 2, bitmap.height)
+                val maxBoxCoord = max(max(box[0], box[1]), max(box[2], box[3]))
+                val isNorm = maxBoxCoord in 0.001f..1.5f
+                val bx1 = if (isNorm) box[0] * sz else box[0]
+                val by1 = if (isNorm) box[1] * sz else box[1]
+                val bx2 = if (isNorm) box[2] * sz else box[2]
+                val by2 = if (isNorm) box[3] * sz else box[3]
+                val x1 = ((bx1 - padX) / scale).roundToInt().coerceIn(0, bitmap.width - 2)
+                val y1 = ((by1 - padY) / scale).roundToInt().coerceIn(0, bitmap.height - 2)
+                val x2 = ((bx2 - padX) / scale).roundToInt().coerceIn(x1 + 2, bitmap.width)
+                val y2 = ((by2 - padY) / scale).roundToInt().coerceIn(y1 + 2, bitmap.height)
                 return PlateBox(x1, y1, x2, y2, bestScore)
             }
         }
@@ -696,6 +901,264 @@ internal object CaptureCvOnnxRunners {
                     embedding = embedding
                 )
             }
+        }
+    }
+
+    /**
+     * CV4 Ground VMMR runner (`ground_vmmr_v4_int8.onnx` + `ground_prototypes_v4.fp16`):
+     * outputs `embedding [1, 256]`, `make_logits`, `year_norm`, `body_logits`, `bg_logit`,
+     * and performs open-set Sub-center ArcFace prototype matching + 256-d Re-ID extraction.
+     */
+    fun runGroundVmmrV4(
+        env: OrtEnvironment,
+        session: OrtSession,
+        inputSize: Int,
+        prototypeBank: CapturePrototypeBank,
+        classes: List<ClassEntry>,
+        makes: List<String>,
+        bodyTypes: List<String>,
+        bitmap: Bitmap
+    ): MmrRunOutput {
+        val sz = inputSize.coerceIn(128, 384)
+        val buf = buildLetterboxedImageNetTensor(bitmap, sz)
+        val inputName = session.inputNames.first()
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { tensor ->
+            session.run(mapOf(inputName to tensor)).use { res ->
+                val rawEmb = readNamedOrIndexedFloat1d(res, listOf("embedding", "emb", "embed"), 0)
+                val embedding = if (rawEmb != null && rawEmb.isNotEmpty()) {
+                    CaptureCvAnalyzer.l2Normalize(rawEmb)
+                } else {
+                    CaptureCvAnalyzer.computeFallbackVisualEmbedding(bitmap)
+                }
+                val match = prototypeBank.match(embedding)
+                val top3 = prototypeBank.topK(embedding, 3)
+                val preds = top3.mapNotNull { (idx, cos) ->
+                    val entry = classes.getOrNull(idx) ?: return@mapNotNull null
+                    CaptureCvAnalyzer.MmrPrediction(
+                        make = entry.make,
+                        model = entry.model,
+                        year = entry.year,
+                        bodyType = entry.bodyType,
+                        confidence = cos.coerceIn(0f, 1f),
+                        widthM = entry.widthM
+                    )
+                }
+
+                val makeLogits = readNamedOrIndexedFloat1d(res, listOf("make_logits", "make"), 1)
+                var bestMake = preds.firstOrNull()?.make.orEmpty()
+                var makeConf = preds.firstOrNull()?.confidence ?: 0f
+                if (makeLogits != null && makeLogits.isNotEmpty() && makes.isNotEmpty()) {
+                    val mProbs = softmax(makeLogits)
+                    var bestIdx = -1
+                    var bestP = 0f
+                    for (i in mProbs.indices) {
+                        if (mProbs[i] > bestP) {
+                            bestP = mProbs[i]
+                            bestIdx = i
+                        }
+                    }
+                    if (bestIdx in makes.indices && bestP > makeConf) {
+                        makeConf = bestP
+                        bestMake = makes[bestIdx]
+                    }
+                }
+
+                val yearArr = readNamedOrIndexedFloat1d(res, listOf("year_norm", "year"), 2)
+                val yearEst = yearArr?.firstOrNull()?.takeIf { it.isFinite() }?.let { yNorm ->
+                    if (yNorm > 1900f) yNorm.coerceIn(1990f, 2027f) else (1990f + yNorm * 40f).coerceIn(1990f, 2027f)
+                }
+
+                val bodyLogits = readNamedOrIndexedFloat1d(res, listOf("body_logits", "body_type_logits", "body"), 3)
+                var bestBodyType = preds.firstOrNull()?.bodyType.orEmpty()
+                var bodyConf = preds.firstOrNull()?.confidence ?: 0f
+                if (bodyLogits != null && bodyLogits.isNotEmpty()) {
+                    val bProbs = softmax(bodyLogits)
+                    var bestIdx = -1
+                    var bestP = 0f
+                    for (i in bProbs.indices) {
+                        if (bProbs[i] > bestP) {
+                            bestP = bProbs[i]
+                            bestIdx = i
+                        }
+                    }
+                    if (bestP > bodyConf && bestIdx in bodyTypes.indices) {
+                        bodyConf = bestP
+                        bestBodyType = bodyTypes[bestIdx]
+                    }
+                }
+
+                val bgArr = readNamedOrIndexedFloat1d(res, listOf("bg_logit", "bg_logits", "background_logit"), 4)
+                val bgProb = decodeBgProb(bgArr)
+
+                return MmrRunOutput(
+                    preds = preds,
+                    makeConfidence = makeConf,
+                    bestMake = bestMake,
+                    bodyConfidence = bodyConf,
+                    bestBodyType = bestBodyType,
+                    yearEst = yearEst,
+                    embedding = embedding,
+                    prototypeMatch = match,
+                    bgProb = bgProb,
+                    isPrototypeV4 = true
+                )
+            }
+        }
+    }
+
+    /**
+     * CV4 Aircraft / Helicopter / Drone runner (`aircraft_v4_int8.onnx` + `aircraft_prototypes_v4.fp16`):
+     * outputs `embedding [1, 256]`, `airframe_type_logits`, `mfr_logits`, `bg_logit`,
+     * and matches fine-grained aircraft/helicopter/drone classes via [CapturePrototypeBank].
+     */
+    fun runAircraftV4(
+        env: OrtEnvironment,
+        session: OrtSession,
+        inputSize: Int,
+        prototypeBank: CapturePrototypeBank,
+        classes: List<AircraftClassEntry>,
+        airframeTypes: List<String>,
+        manufacturers: List<String>,
+        bitmap: Bitmap,
+        minCosine: Float = CapturePrototypeBank.DEFAULT_MIN_COSINE,
+        minMargin: Float = CapturePrototypeBank.DEFAULT_MIN_MARGIN,
+        maxBgProb: Float = CapturePrototypeBank.DEFAULT_MAX_BG_PROB
+    ): AircraftRunOutput {
+        val sz = inputSize.coerceIn(128, 384)
+        val buf = buildLetterboxedImageNetTensor(bitmap, sz)
+        val inputName = session.inputNames.first()
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { tensor ->
+            session.run(mapOf(inputName to tensor)).use { res ->
+                val rawEmb = readNamedOrIndexedFloat1d(res, listOf("embedding", "emb", "embed"), 0)
+                val embedding = if (rawEmb != null && rawEmb.isNotEmpty()) {
+                    CaptureCvAnalyzer.l2Normalize(rawEmb)
+                } else {
+                    CaptureCvAnalyzer.computeFallbackVisualEmbedding(bitmap)
+                }
+                val match = prototypeBank.match(embedding)
+                val matchedEntry = classes.getOrNull(match.classIdx)
+
+                val typeLabels = airframeTypes.ifEmpty { DEFAULT_AIRFRAME_TYPES }
+                val typeLogits = readNamedOrIndexedFloat1d(res, listOf("airframe_type_logits", "type_logits", "airframe_type"), 1)
+                var bestType = ""
+                var bestTypeConf = 0f
+                if (typeLogits != null && typeLogits.isNotEmpty()) {
+                    val tProbs = softmax(typeLogits)
+                    var bestIdx = -1
+                    for (i in tProbs.indices) {
+                        if (tProbs[i] > bestTypeConf) {
+                            bestTypeConf = tProbs[i]
+                            bestIdx = i
+                        }
+                    }
+                    if (bestIdx in typeLabels.indices) {
+                        bestType = typeLabels[bestIdx]
+                    }
+                }
+
+                val mfrLogits = readNamedOrIndexedFloat1d(res, listOf("mfr_logits", "manufacturer_logits", "mfr"), 2)
+                var bestMfr = ""
+                if (mfrLogits != null && mfrLogits.isNotEmpty() && manufacturers.isNotEmpty()) {
+                    val mProbs = softmax(mfrLogits)
+                    var bestIdx = -1
+                    var bestP = 0f
+                    for (i in mProbs.indices) {
+                        if (mProbs[i] > bestP) {
+                            bestP = mProbs[i]
+                            bestIdx = i
+                        }
+                    }
+                    if (bestIdx in manufacturers.indices && bestP >= 0.55f) {
+                        bestMfr = manufacturers[bestIdx]
+                    }
+                }
+
+                val bgArr = readNamedOrIndexedFloat1d(res, listOf("bg_logit", "bg_logits", "background_logit"), 3)
+                val bgProb = decodeBgProb(bgArr)
+
+                val negativeType = CaptureCvPolicy.isNegativeClassToken(bestType) && bestTypeConf >= 0.50f
+                val negativeMatch = matchedEntry != null &&
+                    (CaptureCvPolicy.isNegativeClassToken(matchedEntry.airframeType) ||
+                        CaptureCvPolicy.isNegativeClassToken(matchedEntry.model))
+                val accepted = !negativeType && !negativeMatch &&
+                    matchedEntry != null &&
+                    CapturePrototypeBank.acceptsOpenSet(match, minCosine, minMargin, bgProb, maxBgProb)
+
+                val resolvedType = when {
+                    accepted -> matchedEntry!!.airframeType.ifBlank { bestType }
+                    !CaptureCvPolicy.isNegativeClassToken(bestType) && bestTypeConf >= 0.55f -> bestType
+                    else -> ""
+                }
+                val resolvedMfr = if (accepted) matchedEntry!!.manufacturer.ifBlank { bestMfr } else bestMfr
+                val resolvedModel = if (accepted) matchedEntry!!.model else ""
+
+                return AircraftRunOutput(
+                    airframeType = resolvedType,
+                    manufacturer = resolvedMfr,
+                    model = resolvedModel,
+                    topCosine = match.topCosine.coerceIn(0f, 1f),
+                    margin = match.margin,
+                    bgProb = bgProb,
+                    airframeTypeConfidence = bestTypeConf,
+                    embedding = embedding,
+                    accepted = accepted
+                )
+            }
+        }
+    }
+
+    private fun buildLetterboxedImageNetTensor(bitmap: Bitmap, sz: Int): FloatArray {
+        val letterboxed = CaptureCvPolicy.letterboxBitmap(bitmap, sz, padR = 124, padG = 116, padB = 104)
+        val px = IntArray(sz * sz)
+        letterboxed.getPixels(px, 0, sz, 0, 0, sz, sz)
+        if (letterboxed !== bitmap) letterboxed.recycle()
+
+        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
+        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+        val plane = sz * sz
+        val buf = FloatArray(3 * plane)
+        for (i in 0 until plane) {
+            val c = px[i]
+            buf[i] = (Color.red(c) / 255f - mean[0]) / std[0]
+            buf[plane + i] = (Color.green(c) / 255f - mean[1]) / std[1]
+            buf[2 * plane + i] = (Color.blue(c) / 255f - mean[2]) / std[2]
+        }
+        return buf
+    }
+
+    private fun readNamedOrIndexedFloat1d(
+        res: OrtSession.Result,
+        preferredNames: List<String>,
+        fallbackIndex: Int
+    ): FloatArray? {
+        for (name in preferredNames) {
+            val opt = res.get(name)
+            if (opt.isPresent) {
+                extractFloat1d(opt.get().value)?.let { return it }
+            }
+        }
+        if (fallbackIndex in 0 until res.size()) {
+            return extractFloat1d(res[fallbackIndex].value)
+        }
+        return null
+    }
+
+    private fun extractFloat1d(raw: Any?): FloatArray? = when (raw) {
+        is FloatArray -> raw
+        is Array<*> -> (raw.firstOrNull() as? FloatArray)
+            ?: (raw.firstOrNull() as? Array<*>)?.firstOrNull() as? FloatArray
+        is Float -> floatArrayOf(raw)
+        else -> null
+    }
+
+    private fun decodeBgProb(bgArr: FloatArray?): Float {
+        if (bgArr == null || bgArr.isEmpty()) return 0f
+        return if (bgArr.size == 1) {
+            val x = bgArr[0].coerceIn(-20f, 20f).toDouble()
+            (1.0 / (1.0 + exp(-x))).toFloat()
+        } else {
+            val probs = softmax(bgArr)
+            probs.getOrElse(1) { probs[0] }
         }
     }
 

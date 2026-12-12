@@ -78,6 +78,33 @@ object KokohoHardwareSignatures {
         "(?i)^\\s*(E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|AISMobile.*|MimoSeries.*)\\s*$"
     )
 
+    /** Smart-furniture BLE names (e.g. Suzhou Pairlink motorized sofa controllers `SOFA3544654BDEN`). */
+    private val SMART_FURNITURE_BLE_NAME_REGEX = Regex("(?i)^\\s*SOFA[0-9A-Z]{6,}\\s*$")
+
+    /** Word-bounded Sierra Wireless / AirLink matcher so "Suzhou Pairlink" never matches "AirLink". */
+    private val SIERRA_AIRLINK_REGEX = Regex("(?i)(?:\\bSierra\\s+Wireless\\b|\\bAirLink\\b)")
+
+    /** Enterprise facility AP OUIs (Cisco Meraki, Aruba/HPE, Ruckus, Ubiquiti UniFi). */
+    internal val ENTERPRISE_FACILITY_AP_OUIs = setOf(
+        // Cisco Meraki
+        "E4:55:A8", "00:18:0A", "AC:17:C8", "88:15:44", "0C:8D:DB", "34:56:FE",
+        "68:3A:1E", "E0:CB:BC", "EA:CB:BC", "74:90:BC", "98:18:88", "E0:55:3D",
+        // Aruba / HPE
+        "00:0B:86", "24:DE:C6", "9C:1C:12", "D8:C7:C8", "AC:A3:1E", "20:4C:03",
+        "80:8D:B7", "94:B4:0F",
+        // Ruckus Wireless
+        "00:13:92", "00:24:82", "58:93:96", "74:91:1A", "C4:10:8A", "EC:58:EA", "F0:B0:52",
+        // Ubiquiti UniFi
+        "74:AC:B9", "B4:FB:E4", "78:8A:20", "FC:EC:DA", "18:E8:29", "68:D7:9A",
+        "E4:38:83", "D0:21:F9"
+    )
+
+    private val ENTERPRISE_FACILITY_VENDOR_REGEX = Regex(
+        "(?i)\\b(?:Cisco\\s+Meraki|Meraki|Aruba|Ruckus|Ubiquiti|UniFi)\\b"
+    )
+
+    private val MAC_EXTRACT_REGEX = Regex("(?i)\\b([0-9A-F]{2}(?::[0-9A-F]{2}){5})\\b")
+
     /** KARR Auto Security (Directed Electronics) aftermarket dealership lot-management/car-alarm BLE modules (`QT <8hex>` / `DR <8hex>`). */
     internal val KARR_DEALER_BLE_ALARM_REGEX = Regex("^\\s*(DR|QT)\\s+[0-9A-Fa-f]{8}\\s*$")
 
@@ -205,14 +232,16 @@ object KokohoHardwareSignatures {
         !ssid.isNullOrBlank() && MOBILE_VEHICLE_ROUTER_SSID_REGEX.matches(ssid.trim())
 
     /**
-     * Maps locally-administered virtual BSSIDs (e.g. `06:30:44:74:AB:83` `PCSD-Vehicle` or
-     * `D6:13:F8:7F:C6:48` `Guys Win`) back to their physical hardware OUI (`00:30:44` or `D4:13:F8`)
-     * so secondary/5GHz/guest VAPs group with their primary physical router radio.
+     * Maps locally-administered virtual BSSIDs (e.g. `06:30:44:74:AB:83` `PCSD-Vehicle`,
+     * `D6:13:F8:7F:C6:48` `Guys Win`, or Cisco Meraki virtual VAPs `E6:55:B8`, `F6:55:A8`, `F6:55:B8`,
+     * `E2:55:A8`) back to their physical hardware OUI (`00:30:44`, `D4:13:F8`, `E4:55:A8`)
+     * so secondary/5GHz/guest VAPs group with their primary physical radio.
      */
     fun canonicalHardwareOuiMac(raw: String): String {
         val norm = normalizeMac(raw)
         if (norm.length != 17) return norm
         val tail = norm.substring(2) // ":BB:CC:DD:EE:FF"
+        val nicTail = norm.substring(8) // ":DD:EE:FF"
         val prefix8 = norm.take(8)
         return when (prefix8) {
             "02:30:44", "06:30:44", "0A:30:44", "0E:30:44" -> "00$tail"
@@ -227,8 +256,36 @@ object KokohoHardwareSignatures {
             "02:40:9D", "06:40:9D" -> "00$tail"
             "E2:3E:D7", "E6:3E:D7" -> "E4$tail"
             "02:E0:1C", "06:E0:1C" -> "00$tail"
+            // Cisco Meraki E4:55:A8 derived virtual VAPs (E2/E6/F4/F6:55:A8/B8)
+            "E2:55:A8", "E6:55:A8", "E6:55:B8", "F6:55:A8", "F6:55:B8",
+            "E4:55:B8", "F4:55:A8", "F4:55:B8" -> "E4:55:A8$nicTail"
             else -> norm
         }
+    }
+
+    /** Returns true when [mac] or [vendorOrText] identifies an enterprise facility AP (Cisco Meraki, Aruba, Ruckus, UniFi). */
+    fun isEnterpriseFacilityAp(mac: String?, vendorOrText: String? = null): Boolean {
+        if (!mac.isNullOrBlank()) {
+            val rawNorm = normalizeMac(mac).removePrefix("HW:MAC:")
+            val canon = canonicalHardwareOuiMac(rawNorm)
+            if (canon.length >= 8 && canon.take(8) in ENTERPRISE_FACILITY_AP_OUIs) return true
+            if (rawNorm.length >= 8 && rawNorm.take(8) in ENTERPRISE_FACILITY_AP_OUIs) return true
+        }
+        val text = vendorOrText?.trim().orEmpty()
+        if (text.isNotEmpty() && ENTERPRISE_FACILITY_VENDOR_REGEX.containsMatchIn(text)) {
+            return true
+        }
+        return false
+    }
+
+    /** Scans [text] for any embedded MAC address belonging to an enterprise facility AP OUI (including Meraki VAPs). */
+    fun containsEnterpriseFacilityApMac(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        if (ENTERPRISE_FACILITY_VENDOR_REGEX.containsMatchIn(text)) return true
+        for (m in MAC_EXTRACT_REGEX.findAll(text)) {
+            if (isEnterpriseFacilityAp(m.groupValues[1], null)) return true
+        }
+        return false
     }
 
     /**
@@ -597,6 +654,10 @@ object KokohoHardwareSignatures {
     fun isNonFlockIgnoredInfraOrRetail(mac: String, ssidOrName: String?, vendor: String? = null): Boolean {
         val effectiveName = ssidOrName?.trim()?.takeIf { it.isNotEmpty() }
             ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(mac)
+        val vendLow = vendor?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        val effNameLow = effectiveName?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        if (vendLow.contains("pairlink") || effNameLow.contains("pairlink")) return true
+        if (!effectiveName.isNullOrBlank() && SMART_FURNITURE_BLE_NAME_REGEX.matches(effectiveName)) return true
         if (isRetailStoreBleOrWifiName(effectiveName)) return true
         if (isDesktopOrRetailZebraPrinter(effectiveName, vendor)) return true
         val normMac = normalizeMac(mac)
@@ -645,15 +706,16 @@ object KokohoHardwareSignatures {
      * Returns true if a MAC / SSID belongs to a known municipal traffic-signal cabinet (`"rmat"`),
      * intersection V2X bridge, ambulance ePCR, Flock camera, DJI consumer handheld, or fixed commercial/retail POS backup router.
      */
-    fun isIgnoredInfrastructureOrRetail(mac: String, ssidOrName: String?): Boolean {
+    fun isIgnoredInfrastructureOrRetail(mac: String, ssidOrName: String?, vendor: String? = null): Boolean {
         val rawNorm = normalizeMac(mac)
         val cleanSsid = ssidOrName?.trim().orEmpty()
         val effKeySsid = cleanSsid.ifEmpty {
             org.tucsoncommunity.kokoho.service.DeviceRegistry.knownNameOf(rawNorm).orEmpty()
         }
-        val memoKey = "$rawNorm|$effKeySsid"
+        val cleanVendor = vendor?.trim().orEmpty()
+        val memoKey = "$rawNorm|$effKeySsid|$cleanVendor"
         ignoredInfraMemo[memoKey]?.let { return it }
-        val computed = isFlockCamera(rawNorm, ssidOrName) || isNonFlockIgnoredInfraOrRetail(rawNorm, ssidOrName)
+        val computed = isFlockCamera(rawNorm, ssidOrName) || isNonFlockIgnoredInfraOrRetail(rawNorm, ssidOrName, vendor)
         if (ignoredInfraMemo.size > 4096) ignoredInfraMemo.clear()
         ignoredInfraMemo[memoKey] = computed
         return computed
@@ -906,7 +968,7 @@ object KokohoHardwareSignatures {
         vendor: String?,
         hasRemoteId: Boolean
     ): Pair<KokohoAgency, String>? {
-        if (isIgnoredInfrastructureOrRetail(mac, ssid)) return null
+        if (isIgnoredInfrastructureOrRetail(mac, ssid, vendor)) return null
         if (isTacticalOrRemoteIdDrone(mac, ssid, vendor, hasRemoteId)) {
             return KokohoAgency.DRONE to KokohoAgency.DRONE.friendlyLabel
         }
@@ -957,8 +1019,8 @@ object KokohoHardwareSignatures {
         ) {
             return KokohoAgency.SUSPICIOUS to KokohoAgency.SUSPICIOUS.friendlyLabel
         }
-        if (combined.contains("Sierra Wireless", ignoreCase = true) ||
-            combined.contains("AirLink", ignoreCase = true)
+        if (!combined.contains("Pairlink", ignoreCase = true) &&
+            SIERRA_AIRLINK_REGEX.containsMatchIn(combined)
         ) {
             return KokohoAgency.SUSPICIOUS to KokohoAgency.SUSPICIOUS.friendlyLabel
         }
@@ -1227,7 +1289,7 @@ object KokohoHardwareSignatures {
         vendor: String?,
         advert: org.tucsoncommunity.kokoho.detect.Advert? = null
     ): Boolean {
-        if (isIgnoredInfrastructureOrRetail(mac, nameOrSsid)) return false
+        if (isIgnoredInfrastructureOrRetail(mac, nameOrSsid, vendor)) return false
         if (isAxonNetworksConsumerRouter(mac, nameOrSsid, vendor)) return false
         if (advert != null && isHiddenWifiAxonOuiInfra(mac, advert.source, nameOrSsid, advert)) return false
         val cleanName = nameOrSsid?.trim().orEmpty()
@@ -1465,7 +1527,7 @@ object KokohoHardwareSignatures {
             else -> trimmed
         }
         if (isRetailStoreBleOrWifiName(ssidOrName)) return WatchlistTier.AMBIENT
-        if (isIgnoredInfrastructureOrRetail(cleanMac, ssidOrName)) return WatchlistTier.AMBIENT
+        if (isIgnoredInfrastructureOrRetail(cleanMac, ssidOrName, vendor)) return WatchlistTier.AMBIENT
         if (isAxonNetworksConsumerRouter(cleanMac, ssidOrName, vendor)) return WatchlistTier.AMBIENT
         if (isTacticalOrRemoteIdDrone(cleanMac, ssidOrName, vendor, hasRemoteId)) return WatchlistTier.TIER_A
         if (isCompanionKitDevice(cleanMac, ssidOrName, vendor, advert)) return WatchlistTier.TIER_A

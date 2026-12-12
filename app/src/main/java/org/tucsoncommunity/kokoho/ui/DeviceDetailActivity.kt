@@ -39,6 +39,7 @@ import org.tucsoncommunity.kokoho.posture.EvidenceBadge
 import org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
 import org.tucsoncommunity.kokoho.posture.KokohoDirectory
+import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
@@ -1897,6 +1898,14 @@ class DeviceDetailActivity : AppCompatActivity() {
                 setPadding(0, dp(4), 0, 0)
             }
             infoCard.addView(descTv)
+        }
+        val assocCounts = KokohoEntityLedger.getFacilityAssociatedDeviceCounts(this, loc.id)
+        if (assocCounts.totalCount > 0) {
+            val parts = ArrayList<String>(3)
+            if (assocCounts.fixtureCount > 0) parts += "${assocCounts.fixtureCount} fixtures"
+            if (assocCounts.recurringCount > 0) parts += "${assocCounts.recurringCount} recurring"
+            if (assocCounts.transientCount > 0) parts += "${assocCounts.transientCount} visiting"
+            addKeyValueRow(infoCard, "Associated Devices", parts.joinToString(" · "))
         }
         bodyContent.addView(infoCard)
 

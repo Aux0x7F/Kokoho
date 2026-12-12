@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.View
 import org.tucsoncommunity.kokoho.posture.CaptureLosMatcher
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
@@ -56,6 +58,7 @@ class CaptureHudOverlayView(context: Context) : View(context) {
         textSize = dp(11.5f)
         typeface = Typeface.DEFAULT_BOLD
     }
+    private val ellipsizeTextPaint = TextPaint(textPaint)
     private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFE2E8F0.toInt()
         textSize = dp(10.0f)
@@ -105,6 +108,10 @@ class CaptureHudOverlayView(context: Context) : View(context) {
     var lastRenderedBoxLabels: List<String> = emptyList()
         private set
 
+    @Volatile
+    var lastRenderedBoxPillRects: List<RectF> = emptyList()
+        private set
+
     fun updateLiveBoxes(
         boxes: List<LiveBox>,
         frameWidth: Int = 0,
@@ -134,15 +141,10 @@ class CaptureHudOverlayView(context: Context) : View(context) {
         val imgW = liveFrameWidth
         val imgH = liveFrameHeight
         val renderedLabels = ArrayList<String>(boxesSnapshot.size)
+        val renderedPillRects = ArrayList<RectF>(boxesSnapshot.size)
 
         for (b in boxesSnapshot) {
-            val col = when (b.kind.uppercase(Locale.US)) {
-                "PLATE" -> 0xFFFACC15.toInt()
-                "PERSON", "FACE" -> 0xFFF97316.toInt()
-                "AIRCRAFT" -> 0xFF38BDF8.toInt()
-                else -> 0xFF34D399.toInt()
-            }
-            boxPaint.color = col
+            boxPaint.color = accentColorForKind(b.kind)
             val mapped = mapNormalizedBoxFillCenter(
                 b.x1Norm,
                 b.y1Norm,
@@ -171,23 +173,34 @@ class CaptureHudOverlayView(context: Context) : View(context) {
             }.orEmpty()
             val fullLabel = (b.label + distTxt).trim()
             if (fullLabel.isNotEmpty()) {
-                renderedLabels += fullLabel
-                val tw = textPaint.measureText(fullLabel)
                 val padX = dp(6f)
+                val marginX = dp(4f)
+                val maxTextW = (w - padX * 2f - marginX * 2f).coerceAtLeast(dp(24f))
+                val drawLabel = if (textPaint.measureText(fullLabel) > maxTextW) {
+                    TextUtils.ellipsize(fullLabel, ellipsizeTextPaint, maxTextW, TextUtils.TruncateAt.END).toString()
+                } else {
+                    fullLabel
+                }
+                renderedLabels += drawLabel
+                val tw = textPaint.measureText(drawLabel).coerceAtMost(maxTextW)
+                val pillW = (tw + padX * 2f).coerceAtMost(w - marginX * 2f)
                 val pillH = dp(19f)
                 val topY = (rect.top - pillH - dp(3f)).coerceAtLeast(dp(4f))
+                val pillLeft = rect.left.coerceIn(marginX, (w - pillW - marginX).coerceAtLeast(marginX))
                 val pillRect = RectF(
-                    rect.left.coerceAtMost(w - tw - padX * 2f - dp(4f)).coerceAtLeast(dp(4f)),
+                    pillLeft,
                     topY,
-                    (rect.left + tw + padX * 2f).coerceAtMost(w - dp(4f)),
+                    (pillLeft + pillW).coerceAtMost(w - marginX),
                     topY + pillH
                 )
+                renderedPillRects += pillRect
                 pillBgPaint.color = 0xCC0F172A.toInt()
                 canvas.drawRoundRect(pillRect, dp(5f), dp(5f), pillBgPaint)
-                canvas.drawText(fullLabel, pillRect.left + padX, pillRect.bottom - dp(5f), textPaint)
+                canvas.drawText(drawLabel, pillRect.left + padX, pillRect.bottom - dp(5f), textPaint)
             }
         }
         lastRenderedBoxLabels = renderedLabels
+        lastRenderedBoxPillRects = renderedPillRects
 
         // Subtle crisp centerpoint rangefinder crosshair reticle at viewport center
         val cx = w * 0.5f
@@ -255,6 +268,14 @@ class CaptureHudOverlayView(context: Context) : View(context) {
     }
 
     companion object {
+        fun accentColorForKind(kind: String): Int = when (kind.trim().uppercase(Locale.US)) {
+            "PLATE" -> 0xFFFACC15.toInt()
+            "PERSON", "FACE" -> 0xFFF97316.toInt()
+            "TACTICAL_APC" -> 0xFFFB7185.toInt()
+            "AIRCRAFT", "HELICOPTER", "DRONE" -> 0xFF38BDF8.toInt()
+            else -> 0xFF34D399.toInt()
+        }
+
         /**
          * Maps normalized `[0..1, 0..1]` image coordinates from an upright camera frame (`imgW x imgH`)
          * into pixel coordinates on a `PreviewView` using `ScaleType.FILL_CENTER`.
