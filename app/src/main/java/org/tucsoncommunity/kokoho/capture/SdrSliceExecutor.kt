@@ -34,11 +34,12 @@ object SdrSliceExecutor {
         alreadyExtended: Boolean,
         tracker: AdsbTracker,
         cprHoldExtendMs: Long = SdrRadio.ADSB_CPR_HOLD_EXTEND_MS,
-        maxTotalDwellMs: Long = ADSB_SLICE_MAX_DWELL_MS
+        maxTotalDwellMs: Long = ADSB_SLICE_MAX_DWELL_MS,
+        isPriorityHex: (String) -> Boolean = { true }
     ): Pair<Long, Boolean> {
         if (alreadyExtended) return currentDeadlineMs to true
         if (nowMs < currentDeadlineMs) return currentDeadlineMs to false
-        if (!tracker.hasPendingHalfCprFrame(now = nowMs, sinceMs = sliceStartMs)) {
+        if (!tracker.hasPendingHalfCprFrame(now = nowMs, sinceMs = sliceStartMs, isPriorityHex = isPriorityHex)) {
             return currentDeadlineMs to false
         }
         val maxDeadlineMs = sliceStartMs + maxOf(baseDwellMs, maxTotalDwellMs)
@@ -190,6 +191,7 @@ object SdrSliceExecutor {
         logAll: Boolean = false,
         cprHoldExtendMs: Long = SdrRadio.ADSB_CPR_HOLD_EXTEND_MS,
         maxTotalDwellMs: Long = ADSB_SLICE_MAX_DWELL_MS,
+        isPriorityHex: (String) -> Boolean = { true },
         clock: () -> Long = { System.currentTimeMillis() }
     ): Int {
         val streamBuf = ByteArray(streamXferBytes)
@@ -225,7 +227,8 @@ object SdrSliceExecutor {
                         alreadyExtended = cprHoldExtended,
                         tracker = tracker,
                         cprHoldExtendMs = cprHoldExtendMs,
-                        maxTotalDwellMs = maxTotalDwellMs
+                        maxTotalDwellMs = maxTotalDwellMs,
+                        isPriorityHex = isPriorityHex
                     )
                     if (extendedNow && !cprHoldExtended && nextDeadline > until) {
                         cprHoldExtended = true
@@ -266,7 +269,7 @@ object SdrSliceExecutor {
                 }
                 System.arraycopy(mag, total - ModeS.OVERLAP, mag, 0, ModeS.OVERLAP)
                 have = ModeS.OVERLAP
-                if (cprHoldExtended && now >= baseUntil && !tracker.hasPendingHalfCprFrame(now = now, sinceMs = sliceStartMs)) {
+                if (cprHoldExtended && now >= baseUntil && !tracker.hasPendingHalfCprFrame(now = now, sinceMs = sliceStartMs, isPriorityHex = isPriorityHex)) {
                     break
                 }
             }

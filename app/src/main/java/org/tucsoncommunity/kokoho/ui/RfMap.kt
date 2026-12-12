@@ -27,6 +27,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val DRONE_COLOR = "#1F5FBF"
         /** Vector zoom levels sit ~1 below the old raster map's for the same scale (512-pixel tiles). */
         const val CAMERAS_MIN_ZOOM = 8.0
+        /** Manned aircraft flight tracks auto-hide at close street zoom (`z >= 15.0`); drone tracks remain visible at all zooms. */
+        const val AIRCRAFT_TRACK_MAX_ZOOM = 15.0
         private const val CCTV_MIN_ZOOM = 11.0
         private const val CCTV_CONE_ZOOM = 14.0
         /** Plate, speed and red-light cameras' facing cones show from here (a street's scale). */
@@ -40,8 +42,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val CAM_CONES = "rf-camera-cones"
         private const val HEAT = "rf-kokoho-heat"
         private const val FLIGHT_TRACKS = "rf-flight-tracks"
+        internal const val DRONE_TRACKS = "rf-drone-tracks"
         private const val FLIGHT_TRENDS = "rf-flight-trends"
-        private const val TRACE = "rf-trace"; private const val DRONE_LINES = "rf-drone-lines"
+        private const val TRACE = "rf-trace"; internal const val TRACE_CLOSE = "rf-trace-close"; private const val DRONE_LINES = "rf-drone-lines"
         private const val CCTV = "rf-cctv"; private const val CAMERAS = "rf-cameras"
         private const val DEVICES = "rf-devices"; private const val DOTS = "rf-device-dots"; private const val TRACK_MARKERS = "rf-device-track-markers"; private const val LABELS = "rf-device-labels"
         private const val LOCATIONS = "rf-kokoho-locations"; private const val LOCATION_LABELS = "rf-kokoho-location-labels"
@@ -643,7 +646,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 GeoJson.line(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clippedPts, denseMode = denseReapply)),
                 "hex" to tr.entityUuid,
                 "color" to ag.mapColorHex,
-                "opacity" to 0.86
+                "opacity" to 0.86,
+                "is_drone" to (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE)
             )
         }
         for (dt in localDroneTrailsByUuid.values) {
@@ -652,7 +656,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 GeoJson.line(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(dt.points)),
                 "hex" to dt.entityUuid,
                 "color" to org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE.mapColorHex,
-                "opacity" to 0.86
+                "opacity" to 0.86,
+                "is_drone" to true
             )
         }
         if (trackFeatures.isNotEmpty()) {
@@ -674,7 +679,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             else -> emptyList()
         }
         if (selClipped.size >= 2) {
-            drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(selClipped), selectedFlightTrackColorHex, selUuid)
+            drawTrace(
+                org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(selClipped),
+                selectedFlightTrackColorHex,
+                selUuid,
+                isAircraft = !selIsDrone
+            )
         }
         if (activeSelection != null) {
             drawSelection(activeSelection)
@@ -836,7 +846,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val selRecord = selectedFlightTrackRecord ?: flightTracksByEntityUuid[selUuid] ?: return
         val clipped = selRecord.clippedPointsForWindow(System.currentTimeMillis(), newWindow.windowMs)
         if (clipped.size >= 2) {
-            drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clipped), selectedFlightTrackColorHex, selUuid)
+            drawTrace(
+                org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clipped),
+                selectedFlightTrackColorHex,
+                selUuid,
+                isAircraft = !selRecord.category.equals("DRONE", ignoreCase = true)
+            )
         } else {
             drawTrace(emptyList(), TRACE_COLOR)
         }
@@ -926,10 +941,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             "symbol" -> listOf("icon-emissive-strength", "text-emissive-strength")
             else -> emptyList()
         }
-        fun layer(id: String, type: String, source: String = id, minzoom: Double? = null, filter: JSONArray? = null,
+        fun layer(id: String, type: String, source: String = id, minzoom: Double? = null, maxzoom: Double? = null, filter: JSONArray? = null,
                   layout: JSONObject? = null, paint: JSONObject? = null): JSONObject {
             val lightedPaint = if (lit && glow(type).isNotEmpty()) (paint ?: JSONObject()).also { p -> glow(type).forEach { p.put(it, 1.0) } } else paint
-            return o("id" to id, "type" to type, "source" to source, "minzoom" to minzoom, "filter" to filter, "layout" to layout, "paint" to lightedPaint)
+            return o("id" to id, "type" to type, "source" to source, "minzoom" to minzoom, "maxzoom" to maxzoom, "filter" to filter, "layout" to layout, "paint" to lightedPaint)
         }
         val routeLine = o("line-cap" to "round", "line-join" to "round")
         val agencyHeatLayers = org.tucsoncommunity.kokoho.posture.KokohoAgency.entries
@@ -993,13 +1008,29 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             layer("$CAM_CONES-fill", "fill", CAM_CONES, minzoom = CAMERA_CONE_ZOOM, paint = o("fill-color" to color, "fill-opacity" to get("opacity"))),
             layer("$CAM_CONES-line", "line", CAM_CONES, minzoom = CAMERA_CONE_ZOOM,
                 paint = o("line-color" to color, "line-width" to 1.2, "line-opacity" to a("*", get("opacity"), 2.5))),
-            // Thin Chaikin-smoothed flight tracks, filtered and vertex-clipped to the active map time window.
-            layer(FLIGHT_TRACKS, "line", layout = o("line-cap" to "round", "line-join" to "round"),
+            // Thin Chaikin-smoothed manned aircraft tracks: auto-hide at close street zoom (z >= 15.0) to keep street blocks clear.
+            layer(FLIGHT_TRACKS, "line", FLIGHT_TRACKS, maxzoom = AIRCRAFT_TRACK_MAX_ZOOM,
+                filter = a("!=", get("is_drone"), true),
+                layout = o("line-cap" to "round", "line-join" to "round"),
                 paint = o("line-color" to color, "line-width" to 2.5, "line-opacity" to a("coalesce", get("opacity"), 0.84))),
-            // Curvature-aware forward kinematic trend / prediction path (dashed, anchored ahead of live airborne pucks).
-            layer(FLIGHT_TRENDS, "line", layout = o("line-cap" to "round", "line-join" to "round"),
+            // Drone flight trails stay visible at all zoom levels (including close street zoom).
+            layer(DRONE_TRACKS, "line", FLIGHT_TRACKS,
+                filter = a("==", get("is_drone"), true),
+                layout = o("line-cap" to "round", "line-join" to "round"),
+                paint = o("line-color" to color, "line-width" to 2.5, "line-opacity" to a("coalesce", get("opacity"), 0.84))),
+            // Curvature-aware forward kinematic trend / prediction path (dashed, anchored ahead of live manned aircraft pucks).
+            layer(FLIGHT_TRENDS, "line", FLIGHT_TRENDS, maxzoom = AIRCRAFT_TRACK_MAX_ZOOM,
+                layout = o("line-cap" to "round", "line-join" to "round"),
                 paint = o("line-color" to color, "line-width" to 2.2, "line-dasharray" to a(2.2, 2.2), "line-opacity" to a("coalesce", get("opacity"), 0.64))),
-            layer(TRACE, "line", layout = o("line-cap" to "round", "line-join" to "round"),
+            // Highlighted selected manned aircraft trace (auto-hides past close street zoom).
+            layer(TRACE, "line", TRACE, maxzoom = AIRCRAFT_TRACK_MAX_ZOOM,
+                filter = a("==", get("is_aircraft"), true),
+                layout = o("line-cap" to "round", "line-join" to "round"),
+                paint = o("line-color" to color, "line-width" to 5.0)),
+            // Highlighted drone trail or recorded ground drive trace (visible at all zooms).
+            layer(TRACE_CLOSE, "line", TRACE,
+                filter = a("!=", get("is_aircraft"), true),
+                layout = o("line-cap" to "round", "line-join" to "round"),
                 paint = o("line-color" to color, "line-width" to 5.0)),
             layer(DRONE_LINES, "line", layout = o("line-cap" to "round"),
                 paint = o("line-color" to "#38BDF8", "line-width" to 2.5, "line-dasharray" to a(3.5, 2.2), "line-opacity" to 0.90)),
@@ -1377,14 +1408,26 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     /** A route: the trace being recorded (orange), a highlighted flight track, or a saved one (blue). */
-    fun drawTrace(points: List<Pair<Double, Double>>, color: String, entityUuid: String? = null) {
+    fun drawTrace(
+        points: List<Pair<Double, Double>>,
+        color: String,
+        entityUuid: String? = null,
+        isAircraft: Boolean = false
+    ) {
         if (!ready()) return
         set(
             TRACE,
             if (points.size < 2) {
                 emptyList()
             } else {
-                listOf(GeoJson.feature(GeoJson.line(points), "color" to color, "hex" to entityUuid))
+                listOf(
+                    GeoJson.feature(
+                        GeoJson.line(points),
+                        "color" to color,
+                        "hex" to entityUuid,
+                        "is_aircraft" to isAircraft
+                    )
+                )
             }
         )
     }
@@ -2464,7 +2507,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 GeoJson.line(pt.renderedPoints),
                 "hex" to effectiveEntityUuid,
                 "color" to ag.mapColorHex,
-                "opacity" to if (isLive) 0.88 else 0.58
+                "opacity" to if (isLive) 0.88 else 0.58,
+                "is_drone" to (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE)
             )
             // Always emit a Drone badge at the latest clipped vertex for historical drone tracks so drone vs. pilot is clear
             if (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE &&
@@ -2631,7 +2675,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     GeoJson.line(smoothed),
                     "hex" to t.uuid,
                     "color" to t.agency.mapColorHex,
-                    "opacity" to 0.86
+                    "opacity" to 0.86,
+                    "is_drone" to false
                 )
             }
         }
@@ -2664,7 +2709,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     GeoJson.line(smoothed),
                     "hex" to dt.entityUuid,
                     "color" to org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE.mapColorHex,
-                    "opacity" to if (isLive) 0.86 else 0.56
+                    "opacity" to if (isLive) 0.86 else 0.56,
+                    "is_drone" to true
                 )
                 if (!isLive && dt.entityUuid !in unpinpointedAirspaceUuids && dt.points.isNotEmpty()) {
                     val endPt = dt.points.last()
@@ -2811,7 +2857,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             else -> emptyList()
         }
         if (selClipped.size >= 2) {
-            drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(selClipped), selectedFlightTrackColorHex, selUuid)
+            drawTrace(
+                org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(selClipped),
+                selectedFlightTrackColorHex,
+                selUuid,
+                isAircraft = !selIsDrone
+            )
         } else {
             drawTrace(emptyList(), TRACE_COLOR)
         }
@@ -2915,7 +2966,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             "$LOCATIONS-fed" to "id",
             "$LOCATIONS-local" to "id",
             FLIGHT_TRACKS to "hex",
+            DRONE_TRACKS to "hex",
             TRACE to "hex",
+            TRACE_CLOSE to "hex",
             CAMERAS to "id",
             CCTV to "id",
             WIGLE to "id",
@@ -2953,7 +3006,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         )
         if (localPts.size >= 2) {
             selectedAmbientTrailPoints = localPts
-            drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(localPts), "#94A3B8", ambientKey)
+            drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(localPts), "#94A3B8", ambientKey, isAircraft = true)
         }
         org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchAmbientAircraftTrail(activity, plane.hex) { pts ->
             if (activity.isFinishing || activity.isDestroyed) return@fetchAmbientAircraftTrail
@@ -2965,7 +3018,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
             if (pts.size >= 2) {
                 selectedAmbientTrailPoints = pts
-                drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(pts), "#94A3B8", ambientKey)
+                drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(pts), "#94A3B8", ambientKey, isAircraft = true)
             }
         }
     }
@@ -2981,7 +3034,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             selectedFlightTrackRecord = cached
             val clipped = cached.clippedPointsForWindow(nowMs, winMs)
             if (clipped.size >= 2) {
-                drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clipped), colorHex, entityUuid)
+                drawTrace(
+                    org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clipped),
+                    colorHex,
+                    entityUuid,
+                    isAircraft = !cached.category.equals("DRONE", ignoreCase = true)
+                )
             }
         }
         org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(
@@ -3002,7 +3060,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             selectedFlightTrackRecord = best
             val clipped = best.clippedPointsForWindow(System.currentTimeMillis(), curWin.windowMs)
             if (clipped.size >= 2) {
-                drawTrace(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clipped), colorHex, entityUuid)
+                drawTrace(
+                    org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clipped),
+                    colorHex,
+                    entityUuid,
+                    isAircraft = !best.category.equals("DRONE", ignoreCase = true)
+                )
             } else {
                 drawTrace(emptyList(), TRACE_COLOR)
             }
@@ -3217,12 +3280,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         val op = found[3]
         val dots = (found[4] + found[5] + found[6]).distinct()
         val locHits = (found[7] + found[8]).distinct()
-        val trackHits = (found[9] + found[10]).filter { it.isNotBlank() }.distinct()
-        val cams = found[11]
-        val cctv = found[12]
-        val wigleHits = found[13]
-        val askedHits = found[14]
-        val precisionHits = (found[15] + found[16]).distinct()
+        val trackHits = (found[9] + found[10] + found[11] + found[12]).filter { it.isNotBlank() }.distinct()
+        val cams = found[13]
+        val cctv = found[14]
+        val wigleHits = found[15]
+        val askedHits = found[16]
+        val precisionHits = (found[17] + found[18]).distinct()
 
         val selectCb = onSelectTarget
         val tapLat = tapCoord?.first

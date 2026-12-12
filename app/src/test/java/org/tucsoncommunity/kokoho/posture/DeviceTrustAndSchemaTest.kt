@@ -49,6 +49,7 @@ class DeviceTrustAndSchemaTest {
     @Before
     fun setUp() {
         DeviceTrustManager.clearTrustListenersForTest()
+        KokohoHubClient.clearCachedObjects()
     }
 
     @After

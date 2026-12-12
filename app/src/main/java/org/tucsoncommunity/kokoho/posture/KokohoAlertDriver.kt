@@ -126,7 +126,8 @@ object KokohoAlertDriver {
                         headingDeg = threat.aircraftTrackDeg,
                         speedMps = threat.aircraftSpeedMps ?: threat.closingVelocityMps,
                         observerLat = observerLat,
-                        observerLon = observerLon
+                        observerLon = observerLon,
+                        orbitRadiusM = threat.orbitRadiusM
                     )
                 } else {
                     CautionPolicy.evaluate(

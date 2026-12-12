@@ -187,8 +187,31 @@ class FlightCautionAndUiConsolidationTest {
             observerRadiusM = radius1p5Mi,
             cautionLevel = Prefs.FlightCautionLevel.ATTENTIVE
         )
-        assertTrue("Attentive must surface sustained-circling aircraft now inbound to observer zone", attentiveInbound.qualifiesForVisibility)
-        assertTrue("Attentive must alert on sustained-circling aircraft now inbound to observer zone", attentiveInbound.qualifiesForAlert)
+        assertFalse("Attentive must NOT alert on distant post-orbit rollout outside observer radius (zero forward-projection alerts)", attentiveInbound.qualifiesForAlert)
+
+        // Active sustained orbit centered INSIDE the 1.5 mi observer radius MUST alert in Attentive
+        val orbitInside = buildCirclePoints(obsLat + 0.008, obsLon, radiusM = 750.0, totalDegrees = 660.0, steps = 20)
+        val orbitInsideEval = PoliceAircraft.evaluatePolylineOrbitKinematics(orbitInside, explicitLeOrGov = false, altitudeFt = 4800)
+        val attentiveInZoneOrbit = PoliceAircraft.evaluateFlightSuspicion(
+            owner = "OBRERO LEASING LLC",
+            registration = "N404XX",
+            callsign = null,
+            type = "PC12",
+            hex = "A4B123",
+            label = null,
+            agency = KokohoAgency.SUSPICIOUS,
+            orbit = orbitInsideEval,
+            observerLat = obsLat,
+            observerLon = obsLon,
+            aircraftLat = obsLat + 0.008,
+            aircraftLon = obsLon,
+            speedMps = 55.0,
+            trackDeg = 180.0,
+            observerRadiusM = radius1p5Mi,
+            cautionLevel = Prefs.FlightCautionLevel.ATTENTIVE
+        )
+        assertTrue("Attentive must surface active in-zone sustained-circling aircraft", attentiveInZoneOrbit.qualifiesForVisibility)
+        assertTrue("Attentive must alert on active sustained-circling aircraft inside observer radius", attentiveInZoneOrbit.qualifiesForAlert)
 
         // Private individual Cessna 180 ("SPLAN DAVID L, SPLAN JESSE J") non-orbiting outside zone -> hidden in Attentive & Casual
         val privateC180 = PoliceAircraft.evaluateFlightSuspicion(

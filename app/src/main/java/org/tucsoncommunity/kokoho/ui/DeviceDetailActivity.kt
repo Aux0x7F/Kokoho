@@ -123,6 +123,8 @@ class DeviceDetailActivity : AppCompatActivity() {
     private lateinit var headerHandle: KokohoJourneyUi.SubjourneyHeaderHandle
     lateinit var classificationText: TextView
         private set
+    lateinit var headerSubtitleText: TextView
+        private set
     lateinit var avatarImageView: ImageView
         private set
     lateinit var mapContainer: FrameLayout
@@ -279,14 +281,29 @@ class DeviceDetailActivity : AppCompatActivity() {
             }
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
         classificationText = TextView(this).apply {
             textSize = 22f
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        headerSubtitleText = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFFFDE68A.toInt())
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            }
+        }
+        titleCol.addView(classificationText)
+        titleCol.addView(headerSubtitleText)
         identityBanner.addView(avatarImageView)
-        identityBanner.addView(classificationText)
+        identityBanner.addView(titleCol)
         rootLayout.addView(identityBanner)
 
         // Shared Quarter-Screen Map Preview (Shown for Entity & Location nodes; hidden on Person/Device nodes)
@@ -544,6 +561,8 @@ class DeviceDetailActivity : AppCompatActivity() {
             return
         }
         headerHandle.closeAllButton.visibility = View.VISIBLE
+        headerSubtitleText.text = ""
+        headerSubtitleText.visibility = View.GONE
         bodyContent.removeAllViews()
 
         when (current) {
@@ -770,6 +789,39 @@ class DeviceDetailActivity : AppCompatActivity() {
                 )
             }
 
+        val isSpanishHeader = org.tucsoncommunity.kokoho.posture.KokohoLocale.isSpanish(this)
+        val primaryWifiName = when {
+            isAirOrTrack || isDroneEntity || isStandaloneBleRadio -> null
+            threat != null -> org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.extractPrimaryWifiName(
+                threat = threat,
+                isSpanish = isSpanishHeader
+            ) ?: org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.extractPrimaryWifiNameFromParts(
+                evidenceRefs = resolvedDerivedCard.evidenceRefs,
+                descriptors = resolvedDerivedCard.evidenceDescriptors,
+                evidenceSources = threat.evidenceSources,
+                extraFacets = cachedTrendFacets + resolvedDerivedCard.constituentEmitterKeys,
+                hardwareIdentifier = threat.hardwareIdentifier,
+                recurrenceSummary = threat.recurrenceSummary,
+                isSpanish = isSpanishHeader
+            )
+            else -> org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.extractPrimaryWifiNameFromParts(
+                evidenceRefs = resolvedDerivedCard.evidenceRefs,
+                descriptors = resolvedDerivedCard.evidenceDescriptors,
+                extraFacets = cachedTrendFacets + resolvedDerivedCard.constituentEmitterKeys,
+                isSpanish = isSpanishHeader
+            )
+        }
+        if (!primaryWifiName.isNullOrBlank()) {
+            headerSubtitleText.text = org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.formatWifiNameLabel(
+                wifiName = primaryWifiName,
+                isSpanish = isSpanishHeader
+            )
+            headerSubtitleText.visibility = View.VISIBLE
+        } else {
+            headerSubtitleText.text = ""
+            headerSubtitleText.visibility = View.GONE
+        }
+
         // Concise Field-First At-a-Glance Strip (populated below once target sections are created;
         // tapping any row smoothly scrolls straight to its detailed section below).
         val atAGlanceCard = buildCard().apply { tag = "section_at_a_glance" }
@@ -990,6 +1042,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                 addKeyValueRow(derivedCardView, "Attribution Basis", matchSource)
             }
         } else {
+            if (!primaryWifiName.isNullOrBlank()) {
+                addKeyValueRow(
+                    derivedCardView,
+                    if (isSpanishHeader) "Nombre Wi-Fi" else "Wi-Fi name",
+                    primaryWifiName
+                )
+            }
             if (makeModelJoined.isNotBlank()) {
                 addKeyValueRow(derivedCardView, "Make / Model", makeModelJoined)
             }
@@ -1208,6 +1267,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                     emitGlance("Last Seen", "$accText · $ageText", derivedCardView)
                 }
                 else -> {
+                    if (!primaryWifiName.isNullOrBlank()) {
+                        emitGlance(
+                            if (isSpanishHeader) "Nombre Wi-Fi" else "Wi-Fi name",
+                            primaryWifiName,
+                            devicesCard
+                        )
+                    }
                     emitGlance("Affiliation", affiliationText, derivedCardView)
                     val ssidHint = threat?.evidenceSources
                         ?.firstNotNullOfOrNull { b ->

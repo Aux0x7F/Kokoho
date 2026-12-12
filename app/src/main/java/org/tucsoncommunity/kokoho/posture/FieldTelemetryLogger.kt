@@ -45,8 +45,12 @@ object FieldTelemetryLogger {
     private const val MAX_STORAGE_BYTES = 250L * 1024L * 1024L // 250 MB retention on debug/dev
     /** Strict daily rolling byte cap on `RAW_FRAME` lines; `GRAPH_INGEST`/`EVAL_PASS`/`USER_INTERACTION` are always preserved. */
     internal const val MAX_DAILY_RAW_BYTES = 20L * 1024L * 1024L
-    /** Deduplicate identical `(sensor, id, rssi)` `RAW_FRAME` bursts within 1.5 s. */
+    /** Deduplicate identical `(sensor, id, rssi)` `RAW_FRAME` bursts within 1.5 s while moving. */
     internal const val RAW_FRAME_DEDUP_WINDOW_MS = 1_500L
+    /** While stationary (`speedMps == null || speedMps < 1.0`), dedup per `(sensor, id)` for 30 s unless RSSI shifts >= 6 dB. */
+    internal const val RAW_FRAME_STATIONARY_DEDUP_WINDOW_MS = 30_000L
+    internal const val RAW_FRAME_STATIONARY_SPEED_MPS = 1.0
+    internal const val RAW_FRAME_STATIONARY_RSSI_DELTA_DB = 6
     /** Flush buffered `RAW_FRAME` lines once 64 lines accumulate or 10 s elapses. */
     internal const val RAW_BATCH_MAX_LINES = 64
     internal const val RAW_BATCH_FLUSH_INTERVAL_MS = 10_000L
@@ -561,7 +565,8 @@ object FieldTelemetryLogger {
         tsMs: Long = System.currentTimeMillis()
     ) {
         if (!isEnabled(context)) return
-        if (shouldDropDuplicateRawFrame(sensor, identifier, rawRssiDbm, tsMs)) return
+        val observerSpeedMps = userLoc?.takeIf { it.hasSpeed() && it.speed.isFinite() }?.speed?.toDouble()
+        if (shouldDropDuplicateRawFrame(sensor, identifier, rawRssiDbm, tsMs, observerSpeedMps)) return
         val obj = JSONObject().apply {
             put("type", "RAW_FRAME")
             put("session_id", sessionId)
@@ -591,13 +596,27 @@ object FieldTelemetryLogger {
         sensor: String,
         identifier: String,
         rawRssiDbm: Int?,
-        tsMs: Long
+        tsMs: Long,
+        speedMps: Double? = null
     ): Boolean {
         val key = "${sensor.trim().uppercase(Locale.US)}|${identifier.trim().uppercase(Locale.US)}"
+        val isStationary = speedMps == null || !speedMps.isFinite() || speedMps < RAW_FRAME_STATIONARY_SPEED_MPS
         synchronized(rawBufferLock) {
             val prev = rawFrameDedup[key]
-            if (prev != null && prev.rssi == rawRssiDbm && (tsMs - prev.tsMs) in 0L until RAW_FRAME_DEDUP_WINDOW_MS) {
-                return true
+            if (prev != null) {
+                val ageMs = tsMs - prev.tsMs
+                if (isStationary) {
+                    val rssiDelta = when {
+                        prev.rssi != null && rawRssiDbm != null -> abs(rawRssiDbm - prev.rssi)
+                        prev.rssi == rawRssiDbm -> 0
+                        else -> Int.MAX_VALUE
+                    }
+                    if (ageMs in 0L until RAW_FRAME_STATIONARY_DEDUP_WINDOW_MS && rssiDelta < RAW_FRAME_STATIONARY_RSSI_DELTA_DB) {
+                        return true
+                    }
+                } else if (prev.rssi == rawRssiDbm && ageMs in 0L until RAW_FRAME_DEDUP_WINDOW_MS) {
+                    return true
+                }
             }
             rawFrameDedup[key] = RawDedupState(rawRssiDbm, tsMs)
             if (rawFrameDedup.size > 2_048) {

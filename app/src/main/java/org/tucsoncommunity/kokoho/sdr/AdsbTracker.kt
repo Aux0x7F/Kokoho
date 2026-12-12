@@ -107,11 +107,15 @@ class AdsbTracker {
         }
 
     /**
-     * True when at least one active aircraft received a fresh single CPR frame (even or odd,
-     * missing its complementary mate within [PAIR_MS]) at or after [sinceMs] and has not yet
-     * resolved a position lock during the current slice.
+     * True when at least one active aircraft matching [isPriorityHex] received a fresh single CPR
+     * frame (even or odd, missing its complementary mate within [PAIR_MS]) at or after [sinceMs]
+     * and has not yet resolved a position lock during the current slice.
      */
-    fun hasPendingHalfCprFrame(now: Long, sinceMs: Long): Boolean {
+    fun hasPendingHalfCprFrame(
+        now: Long,
+        sinceMs: Long,
+        isPriorityHex: (String) -> Boolean = { true }
+    ): Boolean {
         for (p in planes.values) {
             if (p.lastSeen < sinceMs || now - p.lastSeen > PAIR_MS) continue
             if (p.positionAt >= sinceMs) continue
@@ -121,7 +125,10 @@ class AdsbTracker {
             val hasFreshOdd = o != null && o.at >= sinceMs && now - o.at <= PAIR_MS
             if (hasFreshEven == hasFreshOdd) continue
             val hasPairedMate = e != null && o != null && kotlin.math.abs(e.at - o.at) <= PAIR_MS
-            if (!hasPairedMate) return true
+            if (!hasPairedMate) {
+                val hex = "%06x".format(Locale.US, p.icao)
+                if (isPriorityHex(hex)) return true
+            }
         }
         return false
     }

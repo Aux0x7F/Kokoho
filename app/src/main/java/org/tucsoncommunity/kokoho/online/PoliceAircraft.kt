@@ -341,7 +341,8 @@ object PoliceAircraft {
         val orbitCenterLat: Double? = null,
         val orbitCenterLon: Double? = null,
         val radialCv: Double = 1.0,
-        val terminalHeadingDeg: Double? = null
+        val terminalHeadingDeg: Double? = null,
+        val orbitRadiusM: Double? = null
     ) {
         val isSustainedCircling: Boolean
             get() = pattern == OrbitPattern.SUSTAINED_ORBIT
@@ -378,7 +379,8 @@ object PoliceAircraft {
     fun evaluatePolylineOrbitKinematics(
         points: List<Pair<Double, Double>>,
         explicitLeOrGov: Boolean = false,
-        altitudeFt: Int? = null
+        altitudeFt: Int? = null,
+        isHelicopter: Boolean = false
     ): OrbitEvaluation {
         val clean = ArrayList<Pair<Double, Double>>(points.size)
         for (pt in points) {
@@ -479,15 +481,20 @@ object PoliceAircraft {
                     orbitCenterLat = cLat,
                     orbitCenterLon = cLon,
                     radialCv = radialCv,
-                    terminalHeadingDeg = termHdg
+                    terminalHeadingDeg = termHdg,
+                    orbitRadiusM = meanR.takeIf { it.isFinite() && it > 0.0 }
                 )
             }
 
-            // 2. Lawnmower / grid aerial survey: parallel long straight legs with alternating U-turns
+            // 2. Lawnmower / grid aerial survey: parallel long straight legs with alternating U-turns.
+            //    Never classify helicopters or tight local orbits as GRID_SURVEY.
             val hasAlternatingTurnarounds = turnaroundSigns.size >= 2 &&
                 (1 until turnaroundSigns.size).any { turnaroundSigns[it] != turnaroundSigns[it - 1] }
-            if ((straightLegCount >= 2 && hasAlternatingTurnarounds) ||
-                (straightLegCount >= 3 && absTurn >= 280.0 && consistency <= 0.42 && maxR >= 1_100.0)
+            if (!isHelicopter &&
+                maxR >= 1_100.0 &&
+                consistency <= 0.55 &&
+                ((straightLegCount >= 2 && hasAlternatingTurnarounds) ||
+                    (straightLegCount >= 3 && absTurn >= 280.0 && consistency <= 0.42))
             ) {
                 return OrbitEvaluation(
                     pattern = OrbitPattern.GRID_SURVEY,
@@ -531,7 +538,8 @@ object PoliceAircraft {
                     orbitCenterLat = cLat,
                     orbitCenterLon = cLon,
                     radialCv = radialCv,
-                    terminalHeadingDeg = termHdg
+                    terminalHeadingDeg = termHdg,
+                    orbitRadiusM = meanR.takeIf { it.isFinite() && it > 0.0 }
                 )
             }
 
@@ -585,7 +593,8 @@ object PoliceAircraft {
                 orbitCenterLat = bestPriorOrbit.orbitCenterLat,
                 orbitCenterLon = bestPriorOrbit.orbitCenterLon,
                 radialCv = bestPriorOrbit.radialCv,
-                terminalHeadingDeg = rolloutHdg
+                terminalHeadingDeg = rolloutHdg,
+                orbitRadiusM = bestPriorOrbit.orbitRadiusM
             )
         }
         return fullEval
@@ -758,17 +767,22 @@ object PoliceAircraft {
             null
         }
 
-        val hasPriorSustainedOrbit = orbit.pattern == OrbitPattern.SUSTAINED_ORBIT ||
-            (orbit.recentSustainedOrbitScore >= 0.65 &&
-                orbit.pattern != OrbitPattern.FLIGHT_TRAINING &&
-                orbit.pattern != OrbitPattern.GRID_SURVEY)
-        val postOrbitClosingToObserver = hasPriorSustainedOrbit && cpa?.closingIntoObserverZone == true
+        val orbitPathInZone = if (cpa != null &&
+            orbit.pattern == OrbitPattern.SUSTAINED_ORBIT &&
+            observerLat != null && observerLon != null &&
+            orbit.orbitCenterLat != null && orbit.orbitCenterLon != null &&
+            orbit.orbitCenterLat.isFinite() && orbit.orbitCenterLon.isFinite()
+        ) {
+            val centerDist = DeviceRegistry.metersBetween(observerLat, observerLon, orbit.orbitCenterLat, orbit.orbitCenterLon)
+            val effR = orbit.orbitRadiusM?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            maxOf(0.0, centerDist - effR) <= observerRadiusM
+        } else {
+            cpa?.inObserverZone == true
+        }
 
         val wTrajectory = when {
             cpa == null -> 0.0
-            orbit.pattern == OrbitPattern.SUSTAINED_ORBIT && cpa.inObserverZone -> 0.35
-            postOrbitClosingToObserver -> 0.45
-            isConfirmedAgency && cpa.closingIntoObserverZone -> 0.25
+            orbit.pattern == OrbitPattern.SUSTAINED_ORBIT && orbitPathInZone -> 0.35
             cpa.inObserverZone -> 0.15
             else -> 0.0
         }
@@ -796,21 +810,30 @@ object PoliceAircraft {
         } else {
             when (cautionLevel) {
                 org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.CASUAL -> {
-                    val ok = cpa.inObserverZone && isThreateningOrSustainedCircling && totalScore >= 0.65
-                    ok to (ok && !feedbackMuted)
+                    val vis = (cpa.inObserverZone || orbitPathInZone) && isThreateningOrSustainedCircling && totalScore >= 0.65
+                    val alrt = !feedbackMuted &&
+                        isConfirmedAgency &&
+                        orbit.pattern == OrbitPattern.SUSTAINED_ORBIT &&
+                        orbitPathInZone &&
+                        totalScore >= 0.65
+                    vis to alrt
                 }
                 org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE -> {
-                    val inZoneHit = cpa.inObserverZone && isThreateningOrSustainedCircling && totalScore >= 0.55
-                    val closingAfterOrbitHit = postOrbitClosingToObserver && totalScore >= 0.55
-                    val confirmedClosingHit = isConfirmedAgency && cpa.closingIntoObserverZone && totalScore >= 0.75
-                    val ok = inZoneHit || closingAfterOrbitHit || confirmedClosingHit
-                    ok to (ok && !feedbackMuted)
+                    val vis = isThreateningOrSustainedCircling &&
+                        orbit.pattern != OrbitPattern.FLIGHT_TRAINING &&
+                        orbit.pattern != OrbitPattern.GRID_SURVEY
+                    val alrt = !feedbackMuted &&
+                        orbitPathInZone &&
+                        orbit.pattern == OrbitPattern.SUSTAINED_ORBIT &&
+                        isThreateningOrSustainedCircling &&
+                        totalScore >= 0.55
+                    vis to alrt
                 }
                 org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID -> {
                     val vis = totalScore >= 0.25 &&
                         orbit.pattern != OrbitPattern.FLIGHT_TRAINING &&
                         orbit.pattern != OrbitPattern.GRID_SURVEY
-                    val alrt = vis && !feedbackMuted && (cpa.inObserverZone || cpa.closingIntoObserverZone)
+                    val alrt = vis && !feedbackMuted && (cpa.inObserverZone || (orbit.pattern == OrbitPattern.SUSTAINED_ORBIT && orbitPathInZone))
                     vis to alrt
                 }
             }
@@ -840,7 +863,7 @@ object PoliceAircraft {
      */
     class LoiterTracker {
         private data class Fix(val time: Long, val lat: Double, val lon: Double, val track: Double, val altFt: Int?)
-        private data class LatchedOrbit(val score: Double, val atMs: Long, val cLat: Double?, val cLon: Double?)
+        private data class LatchedOrbit(val score: Double, val atMs: Long, val cLat: Double?, val cLon: Double?, val radiusM: Double? = null)
         private val tracks = HashMap<String, ArrayDeque<Fix>>()
         private val latchedOrbits = HashMap<String, LatchedOrbit>()
 
@@ -866,7 +889,8 @@ object PoliceAircraft {
                     recentSustainedOrbitScore = decayedLatch?.score ?: 0.0,
                     orbitCenterLat = decayedLatch?.cLat,
                     orbitCenterLon = decayedLatch?.cLon,
-                    terminalHeadingDeg = p.trackDeg
+                    terminalHeadingDeg = p.trackDeg,
+                    orbitRadiusM = decayedLatch?.radiusM
                 )
             }
             if ((p.altitudeFt ?: 0) > 9_500 || (p.speedKt ?: 0.0) > 195.0) {
@@ -874,15 +898,23 @@ object PoliceAircraft {
                     recentSustainedOrbitScore = decayedLatch?.score ?: 0.0,
                     orbitCenterLat = decayedLatch?.cLat,
                     orbitCenterLon = decayedLatch?.cLon,
-                    terminalHeadingDeg = p.trackDeg
+                    terminalHeadingDeg = p.trackDeg,
+                    orbitRadiusM = decayedLatch?.radiusM
                 )
             }
             val ownerTxt = listOfNotNull(p.owner, p.callsign, p.type).joinToString(" ")
             val explicitLeOrGov = LE_OWNER.containsMatchIn(ownerTxt) || GOV_OWNER.containsMatchIn(ownerTxt)
+            val isHeli = org.tucsoncommunity.kokoho.posture.KokohoSignatures.isHelicopterAirframe(
+                p.type,
+                p.category,
+                ownerTxt,
+                hex = p.hex
+            )
             val polyEval = evaluatePolylineOrbitKinematics(
                 points = q.map { it.lat to it.lon },
                 explicitLeOrGov = explicitLeOrGov,
-                altitudeFt = p.altitudeFt
+                altitudeFt = p.altitudeFt,
+                isHelicopter = isHeli
             )
 
             // Also verify heading-delta consistency on recent active orbit fixes to guard against stationary radar jitter
@@ -894,7 +926,8 @@ object PoliceAircraft {
                     score = polyEval.orbitScore,
                     atMs = now,
                     cLat = polyEval.orbitCenterLat,
-                    cLon = polyEval.orbitCenterLon
+                    cLon = polyEval.orbitCenterLon,
+                    radiusM = polyEval.orbitRadiusM
                 )
                 return polyEval.copy(terminalHeadingDeg = p.trackDeg ?: polyEval.terminalHeadingDeg)
             }
@@ -906,13 +939,14 @@ object PoliceAircraft {
                 recentSustainedOrbitScore = if (polyEval.pattern == OrbitPattern.GRID_SURVEY || polyEval.pattern == OrbitPattern.FLIGHT_TRAINING) 0.0 else bestRecent,
                 orbitCenterLat = polyEval.orbitCenterLat ?: decayedLatch?.cLat,
                 orbitCenterLon = polyEval.orbitCenterLon ?: decayedLatch?.cLon,
-                terminalHeadingDeg = p.trackDeg ?: polyEval.terminalHeadingDeg
+                terminalHeadingDeg = p.trackDeg ?: polyEval.terminalHeadingDeg,
+                orbitRadiusM = polyEval.orbitRadiusM ?: decayedLatch?.radiusM
             )
         }
 
         fun update(p: Plane, now: Long): Boolean = evaluate(p, now).isSustainedCircling
 
-        fun peekOrbit(hex: String, now: Long): OrbitEvaluation? {
+        fun peekOrbit(hex: String, now: Long, isHelicopter: Boolean = false): OrbitEvaluation? {
             val normHex = hex.trim().removePrefix("~").lowercase(java.util.Locale.US)
             val q = tracks[normHex]
             val latch = latchedOrbits[normHex]?.let { lo ->
@@ -924,15 +958,21 @@ object PoliceAircraft {
                     OrbitEvaluation(
                         recentSustainedOrbitScore = it.score,
                         orbitCenterLat = it.cLat,
-                        orbitCenterLon = it.cLon
+                        orbitCenterLon = it.cLon,
+                        orbitRadiusM = it.radiusM
                     )
                 }
             }
-            val polyEval = evaluatePolylineOrbitKinematics(q.map { it.lat to it.lon }, altitudeFt = q.lastOrNull()?.altFt)
+            val polyEval = evaluatePolylineOrbitKinematics(
+                q.map { it.lat to it.lon },
+                altitudeFt = q.lastOrNull()?.altFt,
+                isHelicopter = isHelicopter
+            )
             return polyEval.copy(
                 recentSustainedOrbitScore = maxOf(polyEval.recentSustainedOrbitScore, latch?.score ?: 0.0),
                 orbitCenterLat = polyEval.orbitCenterLat ?: latch?.cLat,
-                orbitCenterLon = polyEval.orbitCenterLon ?: latch?.cLon
+                orbitCenterLon = polyEval.orbitCenterLon ?: latch?.cLon,
+                orbitRadiusM = polyEval.orbitRadiusM ?: latch?.radiusM
             )
         }
 

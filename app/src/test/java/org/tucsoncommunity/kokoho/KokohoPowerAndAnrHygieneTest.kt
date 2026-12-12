@@ -230,8 +230,9 @@ class KokohoPowerAndAnrHygieneTest {
                 hasActiveFlagged = true
             )
         )
+        // Stationary or walking indoors stays BALANCED even with screen on; driving (>= 6.7 m/s) or locating uses LOW_LATENCY.
         assertEquals(
-            ScanSettings.SCAN_MODE_LOW_LATENCY,
+            ScanSettings.SCAN_MODE_BALANCED,
             ScanForegroundService.resolveBleScanMode(
                 preferredMode = ScanSettings.SCAN_MODE_LOW_LATENCY,
                 easedForAudio = false,
@@ -240,17 +241,38 @@ class KokohoPowerAndAnrHygieneTest {
                 isStationary = true
             )
         )
+        assertEquals(
+            ScanSettings.SCAN_MODE_LOW_LATENCY,
+            ScanForegroundService.resolveBleScanMode(
+                preferredMode = ScanSettings.SCAN_MODE_LOW_LATENCY,
+                easedForAudio = false,
+                screenInteractive = true,
+                speedMps = 0.0f,
+                isStationary = true,
+                locating = true
+            )
+        )
 
-        // Walking / driving motion (>= 0.8 m/s or >= 15 m) snaps immediately out of stationary state.
+        // Anchor displacement (>= 25 m) snaps immediately out of stationary state.
         tracker.onFix(32.22290, -110.97470, speedMps = 2.5f, nowMs = t0 + 130_000L)
-        assertFalse("Motion must snap out of stationary immediately", tracker.isStationary(t0 + 130_000L))
+        assertFalse("Motion >= 25 m must snap out of stationary immediately", tracker.isStationary(t0 + 130_000L))
+        assertEquals(
+            ScanSettings.SCAN_MODE_BALANCED,
+            ScanForegroundService.resolveBleScanMode(
+                preferredMode = ScanSettings.SCAN_MODE_LOW_LATENCY,
+                easedForAudio = false,
+                screenInteractive = false,
+                speedMps = 2.5f,
+                isStationary = false
+            )
+        )
         assertEquals(
             ScanSettings.SCAN_MODE_LOW_LATENCY,
             ScanForegroundService.resolveBleScanMode(
                 preferredMode = ScanSettings.SCAN_MODE_LOW_LATENCY,
                 easedForAudio = false,
                 screenInteractive = false,
-                speedMps = 2.5f,
+                speedMps = 7.0f,
                 isStationary = false
             )
         )
@@ -353,25 +375,30 @@ class KokohoPowerAndAnrHygieneTest {
         val nowMs = System.currentTimeMillis()
         val dayStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(nowMs))
 
-        // 1.5s unchanged (sensor, id, rssi) burst dedup
+        // 1.5s unchanged (sensor, id, rssi) burst dedup while moving
+        val movingLoc = Location("gps").apply {
+            latitude = 32.2226
+            longitude = -110.9747
+            speed = 5.0f
+        }
         FieldTelemetryLogger.logRawSensorFrame(
             context = ctx, sensor = "BLE", identifier = "AA:BB:CC:DD:EE:FF",
-            ssidOrName = "APX", rawRssiDbm = -68, snrDb = null, freqMhz = null, userLoc = null, tsMs = nowMs
+            ssidOrName = "APX", rawRssiDbm = -68, snrDb = null, freqMhz = null, userLoc = movingLoc, tsMs = nowMs
         )
         // Same sensor/id/rssi 500ms later -> dropped
         FieldTelemetryLogger.logRawSensorFrame(
             context = ctx, sensor = "BLE", identifier = "AA:BB:CC:DD:EE:FF",
-            ssidOrName = "APX", rawRssiDbm = -68, snrDb = null, freqMhz = null, userLoc = null, tsMs = nowMs + 500L
+            ssidOrName = "APX", rawRssiDbm = -68, snrDb = null, freqMhz = null, userLoc = movingLoc, tsMs = nowMs + 500L
         )
         // Changed RSSI 600ms later -> kept
         FieldTelemetryLogger.logRawSensorFrame(
             context = ctx, sensor = "BLE", identifier = "AA:BB:CC:DD:EE:FF",
-            ssidOrName = "APX", rawRssiDbm = -62, snrDb = null, freqMhz = null, userLoc = null, tsMs = nowMs + 600L
+            ssidOrName = "APX", rawRssiDbm = -62, snrDb = null, freqMhz = null, userLoc = movingLoc, tsMs = nowMs + 600L
         )
         // Same RSSI >= 1500ms later -> kept
         FieldTelemetryLogger.logRawSensorFrame(
             context = ctx, sensor = "BLE", identifier = "AA:BB:CC:DD:EE:FF",
-            ssidOrName = "APX", rawRssiDbm = -62, snrDb = null, freqMhz = null, userLoc = null, tsMs = nowMs + 2_200L
+            ssidOrName = "APX", rawRssiDbm = -62, snrDb = null, freqMhz = null, userLoc = movingLoc, tsMs = nowMs + 2_200L
         )
         assertEquals("Exactly 3 non-duplicate RAW_FRAME lines should be buffered", 3, FieldTelemetryLogger.pendingRawCountForTest())
         FieldTelemetryLogger.flushBlocking(ctx)

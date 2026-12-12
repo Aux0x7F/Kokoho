@@ -48,6 +48,11 @@ object SdrRadio {
     /** Sparing 1090 MHz extension to catch the complementary Even/Odd CPR frame for an unlocated LE/DHS aircraft. */
     internal const val ADSB_CPR_HOLD_EXTEND_MS = 1_800L
     internal const val ADSB_CPR_HOLD_COOLDOWN_MS = 30_000L
+    /** Offline-only interleaved 1090 MHz sweep slice parameters (0 ms while Hub ADS-B is online). */
+    internal const val ADSB_OFFLINE_SLICE_INTERVAL_MS = 20_000L
+    internal const val ADSB_OFFLINE_SLICE_DWELL_MS = 2_000L
+    internal const val ADSB_OFFLINE_CPR_HOLD_EXTEND_MS = 1_000L
+    internal const val ADSB_OFFLINE_MAX_DWELL_MS = 3_000L
     private const val TUNED_READS = 4          // ~16 ms of samples per waterfall row
     private const val TUNED_ROW_MS = 40L       // at most ~25 rows a second
     private const val TUNED_LOG_MS = 5_000L    // "log everything": what the waterfall hears, every 5 s
@@ -1329,18 +1334,64 @@ object SdrRadio {
         org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: radio sweep stopped after ${watch.sweeps} sweeps")
     }
 
-    private fun maybeRunIntermittentAdsbSlice(sdr: SdrDevice, name: String): Boolean {
+    internal data class IntermittentAdsbSlicePlan(
+        val intervalMs: Long,
+        val baseDwellMs: Long,
+        val cprHoldExtendMs: Long,
+        val maxTotalDwellMs: Long
+    )
+
+    /**
+     * Returns null (0 ms interleaved 1090 MHz slices) whenever Hub ADS-B is online so
+     * VHF/UHF/800 MHz sweeps never suffer blind gaps. When genuinely offline, runs a
+     * bounded 2.0 s slice every 20 s with at most +1.0 s CPR hold (3.0 s hard cap).
+     */
+    internal fun resolveIntermittentAdsbSlicePlan(hubOnline: Boolean): IntermittentAdsbSlicePlan? =
+        if (hubOnline) {
+            null
+        } else {
+            IntermittentAdsbSlicePlan(
+                intervalMs = ADSB_OFFLINE_SLICE_INTERVAL_MS,
+                baseDwellMs = ADSB_OFFLINE_SLICE_DWELL_MS,
+                cprHoldExtendMs = ADSB_OFFLINE_CPR_HOLD_EXTEND_MS,
+                maxTotalDwellMs = ADSB_OFFLINE_MAX_DWELL_MS
+            )
+        }
+
+    /**
+     * True when an offline 1090 MHz CPR hold is worth extending for [hex]: allows flagged/LE/GOV,
+     * unlisted/unmarked, and non-airliner general aircraft while skipping obvious commercial
+     * airliners, trainers, medevac, gliders, and routine military traffic.
+     */
+    internal fun isPriorityCprHoldHex(hex: String): Boolean {
+        val clean = hex.trim().removePrefix("~").lowercase(java.util.Locale.US)
+        if (clean.length != 6) return false
+        val ref = org.tucsoncommunity.kokoho.posture.KokohoReferenceTables.lookupAircraft(clean)
+        if (ref != null) {
+            if (ref.isExplicitLeOrGov) return true
+            if (ref.isExcludedNonThreat || ref.airframeKind == 'G') return false
+            val t = ref.icaoType.uppercase(java.util.Locale.US)
+            if (t.startsWith("B73") || t.startsWith("B74") || t.startsWith("B75") ||
+                t.startsWith("B76") || t.startsWith("B77") || t.startsWith("B78") ||
+                t.startsWith("A31") || t.startsWith("A32") || t.startsWith("A33") ||
+                t.startsWith("A34") || t.startsWith("A35") || t.startsWith("A38") ||
+                t.startsWith("E17") || t.startsWith("E19") || t.startsWith("E75") ||
+                t.startsWith("CRJ") || t.startsWith("MD8") || t.startsWith("MD9") ||
+                t.startsWith("BCS") || t.startsWith("B38M") || t.startsWith("B39M")
+            ) {
+                return false
+            }
+            return true
+        }
+        return true
+    }
+
+    internal fun maybeRunIntermittentAdsbSlice(sdr: SdrDevice, name: String): Boolean {
         val cb = onAircraft ?: return false
         if (Mode.SWEEP !in active || halted || sdr.lost || !keeps(Mode.SWEEP)) return false
         val now = System.currentTimeMillis()
-        val hubOnline = isHubAdsbOnline(now)
-        val allAirMode = allAircraftModeProvider?.invoke() == true
-        val (intervalMs, dwellMs) = when {
-            !hubOnline -> 15_000L to 3_000L
-            allAirMode -> 12_000L to 2_800L
-            else -> 25_000L to 2_200L
-        }
-        if (lastIntermittentAdsbSliceMs > 0L && now - lastIntermittentAdsbSliceMs < intervalMs) {
+        val plan = resolveIntermittentAdsbSlicePlan(hubOnline = isHubAdsbOnline(now)) ?: return false
+        if (lastIntermittentAdsbSliceMs > 0L && now - lastIntermittentAdsbSliceMs < plan.intervalMs) {
             return false
         }
         lastIntermittentAdsbSliceMs = now
@@ -1348,7 +1399,7 @@ object SdrRadio {
             sdr = sdr,
             deviceName = name,
             deviceLabel = deviceLabel,
-            dwellMs = dwellMs,
+            dwellMs = plan.baseDwellMs,
             tracker = adsbTracker,
             gain = adsbGain,
             sweepSampleRate = SAMPLE_RATE,
@@ -1359,7 +1410,9 @@ object SdrRadio {
             location = location,
             onAircraft = cb,
             logAll = logAll,
-            cprHoldExtendMs = ADSB_CPR_HOLD_EXTEND_MS
+            cprHoldExtendMs = plan.cprHoldExtendMs,
+            maxTotalDwellMs = plan.maxTotalDwellMs,
+            isPriorityHex = ::isPriorityCprHoldHex
         )
         adsbMessages += decoded
         return true

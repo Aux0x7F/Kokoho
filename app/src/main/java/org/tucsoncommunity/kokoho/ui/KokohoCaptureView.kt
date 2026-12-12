@@ -743,9 +743,11 @@ class KokohoCaptureView(
 
     fun onTabSelected() {
         isTabActive = true
+        CaptureCvAnalyzer.cancelIdleSessionRelease()
         baseHfovDeg = resolveRearCameraBaseHfovDeg(activity, isPortrait = isPortraitOrientation())
         syncCvPackBadge()
         maybeCheckCvPackUpdateSilently()
+        isHostPaused = !activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
         if (isHostPaused) return
         startOrientationSensors()
         refreshLosMatch(force = true)
@@ -761,6 +763,7 @@ class KokohoCaptureView(
         isTabActive = false
         stopOrientationSensors()
         unbindCamera()
+        CaptureCvAnalyzer.scheduleIdleSessionRelease()
     }
 
     /**
@@ -771,12 +774,14 @@ class KokohoCaptureView(
         isHostPaused = true
         stopOrientationSensors()
         unbindCamera()
+        CaptureCvAnalyzer.scheduleIdleSessionRelease()
     }
 
     /** Rebinds camera hardware and orientation sensors on Activity resume ONLY if Capture tab is active. */
     fun onHostResume() {
         isHostPaused = false
         if (destroyed || !isTabActive) return
+        CaptureCvAnalyzer.cancelIdleSessionRelease()
         startOrientationSensors()
         refreshLosMatch(force = true)
         if (hasCameraPermission()) {

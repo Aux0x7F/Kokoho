@@ -463,9 +463,7 @@ class MainActivity : AppCompatActivity() {
         org.tucsoncommunity.kokoho.ui.DeviceFilter.parse(Prefs.mapFilter(this)).let { f ->
             if (f != filter) filterChips[f]?.let { it.isChecked = true; scrollToChip(it) }
         }
-        if (::kokohoViews.isInitialized &&
-            kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.CAPTURE
-        ) {
+        if (::kokohoViews.isInitialized) {
             kokohoViews.captureView?.onHostResume()
         }
         org.tucsoncommunity.kokoho.posture.KokohoHubClient.onAppInteractiveResumed(this)

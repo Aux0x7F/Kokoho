@@ -73,6 +73,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         KokohoEntityLedger.clearAll(ctx, synchronous = true)
         KokohoHubClient.clearCachedObjects()
         DeviceRegistry.clear()
+        DeviceRegistry.startSession(0L)
         RadioLog.clear()
         TpmsLog.clear()
         clearHeardBy()
@@ -92,6 +93,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         KokohoEntityLedger.clearAll(ctx, synchronous = true)
         KokohoHubClient.clearCachedObjects()
         DeviceRegistry.clear()
+        DeviceRegistry.startSession(0L)
         RadioLog.clear()
         TpmsLog.clear()
         clearHeardBy()
@@ -684,7 +686,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         )
 
         val routerDesc = KokohoSignatures.describeEvidenceOntologically(ctx, "hw:mac:00:30:44:80:D2:F0", null, null)
-        assertEquals("Cradlepoint Fleet Router · SSID \"PCSD-Vehicle\"", routerDesc.headline)
+        assertEquals("Cradlepoint Fleet Router · Wi-Fi name: PCSD-Vehicle", routerDesc.headline)
         assertEquals("00:30:44:80:D2:F0 (/44 group) · 5 GHz", routerDesc.subtext)
 
         val zebraDesc = KokohoSignatures.describeEvidenceOntologically(ctx, "hw:kit:printer:60:95:32:4B:4B:29", null, null)

@@ -110,7 +110,9 @@ class ScanForegroundService : Service() {
         internal const val BLE_SILENCE_STATIONARY_MS = 30_000L
         internal const val BLE_SILENCE_SCREEN_OFF_MS = 120_000L
         internal const val BLE_MOVING_SPEED_MPS = 1.5f
-        internal const val BLE_LOW_LATENCY_SPEED_MPS = 2.0f
+        /** Reserve SCAN_MODE_LOW_LATENCY for active driving (>= 15 mph = 6.7 m/s) or pinpoint locating. */
+        internal const val BLE_LOW_LATENCY_SPEED_MPS = 6.7f
+        internal const val BLE_BATCH_REPORT_DELAY_MS = 1_500L
         private const val BLE_SILENCE_MS = BLE_SILENCE_STATIONARY_MS
 
         internal fun computeBleSilenceThresholdMs(
@@ -122,12 +124,16 @@ class ScanForegroundService : Service() {
             else -> BLE_SILENCE_STATIONARY_MS
         }
 
+        internal fun resolveBleBatchReportDelayMs(locating: Boolean): Long =
+            if (locating) 0L else BLE_BATCH_REPORT_DELAY_MS
+
         internal fun resolveBleScanMode(
             preferredMode: Int,
             easedForAudio: Boolean,
-            screenInteractive: Boolean,
+            @Suppress("UNUSED_PARAMETER") screenInteractive: Boolean,
             speedMps: Float?,
-            isStationary: Boolean
+            @Suppress("UNUSED_PARAMETER") isStationary: Boolean,
+            locating: Boolean = false
         ): Int {
             if (preferredMode != android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY) {
                 return preferredMode
@@ -135,11 +141,11 @@ class ScanForegroundService : Service() {
             if (easedForAudio) {
                 return android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
             }
-            val moving = speedMps != null && speedMps.isFinite() && speedMps >= BLE_LOW_LATENCY_SPEED_MPS
-            return if (!screenInteractive && isStationary && !moving) {
-                android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
-            } else {
+            val driving = speedMps != null && speedMps.isFinite() && speedMps >= BLE_LOW_LATENCY_SPEED_MPS
+            return if (driving || locating) {
                 android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY
+            } else {
+                android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
             }
         }
         /** After the screen comes on, the unfiltered BLE scan should be delivering again within this long. */
@@ -157,15 +163,39 @@ class ScanForegroundService : Service() {
         internal const val STATUS_INTERVAL_SCREEN_OFF_MS = 60_000L
         /** Maximum safety cap for a deterministic CPU wake slice; always released in `finally`. */
         internal const val WAKE_SLICE_MAX_MS = 3_000L
-        internal const val STATIONARY_SPEED_THRESHOLD_MPS = 0.8f
-        internal const val STATIONARY_DISPLACEMENT_M = 15.0
+        /** Indoor GPS-jitter immune stationary break thresholds: >= 25 m anchor displacement OR 2 consecutive precise (<= 20 m) fixes >= 2.5 m/s (5.6 mph). */
+        internal const val STATIONARY_SPEED_THRESHOLD_MPS = 2.5f
+        internal const val STATIONARY_DISPLACEMENT_M = 25.0
+        internal const val STATIONARY_PRECISE_ACCURACY_MAX_M = 20f
+        internal const val STATIONARY_CONSECUTIVE_MOVING_FIXES = 2
         internal const val STATIONARY_DWELL_MS = 120_000L
+        internal const val GPS_ACTIVE_FLAGGED_MAX_AGE_MS = 60_000L
+        internal const val GPS_ACTIVE_FLAGGED_MIN_RSSI = -78
+        internal const val GPS_ACTIVE_FLAGGED_MAX_DISTANCE_M = 250.0
         internal const val GPS_PINPOINT_INTERVAL_MS = 1_000L
         internal const val GPS_FAST_INTERVAL_MS = 2_000L
         internal const val GPS_STATIONARY_INTERVAL_MS = 60_000L
         internal const val GPS_STATIONARY_MIN_DISTANCE_M = 20f
         internal const val WIFI_POLL_SCREEN_ON_MIN_MS = 25_000L
         internal const val WIFI_POLL_SCREEN_OFF_MIN_MS = 45_000L
+
+        internal fun isCloseLiveFlaggedForGps(
+            d: DeviceRegistry.Snapshot,
+            nowMs: Long
+        ): Boolean {
+            if (!org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(d, nowMs)) return false
+            val ageMs = nowMs - d.lastSeen
+            if (ageMs !in 0L..GPS_ACTIVE_FLAGGED_MAX_AGE_MS) return false
+            val strongSignal = d.rssi >= GPS_ACTIVE_FLAGGED_MIN_RSSI
+            val closeDistance = d.distanceM.isFinite() && d.distanceM > 0.0 && d.distanceM <= GPS_ACTIVE_FLAGGED_MAX_DISTANCE_M
+            return strongSignal || closeDistance
+        }
+
+        internal fun shouldTriggerUrgentRadioPostureEval(
+            isLocalUplinkOrP25Voice: Boolean,
+            isHighConfidenceFlagged: Boolean,
+            isRepeat: Boolean
+        ): Boolean = !isRepeat && (isLocalUplinkOrP25Voice || isHighConfidenceFlagged)
 
         internal fun resolveGpsPowerMode(
             isStationary: Boolean,
@@ -499,12 +529,24 @@ class ScanForegroundService : Service() {
         private var anchorLat: Double? = null
         private var anchorLon: Double? = null
         private var anchorSinceMs: Long = 0L
-        private var lastSpeedMps: Float = 0f
+        private var consecutiveMovingSpeedFixes: Int = 0
+        private var lastConfirmedMoving: Boolean = false
+
+        private fun isPreciseMovingSpeed(speedMps: Float?, accuracyM: Float?): Boolean {
+            val spd = speedMps?.takeIf { it.isFinite() } ?: return false
+            if (spd < STATIONARY_SPEED_THRESHOLD_MPS) return false
+            return accuracyM == null || (accuracyM.isFinite() && accuracyM <= STATIONARY_PRECISE_ACCURACY_MAX_M)
+        }
 
         @Synchronized
-        fun onFix(lat: Double, lon: Double, speedMps: Float?, nowMs: Long) {
+        fun onFix(
+            lat: Double,
+            lon: Double,
+            speedMps: Float?,
+            nowMs: Long,
+            accuracyM: Float? = null
+        ) {
             if (!lat.isFinite() || !lon.isFinite()) return
-            val spd = speedMps?.takeIf { it.isFinite() } ?: 0f
             val prevLat = anchorLat
             val prevLon = anchorLon
             val movedM = if (prevLat != null && prevLon != null) {
@@ -512,36 +554,62 @@ class ScanForegroundService : Service() {
             } else {
                 Double.MAX_VALUE
             }
-            if (prevLat == null || spd >= STATIONARY_SPEED_THRESHOLD_MPS || movedM >= STATIONARY_DISPLACEMENT_M) {
+            val displacedFromAnchor = prevLat != null && movedM >= STATIONARY_DISPLACEMENT_M
+            if (isPreciseMovingSpeed(speedMps, accuracyM)) {
+                consecutiveMovingSpeedFixes++
+            } else {
+                consecutiveMovingSpeedFixes = 0
+            }
+            val confirmedSpeedMotion = consecutiveMovingSpeedFixes >= STATIONARY_CONSECUTIVE_MOVING_FIXES
+            if (prevLat == null || displacedFromAnchor || confirmedSpeedMotion) {
                 anchorLat = lat
                 anchorLon = lon
                 anchorSinceMs = nowMs
+                lastConfirmedMoving = prevLat != null && (displacedFromAnchor || confirmedSpeedMotion)
+            } else {
+                lastConfirmedMoving = false
             }
-            lastSpeedMps = spd
         }
 
         @Synchronized
         fun isStationary(nowMs: Long): Boolean {
             val since = anchorSinceMs
             if (anchorLat == null || since <= 0L) return false
-            return (nowMs - since) >= STATIONARY_DWELL_MS && lastSpeedMps < STATIONARY_SPEED_THRESHOLD_MPS
+            return (nowMs - since) >= STATIONARY_DWELL_MS && !lastConfirmedMoving
         }
 
         @Synchronized
-        fun isMovedFromAnchor(lat: Double, lon: Double, speedMps: Float?): Boolean {
-            val spd = speedMps?.takeIf { it.isFinite() } ?: 0f
-            if (spd >= STATIONARY_SPEED_THRESHOLD_MPS) return true
-            val prevLat = anchorLat ?: return false
-            val prevLon = anchorLon ?: return false
-            return DeviceRegistry.metersBetween(prevLat, prevLon, lat, lon) >= STATIONARY_DISPLACEMENT_M
+        fun isMovedFromAnchor(
+            lat: Double,
+            lon: Double,
+            speedMps: Float?,
+            accuracyM: Float? = null
+        ): Boolean {
+            val prevLat = anchorLat
+            val prevLon = anchorLon
+            if (prevLat != null && prevLon != null &&
+                DeviceRegistry.metersBetween(prevLat, prevLon, lat, lon) >= STATIONARY_DISPLACEMENT_M
+            ) {
+                return true
+            }
+            return isPreciseMovingSpeed(speedMps, accuracyM) &&
+                (consecutiveMovingSpeedFixes + 1) >= STATIONARY_CONSECUTIVE_MOVING_FIXES
         }
+
+        @Synchronized
+        fun isPotentialMovingFix(speedMps: Float?, accuracyM: Float? = null): Boolean =
+            isPreciseMovingSpeed(speedMps, accuracyM)
+
+        @Synchronized
+        fun hasPendingSpeedStreak(): Boolean = consecutiveMovingSpeedFixes > 0
 
         @Synchronized
         fun reset() {
             anchorLat = null
             anchorLon = null
             anchorSinceMs = 0L
-            lastSpeedMps = 0f
+            consecutiveMovingSpeedFixes = 0
+            lastConfirmedMoving = false
         }
     }
 
@@ -613,7 +681,12 @@ class ScanForegroundService : Service() {
     private val locatingCheck = object : Runnable {
         override fun run() {
             val left = locatingUntil - System.currentTimeMillis()
-            if (left > 0) locatingHandler.postDelayed(this, left + 1_000) else updateLocationUpdates()
+            if (left > 0) {
+                locatingHandler.postDelayed(this, left + 1_000)
+            } else {
+                updateLocationUpdates()
+                if (isRunning) applyBle()
+            }
         }
     }
     /** Radar-detector sound style: last good GPS fix, to say "GPS connected" when it locks or comes back. */
@@ -681,7 +754,13 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.ui.MapGps.offer(it)
         org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.onLocation(it, fixWallMs)
         val wasStationaryMode = locationMode == 0
-        stationaryTracker.onFix(it.latitude, it.longitude, if (it.hasSpeed()) it.speed else null, sysNow)
+        stationaryTracker.onFix(
+            it.latitude,
+            it.longitude,
+            if (it.hasSpeed()) it.speed else null,
+            sysNow,
+            if (it.hasAccuracy()) it.accuracy else null
+        )
         if (wasStationaryMode && !stationaryTracker.isStationary(sysNow)) {
             updateLocationOnMain()
             android.os.Handler(Looper.getMainLooper()).post {
@@ -911,6 +990,7 @@ class ScanForegroundService : Service() {
         startRadarBeep()
 
         isRunning = true
+        org.tucsoncommunity.kokoho.ui.MapGps.onScanServiceStateChanged()
         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.onScanningStarted(this)
         return START_STICKY
     }
@@ -973,6 +1053,7 @@ class ScanForegroundService : Service() {
             pinpointing = Prefs.pinpointFlagged(this) && hasFineLocation()
             if (pinpointing) {
                 updateLocationOnMain()
+                locatingHandler.post { if (isRunning) applyBle() }
                 locatingHandler.removeCallbacks(locatingCheck)
                 locatingHandler.postDelayed(locatingCheck, LOCATING_HOLD_MS + 1_000)
             }
@@ -989,9 +1070,15 @@ class ScanForegroundService : Service() {
 
     // ---- Scanning -----------------------------------------------------------
 
+    private fun isLocatingNow(now: Long = System.currentTimeMillis()): Boolean =
+        Prefs.pinpointFlagged(this) && now < locatingUntil
+
+    private fun bleBatchReportDelayMs(now: Long = System.currentTimeMillis()): Long =
+        resolveBleBatchReportDelayMs(locating = isLocatingNow(now))
+
     // Exact addresses only: a name rule can be 17 characters long too.
     private fun bleWatched() = OuiWatchlist.allEntries().filter { it.isCustom && org.tucsoncommunity.kokoho.util.MacUtil.isValidMac(it.prefix) }.map { it.prefix }
-    private fun bleSettingsKey() = "${bleMode()}|${bleEased()}|${bleWatched()}|${Prefs.blePassive(this)}|${Prefs.bleScreenOffAll(this)}"
+    private fun bleSettingsKey() = "${bleMode()}|${bleEased()}|${bleBatchReportDelayMs()}|${bleWatched()}|${Prefs.blePassive(this)}|${Prefs.bleScreenOffAll(this)}"
 
     /** Settings › Ease off for Bluetooth audio, with headphones, a car or a speaker connected. */
     private fun bleEased(): Boolean {
@@ -1003,7 +1090,7 @@ class ScanForegroundService : Service() {
         return am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in bt }
     }
 
-    /** Keep LOW_LATENCY whenever moving (>= 2.0 m/s) or screen-on; step down to BALANCED only when stationary + screen-off (or audio-eased). */
+    /** Use LOW_LATENCY only while driving (>= 15 mph) or pinpoint locating; stay BALANCED while walking/stationary or audio-eased. */
     private fun bleMode(): Int {
         val now = System.currentTimeMillis()
         val smoothedSpeed = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now).toFloat()
@@ -1013,7 +1100,8 @@ class ScanForegroundService : Service() {
             easedForAudio = bleEased(),
             screenInteractive = isScreenInteractive(),
             speedMps = speedMps,
-            isStationary = stationaryTracker.isStationary(now)
+            isStationary = stationaryTracker.isStationary(now),
+            locating = isLocatingNow(now)
         )
     }
 
@@ -1050,7 +1138,7 @@ class ScanForegroundService : Service() {
         bleStartedAt = System.currentTimeMillis()
         val watched = bleWatched()
         bleStartedWith = bleSettingsKey()
-        bleEngine.start(bleMode(), watched, bleEased())
+        bleEngine.start(bleMode(), watched, bleEased(), batchReportDelayMs = bleBatchReportDelayMs(bleStartedAt))
         org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
         bleRestartJob?.cancel()
         bleRestartJob = serviceScope.launch {
@@ -1059,7 +1147,8 @@ class ScanForegroundService : Service() {
                 bleEngine.stop()
                 delay(1_000)
                 bleStartedAt = System.currentTimeMillis()
-                bleEngine.start(bleMode(), watched, bleEased())
+                bleStartedWith = bleSettingsKey()
+                bleEngine.start(bleMode(), watched, bleEased(), batchReportDelayMs = bleBatchReportDelayMs(bleStartedAt))
         org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
             }
         }
@@ -1126,7 +1215,7 @@ class ScanForegroundService : Service() {
             (ownOn() || Prefs.gpsTaggingEnabled(this) || Prefs.followerAlerts(this) || knownAlprActive() ||
                 mapVisible || onlineActive() || locating)
         val hasActiveFlagged = locating || DeviceRegistry.snapshot(now).any { d ->
-            org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(d, now)
+            isCloseLiveFlaggedForGps(d, now)
         }
         val gpsMode = resolveGpsPowerMode(
             isStationary = stationaryTracker.isStationary(now),
@@ -1218,8 +1307,17 @@ class ScanForegroundService : Service() {
         if (!it.hasAccuracy()) return@LocationListenerCompat
         if (it.provider == LocationManager.NETWORK_PROVIDER && System.currentTimeMillis() - lastRawGpsAt < RAW_GPS_PREFERRED_MS) return@LocationListenerCompat
         gpsAt = System.currentTimeMillis(); gpsAccuracyM = it.accuracy
-        if (locationMode == 0 && stationaryTracker.isMovedFromAnchor(it.latitude, it.longitude, if (it.hasSpeed()) it.speed else null)) {
-            onFix(it)
+        if (locationMode == 0) {
+            val speed = if (it.hasSpeed()) it.speed else null
+            if (stationaryTracker.isMovedFromAnchor(it.latitude, it.longitude, speed, it.accuracy)) {
+                onFix(it)
+            } else if (stationaryTracker.isPotentialMovingFix(speed, it.accuracy) || stationaryTracker.hasPendingSpeedStreak()) {
+                val nowMs = System.currentTimeMillis()
+                stationaryTracker.onFix(it.latitude, it.longitude, speed, nowMs, it.accuracy)
+                if (!stationaryTracker.isStationary(nowMs)) {
+                    onFix(it)
+                }
+            }
         }
     }
 
@@ -2002,10 +2100,19 @@ class ScanForegroundService : Service() {
             return
         }
 
-        if (via == null) {
-            requestImmediatePostureEvaluation(now)
-        }
+        val isMatchedLocalUplinkOrP25 = p25Verified ||
+            kokohoFreq.role.equals("UPLINK", ignoreCase = true) ||
+            kokohoFreq.role.equals("INPUT", ignoreCase = true)
+        val isHighConfFlagged = e.confidence >= threshold && e.snrDb >= 30
+        val isUrgent = shouldTriggerUrgentRadioPostureEval(
+            isLocalUplinkOrP25Voice = isMatchedLocalUplinkOrP25,
+            isHighConfidenceFlagged = isHighConfFlagged,
+            isRepeat = e.repeat
+        )
         if (e.repeat) {
+            if (via == null) {
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = false)
+            }
             return
         }
         val near = when { e.snrDb >= 40 -> "very close"; e.snrDb >= 30 -> "close" else -> "nearby" }
@@ -2013,7 +2120,7 @@ class ScanForegroundService : Service() {
         val label = "${resolvedAgency.friendlyLabel}: ${kokohoFreq.alpha}" + (via?.let { " · via $it" } ?: "")
         val hit = Hit(Category.RADIO, label, e.confidence, detail, "SDR direct/mobile tactical signature")
         val spoken = if (Prefs.radioSpeakFreq(this)) "Radio ${spokenMhz(e.freqHz)}, $name" else "${resolvedAgency.friendlyLabel} radio nearby"
-        radioDetection(hit, "RADIO " + e.mhz + " MHz", e.snrDb, now, "radio:" + e.freqHz, spoken, false, via)
+        radioDetection(hit, "RADIO " + e.mhz + " MHz", e.snrDb, now, "radio:" + e.freqHz, spoken, false, via, urgent = isUrgent)
     }
 
     /**
@@ -2082,13 +2189,27 @@ class ScanForegroundService : Service() {
     }
 
     /** Logs a radio [hit] into detection history and delegates alerting strictly to single-brain [KokohoPostureEngine]. */
-    private fun radioDetection(hit: Hit, mac: String, rssi: Int, now: Long, @Suppress("UNUSED_PARAMETER") key: String, @Suppress("UNUSED_PARAMETER") spoken: String, @Suppress("UNUSED_PARAMETER") alert: Boolean,
-                               via: String? = null, @Suppress("UNUSED_PARAMETER") talkgroup: Boolean = false) {
+    private fun radioDetection(
+        hit: Hit,
+        mac: String,
+        rssi: Int,
+        now: Long,
+        @Suppress("UNUSED_PARAMETER") key: String,
+        @Suppress("UNUSED_PARAMETER") spoken: String,
+        @Suppress("UNUSED_PARAMETER") alert: Boolean,
+        via: String? = null,
+        @Suppress("UNUSED_PARAMETER") talkgroup: Boolean = false,
+        urgent: Boolean = false
+    ) {
         val loc = lastLocation ?: lastFix
         if (via == null || Prefs.saveLinked(this))
             logDetection(mac, "SDR", hit, now, loc?.latitude, loc?.longitude, rssi = rssi, heardBy = via?.let { "via $it" })
         if (via == null) {
-            requestImmediatePostureEvaluation(now)
+            if (urgent) {
+                requestImmediatePostureEvaluation(now)
+            } else {
+                org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = false)
+            }
         }
     }
 
@@ -2105,8 +2226,9 @@ class ScanForegroundService : Service() {
             (if (row?.encrypted == true) "Encrypted. " else "") +
             "Heard on the site's control channel: the radios may be anywhere the site covers, not necessarily near you."
         val hit = Hit(Category.RADIO, "Talkgroup active: $called", P25_CONFIDENCE, detail, "P25 control channel (signalling only, no voice)")
+        val meetsAlert = P25_CONFIDENCE >= Prefs.alertThreshold(this, Category.RADIO)
         radioDetection(hit, "P25 TG $tg", 0, System.currentTimeMillis(), "p25:$tg", "Talkgroup $called active",
-            P25_CONFIDENCE >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true)
+            meetsAlert, talkgroup = true, urgent = meetsAlert)
     }
 
     /** A call's radio heard strongly on the site's input: it is keying up close to you. */
@@ -2130,7 +2252,7 @@ class ScanForegroundService : Service() {
         val hit = Hit(Category.RADIO, "P25 radio keyed up $near: $called", confidence, detail,
             "P25 control channel grant + SDR signal strength on the input (no voice)")
         radioDetection(hit, "P25 radio ${call.source}", snr, now, "p25in:${call.tg ?: call.target}",
-            "Radio keyed up $near, $called", confidence >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true)
+            "Radio keyed up $near, $called", confidence >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true, urgent = true)
     }
 
     /** A P25 radio heard directly on the control channel's uplink (switching on, affiliating, status, emergency). */
@@ -2157,7 +2279,7 @@ class ScanForegroundService : Service() {
             maybeEvaluatePostureForSharing(now)
         }
         radioDetection(hit, "P25 radio ${msg.radio}", snr, now, "p25up:${msg.radio}",
-            "P25 radio $near", confidence >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true)
+            "P25 radio $near", confidence >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true, urgent = true)
     }
 
     /** Actual hardware GPS coordinates broadcast by a P25 radio via Motorola LRRP PDU! */
@@ -2216,7 +2338,7 @@ class ScanForegroundService : Service() {
             "the radios may be anywhere the site covers."
         val hit = Hit(Category.RADIO, "Unusual activity: $called", P25_UNUSUAL_CONFIDENCE, detail, "P25 call log (signalling only, no voice)")
         radioDetection(hit, "P25 TG ${u.tg}", 0, now, "p25u:${u.tg}", "Unusual activity on $called",
-            P25_UNUSUAL_CONFIDENCE >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true)
+            P25_UNUSUAL_CONFIDENCE >= Prefs.alertThreshold(this, Category.RADIO), talkgroup = true, urgent = false)
     }
 
     /** "154.43" for 154.430 MHz: three decimals, trailing zeros dropped, read well by the voice. */
@@ -2386,6 +2508,7 @@ class ScanForegroundService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         lastFix = null // only true while scanning: kept, it would pass for your position hours later
         isRunning = false
+        org.tucsoncommunity.kokoho.ui.MapGps.onScanServiceStateChanged()
         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.detachFromService(this)
         super.onDestroy()
     }

@@ -242,9 +242,10 @@ class Slice2FlightMapBackSyncTest {
     }
 
     @Test
-    fun combGridSurveyAircraftAlertsOnForwardApproachToRadiusAndNotWhenReceding() {
+    fun combGridSurveyAircraftNeverAlertsOnDistantForwardProjectionInAttentive() {
         val radiusM = CautionPolicy.DEFAULT_RADIUS_M // 2,414 m
-        // Aircraft is ~8 km North (outside 2,414 m radius), flying South (180 deg) at 60 m/s -> enters radius in ~93 s (< 5 min).
+        // Aircraft is ~8 km North (outside 2,414 m radius), flying South (180 deg) at 60 m/s.
+        // All forward-projection / CPA alerts are disabled: must stay silent outside radius.
         val approachingComb = makeAircraftThreat(
             uuid = "air-comb-approaching",
             lat = obsLat + 0.072, // ~8.0 km North
@@ -263,7 +264,7 @@ class Slice2FlightMapBackSyncTest {
             observerLat = obsLat,
             observerLon = obsLon
         )
-        assertTrue("Comb/Grid survey aircraft approaching Caution Radius within 5 min must alert", actApproach.shouldAlert)
+        assertFalse("Distant comb/grid survey aircraft outside radius must NOT alert on forward projection", actApproach.shouldAlert)
 
         // Same aircraft heading North (0 deg, receding): must NOT alert.
         val recedingComb = approachingComb.copy(uuid = "air-comb-receding", aircraftTrackDeg = 0.0)

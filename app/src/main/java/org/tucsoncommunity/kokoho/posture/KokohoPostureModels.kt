@@ -84,6 +84,7 @@ data class EvaluatedThreat(
     val orbitActive: Boolean? = null,
     val orbitCenterLat: Double? = null,
     val orbitCenterLon: Double? = null,
+    val orbitRadiusM: Double? = null,
     val aircraftSpeedMps: Double? = null,
     val isCombGrid: Boolean = false,
     val flightPhase: String? = null,
@@ -207,6 +208,10 @@ data class AgencyMonitorGroup(
         } else {
             ""
         }
+        val isSpanish = KokohoLocale.isSpanish(context)
+        val wifiPart = leadUnit?.let { KokohoTitleFormatter.formatPrimaryWifiNameLabel(it, isSpanish = isSpanish) }
+            ?.let { "$it · " }
+            .orEmpty()
         val accuracyPart = when {
             leadUnit?.isDrone == true && leadUnit.altitudeFtAgl != null -> {
                 val distStr = KokohoPostureEngine.formatAccuracyOrEdge(context, leadUnit)
@@ -227,7 +232,7 @@ data class AgencyMonitorGroup(
             ""
         }
         val agePart = KokohoPostureEngine.formatStalenessAge(nowMs - lastSeenMs)
-        return "$countPrefix · $kindTag$accuracyPart$widerPart · $agePart"
+        return "$countPrefix · $kindTag$wifiPart$accuracyPart$widerPart · $agePart"
     }
 
     companion object {

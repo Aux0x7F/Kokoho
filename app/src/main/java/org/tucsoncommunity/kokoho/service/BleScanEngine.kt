@@ -46,17 +46,26 @@ class BleScanEngine(
     /** Listening only, no scan requests ([Prefs.blePassive]). */
     @Volatile var passive = false
         private set
+    /** Active hardware scan batch report delay in milliseconds (0 when immediate or unsupported). */
+    @Volatile var batchingDelayMs: Long = 0L
+        private set
 
     /** Last result from the unfiltered scan (the filtered one alone keeps alerts going but not the list). */
     @Volatile var lastUnfilteredAt = 0L
         private set
 
     /** What the running scan was started with, to start it again in a simpler form when Android refuses it later. */
-    private class Request(val mode: Int, val watched: List<String>, val eased: Boolean)
+    private class Request(
+        val mode: Int,
+        val watched: List<String>,
+        val eased: Boolean,
+        val batchReportDelayMs: Long
+    )
     private var last: Request? = null
     /** Android refused these after the scan had started: left out until the service stops the scan. */
     private var noExtended = false
     private var noPassive = false
+    private var noBatching = false
     private var fewFilters = false
     private var failLogs = 0
 
@@ -100,9 +109,10 @@ class BleScanEngine(
             return
         }
         scanning = false
-        // Its settings may be what this phone can't do: once without the passive type, then without the extended ones.
+        // Its settings may be what this phone can't do: drop batching first, then passive, then extended.
         val simpler = when {
             code == SCAN_FAILED_TOO_OFTEN -> false // the service's watchdog starts it again later
+            batchingDelayMs > 0L && !noBatching -> { noBatching = true; true }
             passive && !noPassive -> { noPassive = true; true }
             extended && !noExtended -> { noExtended = true; true }
             else -> false
@@ -114,13 +124,19 @@ class BleScanEngine(
      * @param scanMode a ScanSettings.SCAN_MODE_* constant
      * @param watchedMacs exact-device watchlist addresses to keep watching with the screen off
      * @param eased no long-range (LE Coded) scan: it takes the most radio time from Bluetooth audio
+     * @param batchReportDelayMs hardware offloaded scan batching delay in ms (0 for immediate delivery; falls back to 0 if unsupported)
      */
     @Synchronized
-    fun start(scanMode: Int, watchedMacs: List<String>, eased: Boolean = false) {
+    fun start(
+        scanMode: Int,
+        watchedMacs: List<String>,
+        eased: Boolean = false,
+        batchReportDelayMs: Long = 0L
+    ) {
         if (scanning) return
         // A previous unfiltered scan may have failed on its own while the filtered one kept running.
         stopScans()
-        begin(Request(scanMode, watchedMacs, eased))
+        begin(Request(scanMode, watchedMacs, eased, batchReportDelayMs.coerceAtLeast(0L)))
     }
 
     @SuppressLint("MissingPermission")
@@ -135,6 +151,8 @@ class BleScanEngine(
         // the phone's Bluetooth before ([Prefs.bleLegacyOnly]).
         extended = !noExtended && runCatching { adapter.isLeExtendedAdvertisingSupported }.getOrDefault(false) && !Prefs.bleLegacyOnly(context)
         passive = !noPassive && passiveSupported() && Prefs.blePassive(context)
+        val batchSupported = !noBatching && runCatching { adapter.isOffloadedScanBatchingSupported }.getOrDefault(false)
+        batchingDelayMs = resolveEffectiveReportDelayMs(r.batchReportDelayMs, batchSupported)
         fun tryStart(): Boolean = try {
             scanner?.startScan(null, settings(r), callback); true
         } catch (e: SecurityException) {
@@ -142,38 +160,37 @@ class BleScanEngine(
             false
         } catch (e: Exception) {
             // Adapter turning off (IllegalStateException), or a Bluetooth stack that rejects the settings.
-            Log.w(TAG, "BLE scan failed to start (extended: $extended, passive: $passive)", e)
-            HwLogs.phone.log("Bluetooth: scan didn't start (extended $extended, passive $passive) - ${HwLog.describe(e)}")
+            Log.w(TAG, "BLE scan failed to start (extended: $extended, passive: $passive, batchMs: $batchingDelayMs)", e)
+            HwLogs.phone.log("Bluetooth: scan didn't start (extended $extended, passive $passive, batch ${batchingDelayMs}ms) - ${HwLog.describe(e)}")
             false
         }
 
         scanning = tryStart()
+        if (!scanning && batchingDelayMs > 0L) { batchingDelayMs = 0L; noBatching = true; scanning = tryStart() }
         if (!scanning && passive) { passive = false; scanning = tryStart() }
         if (!scanning && extended) { extended = false; scanning = tryStart() }
         if (!scanning) return
         Prefs.setBleExtendedRunning(context, extended)
         HwLogs.phone.logStatus("Bluetooth", "Bluetooth: scanning, mode ${r.mode}, " +
-            (if (extended) "extended on ${if (r.eased) "LE 1M" else "every PHY"}" else "ordinary") + (if (passive) ", passive" else ", active"))
+            (if (extended) "extended on ${if (r.eased) "LE 1M" else "every PHY"}" else "ordinary") +
+            (if (passive) ", passive" else ", active") +
+            (if (batchingDelayMs > 0L) ", batch ${batchingDelayMs}ms" else ""))
         startFiltered(r)
     }
 
     /**
-     * Deliver every advert immediately (no batching). For the filtered scan, aggressive
-     * matching reports a device from a single, even faint, advert instead of waiting
-     * for several strong ones - that's what extends screen-off detection range.
+     * Uses hardware scan batching when supported and requested ([batchingDelayMs] > 0) to cut
+     * main-CPU wakeups, or immediate delivery (0 ms) during pinpoint locating / unsupported chips.
+     * Aggressive matching reports a device from a single faint advert for screen-off range.
      */
     @SuppressLint("NewApi") // the passive type is behind passiveSupported()
-    private fun settings(r: Request) = ScanSettings.Builder().setScanMode(r.mode)
-        .setReportDelay(0)
-        .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-        .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
-        .setNumOfMatches(ScanSettings.MATCH_NUM_ONE_ADVERTISEMENT)
-        .apply {
-            // Extended advertising (BT5) and LE Coded (long-range) PHY where the radio supports it.
-            if (extended) setLegacy(false).setPhy(if (r.eased) android.bluetooth.BluetoothDevice.PHY_LE_1M else ScanSettings.PHY_LE_ALL_SUPPORTED)
-            // Listening only: a device is reported from its advert alone, not after its scan response came back too.
-            if (passive && passiveSupported()) setScanType(ScanSettings.SCAN_TYPE_PASSIVE)
-        }.build()
+    private fun settings(r: Request) = buildScanSettings(
+        mode = r.mode,
+        eased = r.eased,
+        extended = extended,
+        passive = passive,
+        reportDelayMs = batchingDelayMs
+    )
 
     /**
      * Same intensity as the main scan: this is the only scan Android keeps running with
@@ -199,7 +216,7 @@ class BleScanEngine(
     @Synchronized
     fun stop() {
         stopScans()
-        noExtended = false; noPassive = false; fewFilters = false
+        noExtended = false; noPassive = false; noBatching = false; fewFilters = false
     }
 
     @SuppressLint("MissingPermission")
@@ -210,11 +227,16 @@ class BleScanEngine(
         }
         try { scanner?.stopScan(filteredCallback) } catch (e: Exception) {}
         if (extended) { extended = false; Prefs.setBleExtendedRunning(context, false) }
+        batchingDelayMs = 0L
         scanning = false
         filteredScanning = false
     }
 
     fun isScanning() = scanning
+
+    internal fun dispatchBatchScanResultsForTest(results: MutableList<ScanResult>, filtered: Boolean = false) {
+        if (filtered) filteredCallback.onBatchScanResults(results) else callback.onBatchScanResults(results)
+    }
 
     /**
      * Almost every advert, by the kinds of data it carries (flags, service lists, names, service data, maker data):
@@ -273,6 +295,29 @@ class BleScanEngine(
 
         /** Android 16 QPR2 (36.1) added the passive scan type. */
         fun passiveSupported() = Build.VERSION.SDK_INT >= 36 && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+
+        internal fun resolveEffectiveReportDelayMs(
+            requestedDelayMs: Long,
+            offloadedBatchingSupported: Boolean
+        ): Long = if (requestedDelayMs > 0L && offloadedBatchingSupported) requestedDelayMs else 0L
+
+        @SuppressLint("NewApi")
+        internal fun buildScanSettings(
+            mode: Int,
+            eased: Boolean,
+            extended: Boolean,
+            passive: Boolean,
+            reportDelayMs: Long
+        ): ScanSettings = ScanSettings.Builder()
+            .setScanMode(mode)
+            .setReportDelay(reportDelayMs.coerceAtLeast(0L))
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setNumOfMatches(ScanSettings.MATCH_NUM_ONE_ADVERTISEMENT)
+            .apply {
+                if (extended) setLegacy(false).setPhy(if (eased) android.bluetooth.BluetoothDevice.PHY_LE_1M else ScanSettings.PHY_LE_ALL_SUPPORTED)
+                if (passive && passiveSupported()) setScanType(ScanSettings.SCAN_TYPE_PASSIVE)
+            }.build()
 
         internal fun reason(code: Int) = when (code) {
             2 -> "the app couldn't be registered"; 3 -> "internal error"; 4 -> "not supported by this phone"

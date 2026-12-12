@@ -39,12 +39,30 @@ object MapGps {
     /** Recent fixes from every source (this GPS, guidance, the scan), newest last. */
     private val recent = ArrayDeque<Location>()
 
-    /** Any fix the app gets (main thread or not): kept for [best]. */
-    @Synchronized fun offer(fix: Location) {
-        val currentBest = pick(recent.toList(), System.currentTimeMillis())
-        if (!shouldAcceptLiveFix(fix, currentBest)) return
-        recent.addLast(Location(fix))
-        while (recent.size > 8) recent.removeFirst()
+    /**
+     * Any fix the app gets (main thread or not): kept for [best], and forwarded to active map
+     * subscribers whenever [MapGps] is piggybacking on [org.tucsoncommunity.kokoho.service.ScanForegroundService]
+     * instead of holding a duplicate [LocationManager] listener.
+     */
+    fun offer(fix: Location) {
+        val acceptedCopy = synchronized(this) {
+            val currentBest = pick(recent.toList(), System.currentTimeMillis())
+            if (!shouldAcceptLiveFix(fix, currentBest)) return
+            Location(fix).also { copy ->
+                recent.addLast(copy)
+                while (recent.size > 8) recent.removeFirst()
+            }
+        }
+        if (!listening && subscribers.isNotEmpty()) {
+            val dispatch = Runnable {
+                subscribers.forEach { runCatching { it(acceptedCopy) } }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                dispatch.run()
+            } else {
+                main.post(dispatch)
+            }
+        }
     }
 
     /** The position to show before a fresh fix: the newest precise one (within [PRECISE_M]) not much older than the newest of all. */
@@ -111,8 +129,32 @@ object MapGps {
 
     val running: Boolean get() = listening
 
+    /**
+     * Reconciles our fallback [LocationManager] listener when [ScanForegroundService] starts or stops:
+     * tears down any duplicate listener once scanning is running, or engages the fallback listener if
+     * maps are still subscribed after scanning stops.
+     */
+    fun onScanServiceStateChanged() {
+        val task = Runnable {
+            if (org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning) {
+                stopOwnListener()
+            } else if (subscribers.isNotEmpty() && !listening) {
+                start()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            main.post(task)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun start() {
+        if (org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning) {
+            stopOwnListener()
+            return
+        }
         val ctx = app ?: return
         if (listening || !Permissions.granted(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION)) return
         val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -132,11 +174,26 @@ object MapGps {
         }
     }
 
-    private fun stop() {
-        if (!listening || subscribers.isNotEmpty()) return
+    private fun stopOwnListener() {
+        if (!listening) return
         val ctx = app ?: return
         runCatching { (ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager).removeUpdates(listener) }
         listening = false
+    }
+
+    private fun stop() {
+        if (!listening || subscribers.isNotEmpty()) return
+        stopOwnListener()
+    }
+
+    internal fun resetForTest() {
+        main.removeCallbacks(stopLater)
+        stopOwnListener()
+        subscribers.clear()
+        synchronized(this) { recent.clear() }
+        parked = false
+        stillSince = 0L
+        app = null
     }
 
     /** Slower once parked for a minute, back to a fix a second when moving (re-registered; the arrow stays put meanwhile). */

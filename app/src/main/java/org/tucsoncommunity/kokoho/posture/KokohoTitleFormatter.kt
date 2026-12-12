@@ -249,8 +249,8 @@ object KokohoTitleFormatter {
                 val subjectText = when {
                     witness.agentName.isNotBlank() && witness.badgeNumber.isNotBlank() -> "${witness.agentName} (#${witness.badgeNumber.removePrefix("#")})"
                     witness.agentName.isNotBlank() -> witness.agentName
-                    witness.vehicleNumber.isNotBlank() -> "Veh #${witness.vehicleNumber.removePrefix("#")}"
-                    witness.plateNumber.isNotBlank() -> "Plate ${witness.plateNumber}"
+                    witness.vehicleNumber.isNotBlank() -> if (threat.isAircraft) witness.vehicleNumber.removePrefix("#") else "Veh #${witness.vehicleNumber.removePrefix("#")}"
+                    witness.plateNumber.isNotBlank() -> if (threat.isAircraft) witness.plateNumber else "Plate ${witness.plateNumber}"
                     witness.accessoryKind.isNotBlank() -> witness.accessoryKind
                     witness.badgeNumber.isNotBlank() -> "Badge #${witness.badgeNumber.removePrefix("#")}"
                     else -> ""
@@ -912,7 +912,7 @@ object KokohoTitleFormatter {
             val matchedOui = matchOui(canonMac, ssid)
             val agEnum = matchedBySsid?.first ?: matchedOui?.agencyEnum
             val headline = if (!ssid.isNullOrBlank()) {
-                "$brand Fleet Router · SSID \"$ssid\""
+                "$brand Fleet Router · Wi-Fi name: $ssid"
             } else {
                 "$brand Fleet Router"
             }
@@ -959,5 +959,218 @@ object KokohoTitleFormatter {
             ontologyTags = listOfNotNull(extractedName, snap?.vendor, cleanMac.takeIf { it.isNotEmpty() }).distinct()
         )
     }
+
+    private val WIFI_NAME_DETAIL_REGEX = Regex(
+        "(?i)(?:Wi-Fi\\s+name|Nombre\\s+Wi-Fi|SSID)\\s*[:=]\\s*\"?([^\")·\\]]+?)\"?(?:\\s*(?:·|\\(|\\)|\\]|$))"
+    )
+    private val WIFI_NAME_QUOTED_SSID_REGEX = Regex(
+        "(?i)SSID\\s+\"([^\"]+)\""
+    )
+    private val BARE_MAC_REGEX = Regex("(?i)^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
+    private val HIDDEN_WIFI_SENTINELS = setOf(
+        "hidden",
+        "hidden / not broadcast",
+        "hidden ssid",
+        "<hidden>",
+        "oculta",
+        "oculta / sin transmision",
+        "unknown",
+        "none"
+    )
+    private val GENERIC_WIFI_ROUTER_TOKENS = setOf(
+        "fleet router",
+        "cradlepoint",
+        "cradlepoint fleet router",
+        "peplink",
+        "peplink fleet router",
+        "sierra wireless",
+        "sierra wireless fleet router",
+        "inseego",
+        "digi",
+        "meraki",
+        "teltonika",
+        "cellular",
+        "in-vehicle wi-fi router",
+        "router wi-fi vehicular",
+        "wi-fi",
+        "wifi"
+    )
+
+    private fun cleanWifiNameCandidate(raw: String?): String? {
+        val trimmed = raw?.trim()?.trim('"', '\'')?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase(java.util.Locale.US)
+        if (lower in HIDDEN_WIFI_SENTINELS) return null
+        if (lower in GENERIC_WIFI_ROUTER_TOKENS) return null
+        if (BARE_MAC_REGEX.matches(trimmed)) return null
+        if (lower.endsWith(" router") ||
+            lower.contains("dbm") ||
+            lower.contains("radios]") ||
+            lower.contains("fleet router") ||
+            lower.contains("sighting") ||
+            lower.contains("signal") ||
+            lower.contains("witness") ||
+            lower.contains("transponder") ||
+            lower.contains("bodycam") ||
+            lower.contains("tactical radio")
+        ) {
+            return null
+        }
+        return trimmed
+    }
+
+    /**
+     * Extracts the plain broadcast Wi-Fi name for a Wi-Fi router / AP entity:
+     * - returns the broadcast name (e.g. `"PCSD-Vehicle"`, `"GMREPCR"`),
+     * - returns `"Hidden"` (Spanish: `"Oculta"`) for Wi-Fi routers with a blank/hidden name,
+     * - returns `null` for non-Wi-Fi entities (BLE bodycams, tactical radios, aircraft, drones, RF-only, TPMS-only).
+     */
+    fun extractPrimaryWifiName(
+        threat: EvaluatedThreat,
+        isSpanish: Boolean = false
+    ): String? {
+        if (threat.isAircraft || threat.isDrone) return null
+        if (isStandaloneBluetoothTacticalRadio(threat)) return null
+        return extractPrimaryWifiNameFromParts(
+            evidenceRefs = threat.derivedCard?.evidenceRefs.orEmpty(),
+            descriptors = threat.derivedCard?.evidenceDescriptors.orEmpty(),
+            evidenceSources = threat.evidenceSources,
+            hardwareIdentifier = threat.hardwareIdentifier,
+            recurrenceSummary = threat.recurrenceSummary,
+            isSpanish = isSpanish
+        )
+    }
+
+    fun extractPrimaryWifiNameFromParts(
+        evidenceRefs: List<EvidenceRefRecord>,
+        descriptors: List<KokohoGraphBridge.EvidenceDescriptor> = emptyList(),
+        evidenceSources: List<EvidenceBadge> = emptyList(),
+        extraFacets: List<String> = emptyList(),
+        hardwareIdentifier: String? = null,
+        recurrenceSummary: String? = null,
+        isSpanish: Boolean = false
+    ): String? {
+        var hasWifiRouterEvidence = false
+
+        // 1. Canonical derivedCard evidenceRefs (`evid:wifi_fleet_router` / `ssid` slot)
+        for (ref in evidenceRefs) {
+            val isWifiRef = ref.refId.equals("evid:wifi_fleet_router", ignoreCase = true) ||
+                ref.slots.containsKey("ssid")
+            if (isWifiRef) {
+                hasWifiRouterEvidence = true
+                cleanWifiNameCandidate(ref.slots["ssid"])?.let { return it }
+            }
+        }
+
+        // 2. Derived evidence descriptors
+        for (desc in descriptors) {
+            val isWifiDesc = desc.modality.equals("WIFI_FLEET_ROUTER", ignoreCase = true) ||
+                desc.modality.equals("WIFI", ignoreCase = true) ||
+                desc.facetKey.startsWith("hw:mac:", ignoreCase = true) ||
+                desc.facetKey.startsWith("ssid:", ignoreCase = true) ||
+                desc.facetKey.startsWith("wifi:ssid:", ignoreCase = true)
+            if (isWifiDesc) {
+                hasWifiRouterEvidence = true
+                cleanWifiNameCandidate(desc.ssidOrAlpha)?.let { return it }
+                WIFI_NAME_DETAIL_REGEX.find(desc.headline)?.groupValues?.getOrNull(1)?.let { cand ->
+                    cleanWifiNameCandidate(cand)?.let { return it }
+                }
+                WIFI_NAME_QUOTED_SSID_REGEX.find(desc.headline)?.groupValues?.getOrNull(1)?.let { cand ->
+                    cleanWifiNameCandidate(cand)?.let { return it }
+                }
+            }
+        }
+
+        // 3. Explicit `ssid:` / `wifi:ssid:` facets across evidenceSources and extraFacets
+        val allFacets = evidenceSources.map { it.facetKey } + extraFacets
+        for (rawFacet in allFacets) {
+            val fk = rawFacet.trim()
+            val fkLow = fk.lowercase(java.util.Locale.US)
+            val ssidVal = when {
+                fkLow.startsWith("wifi:ssid:") -> fk.substring("wifi:ssid:".length)
+                fkLow.startsWith("ssid:") -> fk.substring("ssid:".length)
+                else -> null
+            }
+            if (ssidVal != null) {
+                hasWifiRouterEvidence = true
+                cleanWifiNameCandidate(ssidVal)?.let { return it }
+            }
+        }
+
+        // 4. Wi-Fi router badges (`WIFI_BLE_OUI`, `WIFI_AP`, or non-companion `hw:mac:*`)
+        for (b in evidenceSources) {
+            val kindUp = b.kind.trim().uppercase(java.util.Locale.US)
+            val fkLow = b.facetKey.trim().lowercase(java.util.Locale.US)
+            val isNonCompanionMac = fkLow.startsWith("hw:mac:") && !kindUp.startsWith("COMPANION_")
+            val isWifiBadge = kindUp == "WIFI_BLE_OUI" || kindUp == "WIFI_AP" || isNonCompanionMac
+            if (!isWifiBadge) continue
+            hasWifiRouterEvidence = true
+
+            WIFI_NAME_DETAIL_REGEX.find(b.detail)?.groupValues?.getOrNull(1)?.let { cand ->
+                cleanWifiNameCandidate(cand)?.let { return it }
+            }
+            WIFI_NAME_QUOTED_SSID_REGEX.find(b.detail)?.groupValues?.getOrNull(1)?.let { cand ->
+                cleanWifiNameCandidate(cand)?.let { return it }
+            }
+
+            if (fkLow.startsWith("hw:mac:")) {
+                val rawMac = normalizeMac(b.facetKey.substring("hw:mac:".length))
+                if (rawMac.length == 17) {
+                    val snap = org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(rawMac)
+                        ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(routerRadioGroupKey(rawMac))
+                    cleanWifiNameCandidate(snap?.name)?.let { return it }
+                }
+            }
+
+            val beforeParen = b.detail.substringBefore(" (").trim()
+            val afterDot = beforeParen.substringAfterLast(" · ", "").trim()
+            cleanWifiNameCandidate(afterDot)?.let { return it }
+            if (!beforeParen.contains(" · ")) {
+                cleanWifiNameCandidate(beforeParen)?.let { return it }
+            }
+        }
+
+        if (!hasWifiRouterEvidence) {
+            for (rawFacet in extraFacets) {
+                val fkLow = rawFacet.trim().lowercase(java.util.Locale.US)
+                if (fkLow.startsWith("hw:mac:")) {
+                    hasWifiRouterEvidence = true
+                    val rawMac = normalizeMac(rawFacet.trim().substring("hw:mac:".length))
+                    if (rawMac.length == 17) {
+                        val snap = org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(rawMac)
+                            ?: org.tucsoncommunity.kokoho.service.DeviceRegistry.findLightByMacOrRouterGroup(routerRadioGroupKey(rawMac))
+                        cleanWifiNameCandidate(snap?.name)?.let { return it }
+                    }
+                }
+            }
+        }
+
+        if (!hasWifiRouterEvidence) return null
+
+        if (!recurrenceSummary.isNullOrBlank()) {
+            WIFI_NAME_DETAIL_REGEX.find(recurrenceSummary)?.groupValues?.getOrNull(1)?.let { cand ->
+                cleanWifiNameCandidate(cand)?.let { return it }
+            }
+            WIFI_NAME_QUOTED_SSID_REGEX.find(recurrenceSummary)?.groupValues?.getOrNull(1)?.let { cand ->
+                cleanWifiNameCandidate(cand)?.let { return it }
+            }
+        }
+        cleanWifiNameCandidate(hardwareIdentifier)?.let { return it }
+
+        return if (isSpanish) "Oculta" else "Hidden"
+    }
+
+    fun formatPrimaryWifiNameLabel(
+        threat: EvaluatedThreat,
+        isSpanish: Boolean = false
+    ): String? {
+        val wifiName = extractPrimaryWifiName(threat, isSpanish = isSpanish) ?: return null
+        return formatWifiNameLabel(wifiName, isSpanish = isSpanish)
+    }
+
+    fun formatWifiNameLabel(
+        wifiName: String,
+        isSpanish: Boolean = false
+    ): String = if (isSpanish) "Nombre Wi-Fi: $wifiName" else "Wi-Fi name: $wifiName"
 
 }

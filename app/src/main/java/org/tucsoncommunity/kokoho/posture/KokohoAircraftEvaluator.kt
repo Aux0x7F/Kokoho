@@ -51,9 +51,20 @@ object KokohoAircraftEvaluator {
         val explicitLe = threat.agency != KokohoAgency.SUSPICIOUS &&
             threat.agency != KokohoAgency.UNKNOWN &&
             !threat.label.contains("Unattributed", ignoreCase = true)
+        val isHeli = threat.isHelicopter || KokohoSignatures.isHelicopterAirframe(
+            seenPlane?.type ?: refAir?.icaoType,
+            seenPlane?.category,
+            "${threat.label} ${seenPlane?.owner.orEmpty()} ${refAir?.owner.orEmpty()}",
+            agency = if (explicitLe) threat.agency else null,
+            hex = hexUpper
+        )
 
         val orbitEval: PoliceAircraft.OrbitEvaluation = run {
-            val peeked = hexUpper?.let { synchronized(PoliceAircraft.sharedOrbitTracker) { PoliceAircraft.sharedOrbitTracker.peekOrbit(it, nowMs) } }
+            val peeked = hexUpper?.let {
+                synchronized(PoliceAircraft.sharedOrbitTracker) {
+                    PoliceAircraft.sharedOrbitTracker.peekOrbit(it, nowMs, isHelicopter = isHeli)
+                }
+            }
             if (peeked != null && (peeked.pattern != PoliceAircraft.OrbitPattern.NONE || peeked.recentSustainedOrbitScore > 0.0)) {
                 peeked
             } else {
@@ -61,15 +72,21 @@ object KokohoAircraftEvaluator {
                     PoliceAircraft.recentAirborneTrail(it, nowMs, 20 * 60_000L, includeLandedWithinWindow = false)
                 }.orEmpty()
                 if (localPts.size >= 5) {
-                    PoliceAircraft.evaluatePolylineOrbitKinematics(localPts, explicitLeOrGov = explicitLe, altitudeFt = threat.altitudeFtAgl)
-                } else if (threat.isCircling) {
+                    PoliceAircraft.evaluatePolylineOrbitKinematics(
+                        localPts,
+                        explicitLeOrGov = explicitLe,
+                        altitudeFt = threat.altitudeFtAgl,
+                        isHelicopter = isHeli
+                    )
+                } else if (threat.orbitActive == true || (threat.orbitActive == null && threat.isCircling)) {
                     PoliceAircraft.OrbitEvaluation(
                         pattern = PoliceAircraft.OrbitPattern.SUSTAINED_ORBIT,
                         orbitScore = 0.78,
                         recentSustainedOrbitScore = 0.78,
-                        orbitCenterLat = threat.lat,
-                        orbitCenterLon = threat.lon,
-                        terminalHeadingDeg = threat.aircraftTrackDeg
+                        orbitCenterLat = threat.orbitCenterLat ?: threat.lat,
+                        orbitCenterLon = threat.orbitCenterLon ?: threat.lon,
+                        terminalHeadingDeg = threat.aircraftTrackDeg,
+                        orbitRadiusM = threat.orbitRadiusM
                     )
                 } else {
                     PoliceAircraft.OrbitEvaluation(terminalHeadingDeg = threat.aircraftTrackDeg)
@@ -367,9 +384,16 @@ object KokohoAircraftEvaluator {
             if (isPmc && (!milAllowed || (policyDecision?.requiresIntelligence == true && !intelAllowed))) {
                 continue
             }
+            val isHeliHint = KokohoSignatures.isHelicopterAirframe(
+                p.type,
+                p.category,
+                "${hit?.label.orEmpty()} ${p.owner.orEmpty()} ${p.registration.orEmpty()}",
+                agency = null,
+                hex = hexUpper
+            )
             val orbitEval = if (hasExactGps) {
                 synchronized(PoliceAircraft.sharedOrbitTracker) {
-                    PoliceAircraft.sharedOrbitTracker.peekOrbit(hexUpper, nowMs)
+                    PoliceAircraft.sharedOrbitTracker.peekOrbit(hexUpper, nowMs, isHelicopter = isHeliHint)
                 } ?: if (hit?.label == PoliceAircraft.CIRCLING || hit?.evidence?.contains("circling", ignoreCase = true) == true) {
                     PoliceAircraft.OrbitEvaluation(
                         pattern = PoliceAircraft.OrbitPattern.SUSTAINED_ORBIT,
@@ -465,10 +489,23 @@ object KokohoAircraftEvaluator {
             val isUnattributedCircling = !suppressPmcAlerts && isCircling && (hit?.label == PoliceAircraft.CIRCLING || agency == KokohoAgency.SUSPICIOUS)
             val airAlertMaxM = observerRadiusM.toInt()
             val airRedM = minOf(1_609, (airAlertMaxM / 2).coerceAtLeast(805))
+            val activeOrbitCenterLat = if (isCircling && !suppressPmcAlerts) orbitEval.orbitCenterLat ?: p.lat.takeIf { hasExactGps } else null
+            val activeOrbitCenterLon = if (isCircling && !suppressPmcAlerts) orbitEval.orbitCenterLon ?: p.lon.takeIf { hasExactGps } else null
             val posture = when {
                 suppressPmcAlerts || !hasExactGps || userLoc == null || fbMuted -> PostureColor.YELLOW
-                distM <= airRedM && assessment.qualifiesForAlert -> PostureColor.RED
-                (distM <= airAlertMaxM || assessment.cpa?.closingIntoObserverZone == true) && assessment.qualifiesForAlert -> PostureColor.ORANGE
+                !assessment.qualifiesForAlert -> PostureColor.YELLOW
+                orbitEval.isSustainedCircling && activeOrbitCenterLat != null && activeOrbitCenterLon != null -> {
+                    CautionPolicy.evaluateOrbitFocusGeometry(
+                        observerLat = userLoc.latitude,
+                        observerLon = userLoc.longitude,
+                        orbitCenterLat = activeOrbitCenterLat,
+                        orbitCenterLon = activeOrbitCenterLon,
+                        orbitRadiusM = orbitEval.orbitRadiusM,
+                        alertRadiusM = observerRadiusM
+                    ).posture
+                }
+                distM <= airRedM -> PostureColor.RED
+                distM <= airAlertMaxM -> PostureColor.ORANGE
                 else -> PostureColor.YELLOW
             }
             val classConf = if (isUnattributedCircling) {
@@ -574,6 +611,7 @@ object KokohoAircraftEvaluator {
                 orbitActive = if (isCircling) orbitEval.isSustainedCircling else null,
                 orbitCenterLat = if (suppressPmcAlerts) null else orbitEval.orbitCenterLat,
                 orbitCenterLon = if (suppressPmcAlerts) null else orbitEval.orbitCenterLon,
+                orbitRadiusM = if (suppressPmcAlerts) null else orbitEval.orbitRadiusM,
                 aircraftSpeedMps = velMps,
                 isCombGrid = !suppressPmcAlerts && orbitEval.pattern == PoliceAircraft.OrbitPattern.GRID_SURVEY,
                 flightPhase = phaseAssessment?.phase,

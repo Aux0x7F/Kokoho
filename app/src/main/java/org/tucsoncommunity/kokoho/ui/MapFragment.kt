@@ -94,6 +94,35 @@ class MapFragment : Fragment() {
         /** 3D: your arrow this far down the map (navigation apps: about 70 %), so you see more road ahead. */
         internal const val ARROW_HEIGHT = 0.72
 
+        /** Formats the Map selection footer subtitle, surfacing plain "Wi-Fi name: <name>" upfront for Wi-Fi detections. */
+        internal fun formatDetectionSelectionSubtitle(
+            threat: org.tucsoncommunity.kokoho.posture.EvaluatedThreat?,
+            fallbackSubtitle: String,
+            isSpanish: Boolean = false
+        ): String {
+            val wifiLabel = threat?.let {
+                org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.formatPrimaryWifiNameLabel(it, isSpanish = isSpanish)
+            }
+            val dc = threat?.derivedCard
+            val derivedPrefix = if (dc != null && dc.whatResolution.isNotBlank() && dc.whoResolution.isNotBlank()) {
+                "${dc.whatResolution} · ${dc.whoResolution}"
+            } else {
+                ""
+            }
+            val baseSub = when {
+                derivedPrefix.isNotEmpty() && fallbackSubtitle.isNotBlank() && !fallbackSubtitle.startsWith(derivedPrefix) ->
+                    "$derivedPrefix · $fallbackSubtitle"
+                derivedPrefix.isNotEmpty() -> derivedPrefix
+                else -> fallbackSubtitle
+            }
+            return when {
+                !wifiLabel.isNullOrBlank() && baseSub.isNotBlank() && !baseSub.contains(wifiLabel, ignoreCase = true) ->
+                    "$wifiLabel · $baseSub"
+                !wifiLabel.isNullOrBlank() -> wifiLabel
+                else -> baseSub
+            }
+        }
+
         fun create(args: Bundle) = MapFragment().apply { arguments = args }
 
         /**
@@ -1457,18 +1486,12 @@ class MapFragment : Fragment() {
                 val hit = lastEvaluatedMapSnap?.activeThreats?.firstOrNull { it.uuid.equals(sel.entityUuid, ignoreCase = true) }
                     ?: lastEvaluatedMapSnap?.mapThreats?.firstOrNull { it.uuid.equals(sel.entityUuid, ignoreCase = true) }
                     ?: org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.findThreatByUuid(act, sel.entityUuid)
-                val dc = hit?.derivedCard
-                val derivedPrefix = if (dc != null && dc.whatResolution.isNotBlank() && dc.whoResolution.isNotBlank()) {
-                    "${dc.whatResolution} · ${dc.whoResolution}"
-                } else {
-                    ""
-                }
-                val combinedSub = when {
-                    derivedPrefix.isNotEmpty() && sel.subtitle.isNotBlank() && !sel.subtitle.startsWith(derivedPrefix) ->
-                        "$derivedPrefix · ${sel.subtitle}"
-                    derivedPrefix.isNotEmpty() -> derivedPrefix
-                    else -> sel.subtitle
-                }
+                val isSpanish = org.tucsoncommunity.kokoho.posture.KokohoLocale.isSpanish(act)
+                val combinedSub = formatDetectionSelectionSubtitle(
+                    threat = hit,
+                    fallbackSubtitle = sel.subtitle,
+                    isSpanish = isSpanish
+                )
                 sel.title to combinedSub
             }
             is RfMap.MapSelection.Facility -> sel.location.title to "Location · ${sel.location.address}"

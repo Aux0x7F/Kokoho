@@ -51,7 +51,6 @@ object KokohoHardwareSignatures {
     private val IGNORED_INFRA_MAC_PREFIXES = listOf(
         "00:01:21:",    // WatchGuard Technologies commercial firewall/retail APs (e.g. "CBCAlohaMobile")
         "00:30:44:55:", // City of Tucson "rmat" Regional Metropolitan Arterial Traffic signal cabinets
-        "06:30:44:55:", // AMR / GMR ambulance ePCR ("GMREPCR") & arterial traffic cabinet virtual APs
         "10:56:CA:D1:", // GoEnergy commercial gas station fixed Peplink POS routers
         "10:56:CA:D4:", // GoEnergy commercial gas station fixed Peplink POS routers
         "10:56:CA:E5:", // GoEnergy commercial gas station fixed Peplink POS routers
@@ -70,7 +69,7 @@ object KokohoHardwareSignatures {
     )
 
     private val MUNICIPAL_TRAFFIC_OR_TRANSIT_SSID_REGEX = Regex(
-        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*)\\s*$"
+        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*)\\s*$"
     )
 
     /** Fixed indoor branch/failover router SSIDs (NEVER R920/R980/R1900/IBR900/IBR1700, which are ruggedized IN-VEHICLE patrol routers!). */
@@ -109,7 +108,7 @@ object KokohoHardwareSignatures {
     internal val KARR_DEALER_BLE_ALARM_REGEX = Regex("^\\s*(DR|QT)\\s+[0-9A-Fa-f]{8}\\s*$")
 
     private val IGNORED_INFRA_OR_RETAIL_SSID_REGEX = Regex(
-        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|GMREPCR|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Job\\s*Air\\s*CP|PPCSec|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
+        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|AMRED[-_ ]?(?:COLLECTIONS|RAPIDPASS|GUEST|LAN|.*)|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Job\\s*Air\\s*CP|PPCSec|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
     )
 
     /** Inseego / Novatel 5G FWA & MiFi OUIs widely deployed as Verizon/T-Mobile business broadband gateways. */
@@ -122,7 +121,7 @@ object KokohoHardwareSignatures {
         "D4:13:F8", "10:56:CA", "00:11:6E", "6C:A3:D3", "00:1A:DD", "A8:C0:EA"
     )
 
-    private val FIRE_SSID_REGEX = Regex("(?i)^(TFDCP.*|KNOX|KNOX[-_ ]?(BOX|MED|WIFI|EKEY|KEY).*|\\s*(TFD_|TFD\\d+|TUCSON_?FIRE|NWFD.*|GRFD.*|GVFD.*|AVFD.*|OVFD.*|RMFD.*|PCFD.*|SVFD.*|RVFD.*|MTFD.*|PTFD.*))$")
+    private val FIRE_SSID_REGEX = Regex("(?i)^(GMREPCR.*|TFDCP.*|KNOX|KNOX[-_ ]?(BOX|MED|WIFI|EKEY|KEY).*|\\s*(TFD_|TFD\\d+|TUCSON_?FIRE|NWFD.*|GRFD.*|GVFD.*|AVFD.*|OVFD.*|RMFD.*|PCFD.*|SVFD.*|RVFD.*|MTFD.*|PTFD.*))$")
     private val MOBILE_VEHICLE_ROUTER_SSID_REGEX = Regex("(?i)^\\s*(R1900|R920|R980|IBR900|IBR1700)-[0-9A-Za-z_-]+\\s*$")
     private val DEFAULT_ROUTER_MODEL_SSID_REGEX = Regex("(?i)^\\s*(IBR900|IBR1700|R920|R980|R1900)-[0-9A-Za-z_-]+\\s*$")
     private val FLEET_UNIT_SSID_REGEX = Regex("(?i)^\\s*(Unit|Car|SQD|K9|TAHOE|RAM|SUP)[\\s_-]*\\d+.*$")
@@ -321,7 +320,7 @@ object KokohoHardwareSignatures {
     fun isExplicitAgencyOrTacticalSsid(ssid: String?, mac: String? = null): Boolean {
         val clean = ssid?.trim().orEmpty()
         if (clean.isEmpty()) return false
-        if (isFacilitySsid(clean)) return true
+        if (isFacilitySsid(clean) || FIRE_SSID_REGEX.matches(clean)) return true
         if (KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(clean)) return false
         if (EXPLICIT_AGENCY_PREFIX_TOKENS.any { clean.startsWith(it, ignoreCase = true) } ||
             EXPLICIT_AGENCY_SSID_PREFIX_REGEX.containsMatchIn(clean)
@@ -662,6 +661,7 @@ object KokohoHardwareSignatures {
         if (isDesktopOrRetailZebraPrinter(effectiveName, vendor)) return true
         val normMac = normalizeMac(mac)
         val canonPrefix = canonicalHardwareOuiMac(normMac).take(8)
+        if (!effectiveName.isNullOrBlank() && FIRE_SSID_REGEX.matches(effectiveName.trim())) return false
         if (!isFacilityCandidate(normMac, effectiveName) &&
             KokohoOntologyCatalog.matchesCommercialDisconfirmKeyword(effectiveName)
         ) {
@@ -977,7 +977,12 @@ object KokohoHardwareSignatures {
         val cleanSsid = ssid?.trim().orEmpty()
         if (cleanSsid.isNotEmpty()) {
             if (FIRE_SSID_REGEX.matches(cleanSsid)) {
-                return KokohoAgency.FIRE to KokohoAgency.FIRE.friendlyLabel
+                val fireLabel = if (cleanSsid.startsWith("GMREPCR", ignoreCase = true)) {
+                    "AMR / GMR Ambulance (GMREPCR)"
+                } else {
+                    KokohoAgency.FIRE.friendlyLabel
+                }
+                return KokohoAgency.FIRE to fireLabel
             }
             val upSsid = cleanSsid.uppercase()
             when {

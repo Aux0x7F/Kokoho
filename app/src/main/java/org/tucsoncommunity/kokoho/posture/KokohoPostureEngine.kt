@@ -207,13 +207,18 @@ object KokohoPostureEngine {
 
     fun peekLatestSnapshot(): PostureSnapshot? = latestSnapshot
 
+    internal const val NON_URGENT_EVAL_COALESCE_MS = 1_500L
+
+    internal fun shouldCoalesceNonUrgentEval(elapsedMs: Long, hasSnapshot: Boolean): Boolean =
+        hasSnapshot && elapsedMs in 0L..NON_URGENT_EVAL_COALESCE_MS
+
     fun requestEvaluationAsync(context: Context, urgent: Boolean = false) {
         val appCtx = context.applicationContext ?: context
         pendingEvalContext = appCtx
         if (!urgent) {
             val snap = latestSnapshot
             val elapsed = System.currentTimeMillis() - lastEvaluateCompletedWallMs
-            if (snap != null && elapsed in 0L..220L) return
+            if (shouldCoalesceNonUrgentEval(elapsed, snap != null)) return
         }
         if (evalQueued.compareAndSet(false, true)) {
             postureWorker.execute {

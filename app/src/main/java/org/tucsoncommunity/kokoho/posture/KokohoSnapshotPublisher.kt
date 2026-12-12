@@ -675,13 +675,10 @@ object KokohoSnapshotPublisher {
                         headingDeg = t.aircraftTrackDeg,
                         speedMps = t.aircraftSpeedMps ?: t.closingVelocityMps,
                         observerLat = userLoc?.latitude,
-                        observerLon = userLoc?.longitude
+                        observerLon = userLoc?.longitude,
+                        orbitRadiusM = t.orbitRadiusM ?: airAssessmentsByUuid[t.uuid]?.orbit?.orbitRadiusM
                     ).alert
-                    when {
-                        t.orbitActive == false -> false
-                        t.isCombGrid -> policyAlert
-                        else -> (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true) && policyAlert
-                    }
+                    (airAssessmentsByUuid[t.uuid]?.qualifiesForAlert == true) && policyAlert
                 } else {
                     if (isDisconnectedExternalSensorThreat(t) || KokohoEntityLedger.isPermanentFacilityFixture(t)) {
                         return@filter false
@@ -766,11 +763,32 @@ object KokohoSnapshotPublisher {
             .map { t ->
                 val ageMs = (nowMs - t.updatedAtMs).coerceAtLeast(0L)
                 when {
-                    t.isAircraft && t.posture == PostureColor.YELLOW -> {
+                    t.isAircraft && userLoc != null && (t.orbitActive == true || (t.orbitActive == null && t.isCircling)) -> {
                         val assess = airAssessmentsByUuid[t.uuid]
-                        if (assess?.qualifiesForAlert == true && assess.cpa?.closingIntoObserverZone == true) {
-                            t.copy(posture = PostureColor.ORANGE)
-                        } else t
+                        val cLat = t.orbitCenterLat ?: assess?.orbit?.orbitCenterLat ?: t.lat
+                        val cLon = t.orbitCenterLon ?: assess?.orbit?.orbitCenterLon ?: t.lon
+                        val effOrbitR = t.orbitRadiusM ?: assess?.orbit?.orbitRadiusM
+                        if (cLat != null && cLon != null && cLat.isFinite() && cLon.isFinite()) {
+                            val alertR = org.tucsoncommunity.kokoho.util.Prefs.aircraftAlertDistanceMeters(context)
+                            val orbitPosture = CautionPolicy.evaluateOrbitFocusGeometry(
+                                observerLat = userLoc.latitude,
+                                observerLon = userLoc.longitude,
+                                orbitCenterLat = cLat,
+                                orbitCenterLon = cLon,
+                                orbitRadiusM = effOrbitR,
+                                alertRadiusM = alertR
+                            ).posture
+                            val withRadius = if (t.orbitRadiusM == null && effOrbitR != null) {
+                                t.copy(orbitRadiusM = effOrbitR, posture = orbitPosture)
+                            } else if (orbitPosture != t.posture) {
+                                t.copy(posture = orbitPosture)
+                            } else {
+                                t
+                            }
+                            withRadius
+                        } else {
+                            t
+                        }
                     }
                     !t.isAircraft && !t.isDrone && userLoc != null -> {
                         // Dynamically re-grade ground posture from current distance & staleness

@@ -19,6 +19,9 @@ object CautionPolicy {
 
     const val DEFAULT_RADIUS_M: Double = 2414.0
     const val COMB_GRID_APPROACH_HORIZON_SEC: Double = 300.0
+    const val DEFAULT_ORBIT_RADIUS_M: Double = 450.0
+    const val MIN_ORBIT_FOCUS_RADIUS_M: Double = 350.0
+    const val ORBIT_FOCUS_RATIO: Double = 0.8
     const val THREAT_VERY_LOW: Int = 1
     const val THREAT_LOW: Int = 2
     const val THREAT_MEDIUM: Int = 3
@@ -29,6 +32,55 @@ object CautionPolicy {
         val alert: Boolean,
         val showOnMap: Boolean
     )
+
+    data class OrbitFocusGeometry(
+        val distToCenterM: Double,
+        val orbitRadiusM: Double,
+        val focusRadiusM: Double,
+        val distToOrbitPathM: Double,
+        val inFocusZone: Boolean,
+        val orbitPathWithinAlertRadius: Boolean,
+        val posture: PostureColor
+    )
+
+    /**
+     * Evaluates the 3-zone orbit-focus geometry around an actively circling aircraft's orbit center `C`
+     * with orbit radius `R` (falling back to [DEFAULT_ORBIT_RADIUS_M] when unknown):
+     * - Zone 1 (Inside Focus): `distToCenter <= max(0.8 * R, 350 m)` -> [PostureColor.RED] (Imminent Proximity)
+     * - Zone 2 (Periphery Orbit): `distToCenter > focusRadiusM && max(0, distToCenter - R) <= alertRadiusM`
+     *   -> [PostureColor.ORANGE] (stable single alert without RED flicker as airframe swings around loop)
+     * - Zone 3 (Orbit Path Outside Alert Radius): `max(0, distToCenter - R) > alertRadiusM`
+     *   -> [PostureColor.YELLOW] (Map only, clears off Monitor)
+     */
+    fun evaluateOrbitFocusGeometry(
+        observerLat: Double,
+        observerLon: Double,
+        orbitCenterLat: Double,
+        orbitCenterLon: Double,
+        orbitRadiusM: Double?,
+        alertRadiusM: Double = DEFAULT_RADIUS_M
+    ): OrbitFocusGeometry {
+        val distToCenter = haversineMeters(observerLat, observerLon, orbitCenterLat, orbitCenterLon)
+        val effectiveR = orbitRadiusM?.takeIf { it.isFinite() && it > 0.0 } ?: DEFAULT_ORBIT_RADIUS_M
+        val focusR = maxOf(ORBIT_FOCUS_RATIO * effectiveR, MIN_ORBIT_FOCUS_RADIUS_M)
+        val distToPath = maxOf(0.0, distToCenter - effectiveR)
+        val inFocus = distToCenter.isFinite() && distToCenter <= focusR
+        val pathWithinRadius = distToPath.isFinite() && alertRadiusM.isFinite() && distToPath <= alertRadiusM
+        val posture = when {
+            inFocus -> PostureColor.RED
+            pathWithinRadius -> PostureColor.ORANGE
+            else -> PostureColor.YELLOW
+        }
+        return OrbitFocusGeometry(
+            distToCenterM = distToCenter,
+            orbitRadiusM = effectiveR,
+            focusRadiusM = focusR,
+            distToOrbitPathM = distToPath,
+            inFocusZone = inFocus,
+            orbitPathWithinAlertRadius = pathWithinRadius,
+            posture = posture
+        )
+    }
 
     fun evaluate(
         threatLevel: Int,
@@ -134,15 +186,16 @@ object CautionPolicy {
     }
 
     /**
-     * Flight-aware CautionPolicy evaluation:
-     * - Circling aircraft (`isCircling || orbitActive != null`, not comb/grid):
-     *   alert ONLY when `orbitActive == true` AND `distance(observer, orbit_center) <= radiusM`.
-     *   Never alert on an aircraft that circled elsewhere earlier (`orbitActive == false`) and is
-     *   now flying straight over the observer.
-     * - Comb/Grid survey aircraft (`isCombGrid == true`):
-     *   alert on approach to Caution Radius if `distance(observer, aircraft) <= radiusM` OR
-     *   forward CPA along `(headingDeg, speedMps)` over the next 5 min enters `radiusM` while closing.
-     * - Other aircraft: standard `evaluate(...)` radius gate.
+     * Flight-aware CautionPolicy evaluation (inside user alert radius ONLY; zero forward-projection alerts):
+     * - Casual: alert ONLY when actively circling (`orbitActive == true`, or legacy `orbitActive == null && isCircling`)
+     *   AND orbit center is within `radiusM` AND confirmed LE/DHS (`effectiveLevel >= THREAT_VERY_HIGH`).
+     *   Silent on all direct-travel flights and unattributed/suspicious circling.
+     * - Attentive: alert ONLY when actively circling (`orbitActive == true`, or legacy `orbitActive == null && isCircling`)
+     *   AND orbit center is within `radiusM` AND `effectiveLevel >= THREAT_MEDIUM`.
+     *   Silent on ALL direct-travel, non-circling, or `orbitActive == false` flights.
+     * - Paranoid: alert whenever aircraft (`distanceM <= radiusM`) or active orbit center (`orbitDistM <= radiusM`)
+     *   is inside `radiusM` AND `effectiveLevel >= THREAT_LOW` (includes direct travel inside radius; zero distant projection).
+     * Map visibility (`showOnMap`) remains unchanged and distance-independent.
      */
     fun evaluateFlight(
         threatLevel: Int,
@@ -154,81 +207,47 @@ object CautionPolicy {
         orbitActive: Boolean? = null,
         orbitCenterLat: Double? = null,
         orbitCenterLon: Double? = null,
-        isCombGrid: Boolean = false,
-        aircraftLat: Double? = null,
-        aircraftLon: Double? = null,
-        headingDeg: Double? = null,
-        speedMps: Double? = null,
+        @Suppress("UNUSED_PARAMETER") isCombGrid: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") aircraftLat: Double? = null,
+        @Suppress("UNUSED_PARAMETER") aircraftLon: Double? = null,
+        @Suppress("UNUSED_PARAMETER") headingDeg: Double? = null,
+        @Suppress("UNUSED_PARAMETER") speedMps: Double? = null,
         observerLat: Double? = null,
-        observerLon: Double? = null
+        observerLon: Double? = null,
+        orbitRadiusM: Double? = null
     ): Decision {
-        if (isCombGrid) {
-            val base = evaluate(
-                threatLevel = threatLevel,
-                isConfirmed = isConfirmed,
-                distanceM = distanceM,
-                radiusM = radiusM,
-                caution = caution
-            )
-            if (base.alert) return base
-            val approachingRadius = observerLat != null && observerLon != null &&
-                aircraftLat != null && aircraftLon != null &&
-                headingDeg != null && speedMps != null &&
-                forwardApproachEntersRadius(
-                    observerLat = observerLat,
-                    observerLon = observerLon,
-                    aircraftLat = aircraftLat,
-                    aircraftLon = aircraftLon,
-                    headingDeg = headingDeg,
-                    speedMps = speedMps,
-                    radiusM = radiusM
-                )
-            if (!approachingRadius) return base
-            return evaluate(
-                threatLevel = threatLevel,
-                isConfirmed = isConfirmed,
-                distanceM = min(distanceM, radiusM),
-                radiusM = radiusM,
-                caution = caution
-            )
+        val effectiveLevel = if (isConfirmed) maxOf(threatLevel, THREAT_VERY_HIGH) else threatLevel
+        val showOnMap = when (caution) {
+            Prefs.FlightCautionLevel.CASUAL -> effectiveLevel >= THREAT_MEDIUM
+            Prefs.FlightCautionLevel.ATTENTIVE -> effectiveLevel >= THREAT_MEDIUM
+            Prefs.FlightCautionLevel.PARANOID -> effectiveLevel >= THREAT_LOW
         }
-
-        if (orbitActive != null || isCircling) {
-            val base = evaluate(
-                threatLevel = threatLevel,
-                isConfirmed = isConfirmed,
-                distanceM = distanceM,
-                radiusM = radiusM,
-                caution = caution
-            )
-            // Explicitly inactive orbit (e.g., circled elsewhere earlier, now flying straight): never alert.
-            if (orbitActive == false) {
-                return base.copy(alert = false)
-            }
-            val orbitDistM = if (observerLat != null && observerLon != null &&
-                orbitCenterLat != null && orbitCenterLon != null &&
-                orbitCenterLat.isFinite() && orbitCenterLon.isFinite()
-            ) {
-                haversineMeters(observerLat, observerLon, orbitCenterLat, orbitCenterLon)
-            } else {
-                distanceM
-            }
-            return evaluate(
-                threatLevel = threatLevel,
-                isConfirmed = isConfirmed,
-                distanceM = orbitDistM,
-                radiusM = radiusM,
-                caution = caution
-            )
+        val activeOrbit = orbitActive == true || (orbitActive == null && isCircling)
+        val orbitCenterDistM = if (observerLat != null && observerLon != null &&
+            orbitCenterLat != null && orbitCenterLon != null &&
+            orbitCenterLat.isFinite() && orbitCenterLon.isFinite()
+        ) {
+            haversineMeters(observerLat, observerLon, orbitCenterLat, orbitCenterLon)
+        } else {
+            distanceM
         }
+        val effectiveOrbitDistM = if (activeOrbit && orbitRadiusM != null && orbitRadiusM.isFinite() && orbitRadiusM > 0.0) {
+            maxOf(0.0, orbitCenterDistM - orbitRadiusM)
+        } else {
+            orbitCenterDistM
+        }
+        val withinCurrentRadius = distanceM.isFinite() && radiusM.isFinite() && distanceM <= radiusM
+        val withinOrbitRadius = effectiveOrbitDistM.isFinite() && radiusM.isFinite() && effectiveOrbitDistM <= radiusM
 
-        return evaluate(
-            threatLevel = threatLevel,
-            isConfirmed = isConfirmed,
-            distanceM = distanceM,
-            radiusM = radiusM,
-            caution = caution
-        )
+        val alert = when (caution) {
+            Prefs.FlightCautionLevel.CASUAL ->
+                activeOrbit && withinOrbitRadius && effectiveLevel >= THREAT_VERY_HIGH
+            Prefs.FlightCautionLevel.ATTENTIVE ->
+                activeOrbit && withinOrbitRadius && effectiveLevel >= THREAT_MEDIUM
+            Prefs.FlightCautionLevel.PARANOID ->
+                (withinCurrentRadius || (activeOrbit && withinOrbitRadius)) && effectiveLevel >= THREAT_LOW
+        }
+        return Decision(alert = alert, showOnMap = showOnMap)
     }
 
     /** Minimum threat level to request from ScopedSyncMatrix for a given caution level. */

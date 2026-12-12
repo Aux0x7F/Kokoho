@@ -720,8 +720,8 @@ class Slice45UiAndSensorsTest {
             KokohoSignatures.setMapAircraftVisible(act, true)
             rfMap.destroy()
 
-            // Monitor alert gates: circling elsewhere (orbitActive=false) never alerts even overhead,
-            // while comb/grid aircraft approaching radius within 5-min CPA DOES alert.
+            // Monitor alert gates: circling elsewhere (orbitActive=false) never alerts in Attentive even overhead,
+            // and distant comb/grid aircraft outside radius never fire forward-projection CPA alerts.
             val inactiveOrbitDecision = CautionPolicy.evaluateFlight(
                 threatLevel = 4,
                 isConfirmed = false,
@@ -750,7 +750,8 @@ class Slice45UiAndSensorsTest {
                 observerLat = 32.2226,
                 observerLon = -110.9747
             )
-            assertTrue("Comb/grid survey aircraft closing into 5-min CPA MUST alert on Monitor", combApproachingDecision.alert)
+            assertFalse("Distant comb/grid survey aircraft outside radius must NOT alert on forward projection", combApproachingDecision.alert)
+            assertTrue("Distant comb/grid survey aircraft still shows on Map", combApproachingDecision.showOnMap)
         } finally {
             ScanForegroundService.setLastFixForTest(null)
             KokohoHubClient.clearCachedObjects()

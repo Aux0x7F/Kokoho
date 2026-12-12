@@ -101,6 +101,13 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
     companion object {
         /** Passive stationary hold duration for dropping a map point (longer than stock 400ms to prevent accidental drops while panning). */
         const val POINT_DROP_HOLD_MS = 750L
+
+        /** Parses optional `"minzoom"` and `"maxzoom"` bounds from a style layer JSON object. */
+        internal fun parseLayerZoomBounds(json: JSONObject): Pair<Float?, Float?> {
+            val minZ = if (json.has("minzoom") && !json.isNull("minzoom")) json.getDouble("minzoom").toFloat() else null
+            val maxZ = if (json.has("maxzoom") && !json.isNull("maxzoom")) json.getDouble("maxzoom").toFloat() else null
+            return minZ to maxZ
+        }
         /** Self-hosted first-party vector & satellite map styles served by Kokoho Hub. */
         fun lightStyleUri(context: Context): String =
             "${org.tucsoncommunity.kokoho.posture.KokohoHubClient.hubUrl(context).trimEnd('/')}/tiles/styles/light.json"
@@ -537,7 +544,9 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
                 is SymbolLayer -> layer.setFilter(e); is HeatmapLayer -> layer.setFilter(e); is FillExtrusionLayer -> layer.setFilter(e)
             }
         }
-        if (json.has("minzoom")) layer.minZoom = json.getDouble("minzoom").toFloat()
+        val (minZ, maxZ) = parseLayerZoomBounds(json)
+        if (minZ != null) layer.minZoom = minZ
+        if (maxZ != null) layer.maxZoom = maxZ
         style.addLayer(layer)
     }
 

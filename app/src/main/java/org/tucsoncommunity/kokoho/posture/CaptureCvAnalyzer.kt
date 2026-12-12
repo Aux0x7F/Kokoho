@@ -239,7 +239,23 @@ object CaptureCvAnalyzer {
         }
     }
 
+    internal const val DEFAULT_IDLE_SESSION_RELEASE_MS = 60_000L
+    internal const val ONNX_INTRA_OP_THREADS = 2
+    internal const val ONNX_INTER_OP_THREADS = 1
+    internal val ONNX_SESSION_CONFIG_ENTRIES: Map<String, String> = mapOf(
+        "session.intra_op.allow_spinning" to "0",
+        "session.inter_op.allow_spinning" to "0"
+    )
+
     private val sessionLock = ReentrantReadWriteLock()
+    private val idleReleaseLock = Any()
+    private val idleReleaseExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "kokoho-cv-idle-release").apply { isDaemon = true }
+    }
+    private var idleReleaseTask: java.util.concurrent.ScheduledFuture<*>? = null
+    private var idleReleaseGeneration: Long = 0L
+    @Volatile internal var idleReleaseCountForTest: Int = 0
+        private set
     private var cachedOrtEnv: OrtEnvironment? = null
     private var cachedDetSession: OrtSession? = null
     private var cachedOcrSession: OrtSession? = null
@@ -489,10 +505,84 @@ object CaptureCvAnalyzer {
     private fun sha256Hex(bytes: ByteArray): String = bytesToHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     fun resetCachedSessions() {
+        cancelIdleSessionRelease()
         sessionLock.write {
             resetCachedSessionsLocked()
         }
     }
+
+    /**
+     * Schedules a cancellable background release of all cached ONNX Runtime sessions after [delayMs]
+     * of Capture inactivity so idle worker threads and model buffers are freed. Next Capture open
+     * lazily reloads sessions via [withLoadedSessions].
+     */
+    fun scheduleIdleSessionRelease(delayMs: Long = DEFAULT_IDLE_SESSION_RELEASE_MS) {
+        val clampedDelayMs = delayMs.coerceAtLeast(0L)
+        synchronized(idleReleaseLock) {
+            idleReleaseTask?.cancel(false)
+            val generation = ++idleReleaseGeneration
+            idleReleaseTask = idleReleaseExecutor.schedule({
+                val stillCurrent = synchronized(idleReleaseLock) {
+                    if (generation != idleReleaseGeneration) {
+                        false
+                    } else {
+                        idleReleaseTask = null
+                        true
+                    }
+                }
+                if (stillCurrent) {
+                    sessionLock.write {
+                        val confirmed = synchronized(idleReleaseLock) { generation == idleReleaseGeneration }
+                        if (confirmed) {
+                            resetCachedSessionsLocked()
+                            idleReleaseCountForTest++
+                        }
+                    }
+                }
+            }, clampedDelayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Cancels any pending idle ONNX session release timer. Safe to call from any thread. */
+    fun cancelIdleSessionRelease() {
+        synchronized(idleReleaseLock) {
+            idleReleaseGeneration++
+            idleReleaseTask?.cancel(false)
+            idleReleaseTask = null
+        }
+    }
+
+    internal fun hasPendingIdleSessionReleaseForTest(): Boolean = synchronized(idleReleaseLock) {
+        idleReleaseTask?.let { !it.isDone && !it.isCancelled } == true
+    }
+
+    internal fun hasCachedSessionsForTest(): Boolean = withSessionReadLock {
+        cachedDetSession != null ||
+            cachedOcrSession != null ||
+            cachedMmrSession != null ||
+            cachedAircraftSession != null ||
+            cachedSceneSession != null ||
+            cachedRangefinderSession != null ||
+            cachedDepthSession != null ||
+            cachedFaceDetSession != null ||
+            cachedFacePeriSession != null ||
+            cachedPackStamp != -1L
+    }
+
+    internal fun markPackStampForTest(stamp: Long) {
+        sessionLock.write {
+            cachedPackStamp = stamp
+        }
+    }
+
+    internal fun configureOnnxSessionOptions(opts: OrtSession.SessionOptions): OrtSession.SessionOptions =
+        opts.apply {
+            setIntraOpNumThreads(ONNX_INTRA_OP_THREADS)
+            setInterOpNumThreads(ONNX_INTER_OP_THREADS)
+            for ((key, value) in ONNX_SESSION_CONFIG_ENTRIES) {
+                addConfigEntry(key, value)
+            }
+        }
 
     /** Test & internal hook: executes [block] while holding the session read lock. */
     internal inline fun <T> withSessionReadLock(block: () -> T): T {
@@ -516,6 +606,7 @@ object CaptureCvAnalyzer {
         fallback: T,
         block: () -> T
     ): T {
+        cancelIdleSessionRelease()
         val rl = sessionLock.readLock()
         rl.lock()
         if (areSessionsFreshLocked(context)) {
@@ -590,11 +681,15 @@ object CaptureCvAnalyzer {
         cachedRangefinderSession = null
         cachedDepthSession = null
         cachedDepthRefHfovDeg = 55f
+        cachedDepthCalA = 0.0323
+        cachedDepthCalB = 1.993
         cachedFaceDetSession = null
         cachedFacePeriSession = null
+        cachedOcrConfig = CaptureCvOnnxRunners.OcrConfig()
         cachedClasses = emptyList()
         cachedMakes = emptyList()
         cachedBodyTypes = emptyList()
+        cachedMmrInputSize = 224
         cachedPackStamp = -1L
         livePlateGate.reset()
         liveLabelTracker.reset()
@@ -729,6 +824,7 @@ object CaptureCvAnalyzer {
     }
 
     private fun loadOnnxSessionsLocked(context: Context): Boolean {
+        cancelIdleSessionRelease()
         if (!isPackInstalled(context)) return false
         val dir = modelDir(context)
         val stamp = File(dir, FILE_MANIFEST).lastModified()
@@ -738,7 +834,7 @@ object CaptureCvAnalyzer {
         return runCatching {
             resetCachedSessionsLocked()
             val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
-            val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
+            configureOnnxSessionOptions(OrtSession.SessionOptions()).use { opts ->
 
             val plateDetFile = File(dir, FILE_PLATE_DET_V3).takeIf { it.isFile } ?: File(dir, FILE_PLATE_DET)
             cachedDetSession = env.createSession(plateDetFile.absolutePath, opts)
@@ -877,6 +973,7 @@ object CaptureCvAnalyzer {
                 ?: emptyList()
             cachedPackStamp = stamp
             true
+            }
         }.getOrDefault(false)
     }
 

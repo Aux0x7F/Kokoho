@@ -241,7 +241,7 @@
       "priority_rank": 7,
       "threat_leaning": false,
       "disconfirms": false,
-      "aliases": ["FIRE", "TFD", "TFDCP", "TUCSON FIRE"],
+      "aliases": ["FIRE", "TFD", "TFDCP", "TUCSON FIRE", "GMREPCR"],
       "org_pills": ["LOCAL", "LOCAL_FIRE"]
     },
     {
@@ -632,7 +632,9 @@
     "goenergy",
     "fuelloc",
     "ecoatm",
-    "gmrepcr",
+    "amred-",
+    "amred_",
+    "amred ",
     "cotpublic",
     "cotwifi",
     "dentalpros",
@@ -829,6 +831,7 @@
     { "pattern": "TFDCP", "who": "FIRE", "short_override": "Fire" },
     { "pattern": "TUCSON FIRE", "who": "FIRE", "short_override": "Fire" },
     { "pattern": "KNOX", "who": "FIRE", "short_override": "Fire" },
+    { "pattern": "GMREPCR", "who": "FIRE", "short_override": "Fire" },
     { "pattern": "PIMA COUNTY SHERIFF", "who": "COUNTY_SHERIFF", "short_override": "PCSD" },
     { "pattern": "PINAL COUNTY SHERIFF", "who": "COUNTY_SHERIFF", "short_override": "Pinal Sheriff" },
     { "pattern": "PINAL SHERIFF", "who": "COUNTY_SHERIFF", "short_override": "Pinal Sheriff" },
@@ -978,8 +981,8 @@
       "primary_slots": [
         {
           "key": "ssid",
-          "label_en": "Wi-Fi Name (SSID)",
-          "label_es": "Nombre Wi-Fi (SSID)",
+          "label_en": "Wi-Fi name",
+          "label_es": "Nombre Wi-Fi",
           "missing_en": "Hidden / not broadcast",
           "missing_es": "Oculta / sin transmision"
         },
