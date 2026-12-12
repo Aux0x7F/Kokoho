@@ -4,16 +4,14 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.Base64
@@ -64,7 +62,8 @@ class KokohoViews(
     private val binding: ActivityMainBinding,
     private val onSwitchPanes: (Set<String>) -> Unit,
     private val onFilterChanged: () -> Unit,
-    initialTab: Tab = Tab.MONITOR
+    initialTab: Tab = Tab.MONITOR,
+    initialRailCollapsed: Boolean = false
 ) {
 
     enum class Tab(val title: String, val esTitle: String) {
@@ -83,64 +82,6 @@ class KokohoViews(
         DISABLED_BARS
     }
 
-    private class SharingIndicatorDrawable(private val density: Float) : Drawable() {
-        var mode: SharingIndicatorMode = SharingIndicatorMode.PAUSED_BARS
-        var pulseFraction: Float = 1.0f
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val barRect = RectF()
-        private val sizePx = (15f * density).toInt().coerceAtLeast(12)
-
-        override fun getIntrinsicWidth(): Int = sizePx
-        override fun getIntrinsicHeight(): Int = sizePx
-
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            if (b.isEmpty) return
-            val cx = b.exactCenterX()
-            val cy = b.exactCenterY()
-            val half = minOf(b.width(), b.height()) / 2f
-            when (mode) {
-                SharingIndicatorMode.PULSING_RED_DOT -> {
-                    val f = pulseFraction.coerceIn(0f, 1f)
-                    // Soft breathing red halo
-                    paint.style = Paint.Style.FILL
-                    paint.color = Color.argb((32 + (110 * f).toInt()).coerceIn(0, 255), 0xFF, 0x17, 0x44)
-                    canvas.drawCircle(cx, cy, half * (0.68f + 0.30f * f), paint)
-                    // Crisp bright red core dot
-                    paint.color = Color.argb((95 + (160 * f).toInt()).coerceIn(0, 255), 0xFF, 0x2B, 0x4E)
-                    canvas.drawCircle(cx, cy, half * 0.54f, paint)
-                }
-                SharingIndicatorMode.PAUSED_BARS, SharingIndicatorMode.DISABLED_BARS -> {
-                    paint.style = Paint.Style.FILL
-                    paint.color = if (mode == SharingIndicatorMode.PAUSED_BARS) {
-                        0xEEFFFFFF.toInt()
-                    } else {
-                        0x88FFFFFF.toInt()
-                    }
-                    val barW = (half * 0.34f).coerceAtLeast(1.8f)
-                    val barH = half * 1.18f
-                    val gap = (half * 0.24f).coerceAtLeast(1.5f)
-                    val r = barW / 2f
-                    barRect.set(cx - gap - barW, cy - barH / 2f, cx - gap, cy + barH / 2f)
-                    canvas.drawRoundRect(barRect, r, r, paint)
-                    barRect.set(cx + gap, cy - barH / 2f, cx + gap + barW, cy + barH / 2f)
-                    canvas.drawRoundRect(barRect, r, r, paint)
-                }
-            }
-        }
-
-        override fun setAlpha(alpha: Int) {
-            paint.alpha = alpha
-        }
-
-        override fun setColorFilter(colorFilter: ColorFilter?) {
-            paint.colorFilter = colorFilter
-        }
-
-        @Suppress("OVERRIDE_DEPRECATION")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-    }
-
     private val density = activity.resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
     private val sharingIndicatorDrawable = SharingIndicatorDrawable(density)
@@ -156,7 +97,7 @@ class KokohoViews(
                 sharingIndicatorDrawable.mode == SharingIndicatorMode.DISABLED_BARS
             )
 
-    private val topHeaderBar: LinearLayout
+    val topHeaderBar: LinearLayout
     private val headerLogo: ImageView
     private val headerTitle: TextView
     val stagingChannelPill: TextView
@@ -164,13 +105,31 @@ class KokohoViews(
     val shareToggleButton: MaterialButton
     val menuButton: MaterialButton
 
-    private val tabRow: LinearLayout
+    val tabRow: LinearLayout
+    val landscapeRail: KokohoLandscapeRail
+    private val rightMainColumn: LinearLayout
     private val tabButtons = LinkedHashMap<Tab, TextView>()
     var visibleTabs: List<Tab> = emptyList()
         private set
-    fun tabButton(tab: Tab): TextView? = tabButtons[tab]
+    var isLandscapeShellActive: Boolean = false
+        private set
+    val isLandscapeRailCollapsed: Boolean
+        get() = landscapeRail.isCollapsed
+
+    fun setLandscapeRailCollapsed(collapsed: Boolean) {
+        landscapeRail.setCollapsed(collapsed)
+    }
+
+    fun toggleLandscapeRailCollapsed() {
+        landscapeRail.toggleCollapsed()
+    }
+
+    fun tabButton(tab: Tab): TextView? =
+        if (isLandscapeShellActive) landscapeRail.tabButton(tab) else tabButtons[tab]
 
     private val monitorContainer: LinearLayout
+    private val heroInner: LinearLayout
+    private val bottomFooterWrapper: LinearLayout
     var captureView: org.tucsoncommunity.kokoho.ui.KokohoCaptureView? = null
         private set
     var searchView: org.tucsoncommunity.kokoho.ui.KokohoSearchView? = null
@@ -320,25 +279,7 @@ class KokohoViews(
                     stopSharePulse()
                 }
             })
-            setOnClickListener {
-                if (!KokohoSignatures.isContributionAllowedInSettings(activity)) {
-                    Toast.makeText(
-                        activity,
-                        "Contribution is disabled. Enable it in Settings > Privacy to share observations.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    val next = !KokohoSignatures.isSharingActive(activity)
-                    KokohoSignatures.setSharingActive(activity, next)
-                    syncSharePillState()
-                    val msg = if (next) {
-                        "Sharing ON"
-                    } else {
-                        "Sharing paused (local-only mode)"
-                    }
-                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-                }
-            }
+            setOnClickListener { toggleSharingFromUi() }
         }
 
         menuButton = MaterialButton(activity).apply {
@@ -479,11 +420,42 @@ class KokohoViews(
             )
         }
 
+        landscapeRail = KokohoLandscapeRail(
+            activity = activity,
+            onToggleSharing = { toggleSharingFromUi() },
+            onSelectTab = { tab -> selectTab(tab) },
+            onMenuFiltersChanged = {
+                syncSdrTargets()
+                updatePosture()
+                onFilterChanged()
+            }
+        )
+        landscapeRail.setCollapsed(initialRailCollapsed)
+
+        (binding.contentArea.parent as? ViewGroup)?.removeView(binding.contentArea)
+        binding.contentArea.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        )
+
+        rightMainColumn = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(vpnNoticeWrapper)
+            addView(wifiThrottleNoticeWrapper)
+            addView(hotspotAwareNoticeWrapper)
+            addView(binding.contentArea)
+        }
+
         rootLinear.addView(topHeaderBar, 0)
         rootLinear.addView(tabRow, 1)
-        rootLinear.addView(vpnNoticeWrapper, 2)
-        rootLinear.addView(wifiThrottleNoticeWrapper, 3)
-        rootLinear.addView(hotspotAwareNoticeWrapper, 4)
+        rootLinear.addView(landscapeRail.root, 2)
+        rootLinear.addView(rightMainColumn, 3)
 
         // 3. Build Full-Screen MONITOR View:
         //    - Status pill ("PERIPHERY PRESENCE", "HEADING THIS WAY", "IMMINENT PROXIMITY")
@@ -574,7 +546,7 @@ class KokohoViews(
             }
         }
 
-        val heroInner = LinearLayout(activity).apply {
+        heroInner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             layoutParams = ViewGroup.LayoutParams(
@@ -772,7 +744,7 @@ class KokohoViews(
             addView(panicFalseAlarmButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        val bottomFooterWrapper = LinearLayout(activity).apply {
+        bottomFooterWrapper = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -836,7 +808,7 @@ class KokohoViews(
 
         monitorContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -935,6 +907,7 @@ class KokohoViews(
 
         syncRunningState(ScanForegroundService.isRunning)
         syncWifiThrottleNoticeVisibility()
+        applyOrientationLayout(activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
         selectTab(initialTab)
 
         KokohoLocale.getLocaleCode(activity)
@@ -946,6 +919,86 @@ class KokohoViews(
                 }
             }
         }
+    }
+
+    private fun toggleSharingFromUi() {
+        if (!KokohoSignatures.isContributionAllowedInSettings(activity)) {
+            Toast.makeText(
+                activity,
+                "Contribution is disabled. Enable it in Settings > Privacy to share observations.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            val next = !KokohoSignatures.isSharingActive(activity)
+            KokohoSignatures.setSharingActive(activity, next)
+            syncSharePillState()
+            val msg = if (next) {
+                "Sharing ON"
+            } else {
+                "Sharing paused (local-only mode)"
+            }
+            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun onConfigurationChanged(newConfig: Configuration) {
+        if (destroyed || activity.isDestroyed || activity.isFinishing) return
+        applyOrientationLayout(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+
+    fun applyOrientationLayout(landscape: Boolean) {
+        if (destroyed) return
+        isLandscapeShellActive = landscape
+        val rootLinear = binding.root as LinearLayout
+        rootLinear.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        topHeaderBar.visibility = if (landscape) View.GONE else View.VISIBLE
+        tabRow.visibility = if (landscape) View.GONE else View.VISIBLE
+        landscapeRail.root.visibility = if (landscape) View.VISIBLE else View.GONE
+
+        rightMainColumn.layoutParams = if (landscape) {
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        } else {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        // Compact Monitor vertical spacing in landscape so headlines, agency stack, and PANIC fit cleanly without clipping
+        if (landscape) {
+            heroInner.setPadding(dp(14), dp(6), dp(14), dp(6))
+            postureHeadline.textSize = 28f
+            postureHeadline.setPadding(dp(14), dp(4), dp(14), dp(2))
+            postureDistance.textSize = 14.5f
+            postureDistance.setPadding(dp(14), dp(2), dp(14), dp(4))
+            panicHoldButton.textSize = 16f
+            panicHoldButton.minHeight = dp(48)
+            panicHoldButton.minimumHeight = dp(48)
+            panicHoldButton.minWidth = dp(164)
+            panicHoldButton.setPadding(dp(26), dp(8), dp(26), dp(8))
+            panicHintBubble.textSize = 13.5f
+            panicHintBubble.setPadding(dp(12), dp(8), dp(12), dp(8))
+            (panicHintBubble.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(10)
+            bottomFooterWrapper.setPadding(dp(12), dp(4), dp(12), dp(8))
+        } else {
+            heroInner.setPadding(dp(18), dp(16), dp(18), dp(16))
+            postureHeadline.textSize = 36f
+            postureHeadline.setPadding(dp(20), dp(14), dp(20), dp(4))
+            postureDistance.textSize = 16.5f
+            postureDistance.setPadding(dp(20), dp(2), dp(20), dp(10))
+            panicHoldButton.textSize = 19f
+            panicHoldButton.minHeight = dp(68)
+            panicHoldButton.minimumHeight = dp(68)
+            panicHoldButton.minWidth = dp(200)
+            panicHoldButton.setPadding(dp(36), dp(14), dp(36), dp(14))
+            panicHintBubble.textSize = 15.5f
+            panicHintBubble.setPadding(dp(18), dp(14), dp(18), dp(14))
+            (panicHintBubble.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(44)
+            bottomFooterWrapper.setPadding(dp(16), dp(6), dp(16), dp(18))
+        }
+
+        captureView?.applyOrientationLayout(landscape)
+        searchView?.applyOrientationLayout(landscape)
+        lastAppliedThemeKey = ""
+        applySurfaceThemeColors()
+        rootLinear.requestLayout()
     }
 
     fun refreshLocalization() {
@@ -968,6 +1021,7 @@ class KokohoViews(
         panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
+        landscapeRail.refreshLocalization()
         latestSnapshot?.let { updatePosture(System.currentTimeMillis(), it) }
     }
 
@@ -1016,6 +1070,10 @@ class KokohoViews(
                 },
                 onSubmittedReport = { updatePosture() }
             )
+            cv.root.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             cv.root.visibility = View.GONE
             captureView = cv
             binding.contentArea.addView(cv.root)
@@ -1023,6 +1081,10 @@ class KokohoViews(
 
         if (wantSearch && searchView == null) {
             val sv = org.tucsoncommunity.kokoho.ui.KokohoSearchView(activity)
+            sv.root.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             sv.root.visibility = View.GONE
             searchView = sv
             binding.contentArea.addView(sv.root)
@@ -1058,6 +1120,8 @@ class KokohoViews(
                 tabButtons[tab] = tv
                 tabRow.addView(tv)
             }
+            val snapColor = (latestSnapshot?.color ?: PostureColor.GREEN).colorArgb
+            landscapeRail.setTabs(visibleTabs, currentTab, snapColor)
             lastAppliedThemeKey = ""
             applySurfaceThemeColors()
         }
@@ -1070,9 +1134,11 @@ class KokohoViews(
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             addUpdateListener { anim ->
-                sharingIndicatorDrawable.pulseFraction = (anim.animatedValue as? Float) ?: 1.0f
+                val frac = (anim.animatedValue as? Float) ?: 1.0f
+                sharingIndicatorDrawable.pulseFraction = frac
                 sharingIndicatorDrawable.invalidateSelf()
                 shareToggleButton.invalidate()
+                landscapeRail.updateSharePulseFraction(frac)
             }
             start()
         }
@@ -1151,6 +1217,7 @@ class KokohoViews(
                 )
             }
         }
+        landscapeRail.syncShareState(allowedInSettings, sharingNow)
     }
 
     fun syncHeaderSubtitle() {
@@ -1159,6 +1226,7 @@ class KokohoViews(
             headerSubtitle.text = pres.text
         }
         headerSubtitle.setTextColor(pres.colorArgb)
+        landscapeRail.syncSensorSubtitle()
     }
 
     fun syncRunningState(running: Boolean) {
@@ -1178,6 +1246,7 @@ class KokohoViews(
         applySurfaceThemeColors()
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
+        KokohoLocale.translateViewTree(activity, landscapeRail.root)
     }
 
     fun syncSdrTargets() {
@@ -1242,6 +1311,7 @@ class KokohoViews(
         applySurfaceThemeColors()
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
+        KokohoLocale.translateViewTree(activity, landscapeRail.root)
     }
 
     private var lastAppliedThemeKey = ""
@@ -1277,6 +1347,7 @@ class KokohoViews(
             }
             btn.setTextColor(if (selected) snapColor else Color.WHITE)
         }
+        landscapeRail.applyTheme(currentTab, snapColor)
     }
 
     fun syncVpnNoticeVisibility() {
@@ -1539,6 +1610,7 @@ class KokohoViews(
         applySurfaceThemeColors()
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
+        KokohoLocale.translateViewTree(activity, landscapeRail.root)
     }
 
     private fun triggerPanicFromMonitor() {
@@ -2514,7 +2586,13 @@ class KokohoViews(
                     val bytes = Base64.decode(base64, Base64.DEFAULT)
                     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (decoded != null) {
-                        return Bitmap.createScaledBitmap(decoded, sizePx, sizePx, true)
+                        val cropped = org.tucsoncommunity.kokoho.ui.CaptureOrientationGeometry.centerCropToFill(
+                            decoded,
+                            sizePx,
+                            sizePx
+                        )
+                        if (cropped !== decoded && !decoded.isRecycled) decoded.recycle()
+                        return cropped
                     }
                 }
             }

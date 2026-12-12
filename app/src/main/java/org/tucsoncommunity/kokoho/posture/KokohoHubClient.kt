@@ -42,6 +42,98 @@ object KokohoHubClient {
 
     private const val CHECKIN_INTERVAL_MS = 5 * 60_000L
     private const val OBJECT_TTL_MS = 3 * 3_600_000L
+    /** Keep idle SSE quietly open well above Hub heartbeat cadence so TLS does not churn every 28s. */
+    internal const val SSE_READ_TIMEOUT_MS = 90_000
+    /** Coalesce burst outbound observations over a 5s window while keeping the first push immediate. */
+    internal const val OUTBOUND_COALESCE_WINDOW_MS = 5_000L
+    internal const val PERIODIC_TRENDS_INTERACTIVE_INTERVAL_MS = 180_000L
+    internal const val SSE_TRIGGERED_TRENDS_COOLDOWN_MS = 30_000L
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var screenInteractiveOverrideForTest: Boolean? = null
+
+    @Volatile
+    private var trendsDeferredWhileScreenOff: Boolean = false
+
+    @Volatile
+    private var lastSseTriggeredTrendsAtMs: Long = 0L
+
+    internal fun isScreenInteractive(context: Context): Boolean {
+        screenInteractiveOverrideForTest?.let { return it }
+        return runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+        }.getOrDefault(true)
+    }
+
+    internal fun shouldFetchTrendsHistory(
+        screenInteractive: Boolean,
+        explicitWindowMs: Long? = null,
+        triggeredByInboundPush: Boolean = false
+    ): Boolean {
+        if (explicitWindowMs != null) return true
+        if (triggeredByInboundPush) return true
+        return screenInteractive
+    }
+
+    internal data class PendingOutboundPush(
+        val app: Context,
+        val json: String,
+        val roomKey: String,
+        val primaryFacet: String,
+        val allowInvestigativeFlush: Boolean
+    )
+
+    /**
+     * Event-driven outbound push coalescer:
+     * - Empty ticks schedule zero work and never wake the modem.
+     * - First pending observation after idle wakes immediately (`delayMs == 0L`).
+     * - Rapid follow-up detections within [windowMs] coalesce by key into a single flush.
+     */
+    internal class OutboundPushCoalescer(
+        private val windowMs: Long = OUTBOUND_COALESCE_WINDOW_MS
+    ) {
+        private val lock = Any()
+        private val pending = LinkedHashMap<String, PendingOutboundPush>()
+        private var flushScheduled: Boolean = false
+        private var lastFlushAtMs: Long = 0L
+
+        fun enqueue(key: String, item: PendingOutboundPush, nowMs: Long): Long? = synchronized(lock) {
+            pending[key] = item
+            if (flushScheduled) return null
+            flushScheduled = true
+            val sinceLast = if (lastFlushAtMs > 0L) (nowMs - lastFlushAtMs).coerceAtLeast(0L) else windowMs
+            if (sinceLast >= windowMs) 0L else (windowMs - sinceLast).coerceAtLeast(1L)
+        }
+
+        fun drainDue(nowMs: Long): List<PendingOutboundPush> = synchronized(lock) {
+            flushScheduled = false
+            if (pending.isEmpty()) return emptyList()
+            val items = ArrayList(pending.values)
+            pending.clear()
+            lastFlushAtMs = nowMs
+            items
+        }
+
+        fun pendingCount(): Int = synchronized(lock) { pending.size }
+
+        fun reset() = synchronized(lock) {
+            pending.clear()
+            flushScheduled = false
+            lastFlushAtMs = 0L
+        }
+    }
+
+    private val outboundCoalescer = OutboundPushCoalescer()
+
+    /** Called when the user returns to interactive foreground so any screen-off deferred trends sync catches up immediately. */
+    fun onAppInteractiveResumed(context: Context) {
+        val app = context.applicationContext ?: context
+        if (!trendsDeferredWhileScreenOff) return
+        if (!KokohoSignatures.isAuxnetEnabled(app)) return
+        trendsDeferredWhileScreenOff = false
+        syncHistoricalEntities(app)
+    }
 
     data class RemoteFlightTrack(
         @SerializedName("track_uuid") val trackUuid: String = "",
@@ -947,6 +1039,10 @@ object KokohoHubClient {
         lastSilentTierBFlushForTest = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
+        trendsDeferredWhileScreenOff = false
+        lastSseTriggeredTrendsAtMs = 0L
+        screenInteractiveOverrideForTest = null
+        outboundCoalescer.reset()
     }
 
     fun clearAllOnRevocation(context: Context) {
@@ -1182,11 +1278,15 @@ object KokohoHubClient {
                     val enrolled = DeviceTrustManager.isEnrolled(app)
                     val capStandard = enrolled && DeviceTrustManager.shouldCapScopeToStandard(app)
                     val nowLoop = System.currentTimeMillis()
-                    if (nowLoop - lastTrendsRefreshAt >= 60_000L) {
-                        lastTrendsRefreshAt = nowLoop
-                        syncHistoricalEntities(app)
-                        if (enrolled) {
-                            syncWitnessReports(app)
+                    if (nowLoop - lastTrendsRefreshAt >= PERIODIC_TRENDS_INTERACTIVE_INTERVAL_MS) {
+                        if (isScreenInteractive(app)) {
+                            lastTrendsRefreshAt = nowLoop
+                            syncHistoricalEntities(app)
+                            if (enrolled) {
+                                syncWitnessReports(app)
+                            }
+                        } else {
+                            trendsDeferredWhileScreenOff = true
                         }
                     }
                     val base = hubUrl(app)
@@ -1195,8 +1295,9 @@ object KokohoHubClient {
                     val conn = (url.openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 10_000
-                        readTimeout = 28_000
+                        readTimeout = SSE_READ_TIMEOUT_MS
                         setRequestProperty("Accept", "text/event-stream")
+                        setRequestProperty("Connection", "keep-alive")
                         if (capStandard) {
                             setRequestProperty(DeviceTrustManager.HEADER_SCOPE_CAP, DeviceTrustManager.SCOPE_STANDARD)
                         }
@@ -1205,6 +1306,7 @@ object KokohoHubClient {
                             streamTag = DeviceTrustManager.attachSignedHeadersWithTag(app, this)
                         }
                     }
+                    var keepAliveReusable = false
                     try {
                         val code = conn.responseCode
                         if (code in 200..299) {
@@ -1234,6 +1336,7 @@ object KokohoHubClient {
                                     }
                                 }
                             }
+                            keepAliveReusable = true
                         } else {
                             val seatHdr = conn.getHeaderField("x-kokoho-seat-status")
                             val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
@@ -1250,7 +1353,9 @@ object KokohoHubClient {
                             delay(5_000L)
                         }
                     } finally {
-                        conn.disconnect()
+                        if (!keepAliveReusable) {
+                            conn.disconnect()
+                        }
                     }
                 } catch (_: Exception) {
                     statusLabel = "reconnecting"
@@ -1288,6 +1393,7 @@ object KokohoHubClient {
                         }
                         if (eventId > lastSeq) lastSeq = eventId
                         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishPanicUpdate(panic, context)
+                        maybeTriggerTrendsOnInboundPush(context)
                         true
                     } else {
                         false
@@ -1319,6 +1425,9 @@ object KokohoHubClient {
                         }
                         if (eventId > lastSeq) lastSeq = eventId
                         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishSseThreatObject(obj, context)
+                        if (obj.threatLevel >= 3) {
+                            maybeTriggerTrendsOnInboundPush(context)
+                        }
                         true
                     } else {
                         false
@@ -1326,6 +1435,15 @@ object KokohoHubClient {
                 }
             }
         }.getOrDefault(false)
+    }
+
+    private fun maybeTriggerTrendsOnInboundPush(context: Context?) {
+        val ctx = context?.applicationContext ?: context ?: return
+        if (!KokohoSignatures.isAuxnetEnabled(ctx)) return
+        val now = System.currentTimeMillis()
+        if (now - lastSseTriggeredTrendsAtMs < SSE_TRIGGERED_TRENDS_COOLDOWN_MS) return
+        lastSseTriggeredTrendsAtMs = now
+        syncHistoricalEntities(ctx, triggeredByInboundPush = true)
     }
 
     @Synchronized
@@ -1366,22 +1484,31 @@ object KokohoHubClient {
                     }
                 }
             }
+            val interactive = isScreenInteractive(app)
             if (enrolled) {
-                PriorityVault.syncAllAsync(app)
-                KokohoGraphBridge.ensureClutterSeedLoaded(app)
-                syncAircraftDelta(app)
-                syncDroneRidCatalog(app)
-                syncClutter(app)
-                syncHistoricalEntities(app)
-                syncWitnessReports(app)
+                if (interactive) {
+                    PriorityVault.syncAllAsync(app)
+                    KokohoGraphBridge.ensureClutterSeedLoaded(app)
+                    syncAircraftDelta(app)
+                    syncDroneRidCatalog(app)
+                    syncClutter(app)
+                    syncHistoricalEntities(app)
+                    syncWitnessReports(app)
+                } else {
+                    trendsDeferredWhileScreenOff = true
+                }
             } else {
-                // Unseated users still receive public detections, history, aircraft, clutter, panics, and P1 plates.
-                PriorityVault.syncP1PlatesAsync(app)
-                KokohoGraphBridge.ensureClutterSeedLoaded(app)
-                syncAircraftDelta(app)
-                syncDroneRidCatalog(app)
-                syncClutter(app)
-                syncHistoricalEntities(app)
+                // Unseated users still receive live panics even when screen-off; heavy history downloads wait for screen-on.
+                if (interactive) {
+                    PriorityVault.syncP1PlatesAsync(app)
+                    KokohoGraphBridge.ensureClutterSeedLoaded(app)
+                    syncAircraftDelta(app)
+                    syncDroneRidCatalog(app)
+                    syncClutter(app)
+                    syncHistoricalEntities(app)
+                } else {
+                    trendsDeferredWhileScreenOff = true
+                }
                 refreshActivePanicsAsync(app)
             }
         }
@@ -1521,6 +1648,10 @@ object KokohoHubClient {
         scopeTag: String = effectiveTrendsScopeTag(context)
     ) {
         if (serverRevision <= 0L) return
+        if (!isScreenInteractive(context)) {
+            trendsDeferredWhileScreenOff = true
+            return
+        }
         val prevRev = readCatalogRevision(context, scopeTag)
         val token = "$scopeTag:$serverRevision"
         if (serverRevision <= prevRev || inFlightCatalogReconcileScopeRev == token) return
@@ -1642,6 +1773,7 @@ object KokohoHubClient {
     fun syncHistoricalEntities(
         context: Context,
         explicitWindowMs: Long? = null,
+        triggeredByInboundPush: Boolean = false,
         onComplete: (() -> Unit)? = null
     ) {
         val app = context.applicationContext ?: context
@@ -1649,6 +1781,17 @@ object KokohoHubClient {
             onComplete?.invoke()
             return
         }
+        if (!shouldFetchTrendsHistory(
+                screenInteractive = isScreenInteractive(app),
+                explicitWindowMs = explicitWindowMs,
+                triggeredByInboundPush = triggeredByInboundPush
+            )
+        ) {
+            trendsDeferredWhileScreenOff = true
+            onComplete?.invoke()
+            return
+        }
+        trendsDeferredWhileScreenOff = false
         scope.launch {
             runCatching {
                 val nowStartMs = System.currentTimeMillis()
@@ -3028,18 +3171,35 @@ object KokohoHubClient {
         }
         val json = gson.toJson(payload)
         lastPublishedSensorPayloadJsonForTest = json
-        scope.launch {
-            runCatching {
-                val headers = if (rKey.isNotEmpty()) mapOf("x-kokoho-room-key" to rKey) else emptyMap()
-                val envResp = executePublicOrEnvelopedPost(app, "/v1/room/ingest", json, extraHeaders = headers)
-                if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
-                    handleRoomIngestResponse(
-                        context = app,
-                        responseJson = envResp.body,
-                        primaryFacet = primaryFacet,
-                        nowMs = System.currentTimeMillis(),
-                        allowInvestigativeFlush = allowInvestigativeFlush
-                    )
+        val item = PendingOutboundPush(
+            app = app,
+            json = json,
+            roomKey = rKey,
+            primaryFacet = primaryFacet,
+            allowInvestigativeFlush = allowInvestigativeFlush
+        )
+        val coalesceKey = "$modality|$normPrimary"
+        val flushDelayMs = outboundCoalescer.enqueue(coalesceKey, item, System.currentTimeMillis())
+        if (flushDelayMs != null) {
+            scope.launch {
+                if (flushDelayMs > 0L) {
+                    delay(flushDelayMs)
+                }
+                val batch = outboundCoalescer.drainDue(System.currentTimeMillis())
+                for (entry in batch) {
+                    runCatching {
+                        val headers = if (entry.roomKey.isNotEmpty()) mapOf("x-kokoho-room-key" to entry.roomKey) else emptyMap()
+                        val envResp = executePublicOrEnvelopedPost(entry.app, "/v1/room/ingest", entry.json, extraHeaders = headers)
+                        if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
+                            handleRoomIngestResponse(
+                                context = entry.app,
+                                responseJson = envResp.body,
+                                primaryFacet = entry.primaryFacet,
+                                nowMs = System.currentTimeMillis(),
+                                allowInvestigativeFlush = entry.allowInvestigativeFlush
+                            )
+                        }
+                    }
                 }
             }
         }

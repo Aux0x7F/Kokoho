@@ -54,6 +54,8 @@ object KokohoLocale {
 
     fun isMetric(context: Context): Boolean = !KokohoSignatures.isImperialUnits(context)
 
+    fun useMetricUnits(context: Context): Boolean = isMetric(context)
+
     fun setMetric(context: Context, metric: Boolean) {
         KokohoSignatures.setImperialUnits(context, !metric)
         KokohoPrefsStore.settings(context).edit {

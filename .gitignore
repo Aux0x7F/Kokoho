@@ -28,4 +28,7 @@ graphify-out/
 # Downloaded / Colab-trained ONNX CV model pack (served via Hub /v1/models/cv-pack/*)
 cv-pack/
 cv-pack-v2/
+cv-pack-v3/
 cv-holdout/
+tools/__pycache__/
+tools/mlops/__pycache__/

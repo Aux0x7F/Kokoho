@@ -54,6 +54,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
 
     @Before
     fun setUp() {
+        KokohoDatabaseV2.closeAndResetForTest()
         ctx = ApplicationProvider.getApplicationContext()
         ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("rf_sentinel_prefs", Context.MODE_PRIVATE).edit().clear().commit()
@@ -94,6 +95,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
         RadioLog.clear()
         TpmsLog.clear()
         clearHeardBy()
+        KokohoDatabaseV2.closeAndResetForTest()
     }
 
     private fun gpsAt(lat: Double, lon: Double, timeMs: Long, speedMps: Float = 0f): Location =

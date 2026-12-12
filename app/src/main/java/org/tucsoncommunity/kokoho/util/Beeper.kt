@@ -20,6 +20,7 @@ object Beeper {
     private const val RATE = 22_050
     private const val FREQ_HZ = 1_760.0
     private const val FADE_MS = 6
+    private val main: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     /** (beep ms, pause ms) pairs. */
     fun pattern(beeps: Int, following: Boolean): List<Pair<Int, Int>> = when {
@@ -130,7 +131,14 @@ object Beeper {
                 .build()
             track.write(data, 0, data.size)
             track.play()
-            Handler(Looper.getMainLooper()).postDelayed({ runCatching { track.release() } }, ms + 300L)
+            main.postDelayed({
+                runCatching {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.stop()
+                    }
+                }
+                runCatching { track.release() }
+            }, ms + 200L)
             ms
         } catch (e: Exception) {
             0

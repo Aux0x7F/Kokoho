@@ -121,6 +121,13 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
             MapLibre.getInstance(context.applicationContext, null, WellKnownTileServer.MapLibre, org.maplibre.android.RenderingEngine.Type.OPENGL)
         }
 
+        /**
+         * Creates MapLibre options with TextureView rendering enabled (`textureMode(true)`) so
+         * Activity stops never deadlock on `MapLibreSurfaceView$RenderThread.surfaceDestroyed()`.
+         */
+        internal fun createMapOptions(context: Context): MapLibreMapOptions =
+            MapLibreMapOptions.createFromAttributes(context).textureMode(true)
+
         /** A style JSON value as MapLibre wants it: expressions, float numbers, typed arrays. */
         internal fun value(name: String, v: Any?): Any? = when {
             v is JSONArray && name in ARRAY_PROPERTIES ->
@@ -138,13 +145,16 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
 
     init { start(context) }
 
-    override val view = MapView(context, MapLibreMapOptions.createFromAttributes(context))
+    internal val mapOptions: MapLibreMapOptions = createMapOptions(context)
+    override val view = MapView(context, mapOptions)
     private var map: MapLibreMap? = null
     private var isDarkStyle: Boolean = true
     private var buildings3dEnabled: Boolean = Prefs.mapBuildings3d(context)
+    private var resumed: Boolean = false
     private var paused: Boolean = false
     private var stopped: Boolean = false
     private var destroyed: Boolean = false
+    internal val isPausedForTest: Boolean get() = paused
     private val registeredSourceIds = LinkedHashSet<String>()
     private val registeredImageIds = LinkedHashSet<String>()
     private var cameraMoveStartedListener: MapLibreMap.OnCameraMoveStartedListener? = null
@@ -170,7 +180,8 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
         view.onStart()
     }
     override fun onResume() {
-        if (destroyed) return
+        if (destroyed || resumed) return
+        resumed = true
         paused = false
         stopped = false
         view.onResume()
@@ -178,12 +189,14 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
     override fun onPause() {
         if (destroyed || paused) return
         paused = true
+        resumed = false
         runCatching { view.onPause() }
     }
     override fun onStop() {
         if (destroyed || stopped) return
         if (!paused) {
             paused = true
+            resumed = false
             runCatching { view.onPause() }
         }
         stopped = true
@@ -212,6 +225,7 @@ internal class MapLibreEngine(private val context: Context) : MapEngine {
             onFollowDismissed = null
             if (!paused) {
                 paused = true
+                resumed = false
                 runCatching { view.onPause() }
             }
             if (!stopped) {

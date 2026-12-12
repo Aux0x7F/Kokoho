@@ -1,0 +1,545 @@
+package org.tucsoncommunity.kokoho.posture
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.tan
+
+/**
+ * Pure, single-source Capture CV post-processing, gating, letterbox preprocessing,
+ * hierarchical MMR abstention, dense metric depth sampling, and shade-aware color logic.
+ */
+object CaptureCvPolicy {
+
+    private val NEGATIVE_TOKENS = setOf(
+        "NOT_A_VEHICLE",
+        "BACKGROUND",
+        "NON_VEHICLE",
+        "NONE",
+        "UNKNOWN"
+    )
+
+    data class NormBox(
+        val x1: Float,
+        val y1: Float,
+        val x2: Float,
+        val y2: Float
+    )
+
+    data class LivePlateCandidate(
+        val x1Norm: Float,
+        val y1Norm: Float,
+        val x2Norm: Float,
+        val y2Norm: Float,
+        val score: Float,
+        val plateText: String = "",
+        val ocrConfidence: Float = 0f,
+        val distanceM: Double? = null
+    )
+
+    data class HierarchicalMmrDecision(
+        val rejectedAsBackground: Boolean,
+        val make: String,
+        val model: String,
+        val year: String,
+        val bodyType: String,
+        val mmrConfidence: Float,
+        val makeConfidence: Float,
+        val widthM: Double?
+    )
+
+    /**
+     * Computes exact integer crop bounds with fractional margins clamped inside the image.
+     */
+    fun cropRectWithMargin(
+        imgW: Int,
+        imgH: Int,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        mxFrac: Float,
+        myFrac: Float
+    ): Rect {
+        val safeW = imgW.coerceAtLeast(2)
+        val safeH = imgH.coerceAtLeast(2)
+        val bw = (x2 - x1).coerceAtLeast(1)
+        val bh = (y2 - y1).coerceAtLeast(1)
+        val mx = (bw * mxFrac).roundToInt()
+        val my = (bh * myFrac).roundToInt()
+        val cx1 = (x1 - mx).coerceIn(0, (safeW - 2).coerceAtLeast(0))
+        val cy1 = (y1 - my).coerceIn(0, (safeH - 2).coerceAtLeast(0))
+        val cx2 = (x2 + mx).coerceIn(cx1 + 2, safeW)
+        val cy2 = (y2 + my).coerceIn(cy1 + 2, safeH)
+        return Rect(cx1, cy1, cx2, cy2)
+    }
+
+    /**
+     * Validates a candidate US license plate detected inside a Stage-1 VEHICLE ROI.
+     */
+    fun isValidVehicleRoiPlate(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        score: Float
+    ): Boolean {
+        val pw = (x2 - x1).toFloat()
+        val ph = (y2 - y1).toFloat()
+        if (pw <= 1f || ph <= 1f) return false
+        val aspect = pw / ph
+        return score >= 0.40f && aspect in 1.20f..3.80f
+    }
+
+    /**
+     * Strict close-up tailgate fallback when the user is 2-4 ft behind a bumper and YOLOX
+     * finds no full vehicle box. Vetoed whenever any PERSON box is present in the frame.
+     */
+    fun isValidCloseUpTailgatePlate(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        score: Float,
+        imgW: Int,
+        hasAnyVehicle: Boolean,
+        hasAnyPerson: Boolean,
+        ocrText: String,
+        ocrConf: Float
+    ): Boolean {
+        if (hasAnyVehicle || hasAnyPerson || imgW <= 0) return false
+        val pw = (x2 - x1).toFloat()
+        val ph = (y2 - y1).toFloat()
+        if (pw <= 1f || ph <= 1f) return false
+        val aspect = pw / ph
+        val widthFrac = pw / imgW.toFloat()
+        val cleanText = ocrText.trim()
+        return score >= 0.55f &&
+            aspect in 1.30f..3.50f &&
+            widthFrac >= 0.12f &&
+            cleanText.length in 4..8 &&
+            ocrConf >= 0.55f
+    }
+
+    /**
+     * Lightweight 2-frame temporal persistence filter for live HUD PLATE boxes:
+     * keeps a candidate if it overlaps a previous-frame plate box (IoU >= 0.35 within 1.5 s)
+     * OR is immediately OCR-confirmed (length 4..8 and ocrConf >= 0.65).
+     */
+    class LivePlateTemporalGate(private val maxGapMs: Long = 1500L) {
+        private var prevBoxes: List<NormBox> = emptyList()
+        private var prevTimeMs: Long = 0L
+
+        @Synchronized
+        fun reset() {
+            prevBoxes = emptyList()
+            prevTimeMs = 0L
+        }
+
+        @Synchronized
+        fun filter(
+            candidates: List<LivePlateCandidate>,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<LivePlateCandidate> {
+            val validPrev = if (nowMs - prevTimeMs <= maxGapMs) prevBoxes else emptyList()
+            val kept = candidates.filter { cand ->
+                val ocrConfirmed = cand.plateText.trim().length in 4..8 && cand.ocrConfidence >= 0.65f
+                if (ocrConfirmed) {
+                    true
+                } else {
+                    val curBox = NormBox(cand.x1Norm, cand.y1Norm, cand.x2Norm, cand.y2Norm)
+                    validPrev.any { prev -> normBoxIou(prev, curBox) >= 0.35f }
+                }
+            }
+            prevBoxes = candidates.map { NormBox(it.x1Norm, it.y1Norm, it.x2Norm, it.y2Norm) }
+            prevTimeMs = nowMs
+            return kept
+        }
+    }
+
+    fun normBoxIou(a: NormBox, b: NormBox): Float {
+        val ix1 = max(a.x1, b.x1)
+        val iy1 = max(a.y1, b.y1)
+        val ix2 = min(a.x2, b.x2)
+        val iy2 = min(a.y2, b.y2)
+        val inter = max(0f, ix2 - ix1) * max(0f, iy2 - iy1)
+        if (inter <= 0f) return 0f
+        val areaA = max(0f, a.x2 - a.x1) * max(0f, a.y2 - a.y1)
+        val areaB = max(0f, b.x2 - b.x1) * max(0f, b.y2 - b.y1)
+        return inter / (areaA + areaB - inter).coerceAtLeast(1e-6f)
+    }
+
+    /**
+     * Aspect-preserving letterbox resize padded with ImageNet mean RGB (124, 116, 104)
+     * so wide vans, trucks, and pickups retain grilles, headlights, taillights, and badges.
+     */
+    fun letterboxBitmap(
+        src: Bitmap,
+        targetSize: Int,
+        padR: Int = 124,
+        padG: Int = 116,
+        padB: Int = 104
+    ): Bitmap {
+        val sz = targetSize.coerceAtLeast(16)
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val scale = min(sz.toFloat() / w.toFloat(), sz.toFloat() / h.toFloat())
+        val nw = (w * scale).roundToInt().coerceIn(1, sz)
+        val nh = (h * scale).roundToInt().coerceIn(1, sz)
+        val padX = (sz - nw) / 2
+        val padY = (sz - nh) / 2
+        val out = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        out.eraseColor(Color.rgb(padR, padG, padB))
+        val canvas = Canvas(out)
+        val dst = Rect(padX, padY, padX + nw, padY + nh)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(src, null, dst, paint)
+        return out
+    }
+
+    fun isNegativeClassToken(token: String?): Boolean {
+        val norm = token?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_') ?: return true
+        return norm.isEmpty() || norm in NEGATIVE_TOKENS
+    }
+
+    /**
+     * Calibrated hierarchical MMR abstention:
+     * 1. Rejects explicit NOT_A_VEHICLE / BACKGROUND classes immediately.
+     * 2. Full Make + Model + Year requires best >= 0.55 and ((best - second) >= 0.10 or best >= 0.65).
+     * 3. Make + BodyType only when best < 0.55 but makeConf >= 0.62 (model & year left blank).
+     * 4. Otherwise leaves Make, Model, and Year honestly blank and keeps BodyType only if
+     *    bodyConf >= 0.55 or YOLOX detected a bus/truck (COCO 5 or 7 -> "Truck/Van").
+     */
+    fun resolveHierarchicalMmrDecision(
+        preds: List<CaptureCvAnalyzer.MmrPrediction>,
+        makeConf: Float,
+        bestMake: String = preds.firstOrNull()?.make.orEmpty(),
+        bodyConf: Float = preds.firstOrNull()?.confidence ?: 0f,
+        bestBodyType: String = preds.firstOrNull()?.bodyType.orEmpty(),
+        yoloxCocoClass: Int? = null
+    ): HierarchicalMmrDecision {
+        val fallbackHeavyBody = if (yoloxCocoClass == 5 || yoloxCocoClass == 7) "Truck/Van" else ""
+        val best = preds.firstOrNull()
+            ?: return HierarchicalMmrDecision(
+                rejectedAsBackground = false,
+                make = "",
+                model = "",
+                year = "",
+                bodyType = fallbackHeavyBody,
+                mmrConfidence = 0f,
+                makeConfidence = 0f,
+                widthM = null
+            )
+
+        if (isNegativeClassToken(best.make) || isNegativeClassToken(best.model) || isNegativeClassToken(best.bodyType)) {
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = true,
+                make = "",
+                model = "",
+                year = "",
+                bodyType = "",
+                mmrConfidence = 0f,
+                makeConfidence = 0f,
+                widthM = null
+            )
+        }
+
+        val secondConf = preds.getOrNull(1)?.confidence ?: 0f
+        val margin = best.confidence - secondConf
+
+        if (best.confidence >= 0.55f && (margin >= 0.10f || best.confidence >= 0.65f)) {
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = false,
+                make = best.make.trim(),
+                model = best.model.trim(),
+                year = best.year.trim(),
+                bodyType = best.bodyType.trim(),
+                mmrConfidence = best.confidence,
+                makeConfidence = max(makeConf, best.confidence),
+                widthM = best.widthM
+            )
+        }
+
+        val cleanMake = bestMake.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val cleanBody = bestBodyType.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+
+        if (makeConf >= 0.62f && cleanMake.isNotEmpty()) {
+            val resolvedBody = when {
+                bodyConf >= 0.55f && cleanBody.isNotEmpty() -> cleanBody
+                fallbackHeavyBody.isNotEmpty() -> fallbackHeavyBody
+                cleanBody.isNotEmpty() -> cleanBody
+                else -> ""
+            }
+            return HierarchicalMmrDecision(
+                rejectedAsBackground = false,
+                make = cleanMake,
+                model = "",
+                year = "",
+                bodyType = resolvedBody,
+                mmrConfidence = best.confidence,
+                makeConfidence = makeConf,
+                widthM = best.widthM
+            )
+        }
+
+        val abstainedBody = when {
+            bodyConf >= 0.55f && cleanBody.isNotEmpty() -> cleanBody
+            fallbackHeavyBody.isNotEmpty() -> fallbackHeavyBody
+            else -> ""
+        }
+        return HierarchicalMmrDecision(
+            rejectedAsBackground = false,
+            make = "",
+            model = "",
+            year = "",
+            bodyType = abstainedBody,
+            mmrConfidence = 0f,
+            makeConfidence = 0f,
+            widthM = null
+        )
+    }
+
+    /**
+     * Shade-aware dominant body color estimator with clamped gray-world illumination compensation.
+     * Removes mild blue-sky shadow cast on white/silver paint without desaturating chromatic paint,
+     * and separates shaded White (sat < 0.14 && v > 0.58) from metallic Silver (sat < 0.16 && v in 0.42..0.58).
+     */
+    fun estimateDominantBodyColorShadeAware(bitmap: Bitmap): String {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 4 || h <= 4) return ""
+        val x0 = (w * 0.25f).toInt()
+        val x1 = (w * 0.75f).toInt().coerceAtLeast(x0 + 1)
+        val y0 = (h * 0.25f).toInt()
+        val y1 = (h * 0.75f).toInt().coerceAtLeast(y0 + 1)
+        val stepX = max(1, (x1 - x0) / 28)
+        val stepY = max(1, (y1 - y0) / 28)
+
+        val sampled = ArrayList<Int>(784)
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val px = bitmap.getPixel(x, y)
+                sampled += px
+                sumR += Color.red(px)
+                sumG += Color.green(px)
+                sumB += Color.blue(px)
+                x += stepX
+            }
+            y += stepY
+        }
+        if (sampled.isEmpty()) return ""
+
+        val n = sampled.size.toDouble()
+        val meanR = (sumR / n).coerceAtLeast(1.0)
+        val meanG = (sumG / n).coerceAtLeast(1.0)
+        val meanB = (sumB / n).coerceAtLeast(1.0)
+        val meanGray = (meanR + meanG + meanB) / 3.0
+        // Clamped gray-world gains neutralize mild shade color casts while preserving chromatic paint
+        val gainR = (meanGray / meanR).coerceIn(0.86, 1.16)
+        val gainG = (meanGray / meanG).coerceIn(0.86, 1.16)
+        val gainB = (meanGray / meanB).coerceIn(0.86, 1.16)
+
+        val hsv = FloatArray(3)
+        val counts = HashMap<String, Int>()
+        for (px in sampled) {
+            val r = (Color.red(px) * gainR).roundToInt().coerceIn(0, 255)
+            val g = (Color.green(px) * gainG).roundToInt().coerceIn(0, 255)
+            val b = (Color.blue(px) * gainB).roundToInt().coerceIn(0, 255)
+            Color.RGBToHSV(r, g, b, hsv)
+            val hue = hsv[0]
+            val sat = hsv[1]
+            val v = hsv[2]
+            val bucket = when {
+                v < 0.19f -> "Black"
+                sat < 0.14f && v > 0.58f -> "White"
+                sat < 0.16f && v in 0.42f..0.58f -> "Silver"
+                sat < 0.16f && v > 0.58f -> "White"
+                sat < 0.19f -> "Gray"
+                hue < 15f || hue >= 342f -> "Red"
+                hue in 15f..36f -> if (v < 0.45f) "Brown" else "Tan"
+                hue in 36f..65f -> "Gold"
+                hue in 65f..162f -> "Green"
+                hue in 162f..258f -> "Blue"
+                else -> "Maroon"
+            }
+            counts[bucket] = (counts[bucket] ?: 0) + 1
+        }
+        return counts.maxByOrNull { it.value }?.key.orEmpty()
+    }
+
+    /**
+     * Computes the angular FOV along the frame's short edge so zero-stretch center-crop-to-fill
+     * depth inference has identical angular scale in both portrait (`3:4`, `9:16`) and landscape
+     * (`4:3`, `16:9`) orientations while preserving exact optical zoom scaling.
+     */
+    fun computeShortEdgeFovDeg(effectiveHfovDeg: Float, imgW: Int, imgH: Int): Float {
+        if (imgW <= 0 || imgH <= 0 || imgW <= imgH) return effectiveHfovDeg
+        val halfH = tan(Math.toRadians(effectiveHfovDeg.toDouble().coerceIn(4.0, 125.0) * 0.5))
+        val halfV = halfH * (imgH.toDouble() / imgW.toDouble())
+        return Math.toDegrees(2.0 * kotlin.math.atan(halfV)).toFloat().coerceIn(4f, 125f)
+    }
+
+    /**
+     * Computes pinhole focal-length depth scaling factor from a reference training FOV
+     * to the camera's current effective FOV.
+     */
+    fun computeIntrinsicsDepthScale(effectiveHfovDeg: Float, refHfovDeg: Float): Double {
+        if (refHfovDeg <= 1f) return 1.0
+        val refHalfTan = tan(Math.toRadians(refHfovDeg.toDouble().coerceIn(5.0, 120.0) * 0.5))
+        val curHalfTan = tan(Math.toRadians(effectiveHfovDeg.toDouble().coerceIn(4.0, 125.0) * 0.5))
+        return (refHalfTan / curHalfTan.coerceAtLeast(1e-4)).coerceIn(0.25, 10.0)
+    }
+
+    /**
+     * Converts raw Virtual KITTI metric depth output into smartphone-calibrated meters using the
+     * monotonic power-law curve verified on real handheld photos (`a * d_raw^b`), modulated by
+     * optical zoom/short-edge FOV scale. Defaults to linear (`a=1.0, b=1.0`) when linear calibration is passed.
+     */
+    fun calibrateSmartphoneMetricDepthM(
+        rawDepthM: Double,
+        depthScale: Double = 1.0,
+        calA: Double = 1.0,
+        calB: Double = 1.0
+    ): Double {
+        val base = if (kotlin.math.abs(calA - 1.0) < 1e-6 && kotlin.math.abs(calB - 1.0) < 1e-6) {
+            rawDepthM
+        } else {
+            (calA * Math.pow(rawDepthM.coerceAtLeast(0.5), calB)).coerceIn(0.4, 80.0)
+        }
+        return (base * depthScale).coerceIn(0.35, 150.0)
+    }
+
+    /**
+     * Computes median metric depth inside the center 8% crosshair patch `[0.46..0.54] x [0.46..0.54]`.
+     */
+    fun sampleCenterPatchMedianM(
+        depthMap: FloatArray,
+        width: Int,
+        height: Int,
+        depthScale: Double = 1.0,
+        calA: Double = 1.0,
+        calB: Double = 1.0
+    ): Double? {
+        if (width <= 0 || height <= 0 || depthMap.size < width * height) return null
+        val x0 = (width * 0.46f).toInt().coerceIn(0, width - 1)
+        val x1 = (width * 0.54f).roundToInt().coerceIn(x0 + 1, width)
+        val y0 = (height * 0.46f).toInt().coerceIn(0, height - 1)
+        val y1 = (height * 0.54f).roundToInt().coerceIn(y0 + 1, height)
+        return medianDepthInWindow(depthMap, width, x0, y0, x1, y1, depthScale, calA, calB)
+    }
+
+    /**
+     * Computes median metric depth over the interior 60% of a detected box (shrunk 20% on all 4 sides),
+     * projecting source-frame normalized box coordinates through the depth map's center-crop window.
+     * Returns `null` if the box lies entirely outside the center-cropped depth region so callers fall back
+     * cleanly to focal-normalized rangefinder/pinhole geometry.
+     */
+    fun sampleBoxInteriorMedianM(
+        depthMap: FloatArray,
+        width: Int,
+        height: Int,
+        x1Norm: Float,
+        y1Norm: Float,
+        x2Norm: Float,
+        y2Norm: Float,
+        depthScale: Double = 1.0,
+        calA: Double = 1.0,
+        calB: Double = 1.0,
+        cropX0Norm: Float = 0f,
+        cropY0Norm: Float = 0f,
+        cropWNorm: Float = 1f,
+        cropHNorm: Float = 1f
+    ): Double? {
+        if (width <= 0 || height <= 0 || depthMap.size < width * height) return null
+        val safeCW = cropWNorm.coerceAtLeast(1e-4f)
+        val safeCH = cropHNorm.coerceAtLeast(1e-4f)
+        val bw = (x2Norm - x1Norm).coerceAtLeast(0.01f)
+        val bh = (y2Norm - y1Norm).coerceAtLeast(0.01f)
+        val sx1 = (x1Norm + bw * 0.20f)
+        val sx2 = (x2Norm - bw * 0.20f)
+        val sy1 = (y1Norm + bh * 0.20f)
+        val sy2 = (y2Norm - bh * 0.20f)
+        val mx1 = (sx1 - cropX0Norm) / safeCW
+        val mx2 = (sx2 - cropX0Norm) / safeCW
+        val my1 = (sy1 - cropY0Norm) / safeCH
+        val my2 = (sy2 - cropY0Norm) / safeCH
+        if (mx2 <= 0.01f || mx1 >= 0.99f || my2 <= 0.01f || my1 >= 0.99f) return null
+        val rx1 = mx1.coerceIn(0f, 1f)
+        val rx2 = mx2.coerceIn(rx1, 1f)
+        val ry1 = my1.coerceIn(0f, 1f)
+        val ry2 = my2.coerceIn(ry1, 1f)
+        if (rx2 - rx1 < 0.005f || ry2 - ry1 < 0.005f) return null
+        val x0 = (rx1 * width).toInt().coerceIn(0, width - 1)
+        val x1 = (rx2 * width).roundToInt().coerceIn(x0 + 1, width)
+        val y0 = (ry1 * height).toInt().coerceIn(0, height - 1)
+        val y1 = (ry2 * height).roundToInt().coerceIn(y0 + 1, height)
+        return medianDepthInWindow(depthMap, width, x0, y0, x1, y1, depthScale, calA, calB)
+    }
+
+    /**
+     * Computes median metric depth in the lower 30% (and central 60% width) of a detected box,
+     * anchoring distance on the vehicle's wheels/bumper or person's feet rather than background sky.
+     */
+    fun sampleBoxLower30MedianM(
+        depthMap: FloatArray,
+        width: Int,
+        height: Int,
+        x1Norm: Float,
+        y1Norm: Float,
+        x2Norm: Float,
+        y2Norm: Float,
+        depthScale: Double = 1.0,
+        calA: Double = 1.0,
+        calB: Double = 1.0
+    ): Double? {
+        if (width <= 0 || height <= 0 || depthMap.size < width * height) return null
+        val bw = (x2Norm - x1Norm).coerceAtLeast(0.01f)
+        val bh = (y2Norm - y1Norm).coerceAtLeast(0.01f)
+        val rx1 = (x1Norm + bw * 0.20f).coerceIn(0f, 1f)
+        val rx2 = (x2Norm - bw * 0.20f).coerceIn(rx1, 1f)
+        val ry1 = (y1Norm + bh * 0.70f).coerceIn(0f, 1f)
+        val ry2 = y2Norm.coerceIn(ry1, 1f)
+        val x0 = (rx1 * width).toInt().coerceIn(0, width - 1)
+        val x1 = (rx2 * width).roundToInt().coerceIn(x0 + 1, width)
+        val y0 = (ry1 * height).toInt().coerceIn(0, height - 1)
+        val y1 = (ry2 * height).roundToInt().coerceIn(y0 + 1, height)
+        return medianDepthInWindow(depthMap, width, x0, y0, x1, y1, depthScale, calA, calB)
+    }
+
+    private fun medianDepthInWindow(
+        depthMap: FloatArray,
+        width: Int,
+        x0: Int,
+        y0: Int,
+        x1: Int,
+        y1: Int,
+        depthScale: Double,
+        calA: Double = 1.0,
+        calB: Double = 1.0
+    ): Double? {
+        val vals = ArrayList<Double>((x1 - x0) * (y1 - y0))
+        for (y in y0 until y1) {
+            val row = y * width
+            for (x in x0 until x1) {
+                val raw = depthMap[row + x].toDouble()
+                if (raw.isFinite() && raw > 0.15 && raw < 250.0) {
+                    vals += calibrateSmartphoneMetricDepthM(raw, depthScale, calA, calB)
+                }
+            }
+        }
+        if (vals.isEmpty()) return null
+        vals.sort()
+        val mid = vals.size / 2
+        return if (vals.size % 2 == 1) vals[mid] else 0.5 * (vals[mid - 1] + vals[mid])
+    }
+}

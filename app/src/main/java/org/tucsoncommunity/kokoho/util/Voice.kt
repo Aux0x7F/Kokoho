@@ -27,6 +27,8 @@ object Voice {
     private const val START_TIMEOUT_MS = 5_000L
     /** An alert said again after a failure, if it's still this fresh. */
     private const val RETRY_MAX_AGE_MS = 30_000L
+    /** Shut down idle TTS & audio effects after 30 s of silence so AudioMix never stays awake in the background. */
+    internal const val IDLE_TTS_SHUTDOWN_MS = 30_000L
 
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
@@ -36,6 +38,8 @@ object Voice {
     private var speaking: VoiceQueue.Item? = null
     private var speakingAttrs: AudioAttributes? = null
     private var focus: AudioFocusRequest? = null
+    internal val hasActiveFocusForTest: Boolean get() = focus != null
+    internal val hasActiveEngineForTest: Boolean get() = tts != null
     /** Attributes for queued items (the latest caller's: car or phone). */
     private var nextAttrs: AudioAttributes? = null
     /** The latest settings an alert / a driving direction asked for: each is spoken with its own kind's, whoever called last. */
@@ -59,6 +63,7 @@ object Voice {
 
     /** Queues [text] with a [VoiceQueue] priority; it's spoken as soon as nothing more urgent is. */
     fun say(context: Context, text: String, priority: Int, attrs: AudioAttributes, key: String = text) = main.post {
+        main.removeCallbacks(idleShutdown)
         app = context.applicationContext
         nextAttrs = attrs; alertAttrs = attrs
         val now = System.currentTimeMillis()
@@ -76,6 +81,7 @@ object Voice {
      * that is being read - except a "following you" alert, which a direction never interrupts.
      */
     fun sayNav(context: Context, text: String, urgent: Boolean, attrs: AudioAttributes) = main.post {
+        main.removeCallbacks(idleShutdown)
         app = context.applicationContext
         nextAttrs = attrs; navAttrs = attrs
         if (!queue.addNav(text, System.currentTimeMillis())) return@post
@@ -89,6 +95,7 @@ object Voice {
 
     /** Says [text] right away, replacing anything queued (the Settings "Test voice" button). */
     fun test(context: Context, text: String, attrs: AudioAttributes) = main.post {
+        main.removeCallbacks(idleShutdown)
         app = context.applicationContext
         queue.clear()
         tts?.stop()
@@ -121,6 +128,23 @@ object Voice {
         if (started) { done(); pump() } else failed(item)
     }
 
+    private val idleShutdown = Runnable {
+        if (speaking != null || pending != null) return@Runnable
+        releaseFocus()
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
+        ready = false
+        enhancer?.let { runCatching { it.enabled = false; it.release() } }
+        enhancer = null
+        sessionId = 0
+    }
+
+    private fun scheduleIdleShutdown() {
+        main.removeCallbacks(idleShutdown)
+        main.postDelayed(idleShutdown, IDLE_TTS_SHUTDOWN_MS)
+    }
+
     private fun pump() {
         if (speaking != null) return
         val ctx = app ?: return
@@ -135,8 +159,16 @@ object Voice {
             return
         }
         pending = null
-        val item = retry ?: queue.next(now) ?: run { releaseFocus(); return }
-        val attrs = pickAttrs(item.nav, alertAttrs, navAttrs, nextAttrs) ?: return
+        val item = retry ?: queue.next(now) ?: run {
+            releaseFocus()
+            scheduleIdleShutdown()
+            return
+        }
+        val attrs = pickAttrs(item.nav, alertAttrs, navAttrs, nextAttrs) ?: run {
+            releaseFocus()
+            return
+        }
+        main.removeCallbacks(idleShutdown)
         tries = if (retry != null) retryTries else 0
         speaking = item
         speakingAttrs = attrs
@@ -163,6 +195,7 @@ object Voice {
         main.removeCallbacks(watchdog)
         speaking = null
         utterance = null
+        enhancer?.let { runCatching { it.enabled = false } }
     }
 
     /**
@@ -213,7 +246,8 @@ object Voice {
     private fun onInit(status: Int) {
         val engine = tts ?: return
         if (status != TextToSpeech.SUCCESS) {
-            // Engine missing or updating: try again with the next alert instead of staying silent.
+            // Engine missing or updating: release focus & try again with the next alert instead of staying silent.
+            releaseFocus()
             runCatching { engine.shutdown() }
             tts = null
             queue.clear()
@@ -286,6 +320,7 @@ object Voice {
 
     /** Starts the engine early (Settings opens the voice list). */
     fun warmUp(context: Context, onReady: () -> Unit = {}) = main.post {
+        main.removeCallbacks(idleShutdown)
         app = context.applicationContext
         if (tts == null) start(context.applicationContext)
         fun waitReady(tries: Int) {
@@ -307,29 +342,34 @@ object Voice {
     }
 
     private fun releaseFocus() {
+        enhancer?.let { runCatching { it.enabled = false } }
         val req = focus ?: return
         focus = null
         app?.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(req)
     }
 
-    /** Stops what's being said and drops what's queued (alerts muted); the engine stays ready. */
+    /** Stops what's being said and drops what's queued (alerts muted); schedules idle teardown so AudioMix sleeps. */
     fun silence() = main.post {
         queue.clear()
         pending = null
         tts?.stop()
         done()
         releaseFocus()
+        scheduleIdleShutdown()
     }
 
     fun shutdown() = main.post {
+        main.removeCallbacks(idleShutdown)
+        main.removeCallbacks(pumpLater)
         queue.clear()
         pending = null
         done()
         releaseFocus()
-        tts?.shutdown()
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
         tts = null
         ready = false
-        enhancer?.let { runCatching { it.release() } }
+        enhancer?.let { runCatching { it.enabled = false; it.release() } }
         enhancer = null
         sessionId = 0
     }

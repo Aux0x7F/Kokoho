@@ -32,6 +32,8 @@ object AlertPlayer {
 
     private val main = Handler(Looper.getMainLooper())
     private var focusRequest: AudioFocusRequest? = null
+    private var focusReleaseRunnable: Runnable? = null
+    internal val hasActiveFocusForTest: Boolean get() = focusRequest != null
 
     /** [off]: the ways this device's watchlist entry says not to alert ([AlertKind]). */
     fun play(context: Context, tier: Tier, spoken: String?, following: Boolean = false, off: Set<AlertKind> = emptySet()) {
@@ -40,7 +42,7 @@ object AlertPlayer {
         var beepMs = 0
         if (!muted && AlertKind.SOUND !in off && Prefs.soundEnabled(context) && ringerAllowsSound(context)) {
             val detector = Prefs.detectorSound(context)
-            duckOthers(context, if (detector) 4_500L else 2_500L)
+            duckOthers(context, if (detector) 3_500L else 1_800L)
             val beeps = when (tier) { Tier.STRONG -> 3; Tier.MEDIUM -> 2; else -> 1 }
             val attrs = toneAttributes(context)
             beepMs = if (detector) {
@@ -55,7 +57,12 @@ object AlertPlayer {
                 SoundClips.play(context, attrs, clip).takeIf { it > 0 }
                     ?: Beeper.playTones(attrs, Beeper.detectorAlert(if (following) 3 else beeps))
             } else Beeper.play(attrs, Beeper.pattern(beeps, following))
-            alertSoundUntil = System.currentTimeMillis() + beepMs
+            if (beepMs > 0) {
+                alertSoundUntil = System.currentTimeMillis() + beepMs
+                scheduleFocusRelease(context, beepMs + 250L)
+            } else {
+                abandonFocus(context)
+            }
         }
         if (AlertKind.VIBRATE !in off && Prefs.vibrateEnabled(context)) {
             val pattern = when {
@@ -118,7 +125,11 @@ object AlertPlayer {
 
     @Volatile private var alertSoundUntil = 0L
 
-    fun preload(context: Context) = SoundClips.preload(context, toneAttributes(context))
+    fun preload(context: Context) {
+        if (Prefs.detectorSound(context)) {
+            SoundClips.preload(context, toneAttributes(context))
+        }
+    }
 
     fun locateTick(context: Context) {
         val attrs = toneAttributes(context)
@@ -189,20 +200,48 @@ object AlertPlayer {
     @Synchronized
     private fun duckOthers(context: Context, forMs: Long) {
         val am = context.getSystemService(AudioManager::class.java) ?: return
+        focusReleaseRunnable?.let { main.removeCallbacks(it) }
+        focusReleaseRunnable = null
         focusRequest?.let { am.abandonAudioFocusRequest(it) }
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(alertSpeech(context))
             .build()
         focusRequest = req
         am.requestAudioFocus(req)
-        main.postDelayed({
+        scheduleFocusReleaseLocked(am, req, forMs)
+    }
+
+    @Synchronized
+    private fun scheduleFocusRelease(context: Context, forMs: Long) {
+        val req = focusRequest ?: return
+        val am = context.getSystemService(AudioManager::class.java) ?: return
+        scheduleFocusReleaseLocked(am, req, forMs)
+    }
+
+    private fun scheduleFocusReleaseLocked(am: AudioManager, req: AudioFocusRequest, forMs: Long) {
+        focusReleaseRunnable?.let { main.removeCallbacks(it) }
+        val r = Runnable {
             synchronized(this) {
                 if (focusRequest === req) {
-                    am.abandonAudioFocusRequest(req)
+                    runCatching { am.abandonAudioFocusRequest(req) }
                     focusRequest = null
+                    focusReleaseRunnable = null
                 }
             }
-        }, forMs)
+        }
+        focusReleaseRunnable = r
+        main.postDelayed(r, forMs.coerceAtLeast(100L))
+    }
+
+    @Synchronized
+    fun abandonFocus(context: Context) {
+        focusReleaseRunnable?.let { main.removeCallbacks(it) }
+        focusReleaseRunnable = null
+        val req = focusRequest ?: return
+        focusRequest = null
+        context.getSystemService(AudioManager::class.java)?.let { am ->
+            runCatching { am.abandonAudioFocusRequest(req) }
+        }
     }
 
     fun vibrate(context: Context, pattern: LongArray) {
@@ -216,5 +255,10 @@ object AlertPlayer {
         vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
     }
 
-    fun shutdown() = Voice.shutdown()
+    fun shutdown(context: Context? = null) {
+        main.removeCallbacks(retryPreview)
+        context?.let { abandonFocus(it) }
+        SoundClips.releaseAll()
+        Voice.shutdown()
+    }
 }

@@ -105,18 +105,43 @@ class ScanForegroundService : Service() {
         private const val BLE_RESTART_INTERVAL_MS = 25 * 60 * 1000L
         /** Bluetooth back on this soon after it went off: Android restarting it after a crash, not you turning it off. */
         private const val BT_RESTART_MS = 15_000L
-        /** Active BLE zero-packet stall watchdog thresholds: 18 s while moving (>= 1.5 m/s), 30 s stationary. */
+        /** Active BLE zero-packet stall watchdog thresholds: 18 s while moving (>= 1.5 m/s), 30 s stationary, 120 s screen-off. */
         internal const val BLE_SILENCE_MOVING_MS = 18_000L
         internal const val BLE_SILENCE_STATIONARY_MS = 30_000L
+        internal const val BLE_SILENCE_SCREEN_OFF_MS = 120_000L
         internal const val BLE_MOVING_SPEED_MPS = 1.5f
+        internal const val BLE_LOW_LATENCY_SPEED_MPS = 2.0f
         private const val BLE_SILENCE_MS = BLE_SILENCE_STATIONARY_MS
 
-        internal fun computeBleSilenceThresholdMs(speedMps: Float?): Long =
-            if (speedMps != null && speedMps.isFinite() && speedMps >= BLE_MOVING_SPEED_MPS) {
-                BLE_SILENCE_MOVING_MS
-            } else {
-                BLE_SILENCE_STATIONARY_MS
+        internal fun computeBleSilenceThresholdMs(
+            speedMps: Float?,
+            screenInteractive: Boolean = true
+        ): Long = when {
+            !screenInteractive -> BLE_SILENCE_SCREEN_OFF_MS
+            speedMps != null && speedMps.isFinite() && speedMps >= BLE_MOVING_SPEED_MPS -> BLE_SILENCE_MOVING_MS
+            else -> BLE_SILENCE_STATIONARY_MS
+        }
+
+        internal fun resolveBleScanMode(
+            preferredMode: Int,
+            easedForAudio: Boolean,
+            screenInteractive: Boolean,
+            speedMps: Float?,
+            isStationary: Boolean
+        ): Int {
+            if (preferredMode != android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY) {
+                return preferredMode
             }
+            if (easedForAudio) {
+                return android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
+            }
+            val moving = speedMps != null && speedMps.isFinite() && speedMps >= BLE_LOW_LATENCY_SPEED_MPS
+            return if (!screenInteractive && isStationary && !moving) {
+                android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
+            } else {
+                android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY
+            }
+        }
         /** After the screen comes on, the unfiltered BLE scan should be delivering again within this long. */
         private const val SCREEN_ON_CHECK_MS = 10_000L
         private const val WIFI_SILENCE_MS = 3 * 60_000L
@@ -128,9 +153,77 @@ class ScanForegroundService : Service() {
         /** Re-run identification/signatures per device at most this often; RSSI still updates every advert. */
         private const val CLASSIFY_INTERVAL_MS = 2_000L
 
-        private const val STATUS_INTERVAL_MS = 10_000L
-        /** Each periodic job holds a short wake lock only while it runs. */
-        private const val WAKE_SLICE_MS = 10_000L
+        internal const val STATUS_INTERVAL_SCREEN_ON_MS = 30_000L
+        internal const val STATUS_INTERVAL_SCREEN_OFF_MS = 60_000L
+        /** Maximum safety cap for a deterministic CPU wake slice; always released in `finally`. */
+        internal const val WAKE_SLICE_MAX_MS = 3_000L
+        internal const val STATIONARY_SPEED_THRESHOLD_MPS = 0.8f
+        internal const val STATIONARY_DISPLACEMENT_M = 15.0
+        internal const val STATIONARY_DWELL_MS = 120_000L
+        internal const val GPS_PINPOINT_INTERVAL_MS = 1_000L
+        internal const val GPS_FAST_INTERVAL_MS = 2_000L
+        internal const val GPS_STATIONARY_INTERVAL_MS = 60_000L
+        internal const val GPS_STATIONARY_MIN_DISTANCE_M = 20f
+        internal const val WIFI_POLL_SCREEN_ON_MIN_MS = 25_000L
+        internal const val WIFI_POLL_SCREEN_OFF_MIN_MS = 45_000L
+
+        internal fun resolveGpsPowerMode(
+            isStationary: Boolean,
+            screenInteractive: Boolean,
+            mapVisible: Boolean,
+            locating: Boolean,
+            hasActiveFlagged: Boolean
+        ): GpsPowerMode = when {
+            locating -> GpsPowerMode.PINPOINT_FAST
+            !screenInteractive && isStationary && !mapVisible && !hasActiveFlagged -> GpsPowerMode.STATIONARY_RELAXED
+            else -> GpsPowerMode.ACTIVE_FAST
+        }
+
+        internal fun computeWifiPollDelayMs(
+            prefsIntervalMs: Long,
+            isThrottled: Boolean,
+            cruising: Boolean,
+            screenInteractive: Boolean
+        ): Long = when {
+            !screenInteractive && !cruising -> maxOf(prefsIntervalMs, WIFI_POLL_SCREEN_OFF_MIN_MS)
+            !isThrottled && cruising -> minOf(prefsIntervalMs, PassByWifiScanScheduler.UNTHROTTLED_CRUISING_MIN_GAP_MS)
+            isThrottled && cruising -> maxOf(WIFI_POLL_SCREEN_ON_MIN_MS, PassByWifiScanScheduler.CRUISING_ROUTINE_MIN_GAP_MS)
+            else -> maxOf(prefsIntervalMs, WIFI_POLL_SCREEN_ON_MIN_MS)
+        }
+
+        internal fun shouldPostServiceNotification(lastText: String?, nextText: String): Boolean =
+            lastText != nextText
+
+        /**
+         * Acquires [lock] with a bounded safety cap ([maxMs]) for a short work slice and ALWAYS
+         * releases it in `finally` (even when [block] throws) so the CPU returns to deep sleep
+         * immediately after housekeeping or scan-request work finishes.
+         */
+        internal inline fun <T> withWakeSlice(
+            lock: PowerManager.WakeLock?,
+            maxMs: Long = WAKE_SLICE_MAX_MS,
+            block: () -> T
+        ): T {
+            val acquired = runCatching {
+                if (lock != null) {
+                    lock.acquire(maxMs)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            return try {
+                block()
+            } finally {
+                if (acquired) {
+                    runCatching {
+                        if (lock?.isHeld == true) {
+                            lock.release()
+                        }
+                    }
+                }
+            }
+        }
         private const val HISTORY_FLUSH_MS = 60_000L
         /** A device page's details are saved at least this often while it's heard (and whenever its matches change). */
         private const val DETAILS_SAVE_MS = 5 * 60_000L
@@ -396,6 +489,62 @@ class ScanForegroundService : Service() {
         }
     }
 
+    internal enum class GpsPowerMode {
+        STATIONARY_RELAXED,
+        ACTIVE_FAST,
+        PINPOINT_FAST
+    }
+
+    internal class StationaryMotionTracker {
+        private var anchorLat: Double? = null
+        private var anchorLon: Double? = null
+        private var anchorSinceMs: Long = 0L
+        private var lastSpeedMps: Float = 0f
+
+        @Synchronized
+        fun onFix(lat: Double, lon: Double, speedMps: Float?, nowMs: Long) {
+            if (!lat.isFinite() || !lon.isFinite()) return
+            val spd = speedMps?.takeIf { it.isFinite() } ?: 0f
+            val prevLat = anchorLat
+            val prevLon = anchorLon
+            val movedM = if (prevLat != null && prevLon != null) {
+                DeviceRegistry.metersBetween(prevLat, prevLon, lat, lon)
+            } else {
+                Double.MAX_VALUE
+            }
+            if (prevLat == null || spd >= STATIONARY_SPEED_THRESHOLD_MPS || movedM >= STATIONARY_DISPLACEMENT_M) {
+                anchorLat = lat
+                anchorLon = lon
+                anchorSinceMs = nowMs
+            }
+            lastSpeedMps = spd
+        }
+
+        @Synchronized
+        fun isStationary(nowMs: Long): Boolean {
+            val since = anchorSinceMs
+            if (anchorLat == null || since <= 0L) return false
+            return (nowMs - since) >= STATIONARY_DWELL_MS && lastSpeedMps < STATIONARY_SPEED_THRESHOLD_MPS
+        }
+
+        @Synchronized
+        fun isMovedFromAnchor(lat: Double, lon: Double, speedMps: Float?): Boolean {
+            val spd = speedMps?.takeIf { it.isFinite() } ?: 0f
+            if (spd >= STATIONARY_SPEED_THRESHOLD_MPS) return true
+            val prevLat = anchorLat ?: return false
+            val prevLon = anchorLon ?: return false
+            return DeviceRegistry.metersBetween(prevLat, prevLon, lat, lon) >= STATIONARY_DISPLACEMENT_M
+        }
+
+        @Synchronized
+        fun reset() {
+            anchorLat = null
+            anchorLon = null
+            anchorSinceMs = 0L
+            lastSpeedMps = 0f
+        }
+    }
+
     private class Classified(val time: Long, val hits: List<Hit>, val identity: DeviceIntel.Identity, val vendor: String?)
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -427,7 +576,28 @@ class ScanForegroundService : Service() {
     private var bubbleJob: Job? = null
     private var radarJob: Job? = null
     private var btStateReceiverRegistered = false
+    private var screenStateReceiverRegistered = false
     private var lastHistoryFlush = 0L
+    @Volatile private var lastNotificationText: String? = null
+    private val stationaryTracker = StationaryMotionTracker()
+
+    private fun isScreenInteractive(): Boolean = runCatching {
+        (getSystemService(POWER_SERVICE) as? PowerManager)?.isInteractive != false
+    }.getOrDefault(true)
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!isRunning) return
+            when (intent.action) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> {
+                    updateLocationOnMain()
+                    android.os.Handler(Looper.getMainLooper()).post {
+                        if (isRunning) applyBle()
+                    }
+                }
+            }
+        }
+    }
 
     @Volatile private var lastLocation: Location? = null
     /** Monotonic-aligned GPS fix ring buffer (~120 s) so delayed Wi-Fi ScanResults are placed where the packet arrived. */
@@ -510,6 +680,14 @@ class ScanForegroundService : Service() {
         )
         org.tucsoncommunity.kokoho.ui.MapGps.offer(it)
         org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.onLocation(it, fixWallMs)
+        val wasStationaryMode = locationMode == 0
+        stationaryTracker.onFix(it.latitude, it.longitude, if (it.hasSpeed()) it.speed else null, sysNow)
+        if (wasStationaryMode && !stationaryTracker.isStationary(sysNow)) {
+            updateLocationOnMain()
+            android.os.Handler(Looper.getMainLooper()).post {
+                if (isRunning) applyBle()
+            }
+        }
         if (isRunning && wifiWanted()) {
             val smoothedSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(sysNow)
             PassByWifiScanScheduler.onSpeedSample(smoothedSpeedMps, sysNow) { wifiEngine.requestScan() }
@@ -626,6 +804,17 @@ class ScanForegroundService : Service() {
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             btStateReceiverRegistered = true
+        }
+        if (!screenStateReceiverRegistered) {
+            val screenFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            ContextCompat.registerReceiver(
+                this, screenStateReceiver, screenFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenStateReceiverRegistered = true
         }
 
         if (!isRunning) {
@@ -791,10 +980,11 @@ class ScanForegroundService : Service() {
         if (pinpointing) org.tucsoncommunity.kokoho.ui.LiveRead.pinpoint(mac, now, locatingUntil)
     }
 
-    /** A fix good enough to pin a device on the map: under 30 s old and within ~50 m. */
+    /** A fix good enough to pin a device on the map: under 30 s old (or 120 s stationary anchor) and within ~50 m. */
     private fun usableForPlacing(l: Location): Boolean {
         val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000
-        return ageMs in 0..PLACING_MAX_AGE_MS && (!l.hasAccuracy() || l.accuracy <= PLACING_MAX_ACCURACY_M)
+        val maxAge = if (locationMode == 0) STATIONARY_DWELL_MS else PLACING_MAX_AGE_MS
+        return ageMs in 0..maxAge && (!l.hasAccuracy() || l.accuracy <= PLACING_MAX_ACCURACY_M)
     }
 
     // ---- Scanning -----------------------------------------------------------
@@ -813,9 +1003,18 @@ class ScanForegroundService : Service() {
         return am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in bt }
     }
 
-    /** Maximum drops to Balanced while eased; Balanced and Battery saver stay as they are. */
-    private fun bleMode(): Int = Prefs.bleScanMode(this).let {
-        if (it == android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY && bleEased()) android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED else it
+    /** Keep LOW_LATENCY whenever moving (>= 2.0 m/s) or screen-on; step down to BALANCED only when stationary + screen-off (or audio-eased). */
+    private fun bleMode(): Int {
+        val now = System.currentTimeMillis()
+        val smoothedSpeed = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now).toFloat()
+        val speedMps = smoothedSpeed.takeIf { it.isFinite() && it > 0f } ?: lastFix?.takeIf { it.hasSpeed() }?.speed
+        return resolveBleScanMode(
+            preferredMode = Prefs.bleScanMode(this),
+            easedForAudio = bleEased(),
+            screenInteractive = isScreenInteractive(),
+            speedMps = speedMps,
+            isStationary = stationaryTracker.isStationary(now)
+        )
     }
 
     /** Bluetooth audio coming and going re-checks the scan (restarted only when easing changes it). */
@@ -878,26 +1077,25 @@ class ScanForegroundService : Service() {
         wifiPollJob?.cancel()
         wifiPollJob = serviceScope.launch {
             while (isActive) {
-                holdAwake()
-                val interval = Prefs.scanIntervalMs(this@ScanForegroundService)
-                val now = System.currentTimeMillis()
-                val curSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now)
-                val isThrottled = PassByWifiScanScheduler.refreshOsThrottleState(this@ScanForegroundService)
-                val cruising = curSpeedMps.isFinite() && curSpeedMps >= PassByWifiScanScheduler.PASS_BY_SPEED_MPS
-                val loopDelayMs = if (!isThrottled) {
-                    val targetGap = if (cruising) {
-                        PassByWifiScanScheduler.UNTHROTTLED_CRUISING_MIN_GAP_MS
-                    } else {
-                        PassByWifiScanScheduler.UNTHROTTLED_STATIONARY_MIN_GAP_MS
+                val loopDelayMs = withWakeSlice {
+                    val interval = Prefs.scanIntervalMs(this@ScanForegroundService)
+                    val now = System.currentTimeMillis()
+                    val interactive = isScreenInteractive()
+                    val curSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now)
+                    val isThrottled = PassByWifiScanScheduler.refreshOsThrottleState(this@ScanForegroundService)
+                    val cruising = curSpeedMps.isFinite() && curSpeedMps >= PassByWifiScanScheduler.PASS_BY_SPEED_MPS
+                    val nextDelay = computeWifiPollDelayMs(
+                        prefsIntervalMs = interval,
+                        isThrottled = isThrottled,
+                        cruising = cruising,
+                        screenInteractive = interactive
+                    )
+                    org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = nextDelay
+                    org.tucsoncommunity.kokoho.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
+                    if (PassByWifiScanScheduler.tryRoutinePoll(now, curSpeedMps, screenInteractive = interactive) { wifiEngine.requestScan() }) {
+                        org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanAt = now
                     }
-                    minOf(interval, targetGap)
-                } else {
-                    minOf(interval, 10_000L)
-                }
-                org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = loopDelayMs
-                org.tucsoncommunity.kokoho.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
-                if (PassByWifiScanScheduler.tryRoutinePoll(now, curSpeedMps) { wifiEngine.requestScan() }) {
-                    org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanAt = now
+                    nextDelay
                 }
                 delay(loopDelayMs)
             }
@@ -915,21 +1113,34 @@ class ScanForegroundService : Service() {
     }
 
     /**
-     * Location is needed for GPS tagging, follower alerts, trace recording and
-     * known-camera warnings. While recording or watching for cameras, GPS fixes
-     * come every ~3 s / 5 m; otherwise balanced fixes every ~20 s / 25 m to save battery.
-     * While a flagged device is in range (pinpointing on), every second.
+     * Motion + detection-triggered GNSS policy:
+     * - Active fast GNSS (1-2s) whenever moving, screen-on / Map visible, or a flagged emitter is nearby.
+     * - Relaxed GNSS (60s / 20m, keeping free PASSIVE_PROVIDER active) ONLY when genuinely stationary
+     *   for > 120s with the screen off, Map hidden, and zero active flagged detections.
      */
     @SuppressLint("MissingPermission") // checked by hasFineLocation()
     fun updateLocationUpdates() {
-        val locating = Prefs.pinpointFlagged(this) && System.currentTimeMillis() < locatingUntil
+        val now = System.currentTimeMillis()
+        val locating = Prefs.pinpointFlagged(this) && now < locatingUntil
         val wanted = hasFineLocation() &&
             (ownOn() || Prefs.gpsTaggingEnabled(this) || Prefs.followerAlerts(this) || knownAlprActive() ||
                 mapVisible || onlineActive() || locating)
-        // Frequent fixes while scanning on Monitor or watching for known cameras
-        // (at highway speed a 20 s interval could skip right past one).
-        val fast = ownOn() || knownAlprActive() || mapVisible || locating
-        val mode = when { locating -> 2; fast -> 1; else -> 0 }
+        val hasActiveFlagged = locating || DeviceRegistry.snapshot(now).any { d ->
+            org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(d, now)
+        }
+        val gpsMode = resolveGpsPowerMode(
+            isStationary = stationaryTracker.isStationary(now),
+            screenInteractive = isScreenInteractive(),
+            mapVisible = mapVisible,
+            locating = locating,
+            hasActiveFlagged = hasActiveFlagged
+        )
+        val fast = gpsMode != GpsPowerMode.STATIONARY_RELAXED
+        val mode = when (gpsMode) {
+            GpsPowerMode.PINPOINT_FAST -> 2
+            GpsPowerMode.ACTIVE_FAST -> 1
+            GpsPowerMode.STATIONARY_RELAXED -> 0
+        }
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
         if (locationListening && (!wanted || mode != locationMode)) {
             stopLocationUpdates(lm)
@@ -941,7 +1152,7 @@ class ScanForegroundService : Service() {
                 requestFixes(lm, listOf(LocationManager.FUSED_PROVIDER), locationListener)
                 when {
                     backstopOn -> requestFixes(lm, rawProviders(lm), backstopListener)
-                    // The first fused fix can take a while on a balanced, 20 s request.
+                    // The first fused fix can take a while on a balanced, 60 s request.
                     !fusedEverFixed -> locatingHandler.postDelayed(backstopCheck, if (fast) FUSED_SILENT_FAST_MS else FUSED_SILENT_MS)
                 }
             } else requestFixes(lm, rawProviders(lm), locationListener)
@@ -957,23 +1168,30 @@ class ScanForegroundService : Service() {
     private fun requestFixes(lm: LocationManager, providers: List<String>, listener: LocationListenerCompat) {
         val locating = locationMode == 2
         val fast = locationMode >= 1
-        val intervalMs = if (locating) 1_000L else 3_000L
+        val intervalMs = when {
+            locating -> GPS_PINPOINT_INTERVAL_MS
+            fast -> GPS_FAST_INTERVAL_MS
+            else -> GPS_STATIONARY_INTERVAL_MS
+        }
+        val minDistanceM = when {
+            locating -> 0f
+            fast -> 5f
+            else -> GPS_STATIONARY_MIN_DISTANCE_M
+        }
         providers.forEach { p ->
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // Fused location defaults to "balanced" (often WiFi/cell, ~100 m, and
-                    // paused while it thinks you're stationary): too coarse to warn about a
-                    // camera a few hundred metres ahead. Fast mode asks for real GPS.
-                    val request = android.location.LocationRequest.Builder(if (fast) intervalMs else 20_000L)
+                    val request = android.location.LocationRequest.Builder(intervalMs)
                         .setQuality(
                             if (fast) android.location.LocationRequest.QUALITY_HIGH_ACCURACY
                             else android.location.LocationRequest.QUALITY_BALANCED_POWER_ACCURACY
                         )
-                        .setMinUpdateDistanceMeters(if (locating) 0f else if (fast) 5f else 25f)
+                        .setMinUpdateDistanceMeters(minDistanceM)
                         .build()
                     lm.requestLocationUpdates(p, request, mainExecutor, listener)
-                } else if (fast) lm.requestLocationUpdates(p, intervalMs, if (locating) 0f else 5f, listener, Looper.getMainLooper())
-                else lm.requestLocationUpdates(p, 20_000L, 25f, listener, Looper.getMainLooper())
+                } else {
+                    lm.requestLocationUpdates(p, intervalMs, minDistanceM, listener, Looper.getMainLooper())
+                }
                 lm.getLastKnownLocation(p)?.let { if (lastLocation == null) lastLocation = it }
             } catch (e: Exception) {
                 Log.w(TAG, "Location provider $p unavailable", e)
@@ -1000,11 +1218,14 @@ class ScanForegroundService : Service() {
         if (!it.hasAccuracy()) return@LocationListenerCompat
         if (it.provider == LocationManager.NETWORK_PROVIDER && System.currentTimeMillis() - lastRawGpsAt < RAW_GPS_PREFERRED_MS) return@LocationListenerCompat
         gpsAt = System.currentTimeMillis(); gpsAccuracyM = it.accuracy
+        if (locationMode == 0 && stationaryTracker.isMovedFromAnchor(it.latitude, it.longitude, if (it.hasSpeed()) it.speed else null)) {
+            onFix(it)
+        }
     }
 
     @SuppressLint("MissingPermission") // only called from updateLocationUpdates(), which checks it
     private fun requestDotFixes(lm: LocationManager) {
-        gpsStaleMs = if (locationMode >= 1) 10_000L else 60_000L
+        gpsStaleMs = if (locationMode >= 1) 10_000L else 90_000L
         if (!lm.allProviders.contains(LocationManager.PASSIVE_PROVIDER)) return
         runCatching { lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 1_000L, 0f, dotListener, Looper.getMainLooper()) }
             .onFailure { Log.w(TAG, "Passive location unavailable", it) }
@@ -1475,13 +1696,11 @@ class ScanForegroundService : Service() {
     }
 
     /**
-     * Keeps the CPU awake for one short slice of periodic work (a WiFi scan
-     * request, a status/trace update). The lock is never held between
-     * slices, so the phone can still deep-sleep; BLE results wake it by themselves.
+     * Runs [block] while holding a bounded CPU wake slice and releases the wakelock
+     * deterministically in `finally` so the phone can deep-sleep immediately between slices.
      */
-    private fun holdAwake() {
-        runCatching { wakeLock?.acquire(WAKE_SLICE_MS) }
-    }
+    private inline fun <T> withWakeSlice(maxMs: Long = WAKE_SLICE_MAX_MS, block: () -> T): T =
+        Companion.withWakeSlice(wakeLock, maxMs, block)
 
     private suspend fun flushHistory() {
         // Ambient known_devices/device_details flushing disabled under Unified DB v2.
@@ -1495,27 +1714,38 @@ class ScanForegroundService : Service() {
         housekeepingJob?.cancel()
         housekeepingJob = serviceScope.launch {
             while (isActive) {
-                delay(STATUS_INTERVAL_MS)
-                holdAwake()
-                val devices = DeviceRegistry.snapshot()
-                val flagged = devices.count { d -> org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(d) }
-                val text = "${devices.size} device${if (devices.size == 1) "" else "s"} nearby" +
-                    (if (flagged > 0) " · $flagged flagged" else "") +
-                    (org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Hold?.let { " · holding P25 talkgroup $it" } ?: "")
-                NotificationHelper.updateServiceNotification(this@ScanForegroundService, text)
-                // Settings > Data > Live export: files another mapping app can read (every 30 s).
-                runCatching {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        org.tucsoncommunity.kokoho.util.LiveExport.maybeWrite(this@ScanForegroundService, DeviceRegistry.sessionStart, lastLocation ?: lastFix)
+                val intervalMs = if (isScreenInteractive()) STATUS_INTERVAL_SCREEN_ON_MS else STATUS_INTERVAL_SCREEN_OFF_MS
+                delay(intervalMs)
+                withWakeSlice {
+                    val devices = DeviceRegistry.snapshot()
+                    val flagged = devices.count { d -> org.tucsoncommunity.kokoho.ui.LiveWindow.alerting(d) }
+                    val text = "${devices.size} device${if (devices.size == 1) "" else "s"} nearby" +
+                        (if (flagged > 0) " · $flagged flagged" else "") +
+                        (org.tucsoncommunity.kokoho.sdr.SdrRadio.p25Hold?.let { " · holding P25 talkgroup $it" } ?: "")
+                    if (shouldPostServiceNotification(lastNotificationText, text)) {
+                        lastNotificationText = text
+                        NotificationHelper.updateServiceNotification(this@ScanForegroundService, text)
                     }
-                }.onFailure { Log.w(TAG, "Live export failed", it) }
-                if (System.currentTimeMillis() - lastHistoryFlush >= HISTORY_FLUSH_MS) {
-                    runCatching { flushHistory() }.onFailure { Log.w(TAG, "History flush failed", it) }
+                    // Settings > Data > Live export: files another mapping app can read (every 30 s).
+                    runCatching {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            org.tucsoncommunity.kokoho.util.LiveExport.maybeWrite(this@ScanForegroundService, DeviceRegistry.sessionStart, lastLocation ?: lastFix)
+                        }
+                    }.onFailure { Log.w(TAG, "Live export failed", it) }
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastHistoryFlush >= HISTORY_FLUSH_MS) {
+                        runCatching { flushHistory() }.onFailure { Log.w(TAG, "History flush failed", it) }
+                    }
+                    // Forget classification cache for devices that left.
+                    classified.keys.retainAll(devices.map { it.mac }.toSet())
+                    pruneTimestamps(nowMs)
+                    watchdog()
+                    // Re-evaluate stationary screen-off GPS & BLE power modes once dwell crosses 120 s.
+                    updateLocationOnMain()
+                    android.os.Handler(Looper.getMainLooper()).post {
+                        if (isRunning) applyBle()
+                    }
                 }
-                // Forget classification cache for devices that left.
-                classified.keys.retainAll(devices.map { it.mac }.toSet())
-                pruneTimestamps(System.currentTimeMillis())
-                watchdog()
             }
         }
     }
@@ -1582,7 +1812,8 @@ class ScanForegroundService : Service() {
         val nowBleCheck = System.currentTimeMillis()
         val smoothedBleSpeed = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(nowBleCheck).toFloat()
         val baseBleSilenceMs = computeBleSilenceThresholdMs(
-            smoothedBleSpeed.takeIf { it > 0f } ?: lastFix?.takeIf { it.hasSpeed() }?.speed
+            speedMps = smoothedBleSpeed.takeIf { it > 0f } ?: lastFix?.takeIf { it.hasSpeed() }?.speed,
+            screenInteractive = interactive
         )
         if (bleWatchdogRestartAt == null) {
             bleSilenceMs = baseBleSilenceMs
@@ -2130,6 +2361,7 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.clear()
         org.tucsoncommunity.kokoho.usb.ProbeIntel.clear()
         org.tucsoncommunity.kokoho.data.ProbeLog.flush(this)
+        org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.flush(this)
         nanRemoteId?.stop()
         if (audioDevicesWatched) {
             (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(audioDevices)
@@ -2141,8 +2373,14 @@ class ScanForegroundService : Service() {
             try { unregisterReceiver(btStateReceiver) } catch (_: Exception) {}
             btStateReceiverRegistered = false
         }
+        if (screenStateReceiverRegistered) {
+            try { unregisterReceiver(screenStateReceiver) } catch (_: Exception) {}
+            screenStateReceiverRegistered = false
+        }
         if (locationListening) stopLocationUpdates(getSystemService(LOCATION_SERVICE) as LocationManager)
-        AlertPlayer.stopIntro()
+        AlertPlayer.shutdown(this)
+        lastNotificationText = null
+        stationaryTracker.reset()
         serviceScope.cancel()
         pipelineThread.quitSafely()
         wakeLock?.let { if (it.isHeld) it.release() }

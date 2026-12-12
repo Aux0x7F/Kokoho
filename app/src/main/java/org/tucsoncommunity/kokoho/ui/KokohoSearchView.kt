@@ -328,6 +328,22 @@ class KokohoSearchView(
             scheduleSearch()
         }
         applyTheme()
+        applyOrientationLayout(
+            activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        )
+    }
+
+    fun applyOrientationLayout(landscape: Boolean) {
+        if (isDestroyed) return
+        if (landscape) {
+            topCard.setPadding(dp(12), dp(6), dp(12), dp(6))
+            searchInput.setPadding(0, dp(5), dp(6), dp(5))
+            summaryCountView.setPadding(dp(2), dp(4), dp(2), 0)
+        } else {
+            topCard.setPadding(dp(14), dp(10), dp(14), dp(10))
+            searchInput.setPadding(0, dp(8), dp(6), dp(8))
+            summaryCountView.setPadding(dp(2), dp(8), dp(2), 0)
+        }
     }
 
     @android.annotation.SuppressLint("NotifyDataSetChanged")

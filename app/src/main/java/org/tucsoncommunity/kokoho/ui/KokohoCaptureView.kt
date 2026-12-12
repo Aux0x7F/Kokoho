@@ -3,6 +3,7 @@ package org.tucsoncommunity.kokoho.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -11,8 +12,6 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.util.Base64
 import android.view.Gravity
 import android.view.ScaleGestureDetector
@@ -22,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -52,8 +52,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.atan
-import kotlin.math.tan
+import kotlin.math.max
 
 /**
  * Top-level `Capture` tab view (`Monitor | Map | Capture | Search`):
@@ -94,20 +93,37 @@ class KokohoCaptureView(
     private fun dp(v: Int): Int = (v * density).toInt()
 
     val root: FrameLayout
-    private val previewView: PreviewView
+    val previewView: PreviewView
     val hudOverlayView: CaptureHudOverlayView
     private val permissionOverlay: LinearLayout
     private val hudHeadingTv: TextView
     val losMatchPill: TextView
     val cvPackPill: TextView
+    private val topHudCol: LinearLayout
     val zoomPillsRow: LinearLayout
-    private val thumbnailStripRow: LinearLayout
+    val thumbnailStripRow: LinearLayout
     private val thumbnailScroll: HorizontalScrollView
+    val thumbnailVerticalScroll: ScrollView
     val shutterButton: MaterialButton
     val submitArrowButton: MaterialButton
+    private val hintVolTv: TextView
+    private val portraitControlsRow: LinearLayout
+    private val portraitRightSpacer: FrameLayout
+    val portraitBottomDock: LinearLayout
+    val landscapeRightRail: LinearLayout
+    private val landscapeZoomSlot: FrameLayout
+    private val landscapeShutterCol: LinearLayout
+    private val landscapeSubmitSlot: FrameLayout
+    private val landscapeHintSlot: FrameLayout
+
+    var isLandscapeControlsActive: Boolean = false
+        private set
 
     private val cvExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "kokoho-capture-cv").apply { isDaemon = true }
+    }
+    private val cvUpdateExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "kokoho-capture-cv-update").apply { isDaemon = true }
     }
     private val liveHudExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "kokoho-capture-live-hud").apply { isDaemon = true }
@@ -121,8 +137,19 @@ class KokohoCaptureView(
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var isTabActive = false
+    private var isHostPaused = false
     private var destroyed = false
+    internal var orientationSensorsRegisteredForTest: Boolean = false
+        private set
+    internal var cameraUnbindCountForTest: Int = 0
+        private set
+    internal var cameraBindAttemptCountForTest: Int = 0
+        private set
+    internal val isHostPausedForTest: Boolean get() = isHostPaused
+    @Volatile
     private var downloadingPack = false
+    @Volatile
+    private var lastCvCheckFailedOffline = false
 
     private val rotationMatrix = FloatArray(9)
     private val remappedMatrix = FloatArray(9)
@@ -137,18 +164,37 @@ class KokohoCaptureView(
         private set
 
     @Volatile
-    var baseHfovDeg: Float = 62f
+    var baseHfovDeg: Float = 50f
         private set
 
     @Volatile
     var currentZoomRatio: Float = 1.0f
         private set
 
+    @Volatile
+    private var lastLiveFrameWidth: Int = 0
+
+    @Volatile
+    private var lastLiveFrameHeight: Int = 0
+
     private var minZoomRatio: Float = 1.0f
     private var maxZoomRatio: Float = 5.0f
 
     val currentEffectiveHfovDeg: Float
         get() = computeEffectiveHfovDeg(baseHfovDeg, currentZoomRatio)
+
+    val currentVisibleHfovDeg: Float
+        get() {
+            val fw = if (lastLiveFrameWidth > 0) lastLiveFrameWidth else if (isPortraitOrientation()) 3 else 4
+            val fh = if (lastLiveFrameHeight > 0) lastLiveFrameHeight else if (isPortraitOrientation()) 4 else 3
+            return computeFillCenterVisibleHfovDeg(
+                sensorHfovDeg = currentEffectiveHfovDeg,
+                imgW = fw,
+                imgH = fh,
+                viewW = previewView.width,
+                viewH = previewView.height
+            )
+        }
 
     private var activeLosCandidate: CaptureLosMatcher.LosCandidate? = null
     private var forceDetachNewSighting: Boolean = false
@@ -158,7 +204,7 @@ class KokohoCaptureView(
     private val zoomButtons = ArrayList<Pair<Float, TextView>>()
 
     init {
-        baseHfovDeg = resolveRearCameraBaseHfovDeg(activity)
+        baseHfovDeg = resolveRearCameraBaseHfovDeg(activity, isPortrait = isPortraitOrientation())
 
         previewView = PreviewView(activity).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -233,12 +279,13 @@ class KokohoCaptureView(
         }
 
         losMatchPill = TextView(activity).apply {
-            text = KokohoLocale.t(activity, "New Sighting", "Nuevo Avistamiento")
+            text = ""
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFFDE68A.toInt())
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = pillBg(0xCC0F172A.toInt(), 0xAAFBBD23.toInt())
+            visibility = View.GONE
             setOnClickListener {
                 forceDetachNewSighting = !forceDetachNewSighting
                 renderLosChip()
@@ -249,14 +296,15 @@ class KokohoCaptureView(
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(10), dp(5), dp(10), dp(5))
+            visibility = View.GONE
             setOnClickListener {
                 if (!downloadingPack) {
-                    triggerCvPackDownload()
+                    triggerCvPackDownload(isUpdate = CaptureCvAnalyzer.isPackInstalled(activity), silentErrors = false)
                 }
             }
         }
 
-        val topHudCol = LinearLayout(activity).apply {
+        topHudCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(8))
             layoutParams = FrameLayout.LayoutParams(
@@ -296,6 +344,16 @@ class KokohoCaptureView(
             visibility = View.GONE
             addView(thumbnailStripRow)
         }
+        thumbnailVerticalScroll = ScrollView(activity).apply {
+            tag = "capture_landscape_thumb_scroll"
+            isVerticalScrollBarEnabled = false
+            setBackgroundColor(0x880B1120.toInt())
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
 
         shutterButton = MaterialButton(activity).apply {
             text = ""
@@ -333,7 +391,7 @@ class KokohoCaptureView(
             setOnClickListener { openReportWizardWithCaptures() }
         }
 
-        val hintVolTv = TextView(activity).apply {
+        hintVolTv = TextView(activity).apply {
             text = KokohoLocale.t(activity, "Vol +/- shutter", "Vol +/- disparar")
             textSize = 11f
             setTextColor(0xCCFFFFFF.toInt())
@@ -341,23 +399,18 @@ class KokohoCaptureView(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val controlsRow = LinearLayout(activity).apply {
+        portraitRightSpacer = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        portraitControlsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(14))
-            addView(hintVolTv)
-            addView(shutterButton, LinearLayout.LayoutParams(dp(68), dp(68)))
-            val rightSpacer = FrameLayout(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                addView(
-                    submitArrowButton,
-                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END)
-                )
-            }
-            addView(rightSpacer)
         }
 
-        val bottomDock = LinearLayout(activity).apply {
+        portraitBottomDock = LinearLayout(activity).apply {
+            tag = "capture_portrait_bottom_dock"
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xBB0B1120.toInt())
             layoutParams = FrameLayout.LayoutParams(
@@ -365,9 +418,59 @@ class KokohoCaptureView(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
             )
-            addView(zoomPillsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(thumbnailScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(controlsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(portraitControlsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        landscapeZoomSlot = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        landscapeSubmitSlot = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                0,
+                1f
+            )
+        }
+
+        landscapeHintSlot = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                0,
+                1f
+            )
+        }
+
+        landscapeShutterCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(landscapeSubmitSlot)
+            addView(landscapeHintSlot)
+        }
+
+        landscapeRightRail = LinearLayout(activity).apply {
+            tag = "capture_landscape_right_rail"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xBB0B1120.toInt())
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.END
+            )
+            addView(thumbnailVerticalScroll)
+            addView(landscapeZoomSlot)
+            addView(landscapeShutterCol)
         }
 
         root = FrameLayout(activity).apply {
@@ -380,10 +483,192 @@ class KokohoCaptureView(
             addView(hudOverlayView)
             addView(permissionOverlay)
             addView(topHudCol)
-            addView(bottomDock)
+            addView(portraitBottomDock)
+            addView(landscapeRightRail)
         }
 
+        applyOrientationLayout(!isPortraitOrientation())
         syncCvPackBadge()
+    }
+
+    private fun detachFromParent(view: View) {
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    fun onConfigurationChanged(newConfig: Configuration) {
+        if (destroyed) return
+        applyOrientationLayout(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+
+    /**
+     * Twists the Capture camera controls in place between portrait (bottom dock) and
+     * landscape (full-bleed viewfinder + right-side vertical shutter/zoom/reel rail).
+     */
+    fun applyOrientationLayout(landscape: Boolean) {
+        if (destroyed) return
+        isLandscapeControlsActive = landscape
+        baseHfovDeg = resolveRearCameraBaseHfovDeg(activity, isPortrait = !landscape)
+        val displayRot = resolveDisplayRotation(activity)
+        imageCapture?.targetRotation = displayRot
+        imageAnalysis?.targetRotation = displayRot
+
+        detachFromParent(zoomPillsRow)
+        detachFromParent(thumbnailStripRow)
+        detachFromParent(shutterButton)
+        detachFromParent(submitArrowButton)
+        detachFromParent(hintVolTv)
+        detachFromParent(portraitRightSpacer)
+
+        if (landscape) {
+            portraitBottomDock.visibility = View.GONE
+            landscapeRightRail.visibility = View.VISIBLE
+
+            zoomPillsRow.orientation = LinearLayout.VERTICAL
+            zoomPillsRow.gravity = Gravity.CENTER
+            zoomPillsRow.setPadding(dp(6), dp(8), dp(4), dp(8))
+            landscapeZoomSlot.removeAllViews()
+            landscapeZoomSlot.addView(
+                zoomPillsRow,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            styleZoomPillLayoutParams(vertical = true)
+
+            thumbnailStripRow.orientation = LinearLayout.VERTICAL
+            thumbnailStripRow.gravity = Gravity.CENTER_HORIZONTAL
+            thumbnailStripRow.setPadding(dp(4), dp(8), dp(4), dp(8))
+            thumbnailVerticalScroll.removeAllViews()
+            thumbnailVerticalScroll.addView(
+                thumbnailStripRow,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+
+            hintVolTv.text = KokohoLocale.t(activity, "Vol +/-", "Vol +/-")
+            hintVolTv.textSize = 10.5f
+            hintVolTv.gravity = Gravity.CENTER
+            landscapeSubmitSlot.removeAllViews()
+            landscapeSubmitSlot.addView(
+                submitArrowButton,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            landscapeHintSlot.removeAllViews()
+            landscapeHintSlot.addView(
+                hintVolTv,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            landscapeShutterCol.removeAllViews()
+            landscapeShutterCol.addView(landscapeSubmitSlot)
+            landscapeShutterCol.addView(
+                shutterButton,
+                LinearLayout.LayoutParams(dp(64), dp(64)).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(8)
+                }
+            )
+            landscapeShutterCol.addView(landscapeHintSlot)
+
+            topHudCol.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                marginEnd = dp(136)
+            }
+        } else {
+            landscapeRightRail.visibility = View.GONE
+            portraitBottomDock.visibility = View.VISIBLE
+
+            zoomPillsRow.orientation = LinearLayout.HORIZONTAL
+            zoomPillsRow.gravity = Gravity.CENTER
+            zoomPillsRow.setPadding(dp(8), dp(4), dp(8), dp(4))
+            portraitBottomDock.addView(
+                zoomPillsRow,
+                0,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            styleZoomPillLayoutParams(vertical = false)
+
+            thumbnailStripRow.orientation = LinearLayout.HORIZONTAL
+            thumbnailStripRow.gravity = Gravity.CENTER_VERTICAL
+            thumbnailStripRow.setPadding(dp(8), dp(4), dp(8), dp(4))
+            thumbnailScroll.removeAllViews()
+            thumbnailScroll.addView(thumbnailStripRow)
+
+            hintVolTv.text = KokohoLocale.t(activity, "Vol +/- shutter", "Vol +/- disparar")
+            hintVolTv.textSize = 11f
+            hintVolTv.gravity = Gravity.CENTER_VERTICAL
+            portraitRightSpacer.removeAllViews()
+            portraitRightSpacer.addView(
+                submitArrowButton,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.END
+                )
+            )
+            portraitControlsRow.removeAllViews()
+            portraitControlsRow.addView(
+                hintVolTv,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            portraitControlsRow.addView(shutterButton, LinearLayout.LayoutParams(dp(68), dp(68)))
+            portraitControlsRow.addView(portraitRightSpacer)
+
+            topHudCol.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+
+        renderThumbnailStrip()
+        updateHeadingHudText()
+        if (isTabActive) {
+            refreshLosMatch(force = true)
+        }
+        root.requestLayout()
+    }
+
+    private fun styleZoomPillLayoutParams(vertical: Boolean) {
+        for ((_, tv) in zoomButtons) {
+            if (vertical) {
+                tv.setPadding(dp(8), dp(4), dp(8), dp(4))
+                tv.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4); bottomMargin = dp(4) }
+            } else {
+                tv.setPadding(dp(11), dp(4), dp(11), dp(4))
+                tv.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(4); marginEnd = dp(4) }
+            }
+        }
+    }
+
+    fun restoreShots(shots: List<CapturedShot>) {
+        if (shots.isEmpty() || destroyed) return
+        capturedShots.clear()
+        capturedShots.addAll(shots)
+        renderThumbnailStrip()
     }
 
     private fun pillBg(fill: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
@@ -411,6 +696,7 @@ class KokohoCaptureView(
             zoomButtons += z to tv
             zoomPillsRow.addView(tv)
         }
+        styleZoomPillLayoutParams(vertical = isLandscapeControlsActive)
         highlightActiveZoomPill()
     }
 
@@ -451,9 +737,15 @@ class KokohoCaptureView(
     fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+    private fun isPortraitOrientation(): Boolean =
+        activity.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+
     fun onTabSelected() {
         isTabActive = true
+        baseHfovDeg = resolveRearCameraBaseHfovDeg(activity, isPortrait = isPortraitOrientation())
         syncCvPackBadge()
+        maybeCheckCvPackUpdateSilently()
+        if (isHostPaused) return
         startOrientationSensors()
         refreshLosMatch(force = true)
         if (hasCameraPermission()) {
@@ -470,8 +762,32 @@ class KokohoCaptureView(
         unbindCamera()
     }
 
+    /**
+     * Immediately releases camera hardware and orientation sensors when the host Activity pauses
+     * (e.g. screen turned off or app backgrounded), preventing screen-off camera power leaks.
+     */
+    fun onHostPause() {
+        isHostPaused = true
+        stopOrientationSensors()
+        unbindCamera()
+    }
+
+    /** Rebinds camera hardware and orientation sensors on Activity resume ONLY if Capture tab is active. */
+    fun onHostResume() {
+        isHostPaused = false
+        if (destroyed || !isTabActive) return
+        startOrientationSensors()
+        refreshLosMatch(force = true)
+        if (hasCameraPermission()) {
+            permissionOverlay.visibility = View.GONE
+            bindCamera()
+        } else {
+            permissionOverlay.visibility = View.VISIBLE
+        }
+    }
+
     fun onCameraPermissionResult(granted: Boolean) {
-        if (!isTabActive || destroyed) return
+        if (!isTabActive || isHostPaused || destroyed) return
         if (granted) {
             permissionOverlay.visibility = View.GONE
             bindCamera()
@@ -486,6 +802,7 @@ class KokohoCaptureView(
         stopOrientationSensors()
         unbindCamera()
         runCatching { cvExecutor.shutdownNow() }
+        runCatching { cvUpdateExecutor.shutdownNow() }
         runCatching { liveHudExecutor.shutdownNow() }
     }
 
@@ -494,70 +811,121 @@ class KokohoCaptureView(
         renderLosChip()
     }
 
-    private fun syncCvPackBadge() {
-        if (downloadingPack) return
+    fun syncCvPackBadge() {
+        if (downloadingPack) {
+            cvPackPill.visibility = View.VISIBLE
+            return
+        }
         val installed = CaptureCvAnalyzer.isPackInstalled(activity)
         if (installed) {
-            val ver = CaptureCvAnalyzer.packVersionLabel(activity) ?: "ONNX"
-            cvPackPill.text = KokohoLocale.t(activity, "Offline CV Ready ($ver) · tap to update", "CV Local Listo ($ver) · actualizar")
-            cvPackPill.setTextColor(0xFF6EE7B7.toInt())
-            cvPackPill.background = pillBg(0xCC064E3B.toInt(), 0x8834D399.toInt())
+            cvPackPill.visibility = View.GONE
         } else {
-            cvPackPill.text = KokohoLocale.t(
-                activity,
-                "Tap to Download Offline CV Pack (Rangefinder + ALPR + MMR)",
-                "Toca para Descargar Paquete CV Local (Distancia + Placas + MMR)"
-            )
+            cvPackPill.visibility = View.VISIBLE
+            cvPackPill.text = if (lastCvCheckFailedOffline) {
+                KokohoLocale.t(activity, "Offline CV unavailable · tap to retry", "CV local no disponible · reintentar")
+            } else {
+                KokohoLocale.t(activity, "Downloading offline CV...", "Descargando CV local...")
+            }
             cvPackPill.setTextColor(0xFFFDE68A.toInt())
             cvPackPill.background = pillBg(0xCC1E293B.toInt(), 0xAAFBBD23.toInt())
         }
     }
 
-    private fun triggerCvPackDownload() {
+    private fun maybeCheckCvPackUpdateSilently() {
+        if (downloadingPack || destroyed) return
+        val now = System.currentTimeMillis()
+        val installed = CaptureCvAnalyzer.isPackInstalled(activity)
+        if (installed && lastCvManifestCheckMs > 0L && (now - lastCvManifestCheckMs) < CV_MANIFEST_CHECK_INTERVAL_MS) {
+            return
+        }
+        lastCvManifestCheckMs = now
+        cvUpdateExecutor.execute {
+            if (destroyed || downloadingPack) return@execute
+            val installedNow = CaptureCvAnalyzer.isPackInstalled(activity)
+            val installedVer = CaptureCvAnalyzer.packVersionLabel(activity)
+            val remoteVer = CaptureCvAnalyzer.fetchRemotePackVersion(activity)
+            if (remoteVer == null) {
+                if (!installedNow && !destroyed) {
+                    lastCvCheckFailedOffline = true
+                    activity.runOnUiThread {
+                        if (!destroyed) syncCvPackBadge()
+                    }
+                }
+                return@execute
+            }
+            if (!installedNow || remoteVer != installedVer) {
+                activity.runOnUiThread {
+                    if (!destroyed && !downloadingPack) {
+                        triggerCvPackDownload(isUpdate = installedNow, silentErrors = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerCvPackDownload(isUpdate: Boolean = false, silentErrors: Boolean = false) {
         downloadingPack = true
-        cvPackPill.text = KokohoLocale.t(activity, "Downloading Offline CV Pack...", "Descargando Paquete CV...")
-        cvExecutor.execute {
+        lastCvCheckFailedOffline = false
+        cvPackPill.visibility = View.VISIBLE
+        cvPackPill.setTextColor(0xFFFDE68A.toInt())
+        cvPackPill.background = pillBg(0xCC1E293B.toInt(), 0xAAFBBD23.toInt())
+        cvPackPill.text = if (isUpdate) {
+            KokohoLocale.t(activity, "Updating offline CV...", "Actualizando CV local...")
+        } else {
+            KokohoLocale.t(activity, "Downloading offline CV...", "Descargando CV local...")
+        }
+        cvUpdateExecutor.execute {
             val res = CaptureCvAnalyzer.downloadPack(activity) { label, pct ->
                 activity.runOnUiThread {
-                    if (!destroyed) cvPackPill.text = "$label ($pct%)"
+                    if (!destroyed) {
+                        cvPackPill.visibility = View.VISIBLE
+                        cvPackPill.text = "$label ($pct%)"
+                    }
                 }
             }
             activity.runOnUiThread {
                 downloadingPack = false
                 if (destroyed) return@runOnUiThread
                 res.onSuccess { ver ->
+                    lastCvCheckFailedOffline = false
                     syncCvPackBadge()
-                    Toast.makeText(activity, "Offline CV pack $ver ready.", Toast.LENGTH_SHORT).show()
+                    if (!silentErrors) {
+                        Toast.makeText(activity, "Offline CV pack $ver ready.", Toast.LENGTH_SHORT).show()
+                    }
                 }.onFailure { err ->
+                    lastCvCheckFailedOffline = true
                     syncCvPackBadge()
-                    Toast.makeText(activity, "CV pack download failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    if (!silentErrors) {
+                        Toast.makeText(activity, "CV pack download failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
     }
 
     private fun startOrientationSensors() {
+        if (orientationSensorsRegisteredForTest) return
         val sm = sensorManager ?: return
         val rot = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
-        runCatching { sm.registerListener(this, rot, SensorManager.SENSOR_DELAY_UI) }
+        val ok = runCatching { sm.registerListener(this, rot, SensorManager.SENSOR_DELAY_UI) }.getOrDefault(false)
+        orientationSensorsRegisteredForTest = ok
     }
 
     private fun stopOrientationSensors() {
         runCatching { sensorManager?.unregisterListener(this) }
+        orientationSensorsRegisteredForTest = false
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event?.sensor?.type != Sensor.TYPE_ROTATION_VECTOR || !isTabActive) return
         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-        SensorManager.remapCoordinateSystem(
-            rotationMatrix,
-            SensorManager.AXIS_X,
-            SensorManager.AXIS_Z,
-            remappedMatrix
+        val displayRot = resolveDisplayRotation(activity)
+        val (magAz, pitch) = computeCameraAzimuthAndPitchDeg(
+            rotationMatrix = rotationMatrix,
+            displayRotation = displayRot,
+            remappedScratch = remappedMatrix,
+            anglesScratch = orientationAngles
         )
-        SensorManager.getOrientation(remappedMatrix, orientationAngles)
-        val magAz = CaptureLosMatcher.normalizeDeg(Math.toDegrees(orientationAngles[0].toDouble()).toFloat())
-        val pitch = (-Math.toDegrees(orientationAngles[1].toDouble())).toFloat().coerceIn(-89f, 89f)
         val loc = ScanForegroundService.lastFix
         val trueAz = if (loc != null) {
             CaptureLosMatcher.trueNorthAzimuth(magAz, loc.latitude, loc.longitude, loc.altitude.toFloat())
@@ -585,12 +953,13 @@ class KokohoCaptureView(
         }
         val threats = runCatching { KokohoPostureEngine.evaluate(activity).threats }.getOrDefault(emptyList())
         val ambient = KokohoHubClient.cachedAmbientAircraft()
+        val visibleHfov = currentVisibleHfovDeg
         val cands = CaptureLosMatcher.scoreCandidates(
             observerLat = loc.latitude,
             observerLon = loc.longitude,
             azimuthDeg = currentAzimuthDeg,
             pitchDeg = currentPitchDeg,
-            hfovDeg = currentEffectiveHfovDeg,
+            hfovDeg = visibleHfov,
             threats = threats,
             ambientAircraft = ambient
         )
@@ -603,60 +972,76 @@ class KokohoCaptureView(
             observerLon = loc.longitude,
             cameraAzimuthDeg = currentAzimuthDeg,
             cameraPitchDeg = currentPitchDeg,
-            effectiveHfovDeg = currentEffectiveHfovDeg,
+            effectiveHfovDeg = visibleHfov,
             aspectRatioHOverW = aspect,
-            candidates = cands
+            candidates = cands,
+            useMetric = KokohoLocale.useMetricUnits(activity)
         )
         hudOverlayView.updateSkyCallouts(sky)
         renderLosChip()
     }
 
+    internal fun setActiveLosCandidateForTest(candidate: CaptureLosMatcher.LosCandidate?) {
+        activeLosCandidate = candidate
+        renderLosChip()
+    }
+
     private fun renderLosChip() {
-        val cand = if (forceDetachNewSighting) null else activeLosCandidate
-        if (cand != null) {
-            val ft = (cand.distanceM * 3.28084).toInt()
-            val distStr = if (ft >= 2640) {
-                String.format(Locale.US, "%.1f mi", cand.distanceM / 1609.344)
-            } else {
-                "$ft ft"
-            }
+        val active = activeLosCandidate
+        if (active == null) {
+            losMatchPill.visibility = View.GONE
+            return
+        }
+        losMatchPill.visibility = View.VISIBLE
+        if (!forceDetachNewSighting) {
+            val distStr = CaptureHudOverlayView.formatHudDistance(
+                active.distanceM,
+                KokohoLocale.useMetricUnits(activity)
+            )
             losMatchPill.text = KokohoLocale.t(
                 activity,
-                "In line: ${cand.label} · $distStr (tap to detach)",
-                "En linea: ${cand.label} · $distStr (toca para separar)"
+                "In line: ${active.label} · $distStr (tap to detach)",
+                "En linea: ${active.label} · $distStr (toca para separar)"
             )
             losMatchPill.setTextColor(0xFFECFDF5.toInt())
             losMatchPill.background = pillBg(0xCC065F46.toInt(), 0xAA34D399.toInt())
         } else {
-            losMatchPill.text = if (activeLosCandidate != null && forceDetachNewSighting) {
-                KokohoLocale.t(activity, "New Sighting (tap to re-link)", "Nuevo Avistamiento (toca para enlazar)")
-            } else {
-                KokohoLocale.t(activity, "New Sighting", "Nuevo Avistamiento")
-            }
+            losMatchPill.text = KokohoLocale.t(
+                activity,
+                "Detached · tap to re-link",
+                "Separado · toca para enlazar"
+            )
             losMatchPill.setTextColor(0xFFFDE68A.toInt())
             losMatchPill.background = pillBg(0xCC0F172A.toInt(), 0xAAFBBD23.toInt())
         }
     }
 
     private fun bindCamera() {
-        if (!hasCameraPermission() || destroyed) return
+        if (!hasCameraPermission() || isHostPaused || destroyed) return
+        cameraBindAttemptCountForTest++
         val future = ProcessCameraProvider.getInstance(activity)
         future.addListener({
-            if (destroyed || !isTabActive) return@addListener
+            if (destroyed || !isTabActive || isHostPaused) return@addListener
             runCatching {
                 val provider = future.get()
                 cameraProvider = provider
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
+                val targetRot = resolveDisplayRotation(activity)
+                baseHfovDeg = resolveRearCameraBaseHfovDeg(activity, isPortrait = isPortraitOrientation())
+                val preview = Preview.Builder()
+                    .setTargetRotation(targetRot)
+                    .build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setTargetRotation(targetRot)
                     .build()
                 imageCapture = capture
 
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setTargetRotation(targetRot)
                     .build()
                 analysis.setAnalyzer(liveHudExecutor) { proxy ->
                     processLivePreviewFrame(proxy)
@@ -701,10 +1086,27 @@ class KokohoCaptureView(
             lastLiveHudMs = now
             try {
                 if (!CaptureCvAnalyzer.isPackInstalled(activity)) return
-                val bmp = proxy.toBitmap()
-                val boxes = CaptureCvAnalyzer.analyzeLivePreviewFrame(activity, bmp, currentEffectiveHfovDeg)
-                if (!bmp.isRecycled) bmp.recycle()
-                hudOverlayView.updateLiveBoxes(boxes)
+                val rot = proxy.imageInfo.rotationDegrees
+                val rawBmp = proxy.toBitmap()
+                val bmp = rotateBitmapUpright(rawBmp, rot)
+                if (bmp !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+                try {
+                    val frameW = bmp.width
+                    val frameH = bmp.height
+                    lastLiveFrameWidth = frameW
+                    lastLiveFrameHeight = frameH
+                    val frameBaseHfov = resolveRearCameraBaseHfovDeg(activity, isPortrait = frameH >= frameW)
+                    val frameEffHfov = computeEffectiveHfovDeg(frameBaseHfov, currentZoomRatio)
+                    val res = CaptureCvAnalyzer.analyzeLivePreviewFrameDetailed(activity, bmp, frameEffHfov)
+                    hudOverlayView.updateLiveBoxes(
+                        boxes = res.boxes,
+                        frameWidth = frameW,
+                        frameHeight = frameH,
+                        centerDistanceM = res.centerDistanceM
+                    )
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
             } finally {
                 liveHudBusy.set(false)
             }
@@ -716,11 +1118,13 @@ class KokohoCaptureView(
     }
 
     private fun unbindCamera() {
+        cameraUnbindCountForTest++
         runCatching { cameraProvider?.unbindAll() }
         boundCamera = null
         imageCapture = null
         imageAnalysis = null
-        hudOverlayView.updateLiveBoxes(emptyList())
+        CaptureCvAnalyzer.resetLivePlateTemporalGate()
+        hudOverlayView.updateLiveBoxes(emptyList(), 0, 0, null)
     }
 
     fun triggerShutter(): Boolean {
@@ -787,11 +1191,11 @@ class KokohoCaptureView(
                 FileOutputStream(outFile).use { it.write(cleanBytes) }
                 val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(cleanBytes, Base64.NO_WRAP)
 
-                val thumbW = 140
-                val thumbH = ((imgH.toFloat() / imgW.coerceAtLeast(1)) * thumbW).toInt().coerceIn(72, 160)
-                val thumb = Bitmap.createScaledBitmap(cleanBmp, thumbW, thumbH, true)
+                val thumb = CaptureOrientationGeometry.centerCropToFill(cleanBmp, 140, 140)
 
-                val cv = CaptureCvAnalyzer.analyzeBitmap(activity, cleanBmp, effectiveHfovDeg = effHfov)
+                val shotBaseHfov = resolveRearCameraBaseHfovDeg(activity, isPortrait = imgH >= imgW)
+                val shotEffHfov = computeEffectiveHfovDeg(shotBaseHfov, zoom)
+                val cv = CaptureCvAnalyzer.analyzeBitmap(activity, cleanBmp, effectiveHfovDeg = shotEffHfov)
                 if (cleanBmp !== thumb) cleanBmp.recycle()
 
                 val embB64 = cv.embedding128?.let { CaptureCvAnalyzer.encodeEmbeddingBase64(it) }.orEmpty()
@@ -805,7 +1209,7 @@ class KokohoCaptureView(
                         accuracyM = loc?.accuracy,
                         azimuthDeg = az,
                         pitchDeg = pitch,
-                        hfovDeg = effHfov,
+                        hfovDeg = shotEffHfov,
                         matchedEntityUuid = matched?.entityUuid,
                         photoPath = outFile.absolutePath,
                         plateText = cv.plateText,
@@ -832,7 +1236,7 @@ class KokohoCaptureView(
                     accuracyM = loc?.accuracy,
                     azimuthDeg = az,
                     pitchDeg = pitch,
-                    hfovDeg = effHfov,
+                    hfovDeg = shotEffHfov,
                     zoomRatio = zoom,
                     imageWidthPx = imgW,
                     imageHeightPx = imgH,
@@ -859,15 +1263,24 @@ class KokohoCaptureView(
         thumbnailStripRow.removeAllViews()
         if (capturedShots.isEmpty()) {
             thumbnailScroll.visibility = View.GONE
+            thumbnailVerticalScroll.visibility = View.GONE
             submitArrowButton.isEnabled = false
             submitArrowButton.alpha = 0.42f
+            submitArrowButton.text = "->"
             return
         }
-        thumbnailScroll.visibility = View.VISIBLE
+        if (isLandscapeControlsActive) {
+            thumbnailScroll.visibility = View.GONE
+            thumbnailVerticalScroll.visibility = View.VISIBLE
+        } else {
+            thumbnailVerticalScroll.visibility = View.GONE
+            thumbnailScroll.visibility = View.VISIBLE
+        }
         submitArrowButton.isEnabled = true
         submitArrowButton.alpha = 1.0f
         submitArrowButton.text = "${capturedShots.size} ->"
 
+        val thumbPx = if (isLandscapeControlsActive) dp(52) else dp(64)
         capturedShots.forEachIndexed { idx, shot ->
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -879,7 +1292,13 @@ class KokohoCaptureView(
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(8) }
+                ).apply {
+                    if (isLandscapeControlsActive) {
+                        bottomMargin = dp(6)
+                    } else {
+                        marginEnd = dp(8)
+                    }
+                }
                 setOnClickListener {
                     capturedShots.removeAt(idx)
                     renderThumbnailStrip()
@@ -888,12 +1307,13 @@ class KokohoCaptureView(
             val iv = ImageView(activity).apply {
                 setImageBitmap(shot.thumbnail)
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+                layoutParams = LinearLayout.LayoutParams(thumbPx, thumbPx)
             }
-            val badgeText = shot.cvResult.badgeSummary().ifBlank { "Shot ${idx + 1} ×" }
+            val badgeText = shot.cvResult.badgeSummary(KokohoLocale.useMetricUnits(activity))
+                .ifBlank { "Shot ${idx + 1} ×" }
             val lbl = TextView(activity).apply {
                 text = badgeText
-                textSize = 10f
+                textSize = if (isLandscapeControlsActive) 9.5f else 10f
                 setTextColor(Color.WHITE)
                 maxLines = 1
                 setPadding(dp(2), dp(2), dp(2), 0)
@@ -908,265 +1328,141 @@ class KokohoCaptureView(
      * Runs single-source Rust `kokoho-graph::visual_fusion::process_visual_capture_reel` across
      * the captured shot reel + active RF/BLE/TPMS threats + active ADS-B aircraft.
      */
-    fun correlateCapturedReelWithRust(): JSONObject? {
-        if (capturedShots.isEmpty()) return null
-        val threats = runCatching { KokohoPostureEngine.evaluate(activity).threats }.getOrDefault(emptyList())
-        val ambient = KokohoHubClient.cachedAmbientAircraft()
+    fun correlateCapturedReelWithRust(): JSONObject? =
+        CaptureReelFusionBridge.correlateCapturedReelWithRust(activity, capturedShots)
 
-        val framesArr = JSONArray()
-        for (s in capturedShots) {
-            val detsArr = JSONArray()
-            if (s.cvResult.detectedEntities.isNotEmpty()) {
-                for (e in s.cvResult.detectedEntities) detsArr.put(e.toRustJson())
-            } else if (s.cvResult.plateText.isNotBlank() || s.cvResult.vehicleMake.isNotBlank() || s.cvResult.estimatedDistanceM != null) {
-                detsArr.put(
-                    CaptureCvAnalyzer.DetectedFrameEntity(
-                        detId = "det-0",
-                        kind = "VEHICLE",
-                        x1Norm = 0.2f, y1Norm = 0.25f, x2Norm = 0.8f, y2Norm = 0.75f,
-                        confidence = s.cvResult.mmrConfidence.coerceAtLeast(0.6f),
-                        rangefinderM = s.cvResult.estimatedDistanceM,
-                        rangefinderSigmaM = s.cvResult.estimatedDistanceSigmaM,
-                        plateWidthPx = s.cvResult.plateWidthPx,
-                        plateText = s.cvResult.plateText,
-                        plateConfidence = s.cvResult.plateConfidence,
-                        vehicleMake = s.cvResult.vehicleMake,
-                        vehicleModel = s.cvResult.vehicleModel,
-                        vehicleYearRange = s.cvResult.vehicleYear,
-                        vehicleBodyType = s.cvResult.vehicleBodyType,
-                        vehicleColor = s.cvResult.dominantColor,
-                        mmrConfidence = s.cvResult.mmrConfidence,
-                        makeConfidence = s.cvResult.makeConfidence,
-                        embedding128 = s.cvResult.embedding128
-                    ).toRustJson()
-                )
-            }
-            framesArr.put(JSONObject().apply {
-                put("shot_id", s.shotId)
-                put("captured_at_ms", s.capturedAtMs)
-                put("observer_lat", s.lat ?: 0.0)
-                put("observer_lon", s.lon ?: 0.0)
-                put("observer_accuracy_m", (s.accuracyM ?: 6f).toDouble())
-                put("true_azimuth_deg", s.azimuthDeg.toDouble())
-                put("pitch_deg", s.pitchDeg.toDouble())
-                put("effective_hfov_deg", s.hfovDeg.toDouble())
-                put("zoom_ratio", s.zoomRatio.toDouble())
-                put("image_width_px", s.imageWidthPx)
-                put("image_height_px", s.imageHeightPx)
-                put("detections", detsArr)
-            })
-        }
-
-        val rfArr = JSONArray()
-        val adsbArr = JSONArray()
-        for (t in threats.take(30)) {
-            if (t.isAircraft) {
-                val lat = t.lat ?: continue
-                val lon = t.lon ?: continue
-                adsbArr.put(JSONObject().apply {
-                    put("entity_uuid", t.uuid)
-                    put("icao_hex", t.aircraftHex.orEmpty())
-                    put("tail", t.derivedCard?.derivedIdentifier.orEmpty())
-                    put("callsign", t.derivedCard?.derivedCallsign.orEmpty())
-                    put("owner", t.derivedCard?.derivedOwner.orEmpty())
-                    put("lat", lat)
-                    put("lon", lon)
-                    put("alt_ft_agl", (t.altitudeFtAgl ?: 1200).toDouble())
-                    put("heading_deg", t.aircraftTrackDeg ?: 0.0)
-                    put("speed_kt", (t.aircraftSpeedMps ?: 0.0) * 1.94384)
-                    put("ts_ms", t.updatedAtMs)
-                })
-            } else {
-                val facetKeys = t.evidenceSources.map { it.facetKey }
-                val mod = when {
-                    facetKeys.any { it.startsWith("hw:kit:tpms:", ignoreCase = true) } -> "TPMS"
-                    facetKeys.any { it.startsWith("ble:", ignoreCase = true) || it.startsWith("bt:", ignoreCase = true) } -> "BLE"
-                    facetKeys.any { it.startsWith("rf:", ignoreCase = true) } -> "P25"
-                    else -> "WIFI"
-                }
-                rfArr.put(JSONObject().apply {
-                    put("emitter_key", facetKeys.firstOrNull() ?: t.hardwareIdentifier ?: t.uuid)
-                    put("entity_uuid", t.uuid)
-                    put("modality", mod)
-                    put("is_facility_candidate", t.whatCode.equals("FACILITY", ignoreCase = true))
-                    if (t.lat != null) put("rf_lat", t.lat)
-                    if (t.lon != null) put("rf_lon", t.lon)
-                    put("rf_sigma_m", t.uncertaintyRadiusM.toDouble().coerceAtLeast(8.0))
-                })
-            }
-        }
-        for (ac in ambient.take(20)) {
-            adsbArr.put(JSONObject().apply {
-                put("icao_hex", ac.hex)
-                put("tail", ac.tail)
-                put("callsign", ac.callsign)
-                put("owner", ac.owner)
-                put("lat", ac.lat)
-                put("lon", ac.lon)
-                put("alt_ft_agl", ac.altFt ?: 1200.0)
-                put("heading_deg", ac.trackDeg ?: 0.0)
-                put("speed_kt", ac.gsKt ?: 0.0)
-                put("ts_ms", System.currentTimeMillis())
-            })
-        }
-
-        val payload = JSONObject().apply {
-            put("frames", framesArr)
-            put("rf_candidates", rfArr)
-            put("adsb_candidates", adsbArr)
-        }.toString()
-
-        val rawOut = KokohoGraphNative.correlateVisualReelJsonSafe(payload) ?: return null
-        return runCatching { JSONObject(rawOut) }.getOrNull()
-    }
-
-    fun openReportWizardWithCaptures(): android.app.Dialog? {
-        if (capturedShots.isEmpty()) return null
-        val photos = capturedShots.take(3).map { it.jpegDataUrl }
-        val primary = capturedShots.first()
-        val los = if (forceDetachNewSighting) null else (primary.losMatch ?: activeLosCandidate)
-        val rustFusion = correlateCapturedReelWithRust()
-        val primaryTrack = rustFusion?.optJSONArray("tracks")?.optJSONObject(0)
-
-        // Prefer single-source Rust reel corroboration (which protects full-body MMR from zoomed plate frames)
-        val bestPlate = capturedShots.maxByOrNull { it.cvResult.plateConfidence }
-        val bestMmr = capturedShots.maxByOrNull { it.cvResult.mmrConfidence }
-        val bestColor = capturedShots.firstOrNull { it.cvResult.dominantColor.isNotBlank() }?.cvResult?.dominantColor.orEmpty()
-        val mergedCv = CaptureCvAnalyzer.CaptureCvResult(
-            dominantColor = primaryTrack?.optString("vehicle_color").takeIf { !it.isNullOrBlank() } ?: bestColor,
-            plateText = primaryTrack?.optString("plate_text").takeIf { !it.isNullOrBlank() }
-                ?: bestPlate?.cvResult?.plateText.orEmpty(),
-            plateConfidence = primaryTrack?.optDouble("plate_confidence", 0.0)?.toFloat()
-                ?.takeIf { it > 0f } ?: (bestPlate?.cvResult?.plateConfidence ?: 0f),
-            vehicleMake = primaryTrack?.optString("vehicle_make").takeIf { !it.isNullOrBlank() }
-                ?: bestMmr?.cvResult?.vehicleMake.orEmpty(),
-            vehicleModel = primaryTrack?.optString("vehicle_model").takeIf { !it.isNullOrBlank() }
-                ?: bestMmr?.cvResult?.vehicleModel.orEmpty(),
-            vehicleYear = primaryTrack?.optString("vehicle_year_range").takeIf { !it.isNullOrBlank() }
-                ?: bestMmr?.cvResult?.vehicleYear.orEmpty(),
-            vehicleBodyType = primaryTrack?.optString("vehicle_body_type").takeIf { !it.isNullOrBlank() }
-                ?: bestMmr?.cvResult?.vehicleBodyType.orEmpty(),
-            mmrConfidence = primaryTrack?.optDouble("mmr_confidence", 0.0)?.toFloat()
-                ?.takeIf { it > 0f } ?: (bestMmr?.cvResult?.mmrConfidence ?: 0f),
-            makeConfidence = primaryTrack?.optDouble("make_confidence", 0.0)?.toFloat()
-                ?.takeIf { it > 0f } ?: (bestMmr?.cvResult?.makeConfidence ?: 0f),
-            estimatedDistanceM = primaryTrack?.optDouble("min_distance_m")?.takeIf { it.isFinite() && it > 0.5 }
-                ?: primary.cvResult.estimatedDistanceM,
-            estimatedDistanceSigmaM = primaryTrack?.optDouble("est_sigma_m")?.takeIf { it.isFinite() && it > 0.5 }
-                ?: primary.cvResult.estimatedDistanceSigmaM,
-            matchedPriorShotId = capturedShots.firstNotNullOfOrNull { it.cvResult.matchedPriorShotId },
-            matchedPriorSimilarity = capturedShots.maxOfOrNull { it.cvResult.matchedPriorSimilarity } ?: 0f,
-            usedOnnxPack = capturedShots.any { it.cvResult.usedOnnxPack }
-        )
-
-        val visualEstLat = primaryTrack?.optDouble("est_lat")?.takeIf { it.isFinite() && it != 0.0 }
-        val visualEstLon = primaryTrack?.optDouble("est_lon")?.takeIf { it.isFinite() && it != 0.0 }
-        val visualEstSigma = primaryTrack?.optDouble("est_sigma_m")?.takeIf { it.isFinite() && it >= 2.0 }
-
-        val metaJson = JSONObject().apply {
-            put("schema", "kokoho_capture_v2")
-            put("shot_count", capturedShots.size)
-            put("used_onnx_pack", mergedCv.usedOnnxPack)
-            if (visualEstLat != null && visualEstLon != null) {
-                put("est_lat", visualEstLat)
-                put("est_lon", visualEstLon)
-            }
-            if (visualEstSigma != null) put("est_sigma_m", visualEstSigma)
-            if (mergedCv.plateText.isNotBlank()) {
-                put("cv_plate", mergedCv.plateText)
-                put("cv_plate_conf", mergedCv.plateConfidence.toDouble())
-            }
-            if (mergedCv.vehicleMake.isNotBlank()) {
-                put("cv_make", mergedCv.vehicleMake)
-                put("cv_model", mergedCv.vehicleModel)
-                put("cv_year", mergedCv.vehicleYear)
-                put("cv_body_type", mergedCv.vehicleBodyType)
-                put("cv_mmr_conf", mergedCv.mmrConfidence.toDouble())
-                put("cv_make_conf", mergedCv.makeConfidence.toDouble())
-            }
-            if (mergedCv.dominantColor.isNotBlank()) put("cv_color", mergedCv.dominantColor)
-            if (!mergedCv.matchedPriorShotId.isNullOrBlank()) {
-                put("matched_prior_shot_id", mergedCv.matchedPriorShotId)
-                put("matched_prior_similarity", mergedCv.matchedPriorSimilarity.toDouble())
-            }
-            if (rustFusion != null) {
-                put("corroborated_tracks", rustFusion.optJSONArray("tracks") ?: JSONArray())
-                put("rf_associations", rustFusion.optJSONArray("rf_associations") ?: JSONArray())
-                put("aircraft_matches", rustFusion.optJSONArray("aircraft_matches") ?: JSONArray())
-            }
-            val arr = JSONArray()
-            for (s in capturedShots.take(5)) {
-                arr.put(JSONObject().apply {
-                    put("shot_id", s.shotId)
-                    put("captured_at_ms", s.capturedAtMs)
-                    if (s.lat != null) put("lat", s.lat)
-                    if (s.lon != null) put("lon", s.lon)
-                    if (s.accuracyM != null) put("accuracy_m", s.accuracyM.toDouble())
-                    put("azimuth_deg", s.azimuthDeg.toDouble())
-                    put("pitch_deg", s.pitchDeg.toDouble())
-                    put("hfov_deg", s.hfovDeg.toDouble())
-                    put("zoom_ratio", s.zoomRatio.toDouble())
-                })
-            }
-            put("shots", arr)
-        }.toString()
-
-        // Prefer matched RF association entity UUID or ADS-B aircraft match UUID when LOS wasn't explicitly detached
-        val rustLinkedUuid = if (forceDetachNewSighting) null else (
-            rustFusion?.optJSONArray("rf_associations")?.optJSONObject(0)
-                ?.takeIf { it.optDouble("delta_llr", 0.0) >= 0.70 }
-                ?.optString("entity_uuid")?.takeIf { it.isNotBlank() }
-                ?: rustFusion?.optJSONArray("aircraft_matches")?.optJSONObject(0)
-                    ?.optString("entity_uuid")?.takeIf { it.isNotBlank() }
-        )
-        val effectiveUuid = los?.entityUuid ?: rustLinkedUuid
-        val mode = if (effectiveUuid != null) {
-            KokohoReportWizard.Mode.CONFIRM_ADJUST
-        } else {
-            KokohoReportWizard.Mode.NEW_SIGHTING
-        }
-
-        return KokohoReportWizard.open(
+    fun openReportWizardWithCaptures(): android.app.Dialog? =
+        CaptureReelFusionBridge.openReportWizardWithCaptures(
             activity = activity,
-            mode = mode,
-            existingEntityUuid = effectiveUuid,
-            initialAgency = los?.agency,
-            droppedLat = visualEstLat ?: los?.lat ?: primary.lat,
-            droppedLon = visualEstLon ?: los?.lon ?: primary.lon,
-            isAirborneHint = los?.isAirborne == true || (rustFusion?.optJSONArray("aircraft_matches")?.length() ?: 0) > 0,
-            isDroneHint = los?.isDrone == true,
-            initialPhotos = photos,
-            initialCaptureCv = mergedCv,
-            initialCaptureLos = los,
-            initialCaptureMetadataJson = metaJson,
-            allowFastSkipSubmit = true,
+            capturedShots = capturedShots,
+            activeLosCandidate = activeLosCandidate,
+            forceDetachNewSighting = forceDetachNewSighting,
             onSubmitted = {
                 capturedShots.clear()
                 renderThumbnailStrip()
                 onSubmittedReport()
             }
         )
-    }
 
     companion object {
-        fun computeEffectiveHfovDeg(baseHfovDeg: Float, zoomRatio: Float): Float {
-            val halfTan = tan(Math.toRadians(baseHfovDeg.toDouble().coerceIn(15.0, 120.0) * 0.5))
-            val eff = Math.toDegrees(2.0 * atan(halfTan / zoomRatio.toDouble().coerceAtLeast(0.5)))
-            return eff.toFloat().coerceIn(4.0f, 125.0f)
+        private const val CV_MANIFEST_CHECK_INTERVAL_MS = 6L * 3_600_000L
+
+        @Volatile
+        private var lastCvManifestCheckMs: Long = 0L
+
+        internal fun resetCvManifestCheckThrottleForTest() {
+            lastCvManifestCheckMs = 0L
         }
 
-        fun resolveRearCameraBaseHfovDeg(context: Context): Float = runCatching {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching 62f
-            for (id in cm.cameraIdList) {
-                val chars = cm.getCameraCharacteristics(id)
-                if (chars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
-                val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: continue
-                val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) ?: continue
-                val focal = focals.firstOrNull()?.takeIf { it > 0.5f } ?: continue
-                val hfovRad = 2.0 * atan((sensor.width / (2.0 * focal)).toDouble())
-                return@runCatching Math.toDegrees(hfovRad).toFloat().coerceIn(30f, 110f)
+        private val stashedRotationReels = LinkedHashMap<String, List<CapturedShot>>()
+
+        @Synchronized
+        fun stashReelForRotation(shots: List<CapturedShot>): String? {
+            if (shots.isEmpty()) return null
+            while (stashedRotationReels.size >= 4) {
+                val oldest = stashedRotationReels.keys.firstOrNull() ?: break
+                stashedRotationReels.remove(oldest)
             }
-            62f
-        }.getOrDefault(62f)
+            val token = UUID.randomUUID().toString()
+            stashedRotationReels[token] = ArrayList(shots)
+            return token
+        }
+
+        @Synchronized
+        fun consumeStashedReel(token: String?): List<CapturedShot> {
+            if (token.isNullOrBlank()) return emptyList()
+            return stashedRotationReels.remove(token).orEmpty()
+        }
+
+        fun remapAxesForDisplayRotation(displayRotation: Int): Pair<Int, Int> =
+            CaptureOrientationGeometry.remapAxesForDisplayRotation(displayRotation)
+
+        fun resolveDisplayRotation(context: Context): Int =
+            CaptureOrientationGeometry.resolveDisplayRotation(context)
+
+        fun computeCameraAzimuthAndPitchDeg(
+            rotationMatrix: FloatArray,
+            displayRotation: Int,
+            remappedScratch: FloatArray = FloatArray(9),
+            anglesScratch: FloatArray = FloatArray(3)
+        ): Pair<Float, Float> = CaptureOrientationGeometry.computeCameraAzimuthAndPitchDeg(
+            rotationMatrix, displayRotation, remappedScratch, anglesScratch
+        )
+
+        /** Rotates a camera preview bitmap upright by 0/90/180/270 degrees before CV analysis. */
+        fun rotateBitmapUpright(src: Bitmap, rotationDegrees: Int): Bitmap =
+            CaptureOrientationGeometry.rotateBitmapUpright(src, rotationDegrees)
+
+        fun computeEffectiveHfovDeg(baseHfovDeg: Float, zoomRatio: Float): Float =
+            CaptureOrientationGeometry.computeEffectiveHfovDeg(baseHfovDeg, zoomRatio)
+
+        fun computeSensorHfovDeg(
+            sensorWidthMm: Float,
+            sensorHeightMm: Float,
+            focalLengthMm: Float,
+            isPortrait: Boolean = true
+        ): Float = CaptureOrientationGeometry.computeSensorHfovDeg(sensorWidthMm, sensorHeightMm, focalLengthMm, isPortrait)
+
+        fun computeFillCenterVisibleHfovDeg(
+            sensorHfovDeg: Float,
+            imgW: Int,
+            imgH: Int,
+            viewW: Int,
+            viewH: Int
+        ): Float = CaptureOrientationGeometry.computeFillCenterVisibleHfovDeg(sensorHfovDeg, imgW, imgH, viewW, viewH)
+
+        fun resolveRearCameraBaseHfovDeg(context: Context, isPortrait: Boolean = true): Float =
+            CaptureOrientationGeometry.resolveRearCameraBaseHfovDeg(context, isPortrait)
+
+        /**
+         * Picks vehicle color from the shot with the largest detected `VEHICLE` box
+         * (falling back to the best-lit shot) so a shaded close-up plate shot never overrides full-body color.
+         */
+        fun selectBestReelColor(shots: List<CapturedShot>): String {
+            var bestArea = 0f
+            var bestVehicleColor = ""
+            for (s in shots) {
+                for (e in s.cvResult.detectedEntities) {
+                    if (e.kind == "VEHICLE") {
+                        val area = (e.x2Norm - e.x1Norm).coerceAtLeast(0f) * (e.y2Norm - e.y1Norm).coerceAtLeast(0f)
+                        val candidateColor = e.vehicleColor.ifBlank { s.cvResult.dominantColor }
+                        if (area > bestArea && candidateColor.isNotBlank()) {
+                            bestArea = area
+                            bestVehicleColor = candidateColor
+                        }
+                    }
+                }
+            }
+            if (bestVehicleColor.isNotBlank()) return bestVehicleColor
+
+            val withColor = shots.filter { it.cvResult.dominantColor.isNotBlank() }
+            if (withColor.isEmpty()) return ""
+            val nonPlateOnly = withColor.filter { s ->
+                s.cvResult.detectedEntities.none { it.kind == "PLATE" } ||
+                    s.cvResult.detectedEntities.any { it.kind == "VEHICLE" }
+            }
+            val pool = nonPlateOnly.ifEmpty { withColor }
+            return pool.maxByOrNull { shotAverageLuma(it.thumbnail) }?.cvResult?.dominantColor.orEmpty()
+        }
+
+        private fun shotAverageLuma(bmp: Bitmap): Double {
+            if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return 0.0
+            val stepX = max(1, bmp.width / 8)
+            val stepY = max(1, bmp.height / 8)
+            var sum = 0.0
+            var n = 0
+            var y = 0
+            while (y < bmp.height) {
+                var x = 0
+                while (x < bmp.width) {
+                    val c = bmp.getPixel(x, y)
+                    sum += 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                    n++
+                    x += stepX
+                }
+                y += stepY
+            }
+            return if (n > 0) sum / n else 0.0
+        }
     }
 }

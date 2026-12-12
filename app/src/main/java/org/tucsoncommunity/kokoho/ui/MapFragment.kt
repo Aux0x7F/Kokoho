@@ -78,6 +78,8 @@ class MapFragment : Fragment() {
         const val EXTRA_NAV_LON = "nav_lon"
         /** Inside the main screen (its chips drive the filter; the menu is a button on the map). */
         const val ARG_EMBEDDED = "embedded"
+        /** Initial host-tab visibility when embedded inside the main shell (`false` keeps GL & GPS paused until Map tab is active). */
+        const val ARG_HOST_VISIBLE = "host_visible"
         /**
          * The last real heading, shared by every map (like [MapGps]): a map opened while stopped or crawling
          * turns the same way as the one before it, not north until you drive off.
@@ -451,6 +453,11 @@ class MapFragment : Fragment() {
     private var cardSeen = -1
 
     private var engine: MapEngine? = null
+    private var hostTabVisible: Boolean = true
+    private var mapShownNotified: Boolean = false
+    internal val isHostTabVisibleForTest: Boolean get() = hostTabVisible
+    internal fun engineForTest(): MapEngine? = engine
+    internal fun isGpsListeningForTest(): Boolean = listening
     private var alertCards: AlertCardController? = null
     private var stopAlertCards: (() -> Unit)? = null
     private var stopLiveRead: (() -> Unit)? = null
@@ -507,6 +514,7 @@ class MapFragment : Fragment() {
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        hostTabVisible = args.getBoolean(ARG_HOST_VISIBLE, true)
         _binding = ActivityMapBinding.inflate(inflater, container, false)
         return binding.root
     }
@@ -605,7 +613,7 @@ class MapFragment : Fragment() {
                 rf?.safe("static") { rf?.maybeRedrawStatic() }
                 launch {
                     org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.collect { snap ->
-                        if (!alive || _binding == null) return@collect
+                        if (!alive || _binding == null || !hostTabVisible) return@collect
                         if (snap.evaluatedAtMs > 0L) {
                             lastEvaluatedMapSnap = snap
                             needsImmediateCachedRender = false
@@ -621,14 +629,14 @@ class MapFragment : Fragment() {
                                     nowMs = snap.evaluatedAtMs
                                 )
                             }
-                            if (!alive || _binding == null) return@collect
+                            if (!alive || _binding == null || !hostTabVisible) return@collect
                             applyLiveSnapshotOnMain(devices, snap, projected)
                         }
                     }
                 }
                 launch {
                     org.tucsoncommunity.kokoho.runtime.KokohoRuntime.flightsFlow.collect {
-                        if (!alive || _binding == null) return@collect
+                        if (!alive || _binding == null || !hostTabVisible) return@collect
                         val snap = lastEvaluatedMapSnap
                             ?: org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
                             ?: return@collect
@@ -644,13 +652,13 @@ class MapFragment : Fragment() {
                                 nowMs = snap.evaluatedAtMs
                             )
                         }
-                        if (!alive || _binding == null) return@collect
+                        if (!alive || _binding == null || !hostTabVisible) return@collect
                         applyLiveSnapshotOnMain(devices, snap, projected)
                     }
                 }
                 launch {
                     org.tucsoncommunity.kokoho.runtime.KokohoRuntime.panicsFlow.collect {
-                        if (!alive || _binding == null) return@collect
+                        if (!alive || _binding == null || !hostTabVisible) return@collect
                         val snap = lastEvaluatedMapSnap
                             ?: org.tucsoncommunity.kokoho.runtime.KokohoRuntime.postureFlow.value.takeIf { it.evaluatedAtMs > 0L }
                             ?: return@collect
@@ -663,7 +671,7 @@ class MapFragment : Fragment() {
                 }
                 launch {
                     while (alive) {
-                        if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(act)) {
+                        if (hostTabVisible && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapAllAircraftEnabled(act)) {
                             maybeRefreshAmbientAircraft(force = false)
                         }
                         kotlinx.coroutines.delay(15_000L)
@@ -2320,16 +2328,34 @@ class MapFragment : Fragment() {
 
     // ---- Lifecycle (the map engine needs every step) ------------------------------------------------
 
-    override fun onStart() { super.onStart(); runCatching { engine?.onStart() } }
+    /**
+     * Pauses GL rendering and map GPS when the host switches away from `Tab.MAP`, and resumes
+     * cleanly when switching back, eliminating hidden-tab GPU burn and RSS bloat while keeping
+     * tab switching instantaneous.
+     */
+    fun setHostTabVisible(visible: Boolean) {
+        if (hostTabVisible == visible) return
+        hostTabVisible = visible
+        if (!alive) return
+        if (visible) {
+            if (isResumed) {
+                resumeMapActiveState()
+            }
+        } else {
+            pauseMapActiveState()
+        }
+    }
 
-    override fun onResume() {
-        super.onResume()
+    private fun resumeMapActiveState() {
         runCatching { engine?.onResume() }
         swapEngineIfChanged()
         applyMarker() // back from Settings > Map: a new marker shows at once
         startGps()
         // Precise GPS while the map is on screen, so devices land where they were heard.
-        ScanForegroundService.mapShown(act)
+        if (!mapShownNotified) {
+            mapShownNotified = true
+            ScanForegroundService.mapShown(act)
+        }
         if (rf != null && appliedStyleSig != currentStyleSig()) loadStyle()
         syncMilPillState?.invoke()
         syncModeCapsuleUi?.invoke()
@@ -2348,20 +2374,40 @@ class MapFragment : Fragment() {
         renderLive()
     }
 
+    private fun pauseMapActiveState() {
+        saveView()
+        stopGps()
+        if (mapShownNotified) {
+            mapShownNotified = false
+            ScanForegroundService.mapHidden(act)
+        }
+        runCatching { engine?.onPause() }
+    }
+
+    override fun onStart() { super.onStart(); runCatching { engine?.onStart() } }
+
+    override fun onResume() {
+        super.onResume()
+        if (hostTabVisible) {
+            resumeMapActiveState()
+        } else {
+            stopGps()
+            if (mapShownNotified) {
+                mapShownNotified = false
+                ScanForegroundService.mapHidden(act)
+            }
+            runCatching { engine?.onPause() }
+        }
+    }
+
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden && alive) {
-            needsImmediateCachedRender = true
-            renderLive()
-        }
+        setHostTabVisible(!hidden)
     }
 
     override fun onPause() {
         if (safetyArmed) { safetyArmed = false; MapSafety.disarm(act) } // paused normally: not a crash
-        saveView()
-        stopGps()
-        ScanForegroundService.mapHidden(act)
-        runCatching { engine?.onPause() }
+        pauseMapActiveState()
         super.onPause()
     }
 
@@ -2385,6 +2431,10 @@ class MapFragment : Fragment() {
         syncModeCapsuleUi = null
         selectionBackCallback = null
         stopGps()
+        if (mapShownNotified) {
+            mapShownNotified = false
+            runCatching { ScanForegroundService.mapHidden(act) }
+        }
         rf = null
         airborneOverlayView = null
         runCatching { engine?.onDestroy() }

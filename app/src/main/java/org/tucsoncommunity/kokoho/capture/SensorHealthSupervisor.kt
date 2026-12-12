@@ -308,7 +308,7 @@ object SensorHealthSupervisor {
         onRestart: () -> Unit
     ): Boolean {
         if (!screenInteractive || !bleEnabled) return false
-        val thresholdMs = ScanForegroundService.computeBleSilenceThresholdMs(speedMps)
+        val thresholdMs = ScanForegroundService.computeBleSilenceThresholdMs(speedMps, screenInteractive = screenInteractive)
         val silentMs = nowMs - maxOf(lastResultAtMs, startedAtMs)
         if (silentMs <= thresholdMs) return false
         val snap = synchronized(lock) {

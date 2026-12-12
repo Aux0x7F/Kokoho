@@ -236,7 +236,8 @@ object KokohoAircraftEvaluator {
      */
     fun isRemoteTrackAllowedOnMapByCautionPolicy(
         context: Context,
-        track: KokohoHubClient.RemoteFlightTrack
+        track: KokohoHubClient.RemoteFlightTrack,
+        ledgerMirror: Map<String, EvaluatedThreat>? = null
     ): Boolean {
         val ag = KokohoAgency.fromCode(track.category) ?: KokohoAgency.DHS_AMO
         if (ag == KokohoAgency.DRONE) return true
@@ -269,7 +270,9 @@ object KokohoAircraftEvaluator {
         val isConfirmed = track.entityUuid.isNotBlank() &&
             KokohoSignatures.hasApprovedWitnessReportForUuid(context, track.entityUuid)
         val ledgerTl = if (track.entityUuid.isNotBlank()) {
-            KokohoEntityLedger.findByUuid(context, track.entityUuid)?.threatLevel?.takeIf { it in 2..5 }
+            val fromMirror = ledgerMirror?.get(KokohoSignatures.normalizeEntityId(track.entityUuid))
+            val entry = fromMirror ?: if (ledgerMirror == null) KokohoEntityLedger.findByUuid(context, track.entityUuid) else null
+            entry?.threatLevel?.takeIf { it in 2..5 }
         } else {
             null
         }

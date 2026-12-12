@@ -92,6 +92,12 @@ object SoundClips {
             mp.setAudioAttributes(attributes)
             mp.setOnPreparedListener { it.start() }
             mp.setOnCompletionListener { synchronized(this) { if (intro === it) intro = null }; it.release(); onDone?.invoke() }
+            mp.setOnErrorListener { player, _, _ ->
+                synchronized(this) { if (intro === player) intro = null }
+                runCatching { player.release() }
+                onDone?.invoke()
+                true
+            }
             mp.prepareAsync()
             intro = mp
         }.onFailure { mp.release(); onDone?.invoke() }
@@ -101,5 +107,18 @@ object SoundClips {
     fun stopIntro() {
         intro?.let { runCatching { it.stop() }; it.release() }
         intro = null
+    }
+
+    /** Releases all SoundPool and MediaPlayer handles so audioserver never holds idle AudioMix wakelocks. */
+    @Synchronized
+    fun releaseAll() {
+        stopPreview()
+        stopIntro()
+        for (p in pools.values) {
+            runCatching { p.sound.autoPause() }
+            runCatching { p.sound.release() }
+        }
+        pools.clear()
+        previewPool = null
     }
 }

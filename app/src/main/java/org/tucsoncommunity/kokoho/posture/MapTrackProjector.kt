@@ -366,7 +366,7 @@ object MapTrackProjector {
                     (selectedEntityId != null && selectedEntityId.equals(tr.entityUuid, ignoreCase = true))
             if (!isExplicitlySelectedTrack &&
                 ag != KokohoAgency.DRONE &&
-                !KokohoPostureEngine.isRemoteTrackAllowedOnMapByCautionPolicy(app, tr)
+                !KokohoPostureEngine.isRemoteTrackAllowedOnMapByCautionPolicy(app, tr, ledgerMirror)
             ) {
                 continue
             }

@@ -69,6 +69,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_FOCUS_LAT = "kokoho_focus_lat"
         const val EXTRA_FOCUS_LON = "kokoho_focus_lon"
         const val STATE_CURRENT_TAB = "kokoho_current_tab"
+        const val STATE_LANDSCAPE_RAIL_COLLAPSED = "kokoho_landscape_rail_collapsed"
+        const val STATE_CAPTURE_REEL_TOKEN = "kokoho_capture_reel_token"
 
         private val activeInstances = mutableListOf<java.lang.ref.WeakReference<MainActivity>>()
 
@@ -112,7 +114,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: DeviceAdapter
-    private lateinit var panes: org.tucsoncommunity.kokoho.ui.MainPanes
+    internal lateinit var panes: org.tucsoncommunity.kokoho.ui.MainPanes
     internal lateinit var kokohoViews: org.tucsoncommunity.kokoho.posture.KokohoViews
     private var filter = org.tucsoncommunity.kokoho.ui.DeviceFilter.ALL
     private val filterChips = HashMap<org.tucsoncommunity.kokoho.ui.DeviceFilter, com.google.android.material.chip.Chip>()
@@ -286,21 +288,33 @@ class MainActivity : AppCompatActivity() {
         val restoredTab = savedInstanceState?.getString(STATE_CURRENT_TAB)
             ?.let { tabName -> runCatching { org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.valueOf(tabName) }.getOrNull() }
             ?: org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MONITOR
+        val restoredRailCollapsed = savedInstanceState?.getBoolean(STATE_LANDSCAPE_RAIL_COLLAPSED, false) ?: false
         kokohoViews = org.tucsoncommunity.kokoho.posture.KokohoViews(
             activity = this,
             binding = binding,
             onSwitchPanes = { chosen ->
                 if (chosen.isNotEmpty()) {
+                    panes.setMapHostVisible("map" in chosen)
                     panes.setPanes(chosen)
                     applyViewMode()
                     renderAsync()
+                } else {
+                    panes.setMapHostVisible(false)
+                    applyViewMode()
                 }
             },
             onFilterChanged = {
                 renderAsync()
             },
-            initialTab = restoredTab
+            initialTab = restoredTab,
+            initialRailCollapsed = restoredRailCollapsed
         )
+        val restoredShots = org.tucsoncommunity.kokoho.ui.KokohoCaptureView.consumeStashedReel(
+            savedInstanceState?.getString(STATE_CAPTURE_REEL_TOKEN)
+        )
+        if (restoredShots.isNotEmpty()) {
+            kokohoViews.captureView?.restoreShots(restoredShots)
+        }
         org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -376,6 +390,21 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         if (::kokohoViews.isInitialized) {
             outState.putString(STATE_CURRENT_TAB, kokohoViews.currentTab.name)
+            outState.putBoolean(STATE_LANDSCAPE_RAIL_COLLAPSED, kokohoViews.isLandscapeRailCollapsed)
+            val shots = kokohoViews.captureView?.capturedShots.orEmpty()
+            org.tucsoncommunity.kokoho.ui.KokohoCaptureView.stashReelForRotation(shots)?.let { token ->
+                outState.putString(STATE_CAPTURE_REEL_TOKEN, token)
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::kokohoViews.isInitialized) {
+            kokohoViews.onConfigurationChanged(newConfig)
+        }
+        if (::panes.isInitialized) {
+            panes.apply()
         }
     }
 
@@ -421,12 +450,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        if (::kokohoViews.isInitialized) {
+            kokohoViews.captureView?.onHostPause()
+        }
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
         // Back from the full screen map: show the filter picked there.
         org.tucsoncommunity.kokoho.ui.DeviceFilter.parse(Prefs.mapFilter(this)).let { f ->
             if (f != filter) filterChips[f]?.let { it.isChecked = true; scrollToChip(it) }
         }
+        if (::kokohoViews.isInitialized &&
+            kokohoViews.currentTab == org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.CAPTURE
+        ) {
+            kokohoViews.captureView?.onHostResume()
+        }
+        org.tucsoncommunity.kokoho.posture.KokohoHubClient.onAppInteractiveResumed(this)
         if (!demoMode &&
             !ScanForegroundService.isRunning &&
             !ScanForegroundService.isExplicitlyStopped() &&

@@ -4,7 +4,9 @@ import android.content.Context
 import android.location.Location
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,12 +43,28 @@ object FieldTelemetryLogger {
     private const val KEY_ENABLED = "field_telemetry_enabled"
     private const val DIR_NAME = "field_telemetry"
     private const val MAX_STORAGE_BYTES = 250L * 1024L * 1024L // 250 MB retention on debug/dev
+    /** Strict daily rolling byte cap on `RAW_FRAME` lines; `GRAPH_INGEST`/`EVAL_PASS`/`USER_INTERACTION` are always preserved. */
+    internal const val MAX_DAILY_RAW_BYTES = 20L * 1024L * 1024L
+    /** Deduplicate identical `(sensor, id, rssi)` `RAW_FRAME` bursts within 1.5 s. */
+    internal const val RAW_FRAME_DEDUP_WINDOW_MS = 1_500L
+    /** Flush buffered `RAW_FRAME` lines once 64 lines accumulate or 10 s elapses. */
+    internal const val RAW_BATCH_MAX_LINES = 64
+    internal const val RAW_BATCH_FLUSH_INTERVAL_MS = 10_000L
     private const val EVAL_LOG_INTERVAL_MS = 4_000L
     private const val BATCH_UPLOAD_INTERVAL_MS = 90_000L
     private const val CO_OCCURRENCE_WINDOW_MS = 30_000L
     private const val PASS_GAP_MS = 22_000L
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private data class RawDedupState(val rssi: Int?, val tsMs: Long)
+    private val rawBufferLock = Any()
+    private val rawFrameDedup = LinkedHashMap<String, RawDedupState>()
+    private val pendingRawLines = ArrayList<String>(RAW_BATCH_MAX_LINES)
+    private var rawFlushJob: Job? = null
+    private var currentRawDayStamp: String = ""
+    private var dailyRawBytesWritten: Long = 0L
+    @Volatile private var lastAppContext: Context? = null
 
     @Volatile
     private var sessionId: String = "sess-" + UUID.randomUUID().toString().take(12)
@@ -524,6 +542,10 @@ object FieldTelemetryLogger {
      * Logs a pure pre-adapter, pre-Locator raw sensor frame (`RAW_FRAME`) so the Unified World Lake
      * can replay real drives end-to-end through the entire Android + JNI + Hub stack without
      * post-adapter abstraction contamination.
+     *
+     * Deduplicates unchanged `(sensor, id, rawRssiDbm)` bursts within [RAW_FRAME_DEDUP_WINDOW_MS],
+     * enforces [MAX_DAILY_RAW_BYTES] per day strictly on `RAW_FRAME` lines, and batches flash writes
+     * in chunks of [RAW_BATCH_MAX_LINES] lines or [RAW_BATCH_FLUSH_INTERVAL_MS] on `Dispatchers.IO`.
      */
     fun logRawSensorFrame(
         context: Context,
@@ -539,6 +561,7 @@ object FieldTelemetryLogger {
         tsMs: Long = System.currentTimeMillis()
     ) {
         if (!isEnabled(context)) return
+        if (shouldDropDuplicateRawFrame(sensor, identifier, rawRssiDbm, tsMs)) return
         val obj = JSONObject().apply {
             put("type", "RAW_FRAME")
             put("session_id", sessionId)
@@ -561,7 +584,138 @@ object FieldTelemetryLogger {
                 put("broadcast_lon", broadcastLon)
             }
         }
-        appendJsonLineAsync(context, obj)
+        enqueueRawFrameLine(context, obj.toString() + "\n", tsMs)
+    }
+
+    internal fun shouldDropDuplicateRawFrame(
+        sensor: String,
+        identifier: String,
+        rawRssiDbm: Int?,
+        tsMs: Long
+    ): Boolean {
+        val key = "${sensor.trim().uppercase(Locale.US)}|${identifier.trim().uppercase(Locale.US)}"
+        synchronized(rawBufferLock) {
+            val prev = rawFrameDedup[key]
+            if (prev != null && prev.rssi == rawRssiDbm && (tsMs - prev.tsMs) in 0L until RAW_FRAME_DEDUP_WINDOW_MS) {
+                return true
+            }
+            rawFrameDedup[key] = RawDedupState(rawRssiDbm, tsMs)
+            if (rawFrameDedup.size > 2_048) {
+                val it = rawFrameDedup.entries.iterator()
+                var removeCount = rawFrameDedup.size - 1_536
+                while (it.hasNext() && removeCount > 0) {
+                    it.next()
+                    it.remove()
+                    removeCount--
+                }
+            }
+            return false
+        }
+    }
+
+    private fun dayStampFor(tsMs: Long): String =
+        SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(tsMs))
+
+    private fun enqueueRawFrameLine(context: Context, line: String, tsMs: Long) {
+        val appContext = context.applicationContext ?: context
+        lastAppContext = appContext
+        val lineBytes = line.toByteArray(Charsets.UTF_8).size.toLong()
+        val dayStamp = dayStampFor(tsMs)
+        var immediateBatch: List<String>? = null
+        synchronized(rawBufferLock) {
+            if (dayStamp != currentRawDayStamp) {
+                currentRawDayStamp = dayStamp
+                dailyRawBytesWritten = 0L
+            }
+            if (dailyRawBytesWritten + lineBytes > MAX_DAILY_RAW_BYTES) {
+                return
+            }
+            dailyRawBytesWritten += lineBytes
+            pendingRawLines.add(line)
+            if (pendingRawLines.size >= RAW_BATCH_MAX_LINES) {
+                immediateBatch = ArrayList(pendingRawLines)
+                pendingRawLines.clear()
+                rawFlushJob?.cancel()
+                rawFlushJob = null
+            } else if (rawFlushJob?.isActive != true) {
+                rawFlushJob = ioScope.launch {
+                    delay(RAW_BATCH_FLUSH_INTERVAL_MS)
+                    flush(appContext)
+                }
+            }
+        }
+        val batch = immediateBatch
+        if (batch != null) {
+            ioScope.launch {
+                writeLinesBatch(appContext, batch, dayStamp)
+            }
+        }
+    }
+
+    /** Flushes all buffered `RAW_FRAME` lines immediately (e.g., on service stop). */
+    fun flush(context: Context? = null) {
+        val appContext = context?.applicationContext ?: context ?: lastAppContext ?: return
+        val batch: List<String>
+        val dayStamp: String
+        synchronized(rawBufferLock) {
+            rawFlushJob?.cancel()
+            rawFlushJob = null
+            if (pendingRawLines.isEmpty()) return
+            batch = ArrayList(pendingRawLines)
+            pendingRawLines.clear()
+            dayStamp = currentRawDayStamp.ifBlank { dayStampFor(System.currentTimeMillis()) }
+        }
+        ioScope.launch {
+            writeLinesBatch(appContext, batch, dayStamp)
+        }
+    }
+
+    /** Synchronous flush for deterministic unit testing. */
+    internal fun flushBlocking(context: Context) {
+        val appContext = context.applicationContext ?: context
+        val batch: List<String>
+        val dayStamp: String
+        synchronized(rawBufferLock) {
+            rawFlushJob?.cancel()
+            rawFlushJob = null
+            if (pendingRawLines.isEmpty()) return
+            batch = ArrayList(pendingRawLines)
+            pendingRawLines.clear()
+            dayStamp = currentRawDayStamp.ifBlank { dayStampFor(System.currentTimeMillis()) }
+        }
+        writeLinesBatch(appContext, batch, dayStamp)
+    }
+
+    internal fun pendingRawCountForTest(): Int = synchronized(rawBufferLock) { pendingRawLines.size }
+
+    internal fun setDailyRawBytesForTest(dayStamp: String, bytes: Long) = synchronized(rawBufferLock) {
+        currentRawDayStamp = dayStamp
+        dailyRawBytesWritten = bytes
+    }
+
+    internal fun resetForTest() = synchronized(rawBufferLock) {
+        rawFlushJob?.cancel()
+        rawFlushJob = null
+        pendingRawLines.clear()
+        rawFrameDedup.clear()
+        currentRawDayStamp = ""
+        dailyRawBytesWritten = 0L
+        lastEvalLoggedAtMs = 0L
+        lastRawWifiBatchAtMs = 0L
+    }
+
+    private fun writeLinesBatch(appContext: Context, lines: List<String>, dayStamp: String) {
+        if (lines.isEmpty()) return
+        runCatching {
+            val dir = getTelemetryDir(appContext)
+            val file = File(dir, "field_telemetry_$dayStamp.jsonl")
+            FileOutputStream(file, true).use { out ->
+                val sb = StringBuilder(lines.size * 160)
+                for (l in lines) sb.append(l)
+                out.write(sb.toString().toByteArray(Charsets.UTF_8))
+            }
+            enforceStorageCap(dir)
+        }
     }
 
     fun getTelemetryDir(context: Context): File {
@@ -571,18 +725,11 @@ object FieldTelemetryLogger {
     }
 
     private fun appendJsonLineAsync(context: Context, obj: JSONObject) {
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: context
         val line = obj.toString() + "\n"
+        val dayStamp = dayStampFor(System.currentTimeMillis())
         ioScope.launch {
-            runCatching {
-                val dir = getTelemetryDir(appContext)
-                val dayStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-                val file = File(dir, "field_telemetry_$dayStamp.jsonl")
-                FileOutputStream(file, true).use { out ->
-                    out.write(line.toByteArray(Charsets.UTF_8))
-                }
-                enforceStorageCap(dir)
-            }
+            writeLinesBatch(appContext, listOf(line), dayStamp)
         }
     }
 

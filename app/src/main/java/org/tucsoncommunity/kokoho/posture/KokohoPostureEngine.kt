@@ -1117,8 +1117,9 @@ object KokohoPostureEngine {
     ): Boolean = KokohoAircraftEvaluator.isAircraftAllowedOnMapByCautionPolicy(context, threat)
     fun isRemoteTrackAllowedOnMapByCautionPolicy(
         context: Context,
-        track: KokohoHubClient.RemoteFlightTrack
-    ): Boolean = KokohoAircraftEvaluator.isRemoteTrackAllowedOnMapByCautionPolicy(context, track)
+        track: KokohoHubClient.RemoteFlightTrack,
+        ledgerMirror: Map<String, EvaluatedThreat>? = null
+    ): Boolean = KokohoAircraftEvaluator.isRemoteTrackAllowedOnMapByCautionPolicy(context, track, ledgerMirror)
     fun prewarmRemoteTracksCautionAsync(
         context: Context,
         tracks: List<KokohoHubClient.RemoteFlightTrack> = KokohoHubClient.cachedFlightTracks()

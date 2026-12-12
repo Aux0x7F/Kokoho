@@ -153,7 +153,7 @@ object NotificationHelper {
             val returningToGreen = titleLine.contains("No threats detected", ignoreCase = true) &&
                 sig != lastNotifiedSignature
             if (!force && !returningToGreen && now - lastNotifyAtMs < 4_500L) return
-            if (!force && sig == lastNotifiedSignature && now - lastNotifyAtMs < 30_000L) return
+            if (!force && sig == lastNotifiedSignature) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             if (!legacyCleanedOnce) {
                 legacyCleanedOnce = true

@@ -28,6 +28,9 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
     var panes: Set<String> = Prefs.viewPanes(activity)
         private set
 
+    var mapHostVisible: Boolean = true
+        private set
+
     val mapShown get() = "map" in panes
     val radarShown get() = "radar" in panes
     val listShown get() = "list" in panes
@@ -62,6 +65,20 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
         Prefs.setViewPanes(activity, value)
         panes = Prefs.viewPanes(activity)
         apply()
+    }
+
+    /**
+     * Pauses the embedded [MapFragment]'s GL renderer and GPS listener whenever the host switches
+     * away from `Tab.MAP`, and resumes cleanly when switching back to `Tab.MAP`.
+     */
+    fun setMapHostVisible(visible: Boolean) {
+        mapHostVisible = visible
+        val current = mapFragment()
+        if (current != null) {
+            current.setHostTabVisible(visible)
+        } else if (visible && mapShown) {
+            applyMap()
+        }
     }
 
     /** Lays the chosen views out; call again after a rotation or a change of mix. */
@@ -124,12 +141,22 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
     private fun applyMap() {
         val fm = activity.supportFragmentManager
         val current = fm.findFragmentByTag(MAP_TAG) as? MapFragment
-        if (mapShown && current == null) {
+        if (mapShown && current == null && mapHostVisible) {
             fm.beginTransaction()
-                .replace(b.previewMapHolder.id, MapFragment.create(android.os.Bundle().apply { putBoolean(MapFragment.ARG_EMBEDDED, true) }), MAP_TAG)
+                .replace(
+                    b.previewMapHolder.id,
+                    MapFragment.create(
+                        android.os.Bundle().apply {
+                            putBoolean(MapFragment.ARG_EMBEDDED, true)
+                            putBoolean(MapFragment.ARG_HOST_VISIBLE, mapHostVisible)
+                        }
+                    ),
+                    MAP_TAG
+                )
                 .runOnCommit {
                     val frag = mapFragment()
                     frag?.setFilter(filter)
+                    frag?.setHostTabVisible(mapHostVisible)
                     pendingFocus?.let { (uuid, lat, lon) ->
                         pendingFocus = null
                         frag?.focusDetectionOnMap(uuid, lat, lon)
@@ -137,9 +164,12 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
                 }
                 .commitAllowingStateLoss()
         } else if (mapShown && current != null) {
-            pendingFocus?.let { (uuid, lat, lon) ->
-                pendingFocus = null
-                current.focusDetectionOnMap(uuid, lat, lon)
+            current.setHostTabVisible(mapHostVisible)
+            if (mapHostVisible) {
+                pendingFocus?.let { (uuid, lat, lon) ->
+                    pendingFocus = null
+                    current.focusDetectionOnMap(uuid, lat, lon)
+                }
             }
         } else if (!mapShown && current != null) {
             // Hidden: the map goes away entirely, so its GPS and downloads stop with it.
@@ -147,13 +177,14 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
         }
     }
 
-    private fun mapFragment() = activity.supportFragmentManager.findFragmentByTag(MAP_TAG) as? MapFragment
+    internal fun mapFragment() = activity.supportFragmentManager.findFragmentByTag(MAP_TAG) as? MapFragment
 
     private var filter = DeviceFilter.ALL
     private var pendingFocus: Triple<String, Double?, Double?>? = null
 
     fun focusEntityOnMap(entityUuid: String, lat: Double?, lon: Double?) {
         pendingFocus = Triple(entityUuid, lat, lon)
+        mapHostVisible = true
         if (!mapShown) {
             setPanes(setOf("map"))
         } else {

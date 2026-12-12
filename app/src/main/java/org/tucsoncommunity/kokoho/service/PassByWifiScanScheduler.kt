@@ -21,8 +21,10 @@ object PassByWifiScanScheduler {
     const val STATIONARY_RESERVE_TOKENS = 2
     /** Reserve 1 token while cruising throttled so BLE/SDR/TPMS vehicle cues can still burst immediately. */
     const val CRUISING_RESERVE_TOKENS = 1
-    /** Minimum spacing between routine stationary polls while throttled. */
+    /** Minimum spacing between routine stationary polls while throttled (2-token stationary reserve caps 2/120s). */
     const val STATIONARY_ROUTINE_MIN_GAP_MS = 15_000L
+    /** Minimum spacing between routine stationary polls while screen-off (pocket power savings). */
+    const val SCREEN_OFF_STATIONARY_MIN_GAP_MS = 45_000L
     /** Minimum spacing between routine cruising scans while throttled (~35-40s) so token #4 stays ready for cues. */
     const val CRUISING_ROUTINE_MIN_GAP_MS = 34_000L
     /** Brisk cruising cadence when Android Wi-Fi scan throttling is turned off. */
@@ -135,12 +137,15 @@ object PassByWifiScanScheduler {
 
     /**
      * Executes a routine background poll:
-     * - Unthrottled (`!isOsThrottled`): runs briskly every `8s` while moving (`>= 4 m/s`) or `12s` stationary.
-     * - Throttled (`isOsThrottled`): paces within Android's 4-per-120s window while preserving cue burst tokens.
+     * - Unthrottled (`!isOsThrottled`): cruises briskly every `8s` while moving (`>= 4 m/s`); paces
+     *   stationary polls (`>= 25s` screen-on, `>= 45s` screen-off) to eliminate pocket radio churn.
+     * - Throttled (`isOsThrottled`): paces within Android's 4-per-120s window (`>= 25s` screen-on,
+     *   `>= 45s` screen-off) while preserving cue burst tokens.
      */
     fun tryRoutinePoll(
         nowMs: Long,
         currentSpeedMps: Double,
+        screenInteractive: Boolean = true,
         startScan: () -> Boolean
     ): Boolean {
         val cruising = currentSpeedMps.isFinite() && currentSpeedMps >= PASS_BY_SPEED_MPS
@@ -149,8 +154,15 @@ object PassByWifiScanScheduler {
             pruneLocked(nowMs)
             val lastScan = activeScanTimestamps.lastOrNull() ?: lastAcceptedScanAtMs.takeIf { it >= 0L }
             val gapSinceLast = if (lastScan != null) nowMs - lastScan else Long.MAX_VALUE
+            if (!screenInteractive && !cruising && lastScan != null && gapSinceLast < SCREEN_OFF_STATIONARY_MIN_GAP_MS) {
+                return false
+            }
             if (!throttled) {
-                val minGap = if (cruising) UNTHROTTLED_CRUISING_MIN_GAP_MS else UNTHROTTLED_STATIONARY_MIN_GAP_MS
+                val minGap = when {
+                    cruising -> UNTHROTTLED_CRUISING_MIN_GAP_MS
+                    screenInteractive -> maxOf(UNTHROTTLED_STATIONARY_MIN_GAP_MS, STATIONARY_ROUTINE_MIN_GAP_MS)
+                    else -> SCREEN_OFF_STATIONARY_MIN_GAP_MS
+                }
                 if (lastScan != null && gapSinceLast < minGap) {
                     return false
                 }
@@ -174,8 +186,15 @@ object PassByWifiScanScheduler {
                         ) {
                             return false
                         }
-                    } else if (gapSinceLast < STATIONARY_ROUTINE_MIN_GAP_MS) {
-                        return false
+                    } else {
+                        val stationaryMinGap = if (screenInteractive) {
+                            STATIONARY_ROUTINE_MIN_GAP_MS
+                        } else {
+                            SCREEN_OFF_STATIONARY_MIN_GAP_MS
+                        }
+                        if (gapSinceLast < stationaryMinGap) {
+                            return false
+                        }
                     }
                 }
             }

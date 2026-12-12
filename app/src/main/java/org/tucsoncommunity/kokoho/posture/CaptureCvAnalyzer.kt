@@ -53,20 +53,29 @@ object CaptureCvAnalyzer {
 
     private const val MODEL_DIR_NAME = "cv_models"
     private const val FILE_MANIFEST = "manifest.json"
+    private const val FILE_PLATE_DET_V3 = "plate_detector_v3_int8.onnx"
     private const val FILE_PLATE_DET = "plate_detector.onnx"
     private const val FILE_PLATE_OCR = "plate_ocr.onnx"
     private const val FILE_PLATE_OCR_CFG = "plate_ocr_config.json"
+    private const val FILE_VEHICLE_MMR_V3 = "vehicle_mmr_v3_int8.onnx"
     private const val FILE_VEHICLE_MMR_V2 = "vehicle_mmr_v2_int8.onnx"
     private const val FILE_VEHICLE_MMR_V1 = "vehicle_mmr_int8.onnx"
     private const val FILE_VEHICLE_CLASSES = "vehicle_classes.txt"
     private const val FILE_VEHICLE_MAKES = "vehicle_makes.txt"
+    private const val FILE_VEHICLE_BODY_TYPES = "vehicle_body_types.txt"
     private const val FILE_SCENE_DET = "scene_detector.onnx"
     private const val FILE_RANGEFINDER = "rangefinder_int8.onnx"
+    private const val FILE_DEPTH_METRIC = "depth_metric_int8.onnx"
     private const val FILE_FACE_DET = "face_detector_yunet.onnx"
     private const val FILE_FACE_PERI = "face_periocular_int8.onnx"
 
     private const val KITTI_REF_FX = 721.5377
     private const val US_PLATE_WIDTH_M = 0.3048
+
+    data class LiveFrameResult(
+        val boxes: List<org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox>,
+        val centerDistanceM: Double? = null
+    )
 
     data class MmrPrediction(
         val make: String,
@@ -155,7 +164,7 @@ object CaptureCvAnalyzer {
         val usedOnnxPack: Boolean = false,
         val detectedEntities: List<DetectedFrameEntity> = emptyList()
     ) {
-        fun badgeSummary(): String {
+        fun badgeSummary(useMetric: Boolean = !org.tucsoncommunity.kokoho.util.Units.imperial): String {
             val parts = ArrayList<String>()
             if (plateText.isNotBlank()) parts += plateText
             val mm = listOf(vehicleMake, vehicleModel).filter { it.isNotBlank() }.joinToString(" ")
@@ -168,8 +177,8 @@ object CaptureCvAnalyzer {
                     dominantColor
                 }
             }
-            estimatedDistanceM?.takeIf { it.isFinite() && it > 0.5 }?.let { d ->
-                parts += String.format(Locale.US, "~%.0fm", d)
+            estimatedDistanceM?.takeIf { it.isFinite() && it > 0.25 }?.let { d ->
+                parts += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.formatHudDistance(d, useMetric)
             }
             val extras = detectedEntities.count { it.kind == "VEHICLE" || it.kind == "PERSON" }
             if (extras > 1) parts += "${extras}x"
@@ -177,64 +186,40 @@ object CaptureCvAnalyzer {
         }
     }
 
-    private data class OcrConfig(
-        val imgHeight: Int = 64,
-        val imgWidth: Int = 128,
-        val maxPlateSlots: Int = 9,
-        val alphabet: String = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_",
-        val padChar: Char = '_'
-    )
-
-    private data class ClassEntry(
-        val make: String,
-        val model: String,
-        val year: String,
-        val bodyType: String,
-        val lengthM: Double = 4.85,
-        val widthM: Double = 1.92,
-        val heightM: Double = 1.65
-    )
-
-    private data class PlateBox(
-        val x1: Int,
-        val y1: Int,
-        val x2: Int,
-        val y2: Int,
-        val score: Float
-    )
-
-    private data class SceneBox(
-        val x1: Float,
-        val y1: Float,
-        val x2: Float,
-        val y2: Float,
-        val score: Float,
-        val cocoClass: Int,
-        val kind: String,
-        val rfCat: Int // 0=car, 1=truck/van, 2=person
-    )
-
     private var cachedOrtEnv: OrtEnvironment? = null
     private var cachedDetSession: OrtSession? = null
     private var cachedOcrSession: OrtSession? = null
     private var cachedMmrSession: OrtSession? = null
     private var cachedSceneSession: OrtSession? = null
     private var cachedRangefinderSession: OrtSession? = null
+    private var cachedDepthSession: OrtSession? = null
+    private var cachedDepthRefHfovDeg: Float = 55f
+    private var cachedDepthCalA: Double = 0.0323
+    private var cachedDepthCalB: Double = 1.993
     private var cachedFaceDetSession: OrtSession? = null
     private var cachedFacePeriSession: OrtSession? = null
-    private var cachedOcrConfig: OcrConfig = OcrConfig()
-    private var cachedClasses: List<ClassEntry> = emptyList()
+    private var cachedOcrConfig: CaptureCvOnnxRunners.OcrConfig = CaptureCvOnnxRunners.OcrConfig()
+    private var cachedClasses: List<CaptureCvOnnxRunners.ClassEntry> = emptyList()
     private var cachedMakes: List<String> = emptyList()
+    private var cachedBodyTypes: List<String> = emptyList()
     private var cachedMmrInputSize: Int = 224
     private var cachedPackStamp: Long = -1L
+    private val livePlateGate = CaptureCvPolicy.LivePlateTemporalGate()
+
+    fun resetLivePlateTemporalGate() {
+        livePlateGate.reset()
+    }
 
     fun modelDir(context: Context): File = File(context.applicationContext.filesDir, MODEL_DIR_NAME)
 
     fun isPackInstalled(context: Context): Boolean {
         val dir = modelDir(context)
-        val hasMmr = File(dir, FILE_VEHICLE_MMR_V2).isFile || File(dir, FILE_VEHICLE_MMR_V1).isFile
+        val hasPlateDet = File(dir, FILE_PLATE_DET_V3).isFile || File(dir, FILE_PLATE_DET).isFile
+        val hasMmr = File(dir, FILE_VEHICLE_MMR_V3).isFile ||
+            File(dir, FILE_VEHICLE_MMR_V2).isFile ||
+            File(dir, FILE_VEHICLE_MMR_V1).isFile
         return File(dir, FILE_MANIFEST).isFile &&
-            File(dir, FILE_PLATE_DET).isFile &&
+            hasPlateDet &&
             File(dir, FILE_PLATE_OCR).isFile &&
             File(dir, FILE_PLATE_OCR_CFG).isFile &&
             hasMmr &&
@@ -248,6 +233,13 @@ object CaptureCvAnalyzer {
             JSONObject(f.readText(Charsets.UTF_8)).optString("pack_version").takeIf { it.isNotBlank() }
         }.getOrNull()
     }
+
+    /** Silently fetches the latest remote `pack_version` from Hub manifest (fast fail offline). */
+    fun fetchRemotePackVersion(context: Context): String? = runCatching {
+        val base = KokohoHubClient.hubUrl(context).trimEnd('/')
+        val bytes = httpGetBytes("$base/v1/models/cv-pack/manifest.json", connectTimeoutMs = 5_000, readTimeoutMs = 8_000)
+        JSONObject(String(bytes, Charsets.UTF_8)).optString("pack_version").trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
 
     /**
      * Dynamically downloads and SHA-256 verifies ALL model & auxiliary files listed in Hub
@@ -321,11 +313,15 @@ object CaptureCvAnalyzer {
         manifestJson.optString("pack_version", "1.6.0-cv2")
     }
 
-    private fun httpGetBytes(urlStr: String): ByteArray {
+    private fun httpGetBytes(
+        urlStr: String,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 120_000
+    ): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 120_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             setRequestProperty("User-Agent", "Kokoho-Android")
         }
         return try {
@@ -353,6 +349,7 @@ object CaptureCvAnalyzer {
         runCatching { cachedMmrSession?.close() }
         runCatching { cachedSceneSession?.close() }
         runCatching { cachedRangefinderSession?.close() }
+        runCatching { cachedDepthSession?.close() }
         runCatching { cachedFaceDetSession?.close() }
         runCatching { cachedFacePeriSession?.close() }
         cachedDetSession = null
@@ -360,11 +357,15 @@ object CaptureCvAnalyzer {
         cachedMmrSession = null
         cachedSceneSession = null
         cachedRangefinderSession = null
+        cachedDepthSession = null
+        cachedDepthRefHfovDeg = 55f
         cachedFaceDetSession = null
         cachedFacePeriSession = null
         cachedClasses = emptyList()
         cachedMakes = emptyList()
+        cachedBodyTypes = emptyList()
         cachedPackStamp = -1L
+        livePlateGate.reset()
     }
 
     fun focalLengthPx(imageWidthPx: Int, effectiveHfovDeg: Float): Double {
@@ -372,6 +373,10 @@ object CaptureCvAnalyzer {
         val halfRad = Math.toRadians(effectiveHfovDeg.toDouble().coerceIn(4.0, 125.0) * 0.5)
         return w / (2.0 * tan(halfRad).coerceAtLeast(1e-4))
     }
+
+    /** Pinhole metric distance from US plate pixel width (0.3048 m), supporting point-blank 1-4 ft shots. */
+    fun estimatePlateDistanceM(plateWidthPx: Double, focalLengthPx: Double): Double =
+        ((US_PLATE_WIDTH_M * focalLengthPx) / plateWidthPx.coerceAtLeast(8.0)).coerceIn(0.35, 90.0)
 
     fun stripExifAndCompressJpeg(
         rawJpegBytes: ByteArray,
@@ -416,46 +421,8 @@ object CaptureCvAnalyzer {
         return baos.toByteArray() to cleanBmp
     }
 
-    fun estimateDominantBodyColor(bitmap: Bitmap): String {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 4 || h <= 4) return ""
-        val x0 = (w * 0.25f).toInt()
-        val x1 = (w * 0.75f).toInt().coerceAtLeast(x0 + 1)
-        val y0 = (h * 0.25f).toInt()
-        val y1 = (h * 0.75f).toInt().coerceAtLeast(y0 + 1)
-        val stepX = max(1, (x1 - x0) / 28)
-        val stepY = max(1, (y1 - y0) / 28)
-        val hsv = FloatArray(3)
-        val counts = HashMap<String, Int>()
-        var y = y0
-        while (y < y1) {
-            var x = x0
-            while (x < x1) {
-                val px = bitmap.getPixel(x, y)
-                Color.colorToHSV(px, hsv)
-                val hue = hsv[0]
-                val sat = hsv[1]
-                val v = hsv[2]
-                val bucket = when {
-                    v < 0.19f -> "Black"
-                    sat < 0.16f && v > 0.76f -> "White"
-                    sat < 0.17f && v > 0.48f -> "Silver"
-                    sat < 0.19f -> "Gray"
-                    hue < 15f || hue >= 342f -> "Red"
-                    hue in 15f..36f -> if (v < 0.45f) "Brown" else "Tan"
-                    hue in 36f..65f -> "Gold"
-                    hue in 65f..162f -> "Green"
-                    hue in 162f..258f -> "Blue"
-                    else -> "Maroon"
-                }
-                counts[bucket] = (counts[bucket] ?: 0) + 1
-                x += stepX
-            }
-            y += stepY
-        }
-        return counts.maxByOrNull { it.value }?.key.orEmpty()
-    }
+    fun estimateDominantBodyColor(bitmap: Bitmap): String =
+        CaptureCvPolicy.estimateDominantBodyColorShadeAware(bitmap)
 
     fun computeFallbackVisualEmbedding(bitmap: Bitmap): FloatArray {
         val small = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
@@ -542,9 +509,12 @@ object CaptureCvAnalyzer {
             val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
             val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
 
-            cachedDetSession = env.createSession(File(dir, FILE_PLATE_DET).absolutePath, opts)
+            val plateDetFile = File(dir, FILE_PLATE_DET_V3).takeIf { it.isFile } ?: File(dir, FILE_PLATE_DET)
+            cachedDetSession = env.createSession(plateDetFile.absolutePath, opts)
             cachedOcrSession = env.createSession(File(dir, FILE_PLATE_OCR).absolutePath, opts)
-            val mmrFile = File(dir, FILE_VEHICLE_MMR_V2).takeIf { it.isFile } ?: File(dir, FILE_VEHICLE_MMR_V1)
+            val mmrFile = File(dir, FILE_VEHICLE_MMR_V3).takeIf { it.isFile }
+                ?: File(dir, FILE_VEHICLE_MMR_V2).takeIf { it.isFile }
+                ?: File(dir, FILE_VEHICLE_MMR_V1)
             cachedMmrSession = env.createSession(mmrFile.absolutePath, opts)
             val mmrInfo = cachedMmrSession?.inputInfo?.values?.firstOrNull()?.info as? TensorInfo
             cachedMmrInputSize = mmrInfo?.shape?.getOrNull(2)?.toInt()?.takeIf { it in 128..384 } ?: 224
@@ -555,15 +525,35 @@ object CaptureCvAnalyzer {
             File(dir, FILE_RANGEFINDER).takeIf { it.isFile }?.let {
                 cachedRangefinderSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
             }
+            File(dir, FILE_DEPTH_METRIC).takeIf { it.isFile }?.let {
+                cachedDepthSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
+            }
             File(dir, FILE_FACE_DET).takeIf { it.isFile }?.let {
                 cachedFaceDetSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
             }
             File(dir, FILE_FACE_PERI).takeIf { it.isFile }?.let {
                 cachedFacePeriSession = runCatching { env.createSession(it.absolutePath, opts) }.getOrNull()
             }
+            val manifestJson = runCatching {
+                JSONObject(File(dir, FILE_MANIFEST).readText(Charsets.UTF_8))
+            }.getOrNull()
+            val depthMeta = manifestJson?.optJSONObject("models")?.optJSONObject("depth_metric")
+            cachedDepthRefHfovDeg = depthMeta
+                ?.optDouble("ref_hfov_deg", 55.0)
+                ?.takeIf { it.isFinite() && it >= 0.0 }
+                ?.toFloat()
+                ?: 55f
+            cachedDepthCalA = depthMeta
+                ?.optDouble("cal_a", 0.0323)
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?: 0.0323
+            cachedDepthCalB = depthMeta
+                ?.optDouble("cal_b", 1.993)
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?: 1.993
 
             val cfgJson = JSONObject(File(dir, FILE_PLATE_OCR_CFG).readText(Charsets.UTF_8))
-            cachedOcrConfig = OcrConfig(
+            cachedOcrConfig = CaptureCvOnnxRunners.OcrConfig(
                 imgHeight = cfgJson.optInt("img_height", 64),
                 imgWidth = cfgJson.optInt("img_width", 128),
                 maxPlateSlots = cfgJson.optInt("max_plate_slots", 9),
@@ -574,7 +564,7 @@ object CaptureCvAnalyzer {
                 .mapNotNull { line ->
                     val parts = line.split('|')
                     if (parts.size >= 4) {
-                        ClassEntry(
+                        CaptureCvOnnxRunners.ClassEntry(
                             make = parts[0].trim(),
                             model = parts[1].trim(),
                             year = parts[2].trim(),
@@ -586,6 +576,17 @@ object CaptureCvAnalyzer {
                     } else null
                 }
             cachedMakes = File(dir, FILE_VEHICLE_MAKES).takeIf { it.isFile }
+                ?.readLines(Charsets.UTF_8)
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+            val bodyTypesFileName = manifestJson?.optJSONObject("models")
+                ?.optJSONObject("vehicle_mmr")
+                ?.optString("body_types_file")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: FILE_VEHICLE_BODY_TYPES
+            cachedBodyTypes = File(dir, bodyTypesFileName).takeIf { it.isFile }
                 ?.readLines(Charsets.UTF_8)
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
@@ -602,53 +603,236 @@ object CaptureCvAnalyzer {
         context: Context,
         bitmap: Bitmap,
         effectiveHfovDeg: Float
-    ): List<org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox> {
-        if (!ensureOnnxSessions(context)) return emptyList()
-        val env = cachedOrtEnv ?: return emptyList()
+    ): List<org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox> =
+        analyzeLivePreviewFrameDetailed(context, bitmap, effectiveHfovDeg).boxes
+
+    /**
+     * Full live viewfinder pass:
+     * 1. Runs `scene_detector` (YOLOX-Nano) upright first.
+     * 2. Runs optional `depth_metric_int8.onnx` for center 8% crosshair median + lower-30% box depth.
+     * 3. Runs two-stage Vehicle-ROI ALPR cascade (+ strict close-up tailgate fallback) + 2-frame
+     *    temporal persistence filter with live OCR plate text.
+     */
+    fun analyzeLivePreviewFrameDetailed(
+        context: Context,
+        bitmap: Bitmap,
+        effectiveHfovDeg: Float
+    ): LiveFrameResult {
+        if (!ensureOnnxSessions(context)) return LiveFrameResult(emptyList(), null)
+        val env = cachedOrtEnv ?: return LiveFrameResult(emptyList(), null)
         val w = bitmap.width.coerceAtLeast(1).toFloat()
         val h = bitmap.height.coerceAtLeast(1).toFloat()
         val fPx = focalLengthPx(bitmap.width, effectiveHfovDeg)
         val out = ArrayList<org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox>()
 
-        cachedSceneSession?.let { sceneSess ->
-            val objs = runCatching { detectSceneObjects(env, sceneSess, bitmap) }.getOrDefault(emptyList())
-            for (o in objs.take(6)) {
-                val rf = cachedRangefinderSession?.let { rfSess ->
-                    runCatching { predictRangefinder(env, rfSess, bitmap, o, fPx) }.getOrNull()
-                }
-                val lbl = when (o.kind) {
-                    "PERSON" -> "Person"
-                    "AIRCRAFT" -> "Aircraft"
-                    else -> if (o.rfCat == 1) "Truck/SUV" else "Vehicle"
-                }
-                out += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
-                    x1Norm = (o.x1 / w).coerceIn(0f, 1f),
-                    y1Norm = (o.y1 / h).coerceIn(0f, 1f),
-                    x2Norm = (o.x2 / w).coerceIn(0f, 1f),
-                    y2Norm = (o.y2 / h).coerceIn(0f, 1f),
-                    kind = o.kind,
-                    label = lbl,
-                    distanceM = rf?.first
+        val depthMap = cachedDepthSession?.let { depthSess ->
+            runCatching {
+                CaptureCvOnnxRunners.runMetricDepth(env, depthSess, bitmap, effectiveHfovDeg, cachedDepthRefHfovDeg)
+            }.getOrNull()
+        }
+        var centerDistanceM: Double? = depthMap?.let { dm ->
+            CaptureCvPolicy.sampleCenterPatchMedianM(
+                dm.data,
+                dm.width,
+                dm.height,
+                dm.depthScale,
+                cachedDepthCalA,
+                cachedDepthCalB
+            )
+        }
+
+        // Stage 1: Upright scene detector first
+        val sceneObjs = cachedSceneSession?.let { sceneSess ->
+            runCatching { CaptureCvOnnxRunners.detectSceneObjects(env, sceneSess, bitmap) }.getOrDefault(emptyList())
+        }.orEmpty()
+
+        for (o in sceneObjs.take(6)) {
+            val x1n = (o.x1 / w).coerceIn(0f, 1f)
+            val y1n = (o.y1 / h).coerceIn(0f, 1f)
+            val x2n = (o.x2 / w).coerceIn(0f, 1f)
+            val y2n = (o.y2 / h).coerceIn(0f, 1f)
+            val depthDist = depthMap?.let { dm ->
+                CaptureCvPolicy.sampleBoxInteriorMedianM(
+                    dm.data,
+                    dm.width,
+                    dm.height,
+                    x1n,
+                    y1n,
+                    x2n,
+                    y2n,
+                    dm.depthScale,
+                    cachedDepthCalA,
+                    cachedDepthCalB,
+                    dm.cropX0Norm,
+                    dm.cropY0Norm,
+                    dm.cropWNorm,
+                    dm.cropHNorm
                 )
             }
+            val distM = depthDist ?: cachedRangefinderSession?.let { rfSess ->
+                runCatching { CaptureCvOnnxRunners.predictRangefinder(env, rfSess, bitmap, o, fPx).first }.getOrNull()
+            }
+            val lbl = when (o.kind) {
+                "PERSON" -> "Person"
+                "AIRCRAFT" -> "Aircraft"
+                else -> if (o.cocoClass == 5 || o.cocoClass == 7) "Truck/Van" else "Vehicle"
+            }
+            out += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
+                x1Norm = x1n,
+                y1Norm = y1n,
+                x2Norm = x2n,
+                y2Norm = y2n,
+                kind = o.kind,
+                label = lbl,
+                distanceM = distM
+            )
         }
+
+        // Stage 2: Two-stage Vehicle-ROI ALPR cascade (+ strict close-up tailgate exception)
         cachedDetSession?.let { plateDet ->
-            val pb = runCatching { detectPlateBox(env, plateDet, bitmap) }.getOrNull()
-            if (pb != null) {
-                val pw = (pb.x2 - pb.x1).coerceAtLeast(1).toDouble()
-                val dPlate = ((US_PLATE_WIDTH_M * fPx) / pw).coerceIn(1.5, 90.0)
+            val ocrSess = cachedOcrSession
+            val vehicleBoxes = sceneObjs.filter { it.kind == "VEHICLE" }
+            val hasAnyPerson = sceneObjs.any { it.kind == "PERSON" }
+            val rawPlateCands = ArrayList<CaptureCvPolicy.LivePlateCandidate>()
+
+            if (vehicleBoxes.isNotEmpty()) {
+                for (veh in vehicleBoxes.take(4)) {
+                    val cropRect = CaptureCvPolicy.cropRectWithMargin(
+                        bitmap.width,
+                        bitmap.height,
+                        veh.x1.toInt(),
+                        veh.y1.toInt(),
+                        veh.x2.toInt(),
+                        veh.y2.toInt(),
+                        0.06f,
+                        0.06f
+                    )
+                    val crop = Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
+                    val localPb = runCatching { CaptureCvOnnxRunners.detectPlateBox(env, plateDet, crop) }.getOrNull()
+                    if (crop !== bitmap) crop.recycle()
+                    if (localPb != null) {
+                        val gx1 = (cropRect.left + localPb.x1).coerceIn(0, bitmap.width - 2)
+                        val gy1 = (cropRect.top + localPb.y1).coerceIn(0, bitmap.height - 2)
+                        val gx2 = (cropRect.left + localPb.x2).coerceIn(gx1 + 2, bitmap.width)
+                        val gy2 = (cropRect.top + localPb.y2).coerceIn(gy1 + 2, bitmap.height)
+                        if (CaptureCvPolicy.isValidVehicleRoiPlate(gx1, gy1, gx2, gy2, localPb.score)) {
+                            var txt = ""
+                            var conf = 0f
+                            if (ocrSess != null) {
+                                val pCrop = CaptureCvOnnxRunners.cropWithMargin(bitmap, gx1, gy1, gx2, gy2, 0.08f, 0.10f)
+                                val pair = runCatching { CaptureCvOnnxRunners.runPlateOcr(env, ocrSess, cachedOcrConfig, pCrop) }.getOrNull()
+                                if (pCrop !== bitmap) pCrop.recycle()
+                                if (pair != null && pair.first.length in 4..8 && pair.second >= 0.50f) {
+                                    txt = pair.first
+                                    conf = pair.second
+                                }
+                            }
+                            val pw = (gx2 - gx1).coerceAtLeast(1).toDouble()
+                            val dPlate = estimatePlateDistanceM(pw, fPx)
+                            rawPlateCands += CaptureCvPolicy.LivePlateCandidate(
+                                x1Norm = (gx1 / w).coerceIn(0f, 1f),
+                                y1Norm = (gy1 / h).coerceIn(0f, 1f),
+                                x2Norm = (gx2 / w).coerceIn(0f, 1f),
+                                y2Norm = (gy2 / h).coerceIn(0f, 1f),
+                                score = localPb.score,
+                                plateText = txt,
+                                ocrConfidence = conf,
+                                distanceM = dPlate
+                            )
+                        }
+                    }
+                }
+            } else if (cachedSceneSession != null) {
+                // Close-up tailgate exception (2-4 ft behind bumper, zero PERSON boxes)
+                if (!hasAnyPerson && ocrSess != null) {
+                    val pb = runCatching { CaptureCvOnnxRunners.detectPlateBox(env, plateDet, bitmap) }.getOrNull()
+                    if (pb != null) {
+                        val pCrop = CaptureCvOnnxRunners.cropWithMargin(bitmap, pb.x1, pb.y1, pb.x2, pb.y2, 0.08f, 0.10f)
+                        val pair = runCatching { CaptureCvOnnxRunners.runPlateOcr(env, ocrSess, cachedOcrConfig, pCrop) }.getOrNull()
+                        if (pCrop !== bitmap) pCrop.recycle()
+                        val txt = pair?.first.orEmpty()
+                        val conf = pair?.second ?: 0f
+                        if (CaptureCvPolicy.isValidCloseUpTailgatePlate(
+                                pb.x1, pb.y1, pb.x2, pb.y2, pb.score,
+                                bitmap.width, hasAnyVehicle = false, hasAnyPerson = false,
+                                ocrText = txt, ocrConf = conf
+                            )
+                        ) {
+                            val pw = (pb.x2 - pb.x1).coerceAtLeast(1).toDouble()
+                            rawPlateCands += CaptureCvPolicy.LivePlateCandidate(
+                                x1Norm = (pb.x1 / w).coerceIn(0f, 1f),
+                                y1Norm = (pb.y1 / h).coerceIn(0f, 1f),
+                                x2Norm = (pb.x2 / w).coerceIn(0f, 1f),
+                                y2Norm = (pb.y2 / h).coerceIn(0f, 1f),
+                                score = pb.score,
+                                plateText = txt,
+                                ocrConfidence = conf,
+                                distanceM = estimatePlateDistanceM(pw, fPx)
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Legacy cv1 fallback when scene_detector is absent
+                val pb = runCatching { CaptureCvOnnxRunners.detectPlateBox(env, plateDet, bitmap) }.getOrNull()
+                if (pb != null && CaptureCvPolicy.isValidVehicleRoiPlate(pb.x1, pb.y1, pb.x2, pb.y2, pb.score)) {
+                    var txt = ""
+                    var conf = 0f
+                    if (ocrSess != null) {
+                        val pCrop = CaptureCvOnnxRunners.cropWithMargin(bitmap, pb.x1, pb.y1, pb.x2, pb.y2, 0.08f, 0.10f)
+                        val pair = runCatching { CaptureCvOnnxRunners.runPlateOcr(env, ocrSess, cachedOcrConfig, pCrop) }.getOrNull()
+                        if (pCrop !== bitmap) pCrop.recycle()
+                        if (pair != null && pair.first.length in 4..8 && pair.second >= 0.55f) {
+                            txt = pair.first
+                            conf = pair.second
+                        }
+                    }
+                    val pw = (pb.x2 - pb.x1).coerceAtLeast(1).toDouble()
+                    rawPlateCands += CaptureCvPolicy.LivePlateCandidate(
+                        x1Norm = (pb.x1 / w).coerceIn(0f, 1f),
+                        y1Norm = (pb.y1 / h).coerceIn(0f, 1f),
+                        x2Norm = (pb.x2 / w).coerceIn(0f, 1f),
+                        y2Norm = (pb.y2 / h).coerceIn(0f, 1f),
+                        score = pb.score,
+                        plateText = txt,
+                        ocrConfidence = conf,
+                        distanceM = estimatePlateDistanceM(pw, fPx)
+                    )
+                }
+            }
+
+            val persistedPlates = livePlateGate.filter(rawPlateCands)
+            for (pl in persistedPlates) {
+                val pillLabel = if (pl.plateText.length in 4..8 && pl.ocrConfidence >= 0.55f) {
+                    pl.plateText
+                } else {
+                    "Plate"
+                }
                 out += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
-                    x1Norm = (pb.x1 / w).coerceIn(0f, 1f),
-                    y1Norm = (pb.y1 / h).coerceIn(0f, 1f),
-                    x2Norm = (pb.x2 / w).coerceIn(0f, 1f),
-                    y2Norm = (pb.y2 / h).coerceIn(0f, 1f),
+                    x1Norm = pl.x1Norm,
+                    y1Norm = pl.y1Norm,
+                    x2Norm = pl.x2Norm,
+                    y2Norm = pl.y2Norm,
                     kind = "PLATE",
-                    label = "Plate",
-                    distanceM = dPlate
+                    label = pillLabel,
+                    distanceM = pl.distanceM
                 )
             }
         }
-        return out
+
+        // Fallback center distance when depth_metric_int8.onnx is not yet installed:
+        // populate whenever a detected vehicle/person/plate box overlaps center reticle (0.5, 0.5)
+        if (centerDistanceM == null) {
+            centerDistanceM = org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.resolveCenterDistanceM(
+                explicitCenterDistanceM = null,
+                boxes = out,
+                frameW = bitmap.width,
+                frameH = bitmap.height,
+                viewW = bitmap.width.toFloat(),
+                viewH = bitmap.height.toFloat()
+            )
+        }
+        return LiveFrameResult(out, centerDistanceM)
     }
 
     /**
@@ -727,92 +911,194 @@ object CaptureCvAnalyzer {
             if (env != null && det != null && ocr != null && mmr != null) {
                 usedOnnx = true
 
-                // 1. ALPR (Plate Detect -> exact pixel width + OCR)
-                var plateBox: PlateBox? = null
-                runCatching {
-                    plateBox = detectPlateBox(env, det, bitmap)
-                    val pb = plateBox
-                    if (pb != null) {
-                        plateWidthPx = (pb.x2 - pb.x1).coerceAtLeast(1).toDouble()
-                        val crop = cropWithMargin(bitmap, pb.x1, pb.y1, pb.x2, pb.y2, 0.08f, 0.10f)
-                        val (txt, conf) = runPlateOcr(env, ocr, cachedOcrConfig, crop)
-                        if (crop !== bitmap) crop.recycle()
-                        if (txt.length in 3..9 && conf >= 0.42f) {
-                            plateText = txt
-                            plateConf = conf
+                // Stage 1: Upright multi-entity Scene Detector + optional dense metric depth
+                val sceneObjs = cachedSceneSession?.let { s ->
+                    runCatching { CaptureCvOnnxRunners.detectSceneObjects(env, s, bitmap) }.getOrDefault(emptyList())
+                }.orEmpty()
+                val depthMap = cachedDepthSession?.let { depthSess ->
+                    runCatching {
+                        CaptureCvOnnxRunners.runMetricDepth(env, depthSess, bitmap, effectiveHfovDeg, cachedDepthRefHfovDeg)
+                    }.getOrNull()
+                }
+                val hasSceneModel = cachedSceneSession != null
+                val hasAnyPerson = sceneObjs.any { it.kind == "PERSON" }
+
+                var plateIdx = 0
+                fun recordPlateCandidate(
+                    gx1: Int,
+                    gy1: Int,
+                    gx2: Int,
+                    gy2: Int,
+                    detScore: Float,
+                    parentDetId: String?,
+                    txt: String,
+                    conf: Float
+                ) {
+                    val pw = (gx2 - gx1).coerceAtLeast(1).toDouble()
+                    val dPlate = estimatePlateDistanceM(pw, fPx)
+                    val cleanTxt = if (txt.length in 4..8 && conf >= 0.42f) txt else ""
+                    val cleanConf = if (cleanTxt.isNotEmpty()) conf else 0f
+                    detectedEntities += DetectedFrameEntity(
+                        detId = "pl-${plateIdx++}",
+                        kind = "PLATE",
+                        x1Norm = (gx1 / w).coerceIn(0f, 1f),
+                        y1Norm = (gy1 / h).coerceIn(0f, 1f),
+                        x2Norm = (gx2 / w).coerceIn(0f, 1f),
+                        y2Norm = (gy2 / h).coerceIn(0f, 1f),
+                        confidence = detScore,
+                        parentDetId = parentDetId,
+                        rangefinderM = dPlate,
+                        rangefinderSigmaM = max(0.35, dPlate * 0.18),
+                        plateWidthPx = pw,
+                        plateText = cleanTxt,
+                        plateConfidence = cleanConf
+                    )
+                    if (cleanConf > plateConf || (plateText.isBlank() && plateWidthPx == null)) {
+                        if (cleanTxt.isNotBlank()) {
+                            plateText = cleanTxt
+                            plateConf = cleanConf
                         }
-                        val dPlate = ((US_PLATE_WIDTH_M * fPx) / plateWidthPx!!.coerceAtLeast(8.0)).coerceIn(1.5, 90.0)
+                        plateWidthPx = pw
                         estDistM = dPlate
-                        estDistSigM = max(1.8, dPlate * 0.18)
-                        detectedEntities += DetectedFrameEntity(
-                            detId = "pl-0",
-                            kind = "PLATE",
-                            x1Norm = (pb.x1 / w).coerceIn(0f, 1f),
-                            y1Norm = (pb.y1 / h).coerceIn(0f, 1f),
-                            x2Norm = (pb.x2 / w).coerceIn(0f, 1f),
-                            y2Norm = (pb.y2 / h).coerceIn(0f, 1f),
-                            confidence = pb.score,
-                            plateWidthPx = plateWidthPx,
-                            plateText = plateText,
-                            plateConfidence = plateConf
-                        )
+                        estDistSigM = max(0.35, dPlate * 0.18)
                     }
                 }
 
-                // 2. Multi-entity Scene Detector + LiDAR Metric Rangefinder + per-vehicle MMR
-                val sceneObjs = cachedSceneSession?.let { s ->
-                    runCatching { detectSceneObjects(env, s, bitmap) }.getOrDefault(emptyList())
-                }.orEmpty()
-
+                // Stage 2: Per-entity MMR + Vehicle-ROI ALPR cascade
+                var vehIdx = 0
+                var personIdx = 0
+                var airIdx = 0
+                var bestVehicleArea = 0f
+                var primaryVehicleColor = ""
                 if (sceneObjs.isNotEmpty()) {
-                    var vehIdx = 0
-                    var personIdx = 0
-                    var airIdx = 0
                     for (o in sceneObjs.take(8)) {
-                        val rfPred = cachedRangefinderSession?.let { rfSess ->
-                            runCatching { predictRangefinder(env, rfSess, bitmap, o, fPx) }.getOrNull()
+                        val x1n = (o.x1 / w).coerceIn(0f, 1f)
+                        val y1n = (o.y1 / h).coerceIn(0f, 1f)
+                        val x2n = (o.x2 / w).coerceIn(0f, 1f)
+                        val y2n = (o.y2 / h).coerceIn(0f, 1f)
+                        val depthDist = depthMap?.let { dm ->
+                            CaptureCvPolicy.sampleBoxInteriorMedianM(
+                                dm.data,
+                                dm.width,
+                                dm.height,
+                                x1n,
+                                y1n,
+                                x2n,
+                                y2n,
+                                dm.depthScale,
+                                cachedDepthCalA,
+                                cachedDepthCalB,
+                                dm.cropX0Norm,
+                                dm.cropY0Norm,
+                                dm.cropWNorm,
+                                dm.cropHNorm
+                            )
+                        }
+                        val rfPred = if (depthDist != null) {
+                            depthDist to max(0.4, depthDist * 0.15)
+                        } else {
+                            cachedRangefinderSession?.let { rfSess ->
+                                runCatching { CaptureCvOnnxRunners.predictRangefinder(env, rfSess, bitmap, o, fPx) }.getOrNull()
+                            }
                         }
                         when (o.kind) {
                             "VEHICLE" -> {
-                                val crop = cropWithMargin(bitmap, o.x1.toInt(), o.y1.toInt(), o.x2.toInt(), o.y2.toInt(), 0.06f, 0.06f)
+                                val cropRect = CaptureCvPolicy.cropRectWithMargin(
+                                    bitmap.width,
+                                    bitmap.height,
+                                    o.x1.toInt(),
+                                    o.y1.toInt(),
+                                    o.x2.toInt(),
+                                    o.y2.toInt(),
+                                    0.06f,
+                                    0.06f
+                                )
+                                val crop = Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
                                 val vehColor = estimateDominantBodyColor(crop)
-                                val mmrRes = runCatching { runVehicleMmr(env, mmr, cachedClasses, cachedMakes, crop) }.getOrNull()
+                                val mmrRes = runCatching {
+                                    CaptureCvOnnxRunners.runVehicleMmr(
+                                        env, mmr, cachedMmrInputSize, cachedClasses, cachedMakes, cachedBodyTypes, crop
+                                    )
+                                }.getOrNull()
+                                val localPb = runCatching { CaptureCvOnnxRunners.detectPlateBox(env, det, crop) }.getOrNull()
                                 if (crop !== bitmap) crop.recycle()
-                                val best = mmrRes?.preds?.firstOrNull()
+
+                                val decision = CaptureCvPolicy.resolveHierarchicalMmrDecision(
+                                    preds = mmrRes?.preds.orEmpty(),
+                                    makeConf = mmrRes?.makeConfidence ?: 0f,
+                                    bestMake = mmrRes?.bestMake.orEmpty(),
+                                    bodyConf = mmrRes?.bodyConfidence ?: 0f,
+                                    bestBodyType = mmrRes?.bestBodyType.orEmpty(),
+                                    yoloxCocoClass = o.cocoClass
+                                )
+                                if (decision.rejectedAsBackground) continue
+
                                 val detId = "veh-${vehIdx++}"
+                                var vehPlateText = ""
+                                var vehPlateConf = 0f
+                                var vehPlateWidthPx: Double? = null
+                                if (localPb != null) {
+                                    val gx1 = (cropRect.left + localPb.x1).coerceIn(0, bitmap.width - 2)
+                                    val gy1 = (cropRect.top + localPb.y1).coerceIn(0, bitmap.height - 2)
+                                    val gx2 = (cropRect.left + localPb.x2).coerceIn(gx1 + 2, bitmap.width)
+                                    val gy2 = (cropRect.top + localPb.y2).coerceIn(gy1 + 2, bitmap.height)
+                                    if (CaptureCvPolicy.isValidVehicleRoiPlate(gx1, gy1, gx2, gy2, localPb.score)) {
+                                        val pCrop = CaptureCvOnnxRunners.cropWithMargin(bitmap, gx1, gy1, gx2, gy2, 0.08f, 0.10f)
+                                        val (txt, conf) = runCatching {
+                                            CaptureCvOnnxRunners.runPlateOcr(env, ocr, cachedOcrConfig, pCrop)
+                                        }.getOrDefault("" to 0f)
+                                        if (pCrop !== bitmap) pCrop.recycle()
+                                        recordPlateCandidate(gx1, gy1, gx2, gy2, localPb.score, detId, txt, conf)
+                                        if (txt.length in 4..8 && conf >= 0.42f) {
+                                            vehPlateText = txt
+                                            vehPlateConf = conf
+                                        }
+                                        vehPlateWidthPx = (gx2 - gx1).coerceAtLeast(1).toDouble()
+                                    }
+                                }
+
                                 val ent = DetectedFrameEntity(
                                     detId = detId,
                                     kind = "VEHICLE",
-                                    x1Norm = (o.x1 / w).coerceIn(0f, 1f),
-                                    y1Norm = (o.y1 / h).coerceIn(0f, 1f),
-                                    x2Norm = (o.x2 / w).coerceIn(0f, 1f),
-                                    y2Norm = (o.y2 / h).coerceIn(0f, 1f),
+                                    x1Norm = x1n,
+                                    y1Norm = y1n,
+                                    x2Norm = x2n,
+                                    y2Norm = y2n,
                                     confidence = o.score,
                                     rangefinderM = rfPred?.first,
                                     rangefinderSigmaM = rfPred?.second,
-                                    vehicleMake = best?.make.orEmpty(),
-                                    vehicleModel = best?.model.orEmpty(),
-                                    vehicleYearRange = best?.year.orEmpty(),
-                                    vehicleYearEst = mmrRes?.yearEst,
-                                    vehicleBodyType = best?.bodyType.orEmpty(),
+                                    plateWidthPx = vehPlateWidthPx,
+                                    plateText = vehPlateText,
+                                    plateConfidence = vehPlateConf,
+                                    vehicleMake = decision.make,
+                                    vehicleModel = decision.model,
+                                    vehicleYearRange = decision.year,
+                                    vehicleYearEst = if (decision.year.isNotBlank()) mmrRes?.yearEst else null,
+                                    vehicleBodyType = decision.bodyType,
                                     vehicleColor = vehColor,
-                                    vehicleWidthM = best?.widthM,
-                                    mmrConfidence = best?.confidence ?: 0f,
-                                    makeConfidence = mmrRes?.makeConfidence ?: (best?.confidence ?: 0f),
+                                    vehicleWidthM = decision.widthM,
+                                    mmrConfidence = decision.mmrConfidence,
+                                    makeConfidence = decision.makeConfidence,
                                     embedding128 = mmrRes?.embedding
                                 )
                                 detectedEntities += ent
-                                // Promote strongest/most-central vehicle to primary summary fields
-                                if (best != null && (best.confidence > mmrConf || make.isBlank())) {
-                                    make = best.make
-                                    model = best.model
-                                    year = best.year
-                                    bodyType = best.bodyType
-                                    mmrConf = best.confidence
-                                    makeConf = ent.makeConfidence
-                                    topPreds = mmrRes.preds
-                                    emb = mmrRes.embedding
-                                    if (rfPred != null) {
+                                val area = (x2n - x1n) * (y2n - y1n)
+                                if (area > bestVehicleArea && vehColor.isNotBlank()) {
+                                    bestVehicleArea = area
+                                    primaryVehicleColor = vehColor
+                                }
+                                val shouldPromote = (decision.make.isNotBlank() && (make.isBlank() || decision.mmrConfidence > mmrConf)) ||
+                                    (make.isBlank() && bodyType.isBlank() && decision.bodyType.isNotBlank())
+                                if (shouldPromote) {
+                                    make = decision.make
+                                    model = decision.model
+                                    year = decision.year
+                                    bodyType = decision.bodyType
+                                    mmrConf = decision.mmrConfidence
+                                    makeConf = decision.makeConfidence
+                                    topPreds = mmrRes?.preds.orEmpty()
+                                    emb = mmrRes?.embedding
+                                    if (rfPred != null && estDistM == null) {
                                         estDistM = rfPred.first
                                         estDistSigM = rfPred.second
                                     }
@@ -824,8 +1110,8 @@ object CaptureCvAnalyzer {
                                 var pPeri: FloatArray? = null
                                 cachedFacePeriSession?.let { fpSess ->
                                     runCatching {
-                                        val headCrop = cropUpperHeadRegion(bitmap, o)
-                                        val pair = runFacePeriocular(env, fpSess, headCrop)
+                                        val headCrop = CaptureCvOnnxRunners.cropUpperHeadRegion(bitmap, o)
+                                        val pair = CaptureCvOnnxRunners.runFacePeriocular(env, fpSess, headCrop)
                                         if (headCrop !== bitmap) headCrop.recycle()
                                         pFull = pair.first
                                         pPeri = pair.second
@@ -835,10 +1121,10 @@ object CaptureCvAnalyzer {
                                 detectedEntities += DetectedFrameEntity(
                                     detId = detId,
                                     kind = "PERSON",
-                                    x1Norm = (o.x1 / w).coerceIn(0f, 1f),
-                                    y1Norm = (o.y1 / h).coerceIn(0f, 1f),
-                                    x2Norm = (o.x2 / w).coerceIn(0f, 1f),
-                                    y2Norm = (o.y2 / h).coerceIn(0f, 1f),
+                                    x1Norm = x1n,
+                                    y1Norm = y1n,
+                                    x2Norm = x2n,
+                                    y2Norm = y2n,
                                     confidence = o.score,
                                     rangefinderM = rfPred?.first,
                                     rangefinderSigmaM = rfPred?.second,
@@ -850,10 +1136,10 @@ object CaptureCvAnalyzer {
                                 detectedEntities += DetectedFrameEntity(
                                     detId = "air-${airIdx++}",
                                     kind = "AIRCRAFT",
-                                    x1Norm = (o.x1 / w).coerceIn(0f, 1f),
-                                    y1Norm = (o.y1 / h).coerceIn(0f, 1f),
-                                    x2Norm = (o.x2 / w).coerceIn(0f, 1f),
-                                    y2Norm = (o.y2 / h).coerceIn(0f, 1f),
+                                    x1Norm = x1n,
+                                    y1Norm = y1n,
+                                    x2Norm = x2n,
+                                    y2Norm = y2n,
                                     confidence = o.score
                                 )
                             }
@@ -861,32 +1147,68 @@ object CaptureCvAnalyzer {
                     }
                 }
 
-                // Fallback full-frame MMR only when scene detector is absent (cv1), a plate was detected
-                // on a tight crop, or a tight full-frame vehicle closeup clears a strict confidence gate.
-                val hasSceneModel = cachedSceneSession != null
+                // Close-up tailgate exception (when YOLOX finds no VEHICLE and no PERSON) or legacy cv1 ALPR
+                val hasAnyVehicle = sceneObjs.any { it.kind == "VEHICLE" }
+                if (!hasAnyVehicle) {
+                    runCatching {
+                        if (hasSceneModel) {
+                            if (!hasAnyPerson) {
+                                val pb = CaptureCvOnnxRunners.detectPlateBox(env, det, bitmap)
+                                if (pb != null) {
+                                    val pCrop = CaptureCvOnnxRunners.cropWithMargin(bitmap, pb.x1, pb.y1, pb.x2, pb.y2, 0.08f, 0.10f)
+                                    val (txt, conf) = CaptureCvOnnxRunners.runPlateOcr(env, ocr, cachedOcrConfig, pCrop)
+                                    if (pCrop !== bitmap) pCrop.recycle()
+                                    if (CaptureCvPolicy.isValidCloseUpTailgatePlate(
+                                            pb.x1, pb.y1, pb.x2, pb.y2, pb.score,
+                                            bitmap.width, hasAnyVehicle = false, hasAnyPerson = false,
+                                            ocrText = txt, ocrConf = conf
+                                        )
+                                    ) {
+                                        recordPlateCandidate(pb.x1, pb.y1, pb.x2, pb.y2, pb.score, null, txt, conf)
+                                    }
+                                }
+                            }
+                        } else {
+                            val pb = CaptureCvOnnxRunners.detectPlateBox(env, det, bitmap)
+                            if (pb != null && CaptureCvPolicy.isValidVehicleRoiPlate(pb.x1, pb.y1, pb.x2, pb.y2, pb.score)) {
+                                val pCrop = CaptureCvOnnxRunners.cropWithMargin(bitmap, pb.x1, pb.y1, pb.x2, pb.y2, 0.08f, 0.10f)
+                                val (txt, conf) = CaptureCvOnnxRunners.runPlateOcr(env, ocr, cachedOcrConfig, pCrop)
+                                if (pCrop !== bitmap) pCrop.recycle()
+                                recordPlateCandidate(pb.x1, pb.y1, pb.x2, pb.y2, pb.score, null, txt, conf)
+                            }
+                        }
+                    }
+                }
+
+                // Fallback full-frame MMR only when scene detector is absent (cv1), a verified plate was
+                // detected on a close-up tailgate, or scene is empty of persons, gated by hierarchical abstention.
                 val allowFullFrameMmr = make.isBlank() && (
                     !hasSceneModel ||
                         plateText.isNotBlank() ||
-                        sceneObjs.isEmpty()
+                        (sceneObjs.isEmpty() && !hasAnyPerson)
                     )
                 if (allowFullFrameMmr) {
                     runCatching {
-                        val mmrRes = runVehicleMmr(env, mmr, cachedClasses, cachedMakes, bitmap)
+                        val mmrRes = CaptureCvOnnxRunners.runVehicleMmr(
+                            env, mmr, cachedMmrInputSize, cachedClasses, cachedMakes, cachedBodyTypes, bitmap
+                        )
                         topPreds = mmrRes.preds
                         emb = mmrRes.embedding
-                        val best = mmrRes.preds.firstOrNull()
-                        val minConf = when {
-                            plateText.isNotBlank() -> 0.25f
-                            hasSceneModel -> 0.55f
-                            else -> 0.30f
-                        }
-                        if (best != null && best.confidence >= minConf) {
-                            make = best.make
-                            model = best.model
-                            year = best.year
-                            bodyType = best.bodyType
-                            mmrConf = best.confidence
-                            makeConf = mmrRes.makeConfidence
+                        val decision = CaptureCvPolicy.resolveHierarchicalMmrDecision(
+                            preds = mmrRes.preds,
+                            makeConf = mmrRes.makeConfidence,
+                            bestMake = mmrRes.bestMake,
+                            bodyConf = mmrRes.bodyConfidence,
+                            bestBodyType = mmrRes.bestBodyType,
+                            yoloxCocoClass = null
+                        )
+                        if (!decision.rejectedAsBackground) {
+                            make = decision.make
+                            model = decision.model
+                            year = decision.year
+                            bodyType = decision.bodyType
+                            mmrConf = decision.mmrConfidence
+                            makeConf = decision.makeConfidence
                         }
                         if ((make.isNotBlank() || plateText.isNotBlank()) &&
                             detectedEntities.none { it.kind == "VEHICLE" }
@@ -905,16 +1227,45 @@ object CaptureCvAnalyzer {
                                 vehicleMake = make,
                                 vehicleModel = model,
                                 vehicleYearRange = year,
-                                vehicleYearEst = mmrRes.yearEst,
+                                vehicleYearEst = if (year.isNotBlank()) mmrRes.yearEst else null,
                                 vehicleBodyType = bodyType,
-                                vehicleColor = color,
-                                vehicleWidthM = best?.widthM,
+                                vehicleColor = primaryVehicleColor.ifBlank { color },
+                                vehicleWidthM = decision.widthM,
                                 mmrConfidence = mmrConf,
                                 makeConfidence = makeConf,
                                 embedding128 = mmrRes.embedding
                             )
                         }
                     }
+                }
+                if (primaryVehicleColor.isNotBlank()) {
+                    // Prefer color estimated directly from the largest detected vehicle crop
+                    // rather than full-frame background pixels.
+                    val finalEmb = emb ?: computeFallbackVisualEmbedding(bitmap)
+                    val priorMatch = runCatching {
+                        KokohoDatabaseV2.findSimilarCaptureShots(context, finalEmb, minCosine = 0.80f, limit = 1).firstOrNull()
+                    }.getOrNull()
+                    return CaptureCvResult(
+                        dominantColor = primaryVehicleColor,
+                        plateText = plateText,
+                        plateConfidence = plateConf,
+                        plateWidthPx = plateWidthPx,
+                        vehicleMake = make,
+                        vehicleModel = model,
+                        vehicleYear = year,
+                        vehicleBodyType = bodyType,
+                        mmrConfidence = mmrConf,
+                        makeConfidence = makeConf,
+                        estimatedDistanceM = estDistM,
+                        estimatedDistanceSigmaM = estDistSigM,
+                        topPredictions = topPreds,
+                        embedding128 = finalEmb,
+                        periocularEmbedding128 = periEmb,
+                        matchedPriorShotId = priorMatch?.first?.shotId,
+                        matchedPriorSimilarity = priorMatch?.second ?: 0f,
+                        usedOnnxPack = usedOnnx,
+                        detectedEntities = detectedEntities
+                    )
                 }
             }
         }
@@ -945,505 +1296,5 @@ object CaptureCvAnalyzer {
             usedOnnxPack = usedOnnx,
             detectedEntities = detectedEntities
         )
-    }
-
-    private fun cropWithMargin(
-        bitmap: Bitmap,
-        x1: Int,
-        y1: Int,
-        x2: Int,
-        y2: Int,
-        mxFrac: Float,
-        myFrac: Float
-    ): Bitmap {
-        val bw = (x2 - x1).coerceAtLeast(1)
-        val bh = (y2 - y1).coerceAtLeast(1)
-        val mx = (bw * mxFrac).roundToInt()
-        val my = (bh * myFrac).roundToInt()
-        val cx1 = (x1 - mx).coerceIn(0, (bitmap.width - 2).coerceAtLeast(0))
-        val cy1 = (y1 - my).coerceIn(0, (bitmap.height - 2).coerceAtLeast(0))
-        val cx2 = (x2 + mx).coerceIn(cx1 + 2, bitmap.width.coerceAtLeast(2))
-        val cy2 = (y2 + my).coerceIn(cy1 + 2, bitmap.height.coerceAtLeast(2))
-        return Bitmap.createBitmap(bitmap, cx1, cy1, (cx2 - cx1).coerceAtLeast(1), (cy2 - cy1).coerceAtLeast(1))
-    }
-
-    private fun cropUpperHeadRegion(bitmap: Bitmap, personBox: SceneBox): Bitmap {
-        val bw = (personBox.x2 - personBox.x1).coerceAtLeast(8f)
-        val bh = (personBox.y2 - personBox.y1).coerceAtLeast(8f)
-        // Upper 30% of detected person box centers on head/face
-        val headH = (bh * 0.30f).coerceAtLeast(bw * 0.45f)
-        val cx = 0.5f * (personBox.x1 + personBox.x2)
-        val halfS = (headH * 0.58f).coerceAtLeast(16f)
-        val x1 = (cx - halfS).roundToInt()
-        val y1 = personBox.y1.roundToInt()
-        val x2 = (cx + halfS).roundToInt()
-        val y2 = (personBox.y1 + headH).roundToInt()
-        return cropWithMargin(bitmap, x1, y1, x2, y2, 0.08f, 0.08f)
-    }
-
-    /** Decodes Apache-2.0 Megvii YOLOX-Nano (`[1, 3, 416, 416]` BGR `0..255` -> `[1, 3549, 85]`). */
-    private fun detectSceneObjects(
-        env: OrtEnvironment,
-        session: OrtSession,
-        bitmap: Bitmap
-    ): List<SceneBox> {
-        val sz = 416
-        val scale = min(sz.toFloat() / bitmap.width.toFloat(), sz.toFloat() / bitmap.height.toFloat())
-        val nw = (bitmap.width * scale).roundToInt().coerceIn(1, sz)
-        val nh = (bitmap.height * scale).roundToInt().coerceIn(1, sz)
-        val resized = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
-        val px = IntArray(nw * nh)
-        resized.getPixels(px, 0, nw, 0, 0, nw, nh)
-        if (resized !== bitmap) resized.recycle()
-
-        val plane = sz * sz
-        val buf = FloatArray(3 * plane) { 114f }
-        for (y in 0 until nh) {
-            val dstRow = y * sz
-            val srcRow = y * nw
-            for (x in 0 until nw) {
-                val c = px[srcRow + x]
-                val idx = dstRow + x
-                // Megvii YOLOX expects BGR [0..255]
-                buf[idx] = Color.blue(c).toFloat()
-                buf[plane + idx] = Color.green(c).toFloat()
-                buf[2 * plane + idx] = Color.red(c).toFloat()
-            }
-        }
-
-        val inputName = session.inputNames.first()
-        val rawCands = ArrayList<SceneBox>()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { t ->
-            session.run(mapOf(inputName to t)).use { res ->
-                val outer = res[0].value as? Array<*> ?: return emptyList()
-                val rows = outer.firstOrNull() as? Array<*> ?: return emptyList()
-                val strides = intArrayOf(8, 16, 32)
-                var anchorIdx = 0
-                for (st in strides) {
-                    val g = sz / st
-                    for (gy in 0 until g) {
-                        for (gx in 0 until g) {
-                            val row = rows.getOrNull(anchorIdx++) as? FloatArray ?: continue
-                            if (row.size < 85) continue
-                            val obj = row[4]
-                            if (obj < 0.25f) continue
-                            // Relevant COCO classes: 0=person, 2=car, 3=motorcycle, 4=airplane, 5=bus, 7=truck
-                            var bestCls = -1
-                            var bestScore = 0.34f
-                            for (cid in intArrayOf(0, 2, 3, 4, 5, 7)) {
-                                val sc = obj * row[5 + cid]
-                                if (sc > bestScore) {
-                                    bestScore = sc
-                                    bestCls = cid
-                                }
-                            }
-                            if (bestCls < 0) continue
-                            val cx = (row[0] + gx) * st / scale
-                            val cy = (row[1] + gy) * st / scale
-                            val bw = exp(row[2].coerceIn(-8f, 8f).toDouble()).toFloat() * st / scale
-                            val bh = exp(row[3].coerceIn(-8f, 8f).toDouble()).toFloat() * st / scale
-                            val x1 = (cx - bw * 0.5f).coerceIn(0f, bitmap.width.toFloat())
-                            val y1 = (cy - bh * 0.5f).coerceIn(0f, bitmap.height.toFloat())
-                            val x2 = (cx + bw * 0.5f).coerceIn(0f, bitmap.width.toFloat())
-                            val y2 = (cy + bh * 0.5f).coerceIn(0f, bitmap.height.toFloat())
-                            if ((x2 - x1) < 18f || (y2 - y1) < 18f) continue
-                            val (kind, rfCat) = when (bestCls) {
-                                0 -> "PERSON" to 2
-                                4 -> "AIRCRAFT" to 0
-                                5, 7 -> "VEHICLE" to 1
-                                else -> "VEHICLE" to 0
-                            }
-                            rawCands += SceneBox(x1, y1, x2, y2, bestScore, bestCls, kind, rfCat)
-                        }
-                    }
-                }
-            }
-        }
-        // Per-kind NMS (IoU > 0.45)
-        rawCands.sortByDescending { it.score }
-        val kept = ArrayList<SceneBox>()
-        for (c in rawCands) {
-            if (kept.none { it.kind == c.kind && boxIou(it, c) > 0.45f }) {
-                kept += c
-            }
-        }
-        return kept
-    }
-
-    private fun boxIou(a: SceneBox, b: SceneBox): Float {
-        val ix1 = max(a.x1, b.x1); val iy1 = max(a.y1, b.y1)
-        val ix2 = min(a.x2, b.x2); val iy2 = min(a.y2, b.y2)
-        val inter = max(0f, ix2 - ix1) * max(0f, iy2 - iy1)
-        if (inter <= 0f) return 0f
-        val areaA = (a.x2 - a.x1) * (a.y2 - a.y1)
-        val areaB = (b.x2 - b.x1) * (b.y2 - b.y1)
-        return inter / (areaA + areaB - inter).coerceAtLeast(1e-6f)
-    }
-
-    /** LiDAR-supervised focal-normalized metric rangefinder (`rangefinder_int8.onnx`). */
-    private fun predictRangefinder(
-        env: OrtEnvironment,
-        session: OrtSession,
-        bitmap: Bitmap,
-        box: SceneBox,
-        fPxEff: Double
-    ): Pair<Double, Double> {
-        val crop = cropWithMargin(bitmap, box.x1.toInt(), box.y1.toInt(), box.x2.toInt(), box.y2.toInt(), 0.15f, 0.15f)
-        val sz = 128
-        val resized = Bitmap.createScaledBitmap(crop, sz, sz, true)
-        if (crop !== bitmap) crop.recycle()
-        val px = IntArray(sz * sz)
-        resized.getPixels(px, 0, sz, 0, 0, sz, sz)
-        if (resized !== bitmap) resized.recycle()
-
-        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
-        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
-        val plane = sz * sz
-        val buf = FloatArray(3 * plane)
-        for (i in 0 until plane) {
-            val c = px[i]
-            buf[i] = (Color.red(c) / 255f - mean[0]) / std[0]
-            buf[plane + i] = (Color.green(c) / 255f - mean[1]) / std[1]
-            buf[2 * plane + i] = (Color.blue(c) / 255f - mean[2]) / std[2]
-        }
-
-        // Camera-normalized angular box geometry (invariant to phone resolution & optical zoom!)
-        val imgW = bitmap.width.toDouble()
-        val imgH = bitmap.height.toDouble()
-        val bw = (box.x2 - box.x1).toDouble().coerceAtLeast(2.0)
-        val bh = (box.y2 - box.y1).toDouble().coerceAtLeast(2.0)
-        val xcAng = (0.5 * (box.x1 + box.x2) - 0.5 * imgW) / fPxEff
-        val ycAng = (0.5 * (box.y1 + box.y2) - 0.5 * imgH) / fPxEff
-        val bwAng = bw / fPxEff
-        val bhAng = bh / fPxEff
-        val bottomAng = (box.y2 - 0.5 * imgH) / fPxEff
-        val geom = floatArrayOf(
-            xcAng.toFloat(),
-            ycAng.toFloat(),
-            ln(bwAng.coerceAtLeast(1e-4)).toFloat(),
-            ln(bhAng.coerceAtLeast(1e-4)).toFloat(),
-            bottomAng.toFloat(),
-            ln((bw / bh).coerceAtLeast(1e-3)).toFloat(),
-            ln((bwAng * bhAng).coerceAtLeast(1e-6)).toFloat(),
-            if (box.rfCat == 0) 1f else 0f,
-            if (box.rfCat == 1) 1f else 0f,
-            if (box.rfCat == 2) 1f else 0f
-        )
-
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { tImg ->
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(geom), longArrayOf(1, 10)).use { tGeom ->
-                session.run(mapOf("crop_rgb" to tImg, "geom_feats" to tGeom)).use { res ->
-                    val out = (res[0].value as Array<FloatArray>)[0]
-                    val distM = exp(out[0].toDouble().coerceIn(0.4, 4.7)).coerceIn(1.5, 110.0)
-                    val relSig = exp(out.getOrElse(1) { -1.8f }.toDouble().coerceIn(-3.0, 0.5)).coerceIn(0.08, 0.45)
-                    return distM to (distM * relSig).coerceAtLeast(1.8)
-                }
-            }
-        }
-    }
-
-    /** Dual-branch Full-Face + Upper-Face Periocular 128-D embedder (`face_periocular_int8.onnx`). */
-    private fun runFacePeriocular(
-        env: OrtEnvironment,
-        session: OrtSession,
-        faceCrop: Bitmap
-    ): Pair<FloatArray, FloatArray> {
-        val sz = 112
-        val resized = Bitmap.createScaledBitmap(faceCrop, sz, sz, true)
-        val px = IntArray(sz * sz)
-        resized.getPixels(px, 0, sz, 0, 0, sz, sz)
-        if (resized !== faceCrop) resized.recycle()
-
-        val plane = sz * sz
-        val buf = FloatArray(3 * plane)
-        for (i in 0 until plane) {
-            val c = px[i]
-            buf[i] = (Color.red(c) / 255f - 0.5f) / 0.5f
-            buf[plane + i] = (Color.green(c) / 255f - 0.5f) / 0.5f
-            buf[2 * plane + i] = (Color.blue(c) / 255f - 0.5f) / 0.5f
-        }
-        val inputName = session.inputNames.first()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { t ->
-            session.run(mapOf(inputName to t)).use { res ->
-                val full = l2Normalize((res[0].value as Array<FloatArray>)[0])
-                val peri = if (res.size() >= 2) {
-                    l2Normalize((res[1].value as Array<FloatArray>)[0])
-                } else {
-                    full
-                }
-                return full to peri
-            }
-        }
-    }
-
-    private fun detectPlateBox(env: OrtEnvironment, session: OrtSession, bitmap: Bitmap): PlateBox? {
-        val sz = 384
-        val scale = min(sz.toFloat() / bitmap.width.toFloat(), sz.toFloat() / bitmap.height.toFloat())
-        val newW = (bitmap.width * scale).roundToInt().coerceIn(1, sz)
-        val newH = (bitmap.height * scale).roundToInt().coerceIn(1, sz)
-        val padX = (sz - newW) / 2
-        val padY = (sz - newH) / 2
-        val resized = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
-
-        val buf = FloatArray(3 * sz * sz) { 114f / 255f }
-        val px = IntArray(newW * newH)
-        resized.getPixels(px, 0, newW, 0, 0, newW, newH)
-        if (resized !== bitmap) resized.recycle()
-
-        val plane = sz * sz
-        for (y in 0 until newH) {
-            val rowOff = (y + padY) * sz + padX
-            val srcOff = y * newW
-            for (x in 0 until newW) {
-                val c = px[srcOff + x]
-                val idx = rowOff + x
-                buf[idx] = Color.red(c) / 255f
-                buf[plane + idx] = Color.green(c) / 255f
-                buf[2 * plane + idx] = Color.blue(c) / 255f
-            }
-        }
-
-        val inputName = session.inputNames.first()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { results ->
-                val raw = results[0].value
-                var bestScore = 0.35f
-                var bestBox: FloatArray? = null
-                if (raw is Array<*>) {
-                    for (item in raw) {
-                        when (item) {
-                            is FloatArray -> {
-                                if (item.size >= 7 && item[6] > bestScore) {
-                                    bestScore = item[6]
-                                    bestBox = floatArrayOf(item[1], item[2], item[3], item[4])
-                                } else if (item.size == 6 && item[4] > bestScore) {
-                                    bestScore = item[4]
-                                    bestBox = floatArrayOf(item[0], item[1], item[2], item[3])
-                                }
-                            }
-                            is Array<*> -> {
-                                for (sub in item) {
-                                    if (sub is FloatArray && sub.size >= 6) {
-                                        val sc = if (sub.size >= 7) sub[6] else sub[4]
-                                        if (sc > bestScore) {
-                                            bestScore = sc
-                                            bestBox = if (sub.size >= 7) {
-                                                floatArrayOf(sub[1], sub[2], sub[3], sub[4])
-                                            } else {
-                                                floatArrayOf(sub[0], sub[1], sub[2], sub[3])
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                val box = bestBox ?: return null
-                val x1 = ((box[0] - padX) / scale).roundToInt().coerceIn(0, bitmap.width - 2)
-                val y1 = ((box[1] - padY) / scale).roundToInt().coerceIn(0, bitmap.height - 2)
-                val x2 = ((box[2] - padX) / scale).roundToInt().coerceIn(x1 + 2, bitmap.width)
-                val y2 = ((box[3] - padY) / scale).roundToInt().coerceIn(y1 + 2, bitmap.height)
-                return PlateBox(x1, y1, x2, y2, bestScore)
-            }
-        }
-    }
-
-    private fun runPlateOcr(
-        env: OrtEnvironment,
-        session: OrtSession,
-        cfg: OcrConfig,
-        crop: Bitmap
-    ): Pair<String, Float> {
-        val w = cfg.imgWidth
-        val h = cfg.imgHeight
-        val resized = Bitmap.createScaledBitmap(crop, w, h, true)
-        val px = IntArray(w * h)
-        resized.getPixels(px, 0, w, 0, 0, w, h)
-        if (resized !== crop) resized.recycle()
-
-        val inputName = session.inputNames.first()
-        val info = session.inputInfo[inputName]?.info as? TensorInfo
-        val isUint8 = info?.type == ai.onnxruntime.OnnxJavaType.UINT8
-        val tensor = if (isUint8) {
-            val bytes = ByteArray(w * h * 3)
-            var bi = 0
-            for (c in px) {
-                bytes[bi++] = Color.red(c).toByte()
-                bytes[bi++] = Color.green(c).toByte()
-                bytes[bi++] = Color.blue(c).toByte()
-            }
-            OnnxTensor.createTensor(env, ByteBuffer.wrap(bytes), longArrayOf(1, h.toLong(), w.toLong(), 3), ai.onnxruntime.OnnxJavaType.UINT8)
-        } else {
-            val shape = info?.shape ?: longArrayOf(1, h.toLong(), w.toLong(), 3)
-            val isNchw = shape.size == 4 && shape[1] == 3L
-            val floats = FloatArray(w * h * 3)
-            if (isNchw) {
-                val plane = w * h
-                for (i in px.indices) {
-                    val c = px[i]
-                    floats[i] = Color.red(c) / 255f
-                    floats[plane + i] = Color.green(c) / 255f
-                    floats[2 * plane + i] = Color.blue(c) / 255f
-                }
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(floats), longArrayOf(1, 3, h.toLong(), w.toLong()))
-            } else {
-                var fi = 0
-                for (c in px) {
-                    floats[fi++] = Color.red(c) / 255f
-                    floats[fi++] = Color.green(c) / 255f
-                    floats[fi++] = Color.blue(c) / 255f
-                }
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(floats), longArrayOf(1, h.toLong(), w.toLong(), 3))
-            }
-        }
-
-        tensor.use { t ->
-            session.run(mapOf(inputName to t)).use { res ->
-                val raw = res[0].value
-                val flat: FloatArray = when (raw) {
-                    is Array<*> -> {
-                        val first = raw.firstOrNull()
-                        when (first) {
-                            is FloatArray -> first
-                            is Array<*> -> {
-                                val list = ArrayList<Float>()
-                                for (row in first) {
-                                    if (row is FloatArray) for (v in row) list.add(v)
-                                }
-                                list.toFloatArray()
-                            }
-                            else -> FloatArray(0)
-                        }
-                    }
-                    is FloatArray -> raw
-                    else -> FloatArray(0)
-                }
-                val alphaLen = cfg.alphabet.length
-                val slots = cfg.maxPlateSlots
-                if (flat.size < slots * alphaLen) return "" to 0f
-                val sb = StringBuilder()
-                var confSum = 0f
-                var charCount = 0
-                for (s in 0 until slots) {
-                    val off = s * alphaLen
-                    var bestIdx = 0
-                    var bestVal = Float.NEGATIVE_INFINITY
-                    for (a in 0 until alphaLen) {
-                        val v = flat[off + a]
-                        if (v > bestVal) { bestVal = v; bestIdx = a }
-                    }
-                    val prob = if (bestVal in 0f..1.001f) {
-                        bestVal
-                    } else {
-                        var sumExp = 0.0
-                        for (a in 0 until alphaLen) sumExp += exp((flat[off + a] - bestVal).toDouble())
-                        (1.0 / sumExp.coerceAtLeast(1e-9)).toFloat()
-                    }
-                    val ch = cfg.alphabet[bestIdx]
-                    if (ch != cfg.padChar) {
-                        sb.append(ch)
-                        confSum += prob
-                        charCount++
-                    }
-                }
-                val avgConf = if (charCount > 0) confSum / charCount else 0f
-                return sb.toString() to avgConf
-            }
-        }
-    }
-
-    private data class MmrRunOutput(
-        val preds: List<MmrPrediction>,
-        val makeConfidence: Float,
-        val yearEst: Float?,
-        val embedding: FloatArray
-    )
-
-    private fun runVehicleMmr(
-        env: OrtEnvironment,
-        session: OrtSession,
-        classes: List<ClassEntry>,
-        makes: List<String>,
-        bitmap: Bitmap
-    ): MmrRunOutput {
-        val sz = cachedMmrInputSize
-        val minSide = min(bitmap.width, bitmap.height)
-        val x0 = (bitmap.width - minSide) / 2
-        val y0 = (bitmap.height - minSide) / 2
-        val square = Bitmap.createBitmap(bitmap, x0, y0, minSide, minSide)
-        val resized = Bitmap.createScaledBitmap(square, sz, sz, true)
-        if (square !== bitmap) square.recycle()
-
-        val px = IntArray(sz * sz)
-        resized.getPixels(px, 0, sz, 0, 0, sz, sz)
-        if (resized !== bitmap) resized.recycle()
-
-        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
-        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
-        val plane = sz * sz
-        val buf = FloatArray(3 * plane)
-        for (i in 0 until plane) {
-            val c = px[i]
-            buf[i] = (Color.red(c) / 255f - mean[0]) / std[0]
-            buf[plane + i] = (Color.green(c) / 255f - mean[1]) / std[1]
-            buf[2 * plane + i] = (Color.blue(c) / 255f - mean[2]) / std[2]
-        }
-
-        val inputName = session.inputNames.first()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(buf), longArrayOf(1, 3, sz.toLong(), sz.toLong())).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { res ->
-                val logits = (res[0].value as Array<FloatArray>)[0]
-                val isV2 = res.size() >= 5
-                val embedding = if (isV2) {
-                    l2Normalize((res[4].value as Array<FloatArray>)[0])
-                } else if (res.size() >= 2) {
-                    l2Normalize((res[1].value as Array<FloatArray>)[0])
-                } else {
-                    computeFallbackVisualEmbedding(bitmap)
-                }
-                val yearEst = if (isV2) {
-                    val yNorm = (res[2].value as Array<FloatArray>)[0][0]
-                    (1990f + yNorm * 40f).coerceIn(1990f, 2026f)
-                } else null
-
-                val clsProbs = softmax(logits)
-                val topIdx = logits.indices.sortedByDescending { logits[it] }.take(3)
-                val preds = topIdx.mapNotNull { idx ->
-                    val entry = classes.getOrNull(idx) ?: return@mapNotNull null
-                    MmrPrediction(
-                        make = entry.make,
-                        model = entry.model,
-                        year = entry.year,
-                        bodyType = entry.bodyType,
-                        confidence = clsProbs[idx],
-                        widthM = entry.widthM
-                    )
-                }
-
-                var makeConf = preds.firstOrNull()?.confidence ?: 0f
-                if (isV2 && makes.isNotEmpty()) {
-                    val mLogits = (res[1].value as Array<FloatArray>)[0]
-                    val mProbs = softmax(mLogits)
-                    val bestMakeProb = mProbs.maxOrNull() ?: makeConf
-                    makeConf = max(makeConf, bestMakeProb)
-                }
-                return MmrRunOutput(preds, makeConf, yearEst, embedding)
-            }
-        }
-    }
-
-    private fun softmax(logits: FloatArray): FloatArray {
-        var maxL = Float.NEGATIVE_INFINITY
-        for (v in logits) if (v > maxL) maxL = v
-        val exps = DoubleArray(logits.size)
-        var sumE = 0.0
-        for (i in logits.indices) {
-            val e = exp((logits[i] - maxL).toDouble())
-            exps[i] = e
-            sumE += e
-        }
-        val denom = sumE.coerceAtLeast(1e-9)
-        return FloatArray(logits.size) { i -> (exps[i] / denom).toFloat() }
     }
 }
