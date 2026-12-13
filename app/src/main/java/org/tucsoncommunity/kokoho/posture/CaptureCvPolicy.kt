@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -624,6 +625,446 @@ object CaptureCvPolicy {
             }
             return existing.committedLabel
         }
+    }
+
+    data class LiveTrackInput(
+        val x1Norm: Float,
+        val y1Norm: Float,
+        val x2Norm: Float,
+        val y2Norm: Float,
+        val kind: String,
+        val label: String,
+        val confidence: Float,
+        val distanceM: Double? = null
+    )
+
+    data class SmoothedLiveTrack(
+        val x1Norm: Float,
+        val y1Norm: Float,
+        val x2Norm: Float,
+        val y2Norm: Float,
+        val kind: String,
+        val label: String,
+        val distanceM: Double? = null,
+        val isCoasting: Boolean = false
+    )
+
+    /**
+     * Temporal EMA smoother + entry/exit hysteresis tracker for live viewfinder bounding boxes
+     * and rangefinder distances so 1-2 noisy frames never cause box or distance flicker:
+     * - EMA-smooths bounding-box coordinates and rangefinder distance (`alpha = 0.35f`) across
+     *   matched IoU tracks (`minIou >= 0.35f`).
+     * - Requires `minHitsToSurface` frames (default 2) OR single-frame confidence >= `0.72f`
+     *   to surface a track.
+     * - Holds/coasts surfaced tracks for up to `maxMissedFrames` missed frames (default 2, ~650 ms
+     *   at live 320 ms HUD cadence) before dropping them cleanly.
+     */
+    class LiveBoxTemporalSmoother(
+        private val alpha: Float = 0.35f,
+        private val minIou: Float = 0.35f,
+        private val minHitsToSurface: Int = 2,
+        private val immediateSurfaceConf: Float = 0.72f,
+        private val maxMissedFrames: Int = 2,
+        private val maxCoastMs: Long = 900L
+    ) {
+        private data class BoxTrack(
+            var box: NormBox,
+            var kind: String,
+            var label: String,
+            var distanceM: Double?,
+            var hitCount: Int,
+            var surfaced: Boolean,
+            var missedFrames: Int,
+            var lastSeenMs: Long
+        )
+
+        private val tracks = ArrayList<BoxTrack>()
+
+        @Synchronized
+        fun reset() {
+            tracks.clear()
+        }
+
+        private fun kindsCompatible(a: String, b: String): Boolean {
+            if (a.equals(b, ignoreCase = true)) return true
+            val ground = setOf("VEHICLE", "TACTICAL_APC")
+            val air = setOf("AIRCRAFT", "HELICOPTER", "DRONE")
+            val ua = a.uppercase(Locale.US)
+            val ub = b.uppercase(Locale.US)
+            return (ua in ground && ub in ground) || (ua in air && ub in air)
+        }
+
+        @Synchronized
+        fun update(
+            inputs: List<LiveTrackInput>,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<SmoothedLiveTrack> {
+            val safeAlpha = alpha.coerceIn(0.05f, 1.0f)
+            val keepWeight = 1f - safeAlpha
+
+            // Drop tracks that have already expired by wall-clock age before matching.
+            tracks.removeAll { t -> nowMs > t.lastSeenMs && (nowMs - t.lastSeenMs) > maxCoastMs }
+
+            // Compute all compatible (inputIdx, trackIdx, iou) pairs and match greedily by highest IoU.
+            data class MatchPair(val inputIdx: Int, val trackIdx: Int, val iou: Float)
+            val candidatePairs = ArrayList<MatchPair>()
+            for (i in inputs.indices) {
+                val inp = inputs[i]
+                val inpBox = NormBox(inp.x1Norm, inp.y1Norm, inp.x2Norm, inp.y2Norm)
+                for (j in tracks.indices) {
+                    val tr = tracks[j]
+                    if (!kindsCompatible(tr.kind, inp.kind)) continue
+                    val iou = normBoxIou(tr.box, inpBox)
+                    if (iou >= minIou) {
+                        candidatePairs += MatchPair(i, j, iou)
+                    }
+                }
+            }
+            candidatePairs.sortByDescending { it.iou }
+
+            val matchedInputs = BooleanArray(inputs.size)
+            val matchedTracks = BooleanArray(tracks.size)
+            for (pair in candidatePairs) {
+                if (matchedInputs[pair.inputIdx] || matchedTracks[pair.trackIdx]) continue
+                matchedInputs[pair.inputIdx] = true
+                matchedTracks[pair.trackIdx] = true
+
+                val inp = inputs[pair.inputIdx]
+                val tr = tracks[pair.trackIdx]
+                val nx1 = (safeAlpha * inp.x1Norm + keepWeight * tr.box.x1).coerceIn(0f, 1f)
+                val ny1 = (safeAlpha * inp.y1Norm + keepWeight * tr.box.y1).coerceIn(0f, 1f)
+                val nx2 = (safeAlpha * inp.x2Norm + keepWeight * tr.box.x2).coerceIn(nx1, 1f)
+                val ny2 = (safeAlpha * inp.y2Norm + keepWeight * tr.box.y2).coerceIn(ny1, 1f)
+                tr.box = NormBox(nx1, ny1, nx2, ny2)
+                tr.kind = inp.kind
+                if (inp.label.isNotBlank()) tr.label = inp.label
+                val obsDist = inp.distanceM?.takeIf { it.isFinite() && it > 0.25 }
+                if (obsDist != null) {
+                    val prevDist = tr.distanceM?.takeIf { it.isFinite() && it > 0.25 }
+                    tr.distanceM = if (prevDist != null) {
+                        safeAlpha.toDouble() * obsDist + keepWeight.toDouble() * prevDist
+                    } else {
+                        obsDist
+                    }
+                }
+                tr.hitCount++
+                tr.missedFrames = 0
+                tr.lastSeenMs = nowMs
+                if (tr.hitCount >= minHitsToSurface || inp.confidence >= immediateSurfaceConf) {
+                    tr.surfaced = true
+                }
+            }
+
+            // Age unmatched existing tracks (coast surfaced tracks up to maxMissedFrames, drop unsurfaced noise).
+            val nextTracks = ArrayList<BoxTrack>(tracks.size + inputs.size)
+            for (j in tracks.indices) {
+                val tr = tracks[j]
+                if (matchedTracks[j]) {
+                    nextTracks += tr
+                } else if (tr.surfaced) {
+                    tr.missedFrames++
+                    val withinAge = (nowMs - tr.lastSeenMs) <= maxCoastMs
+                    if (tr.missedFrames <= maxMissedFrames && withinAge) {
+                        nextTracks += tr
+                    }
+                }
+            }
+
+            // Spawn new tracks for unmatched inputs.
+            for (i in inputs.indices) {
+                if (matchedInputs[i]) continue
+                val inp = inputs[i]
+                val x1 = inp.x1Norm.coerceIn(0f, 1f)
+                val y1 = inp.y1Norm.coerceIn(0f, 1f)
+                val x2 = inp.x2Norm.coerceIn(x1, 1f)
+                val y2 = inp.y2Norm.coerceIn(y1, 1f)
+                val dist = inp.distanceM?.takeIf { it.isFinite() && it > 0.25 }
+                val surfacedNow = minHitsToSurface <= 1 || inp.confidence >= immediateSurfaceConf
+                nextTracks += BoxTrack(
+                    box = NormBox(x1, y1, x2, y2),
+                    kind = inp.kind,
+                    label = inp.label,
+                    distanceM = dist,
+                    hitCount = 1,
+                    surfaced = surfacedNow,
+                    missedFrames = 0,
+                    lastSeenMs = nowMs
+                )
+            }
+
+            tracks.clear()
+            tracks.addAll(nextTracks)
+
+            return tracks.filter { it.surfaced }.map { tr ->
+                SmoothedLiveTrack(
+                    x1Norm = tr.box.x1,
+                    y1Norm = tr.box.y1,
+                    x2Norm = tr.box.x2,
+                    y2Norm = tr.box.y2,
+                    kind = tr.kind,
+                    label = tr.label,
+                    distanceM = tr.distanceM,
+                    isCoasting = tr.missedFrames > 0
+                )
+            }
+        }
+    }
+
+    enum class PlateDbReconcileStatus {
+        NO_MATCH,
+        MATCH_CONSISTENT,
+        MATCH_VEHICLE_CONFLICT
+    }
+
+    data class PlateDbReconcileResult(
+        val status: PlateDbReconcileStatus,
+        val normalizedPlate: String,
+        val matchedRecord: KokohoHubClient.SyncedPlateRecord? = null,
+        val resolvedAgencyCode: String = "",
+        val resolvedAgencyLabel: String = "",
+        val resolvedVehicleNumber: String = "",
+        val resolvedPlateState: String = "",
+        val resolvedMake: String = "",
+        val resolvedModel: String = "",
+        val resolvedColor: String = "",
+        val resolvedBodyType: String = "",
+        val plateSwapWarning: Boolean = false,
+        val conflictReasons: List<String> = emptyList(),
+        val dbVehicleSummary: String = "",
+        val observedVehicleSummary: String = ""
+    )
+
+    private val VEHICLE_NUM_REGEX = Regex(
+        """\b(?:veh(?:icle)?|unit|fleet|car)\s*(?:#\s*([A-Z0-9-]{1,10})|(?=[A-Z0-9-]*\d)([A-Z0-9-]{1,10}))\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Uppercase alphanumeric plate lookup key with spaces, hyphens, and punctuation stripped. */
+    fun normalizePlateKey(raw: String): String =
+        raw.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+
+    /** Extracts a fleet/unit number (e.g. `412` from `Veh #412` or `Unit 412`) from DB details text. */
+    fun extractVehicleNumberFromDetails(details: String): String {
+        val m = VEHICLE_NUM_REGEX.find(details.trim()) ?: return ""
+        return (m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: m.groupValues.getOrNull(2).orEmpty()).trim()
+    }
+
+    /** Formats a clean agency label for a synced plate DB match (zero em/en-dashes). */
+    fun formatAgencyDisplayForPlateMatch(rec: KokohoHubClient.SyncedPlateRecord): String {
+        val rawSus = rec.suspectedAgency.trim()
+        if (rawSus.isNotEmpty() && !rawSus.equals("Unknown", ignoreCase = true)) {
+            return rawSus
+        }
+        val ag = KokohoAgency.fromCode(rec.agencyCode)
+        return when (ag) {
+            KokohoAgency.DHS_ICE -> "DHS / ICE"
+            KokohoAgency.DHS_CBP -> "DHS / CBP"
+            KokohoAgency.DHS_HSI -> "DHS / HSI"
+            KokohoAgency.DHS_AMO -> "DHS / AMO"
+            KokohoAgency.DHS_FPS -> "DHS / FPS"
+            null -> rec.agencyCode.trim().takeIf { it.isNotEmpty() && !it.equals("UNKNOWN", ignoreCase = true) } ?: "DB Match"
+            else -> ag.friendlyLabel
+        }
+    }
+
+    private fun canonicalVehicleMake(raw: String): String {
+        val clean = raw.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+        return when (clean) {
+            "chevy" -> "chevrolet"
+            "vw" -> "volkswagen"
+            "mercedesbenz", "merc", "mb" -> "mercedes"
+            "landrover" -> "landrover"
+            else -> clean
+        }
+    }
+
+    private fun canonicalVehicleModelTokens(model: String, make: String): Set<String> {
+        val makeCanon = canonicalVehicleMake(make)
+        val rawTokens = model.trim().lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 2 }
+        return rawTokens.filterNot { tok ->
+            tok == makeCanon || tok in setOf("suv", "sedan", "truck", "van", "wagon", "pickup", "vehicle")
+        }.toSet()
+    }
+
+    private fun colorsCompatible(obsColor: String, dbColor: String): Boolean {
+        fun normColor(raw: String): String = when (raw.trim().lowercase(Locale.US)) {
+            "grey", "charcoal", "graphite", "slate" -> "gray"
+            "beige", "sand", "champagne", "khaki" -> "tan"
+            "burgundy", "crimson" -> "maroon"
+            "navy" -> "blue"
+            else -> raw.trim().lowercase(Locale.US)
+        }
+        val a = normColor(obsColor)
+        val b = normColor(dbColor)
+        if (a.isEmpty() || b.isEmpty() || a == b) return true
+        val pair = setOf(a, b)
+        return pair == setOf("silver", "gray") ||
+            pair == setOf("white", "silver") ||
+            pair == setOf("tan", "brown") ||
+            pair == setOf("tan", "gold") ||
+            pair == setOf("red", "maroon")
+    }
+
+    private fun formatVehicleSummary(color: String, make: String, model: String, bodyType: String): String {
+        val mm = when {
+            make.isNotBlank() && model.isNotBlank() ->
+                if (model.startsWith(make, ignoreCase = true)) model else "$make $model"
+            make.isNotBlank() -> make
+            model.isNotBlank() -> model
+            else -> ""
+        }
+        val parts = ArrayList<String>()
+        if (color.isNotBlank()) parts += color
+        if (mm.isNotBlank()) {
+            parts += mm
+        } else if (bodyType.isNotBlank() && !bodyType.equals("Vehicle", ignoreCase = true)) {
+            parts += bodyType
+        }
+        return parts.joinToString(" ").trim()
+    }
+
+    /**
+     * Reconciles a CV-detected or user-typed license plate against local synced Plate DB records:
+     * - `NO_MATCH`: preserves observed CV fields unchanged.
+     * - `MATCH_CONSISTENT`: observed CV make/model/color either agrees or is blank/zoomed-in/low-conf ->
+     *   reverse-populates agency, vehicle number, plate state, and missing/low-conf vehicle fields from DB.
+     * - `MATCH_VEHICLE_CONFLICT`: plate matches DB, AND directly observed CV make/model or color clearly
+     *   contradicts DB record -> flags `plateSwapWarning = true`, preserves directly observed CV vehicle
+     *   fields, and retains DB record metadata for prior-plate audit.
+     */
+    fun reconcilePlateWithDb(
+        observedPlate: String,
+        syncedPlates: List<KokohoHubClient.SyncedPlateRecord>,
+        observedMake: String = "",
+        observedModel: String = "",
+        observedColor: String = "",
+        observedBodyType: String = "",
+        observedMmrConfidence: Float = 1.0f,
+        observedMakeConfidence: Float = 1.0f
+    ): PlateDbReconcileResult {
+        val normPlate = normalizePlateKey(observedPlate)
+        val obsMake = observedMake.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val obsModel = observedModel.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val obsColor = observedColor.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val obsBody = observedBodyType.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val obsSummary = formatVehicleSummary(obsColor, obsMake, obsModel, obsBody)
+
+        if (normPlate.length < 3 || syncedPlates.isEmpty()) {
+            return PlateDbReconcileResult(
+                status = PlateDbReconcileStatus.NO_MATCH,
+                normalizedPlate = normPlate,
+                resolvedMake = obsMake,
+                resolvedModel = obsModel,
+                resolvedColor = obsColor,
+                resolvedBodyType = obsBody,
+                observedVehicleSummary = obsSummary
+            )
+        }
+
+        val matched = syncedPlates
+            .filter { !it.partialPlate && normalizePlateKey(it.plateNumber) == normPlate }
+            .maxWithOrNull(
+                compareBy<KokohoHubClient.SyncedPlateRecord>(
+                    { it.confidencePct },
+                    { it.sightingCount },
+                    { it.updatedAtMs }
+                )
+            )
+            ?: return PlateDbReconcileResult(
+                status = PlateDbReconcileStatus.NO_MATCH,
+                normalizedPlate = normPlate,
+                resolvedMake = obsMake,
+                resolvedModel = obsModel,
+                resolvedColor = obsColor,
+                resolvedBodyType = obsBody,
+                observedVehicleSummary = obsSummary
+            )
+
+        val dbMake = matched.make.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val dbModel = matched.model.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val dbColor = matched.color.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val dbBody = matched.bodyType.trim().takeIf { !isNegativeClassToken(it) }.orEmpty()
+        val dbSummary = formatVehicleSummary(dbColor, dbMake, dbModel, dbBody)
+
+        val resolvedAgencyEnum = KokohoAgency.fromCode(matched.agencyCode)
+            ?: KokohoAgency.fromCode(matched.suspectedAgency)
+        val agencyCode = resolvedAgencyEnum?.id
+            ?: matched.agencyCode.trim().takeIf { it.isNotEmpty() && !it.equals("UNKNOWN", ignoreCase = true) }.orEmpty()
+        val agencyLabel = formatAgencyDisplayForPlateMatch(matched)
+        val vehNum = extractVehicleNumberFromDetails(matched.details)
+        val plateState = matched.stateCode.trim().uppercase(Locale.US).ifBlank { "AZ" }
+
+        val makeAuthoritative = obsMake.isNotEmpty() && max(observedMmrConfidence, observedMakeConfidence) >= 0.50f
+        val modelAuthoritative = obsModel.isNotEmpty() && observedMmrConfidence >= 0.50f
+        // On zoomed-in plate-only close-ups (blank make/model + low MMR confidence), dominant color
+        // often reflects the plate background rather than vehicle paint.
+        val colorAuthoritative = obsColor.isNotEmpty() &&
+            (obsMake.isNotEmpty() || obsModel.isNotEmpty() || observedMmrConfidence >= 0.45f)
+
+        val conflicts = ArrayList<String>()
+        if (makeAuthoritative && dbMake.isNotEmpty()) {
+            if (canonicalVehicleMake(obsMake) != canonicalVehicleMake(dbMake)) {
+                conflicts += "make ($obsMake vs DB $dbMake)"
+            }
+        }
+        if (modelAuthoritative && dbModel.isNotEmpty()) {
+            val obsTokens = canonicalVehicleModelTokens(obsModel, obsMake)
+            val dbTokens = canonicalVehicleModelTokens(dbModel, dbMake)
+            val modelsAgree = obsModel.equals(dbModel, ignoreCase = true) ||
+                (obsTokens.isNotEmpty() && dbTokens.isNotEmpty() && obsTokens.any { it in dbTokens })
+            if (!modelsAgree) {
+                conflicts += "model ($obsModel vs DB $dbModel)"
+            }
+        }
+        if (colorAuthoritative && dbColor.isNotEmpty() && !colorsCompatible(obsColor, dbColor)) {
+            conflicts += "color ($obsColor vs DB $dbColor)"
+        }
+
+        if (conflicts.isNotEmpty()) {
+            return PlateDbReconcileResult(
+                status = PlateDbReconcileStatus.MATCH_VEHICLE_CONFLICT,
+                normalizedPlate = normPlate,
+                matchedRecord = matched,
+                resolvedAgencyCode = agencyCode,
+                resolvedAgencyLabel = agencyLabel,
+                resolvedVehicleNumber = vehNum,
+                resolvedPlateState = plateState,
+                resolvedMake = obsMake,
+                resolvedModel = obsModel,
+                resolvedColor = obsColor,
+                resolvedBodyType = obsBody,
+                plateSwapWarning = true,
+                conflictReasons = conflicts,
+                dbVehicleSummary = dbSummary,
+                observedVehicleSummary = obsSummary
+            )
+        }
+
+        val finalMake = if (makeAuthoritative) obsMake else dbMake.ifBlank { obsMake }
+        val finalModel = if (modelAuthoritative) obsModel else dbModel.ifBlank { obsModel }
+        val finalColor = if (colorAuthoritative) obsColor else dbColor.ifBlank { obsColor }
+        val finalBody = obsBody.ifBlank { dbBody }
+
+        return PlateDbReconcileResult(
+            status = PlateDbReconcileStatus.MATCH_CONSISTENT,
+            normalizedPlate = normPlate,
+            matchedRecord = matched,
+            resolvedAgencyCode = agencyCode,
+            resolvedAgencyLabel = agencyLabel,
+            resolvedVehicleNumber = vehNum,
+            resolvedPlateState = plateState,
+            resolvedMake = finalMake,
+            resolvedModel = finalModel,
+            resolvedColor = finalColor,
+            resolvedBodyType = finalBody,
+            plateSwapWarning = false,
+            conflictReasons = emptyList(),
+            dbVehicleSummary = dbSummary,
+            observedVehicleSummary = obsSummary
+        )
     }
 
     /**

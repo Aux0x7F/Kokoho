@@ -291,10 +291,16 @@ object CaptureCvAnalyzer {
     private var cachedPackStamp: Long = -1L
     private val livePlateGate = CaptureCvPolicy.LivePlateTemporalGate()
     private val liveLabelTracker = CaptureCvPolicy.LiveLabelHysteresisTracker()
+    private val liveBoxSmoother = CaptureCvPolicy.LiveBoxTemporalSmoother()
 
-    fun resetLivePlateTemporalGate() {
+    fun resetLiveTemporalTrackers() {
         livePlateGate.reset()
         liveLabelTracker.reset()
+        liveBoxSmoother.reset()
+    }
+
+    fun resetLivePlateTemporalGate() {
+        resetLiveTemporalTrackers()
     }
 
     fun modelDir(context: Context): File = File(context.applicationContext.filesDir, MODEL_DIR_NAME)
@@ -693,6 +699,7 @@ object CaptureCvAnalyzer {
         cachedPackStamp = -1L
         livePlateGate.reset()
         liveLabelTracker.reset()
+        liveBoxSmoother.reset()
     }
 
     fun focalLengthPx(imageWidthPx: Int, effectiveHfovDeg: Float): Double {
@@ -746,6 +753,69 @@ object CaptureCvAnalyzer {
         val baos = ByteArrayOutputStream()
         cleanBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(55, 95), baos)
         return baos.toByteArray() to cleanBmp
+    }
+
+    /**
+     * Generates a compact aspect-preserving detail thumbnail JPEG (`maxDim = 640 px`, `quality = 72`,
+     * typically 25-45 KB) with zero aspect-ratio stretching.
+     */
+    fun compressDetailThumbnailJpeg(
+        bitmap: Bitmap,
+        maxDim: Int = 640,
+        quality: Int = 72
+    ): ByteArray {
+        val safeMax = maxDim.coerceAtLeast(64)
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val longest = max(w, h)
+        val scaled = if (longest > safeMax) {
+            val scale = safeMax.toFloat() / longest.toFloat()
+            val nw = (w * scale).roundToInt().coerceIn(1, safeMax)
+            val nh = (h * scale).roundToInt().coerceIn(1, safeMax)
+            Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+        } else {
+            bitmap
+        }
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 92), baos)
+        if (scaled !== bitmap && !scaled.isRecycled) {
+            scaled.recycle()
+        }
+        return baos.toByteArray()
+    }
+
+    /** Decodes a `data:image/...;base64,...` photo and produces a `<= 640 px` JPEG thumbnail data URL. */
+    fun compressDetailThumbnailDataUrl(
+        jpegDataUrl: String,
+        maxDim: Int = 640,
+        quality: Int = 72
+    ): String? {
+        val trimmed = jpegDataUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val commaIdx = trimmed.indexOf(',')
+        val b64 = if (commaIdx >= 0) trimmed.substring(commaIdx + 1) else trimmed
+        return runCatching {
+            val raw = Base64.decode(b64, Base64.DEFAULT)
+            if (raw.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            var sample = 1
+            while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+                sample *= 2
+            }
+            val bmp = BitmapFactory.decodeByteArray(
+                raw,
+                0,
+                raw.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return null
+            try {
+                val thumbBytes = compressDetailThumbnailJpeg(bmp, maxDim = maxDim, quality = quality)
+                "data:image/jpeg;base64," + Base64.encodeToString(thumbBytes, Base64.NO_WRAP)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }.getOrNull()
     }
 
     fun estimateDominantBodyColor(bitmap: Bitmap): String =
@@ -1117,7 +1187,7 @@ object CaptureCvAnalyzer {
         val w = bitmap.width.coerceAtLeast(1).toFloat()
         val h = bitmap.height.coerceAtLeast(1).toFloat()
         val fPx = focalLengthPx(bitmap.width, effectiveHfovDeg)
-        val out = ArrayList<org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox>()
+        val rawTrackInputs = ArrayList<CaptureCvPolicy.LiveTrackInput>()
 
         val depthMap = cachedDepthSession?.let { depthSess ->
             runCatching {
@@ -1249,13 +1319,14 @@ object CaptureCvAnalyzer {
                     lbl = liveLabelTracker.cachedLabel(normBox, o.kind, fallbackLbl, liveNowMs)
                 }
             }
-            out += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
+            rawTrackInputs += CaptureCvPolicy.LiveTrackInput(
                 x1Norm = x1n,
                 y1Norm = y1n,
                 x2Norm = x2n,
                 y2Norm = y2n,
                 kind = o.kind,
                 label = lbl,
+                confidence = o.score,
                 distanceM = distM
             )
         }
@@ -1373,23 +1444,38 @@ object CaptureCvAnalyzer {
                 }
             }
 
-            val persistedPlates = livePlateGate.filter(rawPlateCands)
+            val persistedPlates = livePlateGate.filter(rawPlateCands, liveNowMs)
             for (pl in persistedPlates) {
                 val pillLabel = if (pl.plateText.length in 4..8 && pl.ocrConfidence >= 0.55f) {
                     pl.plateText
                 } else {
                     "Plate"
                 }
-                out += org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
+                // Plates here already passed livePlateGate (2-frame persistence or OCR >= 0.65),
+                // so surface immediately through liveBoxSmoother while gaining EMA + coast-out smoothing.
+                rawTrackInputs += CaptureCvPolicy.LiveTrackInput(
                     x1Norm = pl.x1Norm,
                     y1Norm = pl.y1Norm,
                     x2Norm = pl.x2Norm,
                     y2Norm = pl.y2Norm,
                     kind = "PLATE",
                     label = pillLabel,
+                    confidence = max(pl.score, 0.80f),
                     distanceM = pl.distanceM
                 )
             }
+        }
+
+        val out = liveBoxSmoother.update(rawTrackInputs, liveNowMs).map { tr ->
+            org.tucsoncommunity.kokoho.ui.CaptureHudOverlayView.LiveBox(
+                x1Norm = tr.x1Norm,
+                y1Norm = tr.y1Norm,
+                x2Norm = tr.x2Norm,
+                y2Norm = tr.y2Norm,
+                kind = tr.kind,
+                label = tr.label,
+                distanceM = tr.distanceM
+            )
         }
 
         // Fallback center distance when depth_metric_int8.onnx is not yet installed:

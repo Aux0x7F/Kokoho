@@ -12,6 +12,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
@@ -39,14 +41,19 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import org.json.JSONArray
 import org.json.JSONObject
+import org.tucsoncommunity.kokoho.detect.Tier
 import org.tucsoncommunity.kokoho.posture.CaptureCvAnalyzer
+import org.tucsoncommunity.kokoho.posture.CaptureCvPolicy
 import org.tucsoncommunity.kokoho.posture.CaptureLosMatcher
+import org.tucsoncommunity.kokoho.posture.KokohoAgency
 import org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2
 import org.tucsoncommunity.kokoho.posture.KokohoGraphNative
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.service.ScanForegroundService
+import org.tucsoncommunity.kokoho.util.AlertPlayer
+import org.tucsoncommunity.kokoho.util.Prefs
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -87,7 +94,8 @@ class KokohoCaptureView(
         val imageWidthPx: Int = 1600,
         val imageHeightPx: Int = 1200,
         val losMatch: CaptureLosMatcher.LosCandidate?,
-        var cvResult: CaptureCvAnalyzer.CaptureCvResult
+        var cvResult: CaptureCvAnalyzer.CaptureCvResult,
+        val thumbDataUrl: String = ""
     )
 
     private val density = activity.resources.displayMetrics.density
@@ -99,6 +107,7 @@ class KokohoCaptureView(
     private val permissionOverlay: LinearLayout
     private val hudHeadingTv: TextView
     val losMatchPill: TextView
+    val plateMatchPill: TextView
     val cvPackPill: TextView
     private val topHudCol: LinearLayout
     val zoomPillsRow: LinearLayout
@@ -131,6 +140,19 @@ class KokohoCaptureView(
     }
     private val liveHudBusy = AtomicBoolean(false)
     private var lastLiveHudMs: Long = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var activePlateMatchKey: String? = null
+    private var lastPlateMatchSeenMs: Long = 0L
+    private val plateMatchBeepLastMs = HashMap<String, Long>()
+    private val plateMatchHideRunnable = Runnable {
+        if (!destroyed) hidePlateMatchPill()
+    }
+    internal var plateMatchBeepCountForTest: Int = 0
+        private set
+    internal var lastBeepedPlateKeyForTest: String? = null
+        private set
+    internal var lastPlateMatchAgencyColorForTest: Int = 0
+        private set
 
     private val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private var cameraProvider: ProcessCameraProvider? = null
@@ -293,6 +315,19 @@ class KokohoCaptureView(
             }
         }
 
+        plateMatchPill = TextView(activity).apply {
+            text = ""
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            tag = "capture_plate_match_pill"
+            setTextColor(Color.WHITE)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = pillBg(0xDD0F172A.toInt(), 0xCCFFFFFF.toInt())
+            visibility = View.GONE
+        }
+
         cvPackPill = TextView(activity).apply {
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -322,6 +357,9 @@ class KokohoCaptureView(
                 addView(losMatchPill, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }
             addView(row1)
+            addView(plateMatchPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            })
             addView(cvPackPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
             })
@@ -805,6 +843,7 @@ class KokohoCaptureView(
     fun destroy() {
         destroyed = true
         isTabActive = false
+        mainHandler.removeCallbacks(plateMatchHideRunnable)
         stopOrientationSensors()
         unbindCamera()
         runCatching { cvExecutor.shutdownNow() }
@@ -1110,6 +1149,11 @@ class KokohoCaptureView(
                         frameHeight = frameH,
                         centerDistanceM = res.centerDistanceM
                     )
+                    activity.runOnUiThread {
+                        if (!destroyed) {
+                            onLiveBoxesUpdated(res.boxes, now)
+                        }
+                    }
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
@@ -1123,13 +1167,101 @@ class KokohoCaptureView(
         }
     }
 
+    private fun hidePlateMatchPill() {
+        mainHandler.removeCallbacks(plateMatchHideRunnable)
+        activePlateMatchKey = null
+        plateMatchPill.visibility = View.GONE
+    }
+
+    /**
+     * Evaluates temporally gated live ALPR boxes against local synced Plate DB records:
+     * - Keeps `plateMatchPill` hidden when no plate matches.
+     * - Displays agency-colored match pill (`<Agency> · <Plate> · Veh #<num>`) on DB match and
+     *   auto-hides if the plate disappears for > 4 s.
+     * - Fires a deduped detection beep via `AlertPlayer` (at most once per normalized plate per 60 s,
+     *   strictly respecting `Prefs.alertsSilenced`).
+     */
+    internal fun onLiveBoxesUpdated(
+        boxes: List<CaptureHudOverlayView.LiveBox>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (destroyed) return
+        val plateBoxes = boxes.filter { box ->
+            box.kind.equals("PLATE", ignoreCase = true) &&
+                !box.label.equals("Plate", ignoreCase = true) &&
+                CaptureCvPolicy.normalizePlateKey(box.label).length >= 4
+        }
+        val synced = if (plateBoxes.isNotEmpty()) {
+            runCatching { KokohoHubClient.syncedPlates(activity) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        var matchedPair: Pair<CaptureHudOverlayView.LiveBox, CaptureCvPolicy.PlateDbReconcileResult>? = null
+        for (box in plateBoxes) {
+            val res = CaptureCvPolicy.reconcilePlateWithDb(
+                observedPlate = box.label,
+                syncedPlates = synced
+            )
+            if (res.status != CaptureCvPolicy.PlateDbReconcileStatus.NO_MATCH && res.matchedRecord != null) {
+                matchedPair = box to res
+                break
+            }
+        }
+
+        if (matchedPair != null) {
+            val (box, res) = matchedPair
+            val rec = res.matchedRecord!!
+            val normKey = res.normalizedPlate
+            activePlateMatchKey = normKey
+            lastPlateMatchSeenMs = nowMs
+
+            val agColor = KokohoAgency.fromCode(rec.agencyCode)?.mapColorArgb
+                ?: KokohoAgency.fromCode(rec.suspectedAgency)?.mapColorArgb
+                ?: 0xFFF59E0B.toInt()
+            lastPlateMatchAgencyColorForTest = agColor
+
+            val displayPlate = rec.plateNumber.trim().uppercase(Locale.US)
+                .ifBlank { box.label.trim().uppercase(Locale.US) }
+            val parts = ArrayList<String>(3)
+            parts += res.resolvedAgencyLabel.ifBlank { "DB Match" }
+            parts += displayPlate
+            if (res.resolvedVehicleNumber.isNotBlank()) {
+                parts += "Veh #${res.resolvedVehicleNumber}"
+            }
+            plateMatchPill.text = parts.joinToString(" · ")
+
+            val fillArgb = (0xDD shl 24) or (agColor and 0x00FFFFFF)
+            val lum = 0.299 * Color.red(agColor) + 0.587 * Color.green(agColor) + 0.114 * Color.blue(agColor)
+            plateMatchPill.setTextColor(if (lum > 175.0) 0xFF0F172A.toInt() else Color.WHITE)
+            plateMatchPill.background = pillBg(fillArgb, 0xCCFFFFFF.toInt())
+            plateMatchPill.visibility = View.VISIBLE
+
+            mainHandler.removeCallbacks(plateMatchHideRunnable)
+            mainHandler.postDelayed(plateMatchHideRunnable, PLATE_MATCH_AUTO_HIDE_MS)
+
+            val prevBeepMs = plateMatchBeepLastMs[normKey]
+            if (prevBeepMs == null || (nowMs - prevBeepMs) >= PLATE_MATCH_BEEP_DEDUPE_MS) {
+                plateMatchBeepLastMs[normKey] = nowMs
+                if (!Prefs.alertsSilenced(activity, nowMs)) {
+                    plateMatchBeepCountForTest++
+                    lastBeepedPlateKeyForTest = normKey
+                    runCatching { AlertPlayer.play(activity, Tier.MEDIUM, spoken = null) }
+                }
+            }
+        } else if (activePlateMatchKey != null && (nowMs - lastPlateMatchSeenMs) > PLATE_MATCH_AUTO_HIDE_MS) {
+            hidePlateMatchPill()
+        }
+    }
+
     private fun unbindCamera() {
         cameraUnbindCountForTest++
         runCatching { cameraProvider?.unbindAll() }
         boundCamera = null
         imageCapture = null
         imageAnalysis = null
-        CaptureCvAnalyzer.resetLivePlateTemporalGate()
+        CaptureCvAnalyzer.resetLiveTemporalTrackers()
+        hidePlateMatchPill()
         hudOverlayView.updateLiveBoxes(emptyList(), 0, 0, null)
     }
 
@@ -1196,6 +1328,8 @@ class KokohoCaptureView(
                 val outFile = File(shotsDir, "$shotId.jpg")
                 FileOutputStream(outFile).use { it.write(cleanBytes) }
                 val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(cleanBytes, Base64.NO_WRAP)
+                val thumbJpegBytes = CaptureCvAnalyzer.compressDetailThumbnailJpeg(cleanBmp, maxDim = 640, quality = 72)
+                val thumbDataUrl = "data:image/jpeg;base64," + Base64.encodeToString(thumbJpegBytes, Base64.NO_WRAP)
 
                 val thumb = CaptureOrientationGeometry.centerCropToFill(cleanBmp, 140, 140)
 
@@ -1247,7 +1381,8 @@ class KokohoCaptureView(
                     imageWidthPx = imgW,
                     imageHeightPx = imgH,
                     losMatch = matched,
-                    cvResult = cv
+                    cvResult = cv,
+                    thumbDataUrl = thumbDataUrl
                 )
                 activity.runOnUiThread {
                     if (destroyed) return@runOnUiThread
@@ -1389,6 +1524,8 @@ class KokohoCaptureView(
 
     companion object {
         private const val CV_MANIFEST_CHECK_INTERVAL_MS = 6L * 3_600_000L
+        internal const val PLATE_MATCH_AUTO_HIDE_MS = 4_000L
+        internal const val PLATE_MATCH_BEEP_DEDUPE_MS = 60_000L
 
         @Volatile
         private var lastCvManifestCheckMs: Long = 0L

@@ -140,8 +140,10 @@ internal object CaptureReelFusionBridge {
         onSubmitted: () -> Unit
     ): Dialog? {
         if (capturedShots.isEmpty()) return null
-        val photos = capturedShots.take(3).map { it.jpegDataUrl }
-        val primary = capturedShots.first()
+        val selectedShots = capturedShots.take(6)
+        val photos = selectedShots.map { it.jpegDataUrl }
+        val photoThumbs = selectedShots.map { it.thumbDataUrl }
+        val primary = selectedShots.first()
         val los = if (forceDetachNewSighting) null else (primary.losMatch ?: activeLosCandidate)
         val rustFusion = correlateCapturedReelWithRust(activity, capturedShots)
         val primaryTrack = rustFusion?.optJSONArray("tracks")?.optJSONObject(0)
@@ -214,7 +216,7 @@ internal object CaptureReelFusionBridge {
                 put("aircraft_matches", rustFusion.optJSONArray("aircraft_matches") ?: JSONArray())
             }
             val arr = JSONArray()
-            for (s in capturedShots.take(5)) {
+            for (s in selectedShots) {
                 arr.put(JSONObject().apply {
                     put("shot_id", s.shotId)
                     put("captured_at_ms", s.capturedAtMs)
@@ -254,6 +256,7 @@ internal object CaptureReelFusionBridge {
             isAirborneHint = los?.isAirborne == true || (rustFusion?.optJSONArray("aircraft_matches")?.length() ?: 0) > 0,
             isDroneHint = los?.isDrone == true,
             initialPhotos = photos,
+            initialPhotoThumbUrls = photoThumbs,
             initialCaptureCv = mergedCv,
             initialCaptureLos = los,
             initialCaptureMetadataJson = metaJson,

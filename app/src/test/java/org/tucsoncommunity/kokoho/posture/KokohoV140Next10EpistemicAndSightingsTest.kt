@@ -554,6 +554,7 @@ class KokohoV140Next10EpistemicAndSightingsTest {
 
         // 2. Witness key unification: witness:point:<uuid>, WITNESS:<UUID>, and witness:<uuid> normalize to 1 entity
         KokohoPostureEngine.clearLocalState()
+        KokohoEntityLedger.clearAll(ctx, synchronous = true)
         KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
         prefs.edit().remove("witness_reports_json").commit()

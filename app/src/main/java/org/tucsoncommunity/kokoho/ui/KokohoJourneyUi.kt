@@ -35,7 +35,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.button.MaterialButton
+import org.tucsoncommunity.kokoho.posture.GalleryPhotoRecord
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
+import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.settings.SettingsActivity
 import org.tucsoncommunity.kokoho.util.UpdateChecker
@@ -542,20 +544,51 @@ object KokohoJourneyUi {
         }
     }
 
+    @Volatile
+    internal var lastRequestedFullResUrlForTest: String? = null
+
+    @Volatile
+    internal var lastOpenedGalleryPhotosForTest: List<GalleryPhotoRecord> = emptyList()
+
     /**
-     * Expands one or more base64 `data:image/...` photos in a sleek thin-frame fullscreen modal,
-     * with a horizontal swipeable `ViewPager2` carousel + `1 / N` counter when multiple photos exist.
+     * Expands one or more legacy base64 `data:image/...` or `file:` photos in a fullscreen modal
+     * carousel by delegating to the dual-resolution [GalleryPhotoRecord] modal.
      */
     fun showPhotoCarouselModal(
         context: Context,
         photoDataUrls: List<String>,
         initialIndex: Int = 0
     ) {
-        val decodedBitmaps = photoDataUrls.mapNotNull { decodeDataUrlBitmap(it, context = context) }
-        if (decodedBitmaps.isEmpty()) return
+        val records = photoDataUrls
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { GalleryPhotoRecord.fromInlineDataUrl(it) }
+        if (records.isEmpty()) return
+        showPhotoCarouselModal(context, records, initialIndex)
+    }
+
+    /**
+     * Expands one or more [GalleryPhotoRecord]s (supporting both Hub `/v1/media/{id}?size=thumb|full`
+     * dual-resolution photos and legacy inline `data:image/...` photos) in a sleek fullscreen modal.
+     * Shows the instant `640 px` thumbnail while fetching the `1600 px` `fullUrl` on demand, with
+     * smooth swipe + prev/next controls and an EXIF-stripped metadata caption.
+     */
+    @JvmName("showGalleryPhotoCarouselModal")
+    fun showPhotoCarouselModal(
+        context: Context,
+        galleryPhotos: List<GalleryPhotoRecord>,
+        initialIndex: Int = 0,
+        onFullResRequested: ((GalleryPhotoRecord) -> Unit)? = null
+    ): Dialog? {
+        val records = galleryPhotos.filter { it.dedupKey().isNotEmpty() }
+        if (records.isEmpty()) return null
+        val startIndex = initialIndex.coerceIn(0, records.lastIndex)
+        lastOpenedGalleryPhotosForTest = records
+        lastRequestedFullResUrlForTest = records[startIndex].effectiveFullRef()
 
         val dialog = createCustomModal(context, fullscreen = true)
         val root = FrameLayout(context).apply {
+            tag = "photo_carousel_modal_root"
             setBackgroundColor(0xEE070B12.toInt())
             setPadding(dp(context, 8), dp(context, 14), dp(context, 8), dp(context, 14))
         }
@@ -569,7 +602,26 @@ object KokohoJourneyUi {
             )
         }
 
+        val capFmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+        fun formatCaption(rec: GalleryPhotoRecord): String {
+            val parts = ArrayList<String>(3)
+            if (rec.label.isNotBlank()) parts += rec.label.trim()
+            if (rec.capturedAtMs > 0L) parts += capFmt.format(java.util.Date(rec.capturedAtMs))
+            parts += org.tucsoncommunity.kokoho.posture.KokohoLocale.t(context, "EXIF stripped", "Sin metadatos EXIF")
+            return parts.joinToString(" · ")
+        }
+
+        val fullRequestedSet = HashSet<Int>()
+        fun notifyFullResFor(pos: Int) {
+            val rec = records.getOrNull(pos) ?: return
+            lastRequestedFullResUrlForTest = rec.effectiveFullRef()
+            if (fullRequestedSet.add(pos)) {
+                onFullResRequested?.invoke(rec)
+            }
+        }
+
         val pager = ViewPager2(context).apply {
+            tag = "photo_modal_pager"
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -582,45 +634,154 @@ object KokohoJourneyUi {
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                        setPadding(dp(context, 6), dp(context, 36), dp(context, 6), dp(context, 36))
+                        setPadding(dp(context, 6), dp(context, 40), dp(context, 6), dp(context, 72))
                     }
                     return object : RecyclerView.ViewHolder(iv) {}
                 }
 
                 override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-                    (holder.itemView as ImageView).setImageBitmap(decodedBitmaps[position])
+                    val iv = holder.itemView as ImageView
+                    val rec = records[position]
+                    val fullRef = rec.effectiveFullRef()
+                    val thumbRef = rec.effectiveThumbRef()
+                    val bindTag = "photo_modal_slide_${position}_$fullRef"
+                    iv.tag = bindTag
+                    iv.setImageDrawable(null)
+
+                    // 1. Instant preview from inline data URL or 640 px thumb cache
+                    val inlineRef = rec.inlineDataUrl?.takeIf { it.isNotBlank() }
+                    if (inlineRef != null) {
+                        val preview = decodeDataUrlBitmap(inlineRef, maxSidePx = 640, context = context)
+                        if (preview != null) iv.setImageBitmap(preview)
+                    } else if (thumbRef.isNotBlank()) {
+                        KokohoHubClient.fetchMediaBitmap(context, thumbRef, fullRes = false) { thumbBmp ->
+                            if (thumbBmp != null && iv.tag == bindTag && iv.drawable == null) {
+                                iv.setImageBitmap(thumbBmp)
+                            }
+                        }
+                    }
+
+                    // 2. Fetch 1600 px full-resolution image on demand
+                    notifyFullResFor(position)
+                    if (fullRef.isNotBlank()) {
+                        KokohoHubClient.fetchMediaBitmap(context, fullRef, fullRes = true) { fullBmp ->
+                            if (fullBmp != null && iv.tag == bindTag) {
+                                iv.setImageBitmap(fullBmp)
+                            }
+                        }
+                    }
                 }
 
-                override fun getItemCount(): Int = decodedBitmaps.size
+                override fun getItemCount(): Int = records.size
             }
         }
         frame.addView(pager)
 
+        val bottomMetaCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(context, 12)
+                leftMargin = dp(context, 12)
+                rightMargin = dp(context, 12)
+            }
+        }
+
+        val captionPill = TextView(context).apply {
+            tag = "photo_modal_caption"
+            textSize = 12f
+            setTextColor(INK_SECONDARY)
+            gravity = Gravity.CENTER
+            background = pillDrawable(context, 0xCC0F172A.toInt(), BORDER_SUBTLE, radiusDp = 12)
+            setPadding(dp(context, 12), dp(context, 5), dp(context, 12), dp(context, 5))
+            text = formatCaption(records[startIndex])
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 6)
+            }
+        }
+        bottomMetaCol.addView(captionPill)
+
         val counterPill = TextView(context).apply {
+            tag = "photo_modal_counter"
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(INK_PRIMARY)
             background = pillDrawable(context, 0xCC0F172A.toInt(), BORDER_SUBTLE)
             setPadding(dp(context, 14), dp(context, 6), dp(context, 14), dp(context, 6))
-            visibility = if (decodedBitmaps.size > 1) View.VISIBLE else View.GONE
-            text = "${initialIndex + 1} / ${decodedBitmaps.size}"
-            layoutParams = FrameLayout.LayoutParams(
+            visibility = if (records.size > 1) View.VISIBLE else View.GONE
+            text = "${startIndex + 1} / ${records.size}"
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                bottomMargin = dp(context, 14)
-            }
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
-        frame.addView(counterPill)
+        bottomMetaCol.addView(counterPill)
+        frame.addView(bottomMetaCol)
 
-        if (decodedBitmaps.size > 1) {
+        var prevBtn: TextView? = null
+        var nextBtn: TextView? = null
+        fun syncNavState(position: Int) {
+            counterPill.text = "${position + 1} / ${records.size}"
+            captionPill.text = formatCaption(records[position])
+            prevBtn?.alpha = if (position > 0) 1f else 0.35f
+            prevBtn?.isEnabled = position > 0
+            nextBtn?.alpha = if (position < records.lastIndex) 1f else 0.35f
+            nextBtn?.isEnabled = position < records.lastIndex
+            notifyFullResFor(position)
+        }
+
+        if (records.size > 1) {
+            prevBtn = TextView(context).apply {
+                tag = "photo_modal_prev"
+                text = "‹"
+                textSize = 24f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(INK_PRIMARY)
+                background = pillDrawable(context, 0xAA0F172A.toInt(), BORDER_SUBTLE)
+                layoutParams = FrameLayout.LayoutParams(dp(context, 40), dp(context, 40), Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                    marginStart = dp(context, 8)
+                }
+                setOnClickListener {
+                    val cur = pager.currentItem
+                    if (cur > 0) pager.setCurrentItem(cur - 1, true)
+                }
+            }
+            nextBtn = TextView(context).apply {
+                tag = "photo_modal_next"
+                text = "›"
+                textSize = 24f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(INK_PRIMARY)
+                background = pillDrawable(context, 0xAA0F172A.toInt(), BORDER_SUBTLE)
+                layoutParams = FrameLayout.LayoutParams(dp(context, 40), dp(context, 40), Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                    marginEnd = dp(context, 8)
+                }
+                setOnClickListener {
+                    val cur = pager.currentItem
+                    if (cur < records.lastIndex) pager.setCurrentItem(cur + 1, true)
+                }
+            }
+            frame.addView(prevBtn)
+            frame.addView(nextBtn)
+
             pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
                 override fun onPageSelected(position: Int) {
-                    counterPill.text = "${position + 1} / ${decodedBitmaps.size}"
+                    syncNavState(position)
                 }
             })
-            pager.setCurrentItem(initialIndex.coerceIn(0, decodedBitmaps.lastIndex), false)
+            pager.setCurrentItem(startIndex, false)
+            syncNavState(startIndex)
+        } else {
+            notifyFullResFor(startIndex)
         }
 
         val closeBtn = ImageButton(context).apply {
@@ -638,6 +799,7 @@ object KokohoJourneyUi {
         root.addView(frame)
         dialog.setContentView(root)
         dialog.show()
+        return dialog
     }
 
     fun decodeDataUrlBitmap(dataUrl: String?, maxSidePx: Int = 2048, context: Context? = null): Bitmap? {

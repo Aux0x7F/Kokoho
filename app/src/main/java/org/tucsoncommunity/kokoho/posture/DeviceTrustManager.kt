@@ -724,7 +724,7 @@ object DeviceTrustManager {
         )
     }
 
-    fun openEnvelope(expectedKid: String?, aeadKey: ByteArray, envelopeJson: String): String? {
+    fun openEnvelopeBytes(expectedKid: String?, aeadKey: ByteArray, envelopeJson: String): ByteArray? {
         if (aeadKey.size != 32 || envelopeJson.isBlank()) return null
         val dto = runCatching { gson.fromJson(envelopeJson, AeadEnvelopeDto::class.java) }.getOrNull()
             ?: return null
@@ -734,7 +734,11 @@ object DeviceTrustManager {
         val ctAndTag = runCatching { Base64.decode(dto.ct, Base64.DEFAULT) }.getOrNull() ?: return null
         if (iv.size != 12 || ctAndTag.size < 16) return null
         val aad = dto.kid.toByteArray(Charsets.UTF_8)
-        val plain = aes256GcmDecrypt(aeadKey, iv, ctAndTag, aad) ?: return null
+        return aes256GcmDecrypt(aeadKey, iv, ctAndTag, aad)
+    }
+
+    fun openEnvelope(expectedKid: String?, aeadKey: ByteArray, envelopeJson: String): String? {
+        val plain = openEnvelopeBytes(expectedKid, aeadKey, envelopeJson) ?: return null
         return String(plain, Charsets.UTF_8)
     }
 
@@ -841,6 +845,116 @@ object DeviceTrustManager {
             )
         }
         return keyResult
+    }
+
+    /**
+     * Performs a seated ECDH-enveloped GET that returns raw binary response bytes (e.g., JPEG/WebP
+     * from `/v1/media/{id}?size=thumb|full`) without UTF-8 string corruption.
+     */
+    fun executeEnvelopedGetBytes(
+        context: Context,
+        pathAndQuery: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): ByteArray? {
+        val app = context.applicationContext ?: context
+        val cleanPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
+        val capStandard = shouldCapScopeToStandard(app)
+        if (capStandard && isElevatedOnlyPath(cleanPath)) return null
+        val (launchEpoch, launchSeat, wasEnrolledAtLaunch) = synchronized(trustMutationLock) {
+            Triple(authMutationEpoch.get(), loadOrExtractSeatIdentity(app), isEnrolled(app))
+        }
+        val launchSeatId = launchSeat?.seatId?.trim().orEmpty()
+        if (launchSeat == null || launchSeatId.isEmpty()) return null
+
+        val base = KokohoHubClient.hubUrl(app)
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            val host = runCatching { URL(base).host.lowercase(java.util.Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") return null
+        }
+
+        for (attempt in 0..1) {
+            val curSeatId = loadOrExtractSeatIdentity(app)?.seatId?.trim().orEmpty()
+            if (curSeatId != launchSeatId || (attempt > 0 && authMutationEpoch.get() != launchEpoch)) {
+                return null
+            }
+            val sk = getOrNegotiateSessionKeyBlocking(
+                app,
+                forceRefresh = attempt > 0,
+                expectedSeatId = launchSeatId,
+                expectedEpoch = if (attempt > 0) launchEpoch else null
+            ) ?: return null
+
+            if (loadOrExtractSeatIdentity(app)?.seatId?.trim().orEmpty() != launchSeatId) return null
+
+            var needsRetry419 = false
+            val bytes = runCatching {
+                val conn = (URL("$base$cleanPath").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty("Accept", "$ENV_CONTENT_TYPE, image/*, application/octet-stream")
+                    setRequestProperty("x-kokoho-env-kid", sk.kid)
+                    if (capStandard) {
+                        setRequestProperty(HEADER_SCOPE_CAP, SCOPE_STANDARD)
+                    }
+                    for ((hk, hv) in extraHeaders) {
+                        setRequestProperty(hk, hv)
+                    }
+                }
+                try {
+                    if (!attachSignedHeadersForSeat(conn, launchSeat)) return@runCatching null
+                    val code = conn.responseCode
+                    val seatHdr = conn.getHeaderField("x-kokoho-seat-status")
+                    if (code == 419) {
+                        clearSessionKeyIfMatches(expectedKid = sk.kid, expectedSeatId = launchSeatId)
+                        needsRetry419 = true
+                        return@runCatching null
+                    }
+                    if (code !in 200..299) {
+                        val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                        inspectResponseForRevocationIfCurrent(
+                            context = app,
+                            httpCode = code,
+                            seatStatusHeader = seatHdr,
+                            errorBody = err,
+                            expectedEpoch = launchEpoch,
+                            expectedSeatId = launchSeatId
+                        )
+                        return@runCatching null
+                    }
+                    val rawBytes = conn.inputStream.use { it.readBytes() }
+                    if (rawBytes.isEmpty()) return@runCatching null
+                    val cType = conn.contentType.orEmpty()
+                    val isEnveloped = cType.contains("vnd.kokoho.env+json", ignoreCase = true) ||
+                        (rawBytes.size >= 20 && rawBytes[0] == '{'.code.toByte() &&
+                            run {
+                                val probe = String(rawBytes, 0, minOf(rawBytes.size, 256), Charsets.UTF_8)
+                                probe.contains("\"kid\"") && probe.contains("\"iv\"") && probe.contains("\"ct\"")
+                            })
+                    if (isEnveloped) {
+                        openEnvelopeBytes(sk.kid, sk.aeadKey, String(rawBytes, Charsets.UTF_8))
+                    } else {
+                        rawBytes
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+
+            if (needsRetry419 && attempt == 0) {
+                val seatStillSame = loadOrExtractSeatIdentity(app)?.seatId?.trim().orEmpty() == launchSeatId
+                if (seatStillSame && authMutationEpoch.get() == launchEpoch) continue
+                return null
+            }
+            if (bytes != null) {
+                val seatStillSame = loadOrExtractSeatIdentity(app)?.seatId?.trim().orEmpty() == launchSeatId
+                val revokedSinceLaunch = wasEnrolledAtLaunch && !isEnrolled(app)
+                if (!seatStillSame || revokedSinceLaunch) return null
+                return bytes
+            }
+            return null
+        }
+        return null
     }
 
     fun executeEnvelopedGet(

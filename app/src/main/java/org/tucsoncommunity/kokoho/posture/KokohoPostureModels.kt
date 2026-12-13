@@ -1,6 +1,7 @@
 package org.tucsoncommunity.kokoho.posture
 
 import android.content.Context
+import com.google.gson.annotations.SerializedName
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -36,6 +37,131 @@ data class EvidenceBadge(
     val weight: Double,
     val lastSeenMs: Long
 )
+
+/**
+ * Dual-resolution gallery photo descriptor supporting both Hub `/v1/media/{id}?size=thumb|full`
+ * records and legacy inline `data:image/...` or local `file:` witness photos.
+ */
+data class GalleryPhotoRecord(
+    @SerializedName("media_id") val mediaId: String = "",
+    @SerializedName("thumb_url") val thumbUrl: String = "",
+    @SerializedName("full_url") val fullUrl: String = "",
+    @SerializedName("captured_at_ms") val capturedAtMs: Long = 0L,
+    @SerializedName("label") val label: String = "",
+    @SerializedName("target_key") val targetKey: String = "",
+    @SerializedName("inline_data_url") val inlineDataUrl: String? = null
+) {
+    /** Stable deduplication key across Hub media IDs, URLs, and inline base64 photos. */
+    fun dedupKey(): String {
+        val mid = mediaId.trim()
+        if (mid.isNotEmpty()) return "media:$mid"
+        val tUrl = thumbUrl.trim()
+        if (tUrl.isNotEmpty()) return "url:$tUrl"
+        val fUrl = fullUrl.trim()
+        if (fUrl.isNotEmpty()) return "url:$fUrl"
+        val inl = inlineDataUrl?.trim().orEmpty()
+        if (inl.isNotEmpty()) return "inline:${inl.length}:${inl.take(96)}:${inl.takeLast(32)}"
+        return ""
+    }
+
+    /** Preferred thumbnail source (`640 px` thumb URL, `/v1/media/{id}?size=thumb`, full URL, or inline data URL). */
+    fun effectiveThumbRef(): String =
+        thumbUrl.trim().ifEmpty {
+            mediaId.trim().takeIf { it.isNotEmpty() }?.let { "/v1/media/$it?size=thumb" }
+                ?: fullUrl.trim().ifEmpty { inlineDataUrl?.trim().orEmpty() }
+        }
+
+    /** Preferred full-resolution source (`1600 px` full URL, `/v1/media/{id}?size=full`, thumb URL, or inline data URL). */
+    fun effectiveFullRef(): String =
+        fullUrl.trim().ifEmpty {
+            mediaId.trim().takeIf { it.isNotEmpty() }?.let { "/v1/media/$it?size=full" }
+                ?: thumbUrl.trim().ifEmpty { inlineDataUrl?.trim().orEmpty() }
+        }
+
+    companion object {
+        fun fromInlineDataUrl(
+            dataUrl: String,
+            capturedAtMs: Long = 0L,
+            label: String = "",
+            targetKey: String = ""
+        ): GalleryPhotoRecord = GalleryPhotoRecord(
+            mediaId = "",
+            thumbUrl = "",
+            fullUrl = "",
+            capturedAtMs = capturedAtMs,
+            label = label,
+            targetKey = targetKey,
+            inlineDataUrl = dataUrl
+        )
+    }
+}
+
+data class EpistemicBadgeSpec(
+    val status: String,
+    val label: String,
+    val bgArgb: Int,
+    val borderArgb: Int,
+    val inkArgb: Int
+)
+
+object EpistemicBadgeFormatter {
+    fun normalizeStatus(raw: String?): String? {
+        val clean = raw?.trim()?.uppercase(Locale.US).orEmpty()
+        return when (clean) {
+            "SUSPECTED", "CORROBORATED", "CONFIRMED", "EXONERATED" -> clean
+            "DISMISSED", "FALSE_POSITIVE", "CLEARED" -> "EXONERATED"
+            "APPROVED", "VERIFIED" -> "CONFIRMED"
+            else -> null
+        }
+    }
+
+    fun weightToPercent(suspicionWeight: Double?): Int? {
+        val w = suspicionWeight ?: return null
+        if (!w.isFinite() || w < 0.0) return null
+        val pct = if (w <= 1.0) (w * 100.0).roundToInt() else w.roundToInt()
+        return pct.coerceIn(0, 100)
+    }
+
+    fun format(
+        epistemicStatus: String?,
+        suspicionWeight: Double? = null,
+        fallbackPct: Int? = null
+    ): EpistemicBadgeSpec? {
+        val status = normalizeStatus(epistemicStatus) ?: return null
+        val pct = weightToPercent(suspicionWeight) ?: fallbackPct?.coerceIn(0, 100)
+        return when (status) {
+            "SUSPECTED" -> EpistemicBadgeSpec(
+                status = status,
+                label = if (pct != null) "SUSPECTED · $pct%" else "SUSPECTED",
+                bgArgb = 0xD9B45309.toInt(),
+                borderArgb = 0xFFFDE68A.toInt(),
+                inkArgb = 0xFFFFFFFF.toInt()
+            )
+            "CORROBORATED" -> EpistemicBadgeSpec(
+                status = status,
+                label = if (pct != null) "CORROBORATED · $pct%" else "CORROBORATED",
+                bgArgb = 0xD91D4ED8.toInt(),
+                borderArgb = 0xFF93C5FD.toInt(),
+                inkArgb = 0xFFFFFFFF.toInt()
+            )
+            "CONFIRMED" -> EpistemicBadgeSpec(
+                status = status,
+                label = "CONFIRMED",
+                bgArgb = 0xD915803D.toInt(),
+                borderArgb = 0xFF86EFAC.toInt(),
+                inkArgb = 0xFFFFFFFF.toInt()
+            )
+            "EXONERATED" -> EpistemicBadgeSpec(
+                status = status,
+                label = "EXONERATED",
+                bgArgb = 0xD9475569.toInt(),
+                borderArgb = 0xFFCBD5E1.toInt(),
+                inkArgb = 0xFFFFFFFF.toInt()
+            )
+            else -> null
+        }
+    }
+}
 
 data class EvaluatedThreat(
     val uuid: String,
@@ -91,7 +217,9 @@ data class EvaluatedThreat(
     val altAglFt: Double? = null,
     val behaviorSummary: String? = null,
     val isIntelligenceOnly: Boolean = false,
-    val motionCorridor: KokohoGraphBridge.MotionCorridorDto? = null
+    val motionCorridor: KokohoGraphBridge.MotionCorridorDto? = null,
+    val epistemicStatus: String? = null,
+    val suspicionWeight: Double? = null
 ) {
     val friendlyLabel: String get() = label.ifBlank { agency.friendlyLabel }
     val lastSeenMs: Long get() = updatedAtMs

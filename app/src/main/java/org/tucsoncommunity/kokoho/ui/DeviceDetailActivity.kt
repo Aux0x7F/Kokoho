@@ -8,12 +8,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -34,9 +36,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
+import org.tucsoncommunity.kokoho.posture.EpistemicBadgeFormatter
 import org.tucsoncommunity.kokoho.posture.EvaluatedThreat
 import org.tucsoncommunity.kokoho.posture.EvidenceBadge
 import org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger
+import org.tucsoncommunity.kokoho.posture.GalleryPhotoRecord
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
 import org.tucsoncommunity.kokoho.posture.KokohoDirectory
 import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
@@ -45,6 +49,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.posture.KokohoViews
 import org.tucsoncommunity.kokoho.posture.PostureColor
+import org.tucsoncommunity.kokoho.posture.WitnessReportRecord
 import org.tucsoncommunity.kokoho.sdr.RadioLog
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
 import org.tucsoncommunity.kokoho.usb.ProbeIntel
@@ -125,14 +130,54 @@ class DeviceDetailActivity : AppCompatActivity() {
         private set
     lateinit var headerSubtitleText: TextView
         private set
+    lateinit var epistemicBadgeText: TextView
+        private set
     lateinit var avatarImageView: ImageView
         private set
+    lateinit var heroCarouselContainer: FrameLayout
+        private set
+    lateinit var heroPagerScroll: HorizontalScrollView
+        private set
+    lateinit var heroSlidesStrip: LinearLayout
+        private set
+    lateinit var heroQuickJumpPill: TextView
+        private set
+    lateinit var heroCounterPill: TextView
+        private set
+    lateinit var heroDotsRow: LinearLayout
+        private set
+    private lateinit var heroPrevBtn: TextView
+    private lateinit var heroNextBtn: TextView
     lateinit var mapContainer: FrameLayout
         private set
+    private lateinit var mapEmptyPlaceholder: TextView
+    var currentHeroSlideIndex: Int = 0
+        private set
+    var currentHeroGalleryPhotos: List<GalleryPhotoRecord> = emptyList()
+        private set
+    private var lastHeroCarouselNodeKey: String? = null
+    private var lastHeroCarouselPhotoCount: Int = 0
+    private var heroSlideWidthPx: Int = 0
+    private var activeAvatarBindId: String = ""
+    private val activeHeroSlideBindIds = HashMap<Int, String>()
     private lateinit var bodyScroll: ScrollView
     private lateinit var bodyContent: LinearLayout
     internal var lastScrolledSectionTag: String? = null
         private set
+
+    internal fun injectFetchedEntityDetailsForTest(
+        uuid: String,
+        details: KokohoHubClient.FetchedEntityDetails
+    ) {
+        val norm = KokohoSignatures.normalizeEntityId(uuid)
+        fetchedEntityDetailsByUuid[uuid] = details
+        if (norm.isNotBlank()) fetchedEntityDetailsByUuid[norm] = details
+        fetchedEntityDetailsRequested.add(uuid)
+        if (norm.isNotBlank()) fetchedEntityDetailsRequested.add(norm)
+        if (!isFinishing && !isDestroyed) {
+            renderCurrentNode()
+        }
+    }
 
     private fun scrollAndHighlightSection(target: View) {
         lastScrolledSectionTag = target.tag as? String
@@ -300,22 +345,275 @@ class DeviceDetailActivity : AppCompatActivity() {
                 topMargin = dp(2)
             }
         }
+        epistemicBadgeText = TextView(this).apply {
+            tag = "epistemic_status_badge"
+            textSize = 11.5f
+            letterSpacing = 0.05f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(5)
+            }
+        }
         titleCol.addView(classificationText)
         titleCol.addView(headerSubtitleText)
+        titleCol.addView(epistemicBadgeText)
         identityBanner.addView(avatarImageView)
         identityBanner.addView(titleCol)
         rootLayout.addView(identityBanner)
 
-        // Shared Quarter-Screen Map Preview (Shown for Entity & Location nodes; hidden on Person/Device nodes)
-        val quarterScreenPx = (resources.displayMetrics.heightPixels / 4).coerceAtLeast(dp(165))
-        mapContainer = FrameLayout(this).apply {
+        // Shared Hero Carousel (Slide 0 = Interactive Map + "Go to Map"; Slides 1..N = Entity Photos)
+        val quarterScreenPx = (resources.displayMetrics.heightPixels / 4).coerceAtLeast(dp(190))
+        heroSlideWidthPx = resources.displayMetrics.widthPixels.coerceAtLeast(dp(320))
+        heroCarouselContainer = FrameLayout(this).apply {
+            tag = "hero_carousel_container"
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 quarterScreenPx
             )
             setBackgroundColor(KokohoJourneyUi.surfaceBg(this@DeviceDetailActivity))
         }
-        rootLayout.addView(mapContainer)
+
+        heroPagerScroll = object : HorizontalScrollView(this) {
+            private var downX = 0f
+            private var downScrollX = 0
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                // Keep Slide 0 map gestures conflict-free; swipe freely across photo slides (1..N).
+                if (currentHeroGalleryPhotos.isEmpty() || currentHeroSlideIndex == 0) {
+                    return false
+                }
+                if (ev.action == MotionEvent.ACTION_DOWN) {
+                    downX = ev.x
+                    downScrollX = scrollX
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            override fun onTouchEvent(ev: MotionEvent): Boolean {
+                if (currentHeroGalleryPhotos.isEmpty() || currentHeroSlideIndex == 0) {
+                    return false
+                }
+                when (ev.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = ev.x
+                        downScrollX = scrollX
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val w = heroSlideWidthPx.coerceAtLeast(width).coerceAtLeast(1)
+                        val deltaX = scrollX - downScrollX
+                        val totalSlides = 1 + currentHeroGalleryPhotos.size
+                        val target = when {
+                            deltaX > w * 0.18f -> (currentHeroSlideIndex + 1).coerceAtMost(totalSlides - 1)
+                            deltaX < -w * 0.18f -> (currentHeroSlideIndex - 1).coerceAtLeast(0)
+                            else -> kotlin.math.round(scrollX.toFloat() / w.toFloat()).toInt().coerceIn(0, totalSlides - 1)
+                        }
+                        selectHeroSlide(target, smooth = true)
+                        return true
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+        }.apply {
+            tag = "hero_carousel_pager"
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        heroSlidesStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        mapContainer = FrameLayout(this).apply {
+            tag = "hero_slide_map"
+            layoutParams = LinearLayout.LayoutParams(
+                heroSlideWidthPx,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(KokohoJourneyUi.surfaceBg(this@DeviceDetailActivity))
+        }
+        mapEmptyPlaceholder = TextView(this).apply {
+            text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this@DeviceDetailActivity,
+                "Awaiting GPS fix",
+                "Esperando senal GPS"
+            )
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        mapContainer.addView(mapEmptyPlaceholder)
+
+        heroSlidesStrip.addView(mapContainer)
+        heroPagerScroll.addView(heroSlidesStrip)
+        heroCarouselContainer.addView(heroPagerScroll)
+
+        // Top-left Quick-Jump Corner Pill ("Map (→)" when on a photo, "Photos (←)" when on Map)
+        heroQuickJumpPill = TextView(this).apply {
+            tag = "hero_quick_jump_pill"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = KokohoJourneyUi.pillDrawable(
+                this@DeviceDetailActivity,
+                0xCC0F172A.toInt(),
+                0x99FFFFFF.toInt(),
+                radiusDp = 999
+            )
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+            setOnClickListener {
+                if (currentHeroGalleryPhotos.isEmpty()) return@setOnClickListener
+                if (currentHeroSlideIndex == 0) {
+                    selectHeroSlide(1, smooth = true)
+                } else {
+                    selectHeroSlide(0, smooth = true)
+                }
+            }
+        }
+        heroCarouselContainer.addView(
+            heroQuickJumpPill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                marginStart = dp(10)
+                topMargin = dp(10)
+            }
+        )
+
+        // Top-right Slide Counter Pill ("Photo 1 / N")
+        heroCounterPill = TextView(this).apply {
+            tag = "hero_counter_pill"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = KokohoJourneyUi.pillDrawable(
+                this@DeviceDetailActivity,
+                0xCC0F172A.toInt(),
+                0x66FFFFFF,
+                radiusDp = 999
+            )
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+        }
+        heroCarouselContainer.addView(
+            heroCounterPill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                marginEnd = dp(10)
+                topMargin = dp(10)
+            }
+        )
+
+        // Subtle Left/Right Step Chevrons
+        heroPrevBtn = TextView(this).apply {
+            tag = "hero_prev_btn"
+            text = "‹"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = KokohoJourneyUi.pillDrawable(this@DeviceDetailActivity, 0x880F172A.toInt(), 0x55FFFFFF)
+            elevation = dp(5).toFloat()
+            visibility = View.GONE
+            setOnClickListener {
+                if (currentHeroSlideIndex > 0) selectHeroSlide(currentHeroSlideIndex - 1, smooth = true)
+            }
+        }
+        heroNextBtn = TextView(this).apply {
+            tag = "hero_next_btn"
+            text = "›"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = KokohoJourneyUi.pillDrawable(this@DeviceDetailActivity, 0x880F172A.toInt(), 0x55FFFFFF)
+            elevation = dp(5).toFloat()
+            visibility = View.GONE
+            setOnClickListener {
+                val maxIdx = currentHeroGalleryPhotos.size
+                if (currentHeroSlideIndex < maxIdx) selectHeroSlide(currentHeroSlideIndex + 1, smooth = true)
+            }
+        }
+        heroCarouselContainer.addView(
+            heroPrevBtn,
+            FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                marginStart = dp(8)
+            }
+        )
+        heroCarouselContainer.addView(
+            heroNextBtn,
+            FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                marginEnd = dp(8)
+            }
+        )
+
+        // Bottom Pagination Dots (distinct blue square dot for Map, round dots for photos)
+        heroDotsRow = LinearLayout(this).apply {
+            tag = "hero_dots_row"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = KokohoJourneyUi.pillDrawable(this@DeviceDetailActivity, 0x990F172A.toInt(), 0x44FFFFFF)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+        }
+        heroCarouselContainer.addView(
+            heroDotsRow,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        )
+
+        heroCarouselContainer.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val newW = (right - left).coerceAtLeast(0)
+            val oldW = (oldRight - oldLeft).coerceAtLeast(0)
+            if (newW > 0 && newW != oldW && newW != heroSlideWidthPx) {
+                heroSlideWidthPx = newW
+                for (i in 0 until heroSlidesStrip.childCount) {
+                    val child = heroSlidesStrip.getChildAt(i)
+                    val lp = child.layoutParams
+                    if (lp != null && lp.width != newW) {
+                        lp.width = newW
+                        child.layoutParams = lp
+                    }
+                }
+                heroPagerScroll.post {
+                    heroPagerScroll.scrollTo(currentHeroSlideIndex * heroSlideWidthPx, 0)
+                }
+            }
+        }
+        rootLayout.addView(heroCarouselContainer)
 
         runCatching {
             MapSurfaceLease.acquireDetailSurface(mapLeaseOwnerId) { releaseMiniMap() }
@@ -326,9 +624,10 @@ class DeviceDetailActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             )
             val openOnLiveMapOverlay = TextView(this).apply {
+                tag = "hero_go_to_map_btn"
                 text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
                     this@DeviceDetailActivity,
-                    "View on Map",
+                    "Go to Map",
                     "Ver en el Mapa"
                 )
                 textSize = 13f
@@ -563,6 +862,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         headerHandle.closeAllButton.visibility = View.VISIBLE
         headerSubtitleText.text = ""
         headerSubtitleText.visibility = View.GONE
+        epistemicBadgeText.text = ""
+        epistemicBadgeText.visibility = View.GONE
         bodyContent.removeAllViews()
 
         when (current) {
@@ -574,6 +875,283 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
+    // HERO CAROUSEL HELPERS (Slide 0 = Map, Slides 1..N = Entity Photos)
+    // -------------------------------------------------------------------------
+    private fun resolveEntityGalleryPhotos(
+        uuid: String,
+        remoteDetails: KokohoHubClient.FetchedEntityDetails?,
+        witness: WitnessReportRecord?
+    ): List<GalleryPhotoRecord> {
+        val byKey = LinkedHashMap<String, GalleryPhotoRecord>()
+        val seenInline = HashSet<String>()
+        val hubPhotos = (remoteDetails?.galleryPhotos.orEmpty() + KokohoHubClient.galleryPhotosForEntity(uuid))
+        for (p in hubPhotos) {
+            val k = p.dedupKey()
+            if (k.isEmpty() || byKey.containsKey(k)) continue
+            byKey[k] = p
+            p.inlineDataUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { seenInline += it }
+        }
+        val witnessLabel = listOfNotNull(
+            witness?.vehicleColor?.takeIf { it.isNotBlank() },
+            witness?.vehicleMake?.takeIf { it.isNotBlank() },
+            witness?.vehicleModel?.takeIf { it.isNotBlank() },
+            witness?.plateNumber?.takeIf { it.isNotBlank() }?.let { "Plate $it" },
+            witness?.agentName?.takeIf { it.isNotBlank() }
+        ).joinToString(" ").trim()
+        for (raw in witness?.allPhotos().orEmpty()) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed in seenInline) continue
+            val rec = GalleryPhotoRecord.fromInlineDataUrl(
+                dataUrl = trimmed,
+                capturedAtMs = witness?.updatedAtMs ?: 0L,
+                label = witnessLabel,
+                targetKey = uuid
+            )
+            val k = rec.dedupKey()
+            if (k.isNotEmpty() && !byKey.containsKey(k)) {
+                byKey[k] = rec
+                seenInline += trimmed
+            }
+        }
+        return byKey.values
+            .withIndex()
+            .sortedWith(compareByDescending<IndexedValue<GalleryPhotoRecord>> { it.value.capturedAtMs }.thenBy { it.index })
+            .map { it.value }
+    }
+
+    private fun configureHeroCarousel(
+        nodeKey: String,
+        photos: List<GalleryPhotoRecord>,
+        hasMapLocation: Boolean
+    ) {
+        val prevNodeKey = lastHeroCarouselNodeKey
+        val prevPhotoCount = lastHeroCarouselPhotoCount
+        lastHeroCarouselNodeKey = nodeKey
+        lastHeroCarouselPhotoCount = photos.size
+        currentHeroGalleryPhotos = photos
+
+        if (!hasMapLocation && photos.isEmpty()) {
+            heroCarouselContainer.visibility = View.GONE
+            mapContainer.visibility = View.GONE
+            currentHeroSlideIndex = 0
+            return
+        }
+
+        heroCarouselContainer.visibility = View.VISIBLE
+        mapContainer.visibility = View.VISIBLE
+        mapEmptyPlaceholder.visibility = if (hasMapLocation) View.GONE else View.VISIBLE
+
+        val slideW = heroCarouselContainer.width.takeIf { it > 0 }
+            ?: heroSlideWidthPx.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels.coerceAtLeast(dp(320))
+        heroSlideWidthPx = slideW
+        mapContainer.layoutParams = LinearLayout.LayoutParams(slideW, ViewGroup.LayoutParams.MATCH_PARENT)
+
+        // Remove any previous photo slides (keep Slide 0 = mapContainer attached so MapView never detaches!)
+        while (heroSlidesStrip.childCount > 1) {
+            heroSlidesStrip.removeViewAt(heroSlidesStrip.childCount - 1)
+        }
+        activeHeroSlideBindIds.clear()
+
+        val capFmt = SimpleDateFormat("MMM d · HH:mm", Locale.US)
+        for ((idx, photo) in photos.withIndex()) {
+            val slideFrame = FrameLayout(this).apply {
+                tag = "hero_photo_slide_${idx + 1}"
+                isClickable = true
+                isFocusable = true
+                setBackgroundColor(0xFF0B111E.toInt())
+                layoutParams = LinearLayout.LayoutParams(slideW, ViewGroup.LayoutParams.MATCH_PARENT)
+                setOnClickListener {
+                    KokohoJourneyUi.showPhotoCarouselModal(
+                        context = this@DeviceDetailActivity,
+                        galleryPhotos = currentHeroGalleryPhotos,
+                        initialIndex = idx
+                    )
+                }
+            }
+
+            val iv = ImageView(this).apply {
+                tag = "hero_photo_image_${idx + 1}"
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            slideFrame.addView(iv)
+
+            val inlineRef = photo.inlineDataUrl?.takeIf { it.isNotBlank() }
+            val thumbRef = photo.effectiveThumbRef()
+            val bindId = "hero_${idx}_${photo.dedupKey()}"
+            activeHeroSlideBindIds[idx] = bindId
+            if (inlineRef != null) {
+                val bmp = KokohoJourneyUi.decodeDataUrlBitmap(inlineRef, maxSidePx = 640, context = this)
+                if (bmp != null) {
+                    iv.setImageBitmap(bmp)
+                }
+            } else if (thumbRef.isNotBlank()) {
+                KokohoHubClient.fetchMediaBitmap(this, thumbRef, fullRes = false) { bmp ->
+                    if (bmp != null && !isFinishing && !isDestroyed && activeHeroSlideBindIds[idx] == bindId) {
+                        iv.setImageBitmap(bmp)
+                    }
+                }
+            }
+
+            val captionParts = ArrayList<String>(2)
+            if (photo.capturedAtMs > 0L) captionParts += capFmt.format(Date(photo.capturedAtMs))
+            if (photo.label.isNotBlank()) captionParts += photo.label.trim()
+            if (captionParts.isNotEmpty()) {
+                val scrim = FrameLayout(this).apply {
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.BOTTOM_TOP,
+                        intArrayOf(0xCC070B12.toInt(), 0x00070B12)
+                    )
+                    setPadding(dp(12), dp(14), dp(12), dp(30))
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM
+                    )
+                }
+                val capTv = TextView(this).apply {
+                    tag = "hero_photo_caption_${idx + 1}"
+                    text = captionParts.joinToString(" · ")
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                scrim.addView(capTv)
+                slideFrame.addView(scrim)
+            }
+            heroSlidesStrip.addView(slideFrame)
+        }
+
+        // Default landing slide: Index 1 (Photo 1) when entity has >= 1 photo, Index 0 (Map) when no photos.
+        val isNewNode = prevNodeKey != nodeKey
+        val photosJustArrived = prevPhotoCount == 0 && photos.isNotEmpty()
+        val targetSlide = when {
+            photos.isEmpty() -> 0
+            isNewNode || photosJustArrived -> 1
+            else -> currentHeroSlideIndex.coerceIn(0, photos.size)
+        }
+        rebuildHeroDots()
+        selectHeroSlide(targetSlide, smooth = false)
+    }
+
+    private fun rebuildHeroDots() {
+        heroDotsRow.removeAllViews()
+        val photoCount = currentHeroGalleryPhotos.size
+        if (photoCount <= 0) {
+            heroDotsRow.visibility = View.GONE
+            return
+        }
+        heroDotsRow.visibility = View.VISIBLE
+        val totalSlides = 1 + photoCount
+        for (idx in 0 until totalSlides) {
+            val dot = View(this).apply {
+                tag = "hero_dot_$idx"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectHeroSlide(idx, smooth = true) }
+            }
+            heroDotsRow.addView(dot)
+        }
+    }
+
+    fun selectHeroSlide(index: Int, smooth: Boolean = true) {
+        val totalSlides = 1 + currentHeroGalleryPhotos.size
+        val clamped = index.coerceIn(0, (totalSlides - 1).coerceAtLeast(0))
+        currentHeroSlideIndex = clamped
+        val targetX = clamped * heroSlideWidthPx.coerceAtLeast(1)
+        if (smooth) {
+            heroPagerScroll.smoothScrollTo(targetX, 0)
+        } else {
+            heroPagerScroll.scrollTo(targetX, 0)
+        }
+        heroPagerScroll.post {
+            if (!isFinishing && !isDestroyed && currentHeroSlideIndex == clamped) {
+                val w = heroCarouselContainer.width.takeIf { it > 0 } ?: heroSlideWidthPx
+                if (w > 0) heroPagerScroll.scrollTo(clamped * w, 0)
+            }
+        }
+        updateHeroChrome()
+    }
+
+    private fun updateHeroChrome() {
+        val photoCount = currentHeroGalleryPhotos.size
+        if (photoCount <= 0) {
+            heroQuickJumpPill.visibility = View.GONE
+            heroCounterPill.visibility = View.GONE
+            heroDotsRow.visibility = View.GONE
+            heroPrevBtn.visibility = View.GONE
+            heroNextBtn.visibility = View.GONE
+            return
+        }
+        val idx = currentHeroSlideIndex.coerceIn(0, photoCount)
+        heroQuickJumpPill.visibility = View.VISIBLE
+        heroCounterPill.visibility = View.VISIBLE
+        heroDotsRow.visibility = View.VISIBLE
+
+        if (idx == 0) {
+            heroQuickJumpPill.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "Photos (←)",
+                "Fotos (←)"
+            )
+            heroCounterPill.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "Map",
+                "Mapa"
+            )
+        } else {
+            heroQuickJumpPill.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "Map (→)",
+                "Mapa (→)"
+            )
+            heroCounterPill.text = org.tucsoncommunity.kokoho.posture.KokohoLocale.t(
+                this,
+                "Photo $idx / $photoCount",
+                "Foto $idx / $photoCount"
+            )
+        }
+
+        heroPrevBtn.visibility = if (idx > 0) View.VISIBLE else View.GONE
+        heroNextBtn.visibility = if (idx < photoCount) View.VISIBLE else View.GONE
+
+        for (i in 0 until heroDotsRow.childCount) {
+            val dot = heroDotsRow.getChildAt(i)
+            val isActive = i == idx
+            if (i == 0) {
+                // Distinct blue square dot for Slide 0 (Map)
+                val wPx = if (isActive) dp(12) else dp(8)
+                val hPx = dp(8)
+                dot.layoutParams = LinearLayout.LayoutParams(wPx, hPx).apply {
+                    marginEnd = dp(6)
+                }
+                dot.background = GradientDrawable().apply {
+                    cornerRadius = dp(2).toFloat()
+                    setColor(if (isActive) 0xFF38BDF8.toInt() else 0x8838BDF8.toInt())
+                    if (isActive) setStroke(dp(1), Color.WHITE)
+                }
+            } else {
+                // Round dot for Photo slides; active pill elongated & highlighted
+                val wPx = if (isActive) dp(16) else dp(7)
+                val hPx = dp(7)
+                dot.layoutParams = LinearLayout.LayoutParams(wPx, hPx).apply {
+                    if (i < heroDotsRow.childCount - 1) marginEnd = dp(5)
+                }
+                dot.background = GradientDrawable().apply {
+                    cornerRadius = dp(999).toFloat()
+                    setColor(if (isActive) 0xFFFDE68A.toInt() else 0x88FFFFFF.toInt())
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // 1. ENTITY DETAILS VIEW
     // -------------------------------------------------------------------------
     private fun renderEntityNode(uuid: String) {
@@ -581,6 +1159,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         val nowMs = System.currentTimeMillis()
         val threat = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.findEntity(uuid)
             ?: KokohoPostureEngine.findThreatByUuid(this, uuid, nowMs)
+            ?: KokohoEntityLedger.findByUuid(this, uuid)
         lastRenderedEntitySig = threat?.let { entityRenderSignature(it) }
         val cachedTrack = org.tucsoncommunity.kokoho.posture.KokohoHubClient.cachedFlightTracks()
             .filter { it.entityUuid.equals(uuid, ignoreCase = true) }
@@ -602,7 +1181,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         val witness = KokohoSignatures.getWitnessReport(this, uuid, approvedOnly = false)
             ?: remoteDetails?.approvedWitness
-        val photos = witness?.allPhotos().orEmpty()
+        val galleryPhotos = resolveEntityGalleryPhotos(uuid, remoteDetails, witness)
 
         val localeCode = org.tucsoncommunity.kokoho.posture.KokohoLocale.getLocaleCode(this)
         val graphEntity = org.tucsoncommunity.kokoho.posture.KokohoGraphBridge.findEntity(uuid, nowMs, localeCode)
@@ -638,17 +1217,6 @@ class DeviceDetailActivity : AppCompatActivity() {
             else -> "Suspected ${agency.friendlyLabel}"
         }
 
-        classificationText.text = highestTitle
-        avatarImageView.visibility = View.VISIBLE
-        avatarImageView.setImageBitmap(KokohoViews.renderAgentAvatarBitmap(this, uuid, photos.firstOrNull(), dp(52)))
-        avatarImageView.setOnClickListener {
-            if (photos.isNotEmpty()) {
-                KokohoJourneyUi.showPhotoCarouselModal(this, photos, 0)
-            } else {
-                Toast.makeText(this, "No photos attached yet. Use Submit Report to attach photos.", Toast.LENGTH_SHORT).show()
-            }
-        }
-
         val trackAnchor = cachedTrack?.points?.lastOrNull()
         val lat = threat?.lat ?: witness?.lat ?: trackAnchor?.first ?: trendSummary?.estimatedLat?.takeIf { it.isFinite() }
         val lon = threat?.lon ?: witness?.lon ?: trackAnchor?.second ?: trendSummary?.estimatedLon?.takeIf { it.isFinite() }
@@ -661,11 +1229,119 @@ class DeviceDetailActivity : AppCompatActivity() {
                 (threat == null && cachedTrack != null && agency != KokohoAgency.DRONE)
             )
         val isDroneEntity = isDroneHint || agency == KokohoAgency.DRONE
+        val isHelicopterEntity = isAirOrTrack && (
+            threat?.isHelicopter == true ||
+                KokohoSignatures.isHelicopterAirframe(null, agency.id, highestTitle, agency)
+            )
+        val gravatarWhatCode = when {
+            isDroneEntity -> "DRONE"
+            isHelicopterEntity -> "HELICOPTER"
+            isAirOrTrack -> "FIXED_WING"
+            threat?.whatCode?.isNotBlank() == true -> threat.whatCode
+            graphEntity?.whatCode?.isNotBlank() == true -> graphEntity.whatCode
+            trendSummary?.whatCode?.isNotBlank() == true -> trendSummary.whatCode
+            witness?.subjectKind?.isNotBlank() == true -> witness.subjectKind
+            cachedTrendCard?.subjectKindHint?.isNotBlank() == true -> cachedTrendCard.subjectKindHint
+            else -> "EQUIPPED_VEHICLE"
+        }
+        val gravatarHint = listOfNotNull(
+            witness?.vehicleBodyType,
+            witness?.vehicleMake,
+            witness?.vehicleModel,
+            threat?.derivedCard?.whatResolution,
+            cachedTrendCard?.whatResolution,
+            highestTitle
+        ).joinToString(" ").takeIf { it.isNotBlank() }
+
+        classificationText.text = highestTitle
+        avatarImageView.visibility = View.VISIBLE
+        val avatarSizePx = dp(52)
+        val firstGallery = galleryPhotos.firstOrNull()
+        val avatarBindTag = "avatar_${uuid}_${firstGallery?.dedupKey().orEmpty()}"
+        activeAvatarBindId = avatarBindTag
+        val gravatarBmp = KokohoViews.renderOntologicalGravatarBitmap(
+            context = this,
+            agency = agency,
+            whatCode = gravatarWhatCode,
+            bodyOrAirframeHint = gravatarHint,
+            sizePx = avatarSizePx
+        )
+        if (firstGallery == null) {
+            avatarImageView.setImageBitmap(gravatarBmp)
+        } else if (!firstGallery.inlineDataUrl.isNullOrBlank()) {
+            avatarImageView.setImageBitmap(
+                KokohoViews.renderAgentAvatarBitmap(
+                    context = this,
+                    entityUuid = uuid,
+                    photoDataUrl = firstGallery.inlineDataUrl,
+                    sizePx = avatarSizePx,
+                    agency = agency,
+                    whatCode = gravatarWhatCode,
+                    bodyOrAirframeHint = gravatarHint
+                )
+            )
+        } else {
+            avatarImageView.setImageBitmap(gravatarBmp)
+            val thumbRef = firstGallery.effectiveThumbRef()
+            if (thumbRef.isNotBlank()) {
+                KokohoHubClient.fetchMediaBitmap(this, thumbRef, fullRes = false) { bmp ->
+                    if (bmp != null && !isFinishing && !isDestroyed && activeAvatarBindId == avatarBindTag) {
+                        val cropped = CaptureOrientationGeometry.centerCropToFill(bmp, avatarSizePx, avatarSizePx)
+                        avatarImageView.setImageBitmap(cropped)
+                    }
+                }
+            }
+        }
+        avatarImageView.setOnClickListener {
+            if (galleryPhotos.isNotEmpty()) {
+                KokohoJourneyUi.showPhotoCarouselModal(this, galleryPhotos, 0)
+            } else {
+                Toast.makeText(this, "No photos attached yet. Use Submit Report to attach photos.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // Epistemic Status Badge in Identity Banner (`SUSPECTED · 58%`, `CORROBORATED · 84%`, `CONFIRMED`, `EXONERATED`)
+        val cachedEpistemic = KokohoHubClient.epistemicStatusForEntity(uuid)
+        val explicitEpistemic = EpistemicBadgeFormatter.normalizeStatus(
+            remoteDetails?.epistemicStatus
+                ?: threat?.epistemicStatus
+                ?: cachedEpistemic.first
+        )
+        val explicitWeight = remoteDetails?.suspicionWeight
+            ?: threat?.suspicionWeight
+            ?: cachedEpistemic.second
+        val effectiveConfForBadge = threat?.combinedConfidence ?: witness?.confidencePct ?: 90
+        val derivedEpistemic = explicitEpistemic ?: when {
+            witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true) -> "EXONERATED"
+            witness != null && witness.isSighting && witness.isApproved -> "CONFIRMED"
+            (remoteDetails?.corroborationCount ?: threat?.evidenceSources?.size ?: 0) >= 2 &&
+                agency != KokohoAgency.UNKNOWN && agency != KokohoAgency.SUSPICIOUS -> "CORROBORATED"
+            agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.UNKNOWN -> "SUSPECTED"
+            else -> null
+        }
+        val epistemicSpec = EpistemicBadgeFormatter.format(
+            epistemicStatus = derivedEpistemic,
+            suspicionWeight = explicitWeight ?: witness?.suspicionRating,
+            fallbackPct = if (derivedEpistemic == "SUSPECTED" || derivedEpistemic == "CORROBORATED") effectiveConfForBadge else null
+        )
+        if (epistemicSpec != null) {
+            epistemicBadgeText.text = epistemicSpec.label
+            epistemicBadgeText.setTextColor(epistemicSpec.inkArgb)
+            epistemicBadgeText.background = KokohoJourneyUi.pillDrawable(
+                this,
+                epistemicSpec.bgArgb,
+                epistemicSpec.borderArgb
+            )
+            epistemicBadgeText.visibility = View.VISIBLE
+        } else {
+            epistemicBadgeText.text = ""
+            epistemicBadgeText.visibility = View.GONE
+        }
+
         mapTargetIconKind = when {
             threat?.whatCode.equals("FACILITY", ignoreCase = true) -> MapIcons.BadgeIconKind.CAR
             isDroneEntity -> MapIcons.BadgeIconKind.DRONE
-            isAirOrTrack && (threat?.isHelicopter == true || KokohoSignatures.isHelicopterAirframe(null, agency.id, highestTitle, agency)) ->
-                MapIcons.BadgeIconKind.HELICOPTER
+            isHelicopterEntity -> MapIcons.BadgeIconKind.HELICOPTER
             isAirOrTrack -> MapIcons.BadgeIconKind.SMALL_PLANE
             threat?.whatCode.equals("AGENT", ignoreCase = true) ||
                 (threat == null && witness?.subjectKind.equals("AGENT", ignoreCase = true)) ->
@@ -676,7 +1352,6 @@ class DeviceDetailActivity : AppCompatActivity() {
             ?.let { org.tucsoncommunity.kokoho.online.PoliceAircraft.chaikinSmooth(it, 2) }
             .orEmpty()
         if (lat != null && lon != null) {
-            mapContainer.visibility = View.VISIBLE
             mapTargetLat = lat
             mapTargetLon = lon
             mapTargetRadiusM = threat?.uncertaintyRadiusM ?: if (cachedTrack != null) 25 else 40
@@ -696,17 +1371,12 @@ class DeviceDetailActivity : AppCompatActivity() {
             }
             mapTargetLabel = highestTitle
             redrawMiniMap()
-        } else {
-            mapContainer.visibility = View.GONE
         }
-
-        // Photo Carousel Strip (if photos exist, show tappable count hint)
-        if (photos.isNotEmpty()) {
-            val photoHint = buildInfoBadgePill("${photos.size} ${if (photos.size == 1) "Photo" else "Photos"}: Tap thumbnail above to expand") {
-                KokohoJourneyUi.showPhotoCarouselModal(this, photos, 0)
-            }
-            bodyContent.addView(photoHint)
-        }
+        configureHeroCarousel(
+            nodeKey = "entity:$uuid",
+            photos = galleryPhotos,
+            hasMapLocation = lat != null && lon != null
+        )
 
         if (lat != null && lon != null) {
             val viewOnMapBtn = KokohoJourneyUi.secondaryActionButton(
@@ -1162,6 +1832,34 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         bodyContent.addView(submitReportBtn)
 
+        // Retroactive Link to Entity quick action for SUSPECTED / visual / face-only / unattributed entities
+        val isVisualOrUnlinkedEntity = derivedEpistemic == "SUSPECTED" ||
+            agency == KokohoAgency.SUSPICIOUS ||
+            agency == KokohoAgency.UNKNOWN ||
+            threat == null ||
+            allEntityFacets.any {
+                it.startsWith("visual:", ignoreCase = true) ||
+                    it.startsWith("face:", ignoreCase = true) ||
+                    it.startsWith("photo:", ignoreCase = true) ||
+                    it.startsWith("plate:", ignoreCase = true)
+            } ||
+            (threat.evidenceSources.isEmpty() && galleryPhotos.isNotEmpty())
+        if (isVisualOrUnlinkedEntity) {
+            val linkBtn = KokohoJourneyUi.secondaryActionButton(
+                this,
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Link to Entity", "Vincular a Entidad")
+            ) {
+                showLinkToEntityModal(uuid, lat, lon)
+            }.apply {
+                tag = "btn_link_to_entity"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            bodyContent.addView(linkBtn)
+        }
+
         // Contributing Evidence Section - definition-driven Ontology v3 renderer sectioned by Tier
         val devicesCard = buildCard().apply { tag = "section_contributing_evidence" }
         derivedCardView.setOnClickListener {
@@ -1469,11 +2167,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(6) }
                     setOnClickListener {
+                        heroCarouselContainer.visibility = View.VISIBLE
                         mapContainer.visibility = View.VISIBLE
                         mapTargetLat = s.lat
                         mapTargetLon = s.lon
                         mapTargetRadiusM = kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
                         redrawMiniMap()
+                        selectHeroSlide(0, smooth = true)
                         bodyScroll.smoothScrollTo(0, 0)
                     }
                 }
@@ -1631,7 +2331,6 @@ class DeviceDetailActivity : AppCompatActivity() {
         val devLon = latestSighting?.lon ?: snap?.broadcast?.lon ?: snap?.located?.lon ?: snap?.lastPosition?.lon ?: snap?.place?.lon
         if (devLat != null && devLon != null) {
             val ag = (latestSighting?.agencyCode ?: onto.agencyHint)?.let { KokohoAgency.fromCode(it) } ?: KokohoAgency.SUSPICIOUS
-            mapContainer.visibility = View.VISIBLE
             mapTargetLat = devLat
             mapTargetLon = devLon
             mapTargetRadiusM = latestSighting?.uncertaintyM?.let { kotlin.math.round(it).toInt() }?.coerceAtLeast(15)
@@ -1645,8 +2344,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             mapTargetIconKind = if (rfHz != null) MapIcons.BadgeIconKind.RADIO else MapIcons.BadgeIconKind.CAR
             mapTargetTrackPoints = emptyList()
             redrawMiniMap()
+            configureHeroCarousel("device:$facetOrMac", emptyList(), hasMapLocation = true)
         } else {
-            mapContainer.visibility = View.GONE
+            configureHeroCarousel("device:$facetOrMac", emptyList(), hasMapLocation = false)
         }
 
         val card = buildCard()
@@ -1753,11 +2453,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(6) }
                     setOnClickListener {
+                        heroCarouselContainer.visibility = View.VISIBLE
                         mapContainer.visibility = View.VISIBLE
                         mapTargetLat = s.lat
                         mapTargetLon = s.lon
                         mapTargetRadiusM = kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
                         redrawMiniMap()
+                        selectHeroSlide(0, smooth = true)
                         bodyScroll.smoothScrollTo(0, 0)
                     }
                 }
@@ -1900,7 +2602,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         headerHandle.titleView.text = "Location Details"
         val loc = KokohoDirectory.locationById(this, locationId) ?: run {
             avatarImageView.visibility = View.GONE
-            mapContainer.visibility = View.GONE
+            configureHeroCarousel("loc:$locationId", emptyList(), hasMapLocation = false)
             classificationText.text = "Unknown Location"
             return
         }
@@ -1908,7 +2610,6 @@ class DeviceDetailActivity : AppCompatActivity() {
         avatarImageView.visibility = View.GONE
         classificationText.text = loc.title
 
-        mapContainer.visibility = View.VISIBLE
         mapTargetLat = loc.lat
         mapTargetLon = loc.lon
         mapTargetRadiusM = 45
@@ -1919,6 +2620,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         mapTargetIsDirectoryLocation = true
         mapTargetLabel = loc.title
         redrawMiniMap()
+        configureHeroCarousel("loc:${loc.id}", emptyList(), hasMapLocation = true)
 
         // Type Badge ("Location" + Agency + optional "Suspected" epistemic pill)
         val badgeRow = LinearLayout(this).apply {
@@ -2436,7 +3138,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun renderPersonNode(personId: String) {
         headerHandle.titleView.text = "Person Details"
         avatarImageView.visibility = View.VISIBLE
-        mapContainer.visibility = View.GONE
+        configureHeroCarousel("person:$personId", emptyList(), hasMapLocation = false)
 
         if (!DeviceTrustManager.hasIntelligenceAccess(this)) {
             avatarImageView.visibility = View.GONE
@@ -2450,7 +3152,17 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
 
         classificationText.text = person.fullName
-        avatarImageView.setImageBitmap(KokohoViews.renderAgentAvatarBitmap(this, person.personId, null, dp(52)))
+        avatarImageView.setImageBitmap(
+            KokohoViews.renderAgentAvatarBitmap(
+                context = this,
+                entityUuid = person.personId,
+                photoDataUrl = null,
+                sizePx = dp(52),
+                agency = KokohoAgency.fromCode(person.resolvedAgencyDisplay),
+                whatCode = "PERSON",
+                bodyOrAirframeHint = person.title
+            )
+        )
         avatarImageView.setOnClickListener(null)
 
         val badgeRow = LinearLayout(this).apply {
@@ -2594,6 +3306,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                 val isWatched = KokohoSignatures.isEntityWatched(this, uuid)
                 val isWhitelisted = KokohoSignatures.isEntityWhitelisted(this, uuid)
                 listOf(
+                    KokohoJourneyUi.SubjourneyMenuItem(
+                        org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, "Link to Entity", "Vincular a Entidad")
+                    ) {
+                        showLinkToEntityModal(uuid, mapTargetLat.takeIf { it.isFinite() }, mapTargetLon.takeIf { it.isFinite() })
+                    },
                     KokohoJourneyUi.SubjourneyMenuItem(if (isWatched) "Remove Watch Priority" else "Pin / Watch Entity") {
                         KokohoSignatures.setEntityWatched(this, uuid, !isWatched)
                         Toast.makeText(this, if (!isWatched) "Entity pinned" else "Watch removed", Toast.LENGTH_SHORT).show()
@@ -2651,6 +3368,115 @@ class DeviceDetailActivity : AppCompatActivity() {
                     copyToClipboard("Device Key", node.facetOrMac)
                 }
             )
+        }
+    }
+
+    internal fun showLinkToEntityModal(
+        sourceUuid: String,
+        sourceLat: Double? = null,
+        sourceLon: Double? = null
+    ) {
+        val normSource = KokohoSignatures.normalizeEntityId(sourceUuid)
+        val nowMs = System.currentTimeMillis()
+        val combined = LinkedHashMap<String, EvaluatedThreat>()
+        for (t in KokohoPostureEngine.allSearchableThreats(this) + KokohoEntityLedger.snapshotMemoryMirror(this).values) {
+            val nt = KokohoSignatures.normalizeEntityId(t.uuid)
+            if (nt.isBlank() || nt.equals(normSource, ignoreCase = true)) continue
+            val prev = combined[nt]
+            if (prev == null || t.updatedAtMs > prev.updatedAtMs) {
+                combined[nt] = t
+            }
+        }
+        val candidates = combined.values
+            .sortedWith(
+                compareByDescending<EvaluatedThreat> { it.evidenceSources.isNotEmpty() || !it.hardwareIdentifier.isNullOrBlank() }
+                    .thenBy { cand ->
+                        if (sourceLat != null && sourceLon != null && cand.lat != null && cand.lon != null) {
+                            DeviceRegistry.metersBetween(sourceLat, sourceLon, cand.lat, cand.lon)
+                        } else {
+                            Double.MAX_VALUE
+                        }
+                    }
+                    .thenByDescending { it.updatedAtMs }
+            )
+            .take(25)
+
+        val T: (String, String) -> String = { en, es ->
+            org.tucsoncommunity.kokoho.posture.KokohoLocale.t(this, en, es)
+        }
+        KokohoJourneyUi.showModal(
+            activity = this,
+            title = T("Link to Entity", "Vincular a Entidad"),
+            subtitle = T(
+                "Connect this record to a recent or nearby emission entity",
+                "Conecta este registro a una entidad de emision reciente o cercana"
+            )
+        ) { body, dismiss ->
+            body.tag = "link_to_entity_modal_body"
+            val reasonInput = EditText(this).apply {
+                tag = "link_entity_reason_input"
+                hint = T("Reason (optional, e.g. same vehicle on scene)", "Motivo (opcional, ej. mismo vehiculo en escena)")
+                textSize = 14f
+                setSingleLine(true)
+                setTextColor(KokohoJourneyUi.inkPrimary(this@DeviceDetailActivity))
+                setHintTextColor(KokohoJourneyUi.inkMuted(this@DeviceDetailActivity))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = KokohoJourneyUi.cardDrawable(
+                    this@DeviceDetailActivity,
+                    KokohoJourneyUi.surfaceBg(this@DeviceDetailActivity),
+                    KokohoJourneyUi.borderSubtle(this@DeviceDetailActivity),
+                    10
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            body.addView(reasonInput)
+
+            if (candidates.isEmpty()) {
+                body.addView(
+                    TextView(this).apply {
+                        text = T(
+                            "No other recent emission entities found locally yet.",
+                            "Aun no hay otras entidades de emision recientes guardadas localmente."
+                        )
+                        textSize = 13.5f
+                        setTextColor(KokohoJourneyUi.inkSecondary(this@DeviceDetailActivity))
+                        setPadding(0, dp(4), 0, dp(10))
+                    }
+                )
+            } else {
+                for (cand in candidates) {
+                    val title = KokohoSignatures.formatHighestOrderTitle(cand, null)
+                    val distPart = if (sourceLat != null && sourceLon != null && cand.lat != null && cand.lon != null) {
+                        val d = DeviceRegistry.metersBetween(sourceLat, sourceLon, cand.lat, cand.lon).toInt()
+                        KokohoPostureEngine.formatShortDistance(this, d)
+                    } else null
+                    val hwPart = cand.hardwareIdentifier?.takeIf { it.isNotBlank() }
+                        ?: cand.evidenceSources.firstOrNull()?.facetKey?.takeIf { it.isNotBlank() }
+                    val agePart = KokohoPostureEngine.formatStalenessAge(nowMs - cand.updatedAtMs)
+                    val sub = listOfNotNull(cand.agency.friendlyLabel, hwPart, distPart, agePart).joinToString(" · ")
+                    val row = KokohoJourneyUi.buildActionRow(this, title, sub) {
+                        val reason = reasonInput.text?.toString()?.trim().orEmpty()
+                        KokohoHubClient.linkEntity(this, sourceUuid, cand.uuid, reason) { ok, msg ->
+                            if (isFinishing || isDestroyed) return@linkEntity
+                            Toast.makeText(
+                                this,
+                                msg ?: if (ok) T("Entities linked.", "Entidades vinculadas.") else T("Could not link entities.", "No se pudieron vincular."),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (ok) {
+                                dismiss()
+                                renderCurrentNode()
+                            }
+                        }
+                    }.apply {
+                        tag = "link_candidate_${cand.uuid}"
+                    }
+                    body.addView(row)
+                }
+            }
         }
     }
 

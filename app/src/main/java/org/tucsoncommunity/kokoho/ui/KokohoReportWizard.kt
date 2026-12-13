@@ -19,7 +19,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doAfterTextChanged
+import org.tucsoncommunity.kokoho.posture.CaptureCvAnalyzer
+import org.tucsoncommunity.kokoho.posture.CaptureCvPolicy
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
+import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
@@ -60,7 +63,7 @@ object KokohoReportWizard {
         "UI" to "App / UI",
         "OTHER" to "Other"
     )
-    private const val MAX_PHOTOS = 3
+    internal const val MAX_PHOTOS = 6
 
     fun normalizePlateState(raw: String): String {
         val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase(Locale.US)
@@ -446,6 +449,7 @@ object KokohoReportWizard {
         isFacilityHint: Boolean = false,
         initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null,
         initialPhotos: List<String> = emptyList(),
+        initialPhotoThumbUrls: List<String> = emptyList(),
         initialCaptureCv: org.tucsoncommunity.kokoho.posture.CaptureCvAnalyzer.CaptureCvResult? = null,
         initialCaptureLos: org.tucsoncommunity.kokoho.posture.CaptureLosMatcher.LosCandidate? = null,
         initialCaptureMetadataJson: String? = null,
@@ -671,10 +675,62 @@ object KokohoReportWizard {
         }
 
         var notesText = existing?.notes.orEmpty()
-        val attachedPhotos = ArrayList<String>().apply {
-            existing?.allPhotos()?.let { addAll(it) }
-            for (p in initialPhotos) {
-                if (p.isNotBlank() && p !in this && size < MAX_PHOTOS) add(p)
+        val attachedPhotos = ArrayList<String>()
+        val attachedPhotoThumbs = ArrayList<String>()
+        existing?.allPhotos()?.forEach { p ->
+            if (p.isNotBlank() && p !in attachedPhotos && attachedPhotos.size < MAX_PHOTOS) {
+                attachedPhotos += p
+                attachedPhotoThumbs += ""
+            }
+        }
+        initialPhotos.forEachIndexed { idx, p ->
+            if (p.isNotBlank() && p !in attachedPhotos && attachedPhotos.size < MAX_PHOTOS) {
+                attachedPhotos += p
+                attachedPhotoThumbs += initialPhotoThumbUrls.getOrNull(idx).orEmpty()
+            }
+        }
+
+        // Plate-DB reconciliation state (populated on wizard open and live when user edits plate)
+        var activePlateReconcile: CaptureCvPolicy.PlateDbReconcileResult? = null
+        var lastAppliedReconcileKey: String? = null
+        var activePlateDbBanner: TextView? = null
+        var activeVehNumInp: EditText? = null
+        var activeColorInp: EditText? = null
+        var activeStateInp: EditText? = null
+        var activeRefreshCatalogPills: (() -> Unit)? = null
+        var suppressPlateReconcileWatchers = false
+
+        fun styleAndRenderPlateDbBanner(banner: TextView, res: CaptureCvPolicy.PlateDbReconcileResult?) {
+            when (res?.status) {
+                CaptureCvPolicy.PlateDbReconcileStatus.MATCH_CONSISTENT -> {
+                    val vehPart = if (res.resolvedVehicleNumber.isNotBlank()) " · Veh #${res.resolvedVehicleNumber}" else ""
+                    val agencyLbl = res.resolvedAgencyLabel.ifBlank { "Matched" }
+                    banner.text = t(
+                        activity,
+                        "Plate DB match: $agencyLbl$vehPart",
+                        "Coincidencia de placa: $agencyLbl$vehPart"
+                    )
+                    val agColor = KokohoAgency.fromCode(res.resolvedAgencyCode)?.mapColorArgb ?: 0xFF10B981.toInt()
+                    val bgFill = (0x24 shl 24) or (agColor and 0x00FFFFFF)
+                    banner.background = KokohoJourneyUi.cardDrawable(activity, bgFill, agColor, 10)
+                    banner.setTextColor(if (KokohoJourneyUi.isDarkUi(activity)) 0xFFECFDF5.toInt() else 0xFF065F46.toInt())
+                    banner.visibility = View.VISIBLE
+                }
+                CaptureCvPolicy.PlateDbReconcileStatus.MATCH_VEHICLE_CONFLICT -> {
+                    val dbDesc = res.dbVehicleSummary.ifBlank { res.resolvedAgencyLabel.ifBlank { "DB vehicle" } }
+                    val obsDesc = res.observedVehicleSummary.ifBlank { "different vehicle" }
+                    banner.text = t(
+                        activity,
+                        "Plate matches DB ($dbDesc), but camera observed $obsDesc. Keeping observed details.",
+                        "La placa coincide con BD ($dbDesc), pero la camara observo $obsDesc. Se mantienen los datos observados."
+                    )
+                    banner.background = KokohoJourneyUi.cardDrawable(activity, 0x29F97316, 0xFFF97316.toInt(), 10)
+                    banner.setTextColor(if (KokohoJourneyUi.isDarkUi(activity)) 0xFFFED7AA.toInt() else 0xFF9A3412.toInt())
+                    banner.visibility = View.VISIBLE
+                }
+                else -> {
+                    banner.visibility = View.GONE
+                }
             }
         }
 
@@ -929,8 +985,87 @@ object KokohoReportWizard {
 
         // Dynamic renderers for Section 1 & Section 2
         lateinit var renderEntityFields: () -> Unit
+        lateinit var renderAffiliationSection: () -> Unit
 
-        fun renderAffiliationSection() {
+        fun reconcileCurrentPlate(rawPlate: String, updateUi: Boolean) {
+            if (subjectKind != "VEHICLE") {
+                activePlateReconcile = null
+                activePlateDbBanner?.let { styleAndRenderPlateDbBanner(it, null) }
+                return
+            }
+            val synced = runCatching { KokohoHubClient.syncedPlates(activity) }.getOrDefault(emptyList())
+            val obsMmrConf = if (initialCaptureCv != null) initialCaptureCv.mmrConfidence else 1.0f
+            val obsMakeConf = if (initialCaptureCv != null) initialCaptureCv.makeConfidence else 1.0f
+            val res = CaptureCvPolicy.reconcilePlateWithDb(
+                observedPlate = rawPlate,
+                syncedPlates = synced,
+                observedMake = catalogMake,
+                observedModel = catalogModel,
+                observedColor = vehicleColor,
+                observedBodyType = catalogAirframe,
+                observedMmrConfidence = obsMmrConf,
+                observedMakeConfidence = obsMakeConf
+            )
+            activePlateReconcile = res
+            when (res.status) {
+                CaptureCvPolicy.PlateDbReconcileStatus.MATCH_CONSISTENT -> {
+                    if (lastAppliedReconcileKey != res.normalizedPlate) {
+                        lastAppliedReconcileKey = res.normalizedPlate
+                        val pillsBefore = selectedPills.size
+                        if (res.resolvedAgencyCode.isNotBlank()) {
+                            val dbPills = KokohoReportCatalog.pillsForAgencyCode(res.resolvedAgencyCode)
+                            if (dbPills.isNotEmpty()) {
+                                addNormalizedPills(dbPills)
+                            }
+                        }
+                        if (pillsBefore == 0 && selectedPills.isNotEmpty()) {
+                            suspicionRating = KokohoReportCatalog.defaultSuspicionForPills(cat, selectedPills)
+                            updateSuspicionDisplay()
+                        }
+                        if (vehicleNumber.isBlank() && res.resolvedVehicleNumber.isNotBlank()) {
+                            vehicleNumber = res.resolvedVehicleNumber
+                        }
+                        if (res.resolvedPlateState.isNotBlank() && (plateState.isBlank() || plateState.equals("AZ", ignoreCase = true))) {
+                            plateState = res.resolvedPlateState
+                        }
+                        if (res.resolvedMake.isNotBlank()) catalogMake = res.resolvedMake
+                        if (res.resolvedModel.isNotBlank()) catalogModel = res.resolvedModel
+                        if (res.resolvedColor.isNotBlank()) vehicleColor = res.resolvedColor
+                        if (res.resolvedBodyType.isNotBlank() && catalogAirframe.isBlank()) {
+                            catalogAirframe = res.resolvedBodyType
+                        }
+                        if (updateUi) {
+                            suppressPlateReconcileWatchers = true
+                            try {
+                                activeVehNumInp?.let { inp ->
+                                    if (inp.text?.toString() != vehicleNumber) inp.setText(vehicleNumber)
+                                }
+                                activeColorInp?.let { inp ->
+                                    if (inp.text?.toString() != vehicleColor) inp.setText(vehicleColor)
+                                }
+                                activeStateInp?.let { inp ->
+                                    if (inp.text?.toString() != plateState) inp.setText(plateState)
+                                }
+                                activeRefreshCatalogPills?.invoke()
+                                renderAffiliationSection()
+                            } finally {
+                                suppressPlateReconcileWatchers = false
+                            }
+                        }
+                    }
+                }
+                CaptureCvPolicy.PlateDbReconcileStatus.MATCH_VEHICLE_CONFLICT -> {
+                    // Keep directly observed CV/user vehicle fields; never overwrite with DB vehicle.
+                    lastAppliedReconcileKey = res.normalizedPlate
+                }
+                CaptureCvPolicy.PlateDbReconcileStatus.NO_MATCH -> {
+                    lastAppliedReconcileKey = null
+                }
+            }
+            activePlateDbBanner?.let { styleAndRenderPlateDbBanner(it, res) }
+        }
+
+        renderAffiliationSection = {
             val selViews = selectedPills.map { pill ->
                 makePill(activity, "$pill x", selected = true) {
                     selectedPills.remove(pill)
@@ -1130,6 +1265,7 @@ object KokohoReportWizard {
             }
 
             renderSelectedCatalogPills()
+            activeRefreshCatalogPills = { renderSelectedCatalogPills() }
             host.addView(selWrap)
             host.addView(searchBox)
             host.addView(sugWrap)
@@ -1168,15 +1304,39 @@ object KokohoReportWizard {
             }
 
             entityFieldsHost.removeAllViews()
+            activePlateDbBanner = null
+            activeVehNumInp = null
+            activeColorInp = null
+            activeStateInp = null
+            activeRefreshCatalogPills = null
             when (subjectKind) {
                 "VEHICLE" -> {
+                    val plateDbBanner = TextView(activity).apply {
+                        tag = "plate_db_banner"
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(activity, 6) }
+                        visibility = View.GONE
+                    }
+                    activePlateDbBanner = plateDbBanner
+                    styleAndRenderPlateDbBanner(plateDbBanner, activePlateReconcile)
+
                     val plateRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                     val plateInp = makeInput(activity, t(activity, "License Plate #", "Placa #"), plateNumber).apply {
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply {
                             marginEnd = dp(activity, 6)
                             bottomMargin = dp(activity, 6)
                         }
-                        doAfterTextChanged { plateNumber = it?.toString().orEmpty() }
+                        doAfterTextChanged {
+                            plateNumber = it?.toString().orEmpty()
+                            if (!suppressPlateReconcileWatchers) {
+                                reconcileCurrentPlate(plateNumber, updateUi = true)
+                            }
+                        }
                     }
                     val stateInp = makeInput(activity, "AZ", plateState).apply {
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1184,9 +1344,11 @@ object KokohoReportWizard {
                         }
                         doAfterTextChanged { plateState = it?.toString().orEmpty() }
                     }
+                    activeStateInp = stateInp
                     plateRow.addView(plateInp)
                     plateRow.addView(stateInp)
                     entityFieldsHost.addView(plateRow)
+                    entityFieldsHost.addView(plateDbBanner)
 
                     val stateQuick = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
                     populateWrapRows(activity, stateQuick, QUICK_STATES.map { code ->
@@ -1208,11 +1370,11 @@ object KokohoReportWizard {
                     }
                     entityFieldsHost.addView(partialChk)
 
-                    entityFieldsHost.addView(
-                        makeInput(activity, t(activity, "Fleet / Unit # (optional)", "Unidad / Flotilla # (opcional)"), vehicleNumber).apply {
-                            doAfterTextChanged { vehicleNumber = it?.toString().orEmpty() }
-                        }
-                    )
+                    val vehNumInp = makeInput(activity, t(activity, "Fleet / Unit # (optional)", "Unidad / Flotilla # (opcional)"), vehicleNumber).apply {
+                        doAfterTextChanged { vehicleNumber = it?.toString().orEmpty() }
+                    }
+                    activeVehNumInp = vehNumInp
+                    entityFieldsHost.addView(vehNumInp)
                     val ycRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                     ycRow.addView(
                         makeInput(activity, t(activity, "Year (e.g. 2023)", "Ano"), vehicleYear).apply {
@@ -1223,14 +1385,14 @@ object KokohoReportWizard {
                             doAfterTextChanged { vehicleYear = it?.toString().orEmpty() }
                         }
                     )
-                    ycRow.addView(
-                        makeInput(activity, t(activity, "Color (e.g. White)", "Color"), vehicleColor).apply {
-                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                                bottomMargin = dp(activity, 6)
-                            }
-                            doAfterTextChanged { vehicleColor = it?.toString().orEmpty() }
+                    val colorInp = makeInput(activity, t(activity, "Color (e.g. White)", "Color"), vehicleColor).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            bottomMargin = dp(activity, 6)
                         }
-                    )
+                        doAfterTextChanged { vehicleColor = it?.toString().orEmpty() }
+                    }
+                    activeColorInp = colorInp
+                    ycRow.addView(colorInp)
                     entityFieldsHost.addView(ycRow)
                     entityFieldsHost.addView(
                         makeInput(activity, t(activity, "Owner / Operator (optional)", "Propietario / Operador (opcional)"), ownerName).apply {
@@ -1344,6 +1506,9 @@ object KokohoReportWizard {
             }
         }
 
+        if (plateNumber.isNotBlank()) {
+            reconcileCurrentPlate(plateNumber, updateUi = false)
+        }
         renderAffiliationSection()
         renderEntityFields()
         renderLocationSection()
@@ -1379,11 +1544,12 @@ object KokohoReportWizard {
                     "${t(activity, "+ Add Photo", "+ Agregar Foto")} (${attachedPhotos.size}/$MAX_PHOTOS)"
                 ) {
                     if (attachedPhotos.size >= MAX_PHOTOS) {
-                        Toast.makeText(activity, t(activity, "Up to 3 photos allowed.", "Maximo 3 fotos."), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, t(activity, "Up to $MAX_PHOTOS photos allowed.", "Maximo $MAX_PHOTOS fotos."), Toast.LENGTH_SHORT).show()
                     } else {
                         requestPickPhoto { dataUrl ->
                             if (dataUrl.isNotBlank() && attachedPhotos.size < MAX_PHOTOS) {
                                 attachedPhotos += dataUrl
+                                attachedPhotoThumbs += CaptureCvAnalyzer.compressDetailThumbnailDataUrl(dataUrl).orEmpty()
                                 renderPhotosRow()
                             }
                         }
@@ -1396,6 +1562,7 @@ object KokohoReportWizard {
                 photoRow.addView(
                     makePill(activity, "${t(activity, "Photo", "Foto")} ${idx + 1} x", selected = true) {
                         attachedPhotos.removeAt(idx)
+                        if (idx in attachedPhotoThumbs.indices) attachedPhotoThumbs.removeAt(idx)
                         renderPhotosRow()
                     }.apply {
                         (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(activity, 6)
@@ -1468,6 +1635,17 @@ object KokohoReportWizard {
             val notesParts = ArrayList<String>()
             if (subjectKind == "AIRCRAFT" && aircraftCallsign.isNotBlank()) notesParts += "Callsign: ${aircraftCallsign.trim()}"
             if (subjectKind == "AGENT" && agentRole.isNotBlank()) notesParts += "Role: ${agentRole.trim()}"
+            val plateRec = activePlateReconcile
+            if (subjectKind == "VEHICLE" &&
+                plateRec != null &&
+                plateRec.status == CaptureCvPolicy.PlateDbReconcileStatus.MATCH_VEHICLE_CONFLICT
+            ) {
+                val dbDesc = plateRec.dbVehicleSummary.ifBlank { plateRec.resolvedAgencyLabel.ifBlank { "prior DB vehicle" } }
+                val auditLine = "[Plate-DB Swap Audit] Plate ${plateRec.normalizedPlate} previously linked to ${plateRec.resolvedAgencyLabel.ifBlank { "DB" }} ($dbDesc)."
+                if (!notesText.contains("[Plate-DB Swap Audit]", ignoreCase = true)) {
+                    notesParts += auditLine
+                }
+            }
             if (notesText.isNotBlank()) notesParts += notesText.trim()
             val finalNotes = notesParts.joinToString("\n")
 
@@ -1558,12 +1736,51 @@ object KokohoReportWizard {
                         context = activity,
                         includeAmbient = includeAmbientContext
                     )
-                    if (initialCaptureMetadataJson.isNullOrBlank()) {
+                    val resolvedThumbs = attachedPhotos.mapIndexed { idx, photo ->
+                        attachedPhotoThumbs.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                            ?: CaptureCvAnalyzer.compressDetailThumbnailDataUrl(photo).orEmpty()
+                    }.filter { it.isNotBlank() }
+                    val rec = activePlateReconcile?.takeIf {
+                        subjectKind == "VEHICLE" && it.status != CaptureCvPolicy.PlateDbReconcileStatus.NO_MATCH
+                    }
+                    if (initialCaptureMetadataJson.isNullOrBlank() && resolvedThumbs.isEmpty() && rec == null) {
                         baseSnap
                     } else {
                         runCatching {
                             val obj = if (baseSnap.isNullOrBlank()) org.json.JSONObject() else org.json.JSONObject(baseSnap)
-                            obj.put("capture_metadata", org.json.JSONObject(initialCaptureMetadataJson))
+                            if (!initialCaptureMetadataJson.isNullOrBlank()) {
+                                val capObj = org.json.JSONObject(initialCaptureMetadataJson)
+                                if (resolvedThumbs.isNotEmpty()) {
+                                    capObj.put("photo_thumb_urls", org.json.JSONArray(resolvedThumbs))
+                                }
+                                obj.put("capture_metadata", capObj)
+                            }
+                            if (resolvedThumbs.isNotEmpty()) {
+                                obj.put("photo_thumb_urls", org.json.JSONArray(resolvedThumbs))
+                            }
+                            if (rec != null) {
+                                obj.put(
+                                    "plate_db_reconciliation",
+                                    org.json.JSONObject().apply {
+                                        put("status", rec.status.name)
+                                        put("normalized_plate", rec.normalizedPlate)
+                                        put("plate_swap_warning", rec.plateSwapWarning)
+                                        put("db_plate_id", rec.matchedRecord?.plateId.orEmpty())
+                                        put("db_agency_code", rec.resolvedAgencyCode)
+                                        put("db_agency_label", rec.resolvedAgencyLabel)
+                                        put("db_vehicle_number", rec.resolvedVehicleNumber)
+                                        put("db_make", rec.matchedRecord?.make.orEmpty())
+                                        put("db_model", rec.matchedRecord?.model.orEmpty())
+                                        put("db_color", rec.matchedRecord?.color.orEmpty())
+                                        put("db_body_type", rec.matchedRecord?.bodyType.orEmpty())
+                                        put("db_vehicle_summary", rec.dbVehicleSummary)
+                                        put("observed_vehicle_summary", rec.observedVehicleSummary)
+                                        if (rec.conflictReasons.isNotEmpty()) {
+                                            put("conflict_reasons", org.json.JSONArray(rec.conflictReasons))
+                                        }
+                                    }
+                                )
+                            }
                             obj.toString()
                         }.getOrDefault(baseSnap ?: initialCaptureMetadataJson)
                     }
@@ -1618,8 +1835,21 @@ object KokohoReportWizard {
             }
             body.addView(fastBtn, 0)
         }
+        val submitStatusHelper = TextView(activity).apply {
+            tag = "submit_status_helper"
+            text = t(
+                activity,
+                "Submitted reports start as Suspected until reviewer approval.",
+                "Los reportes comienzan como Sospechosos hasta aprobacion de revisor."
+            )
+            textSize = 11.5f
+            setTextColor(KokohoJourneyUi.inkMuted(activity))
+            gravity = Gravity.END
+            setPadding(0, dp(activity, 6), 0, dp(activity, 2))
+        }
         footerRow.addView(cancelBtn)
         footerRow.addView(submitBtn)
+        outer.addView(submitStatusHelper)
         outer.addView(footerRow)
 
         dialog.setContentView(outer, ViewGroup.LayoutParams(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT))

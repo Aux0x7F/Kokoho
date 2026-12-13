@@ -59,6 +59,7 @@ class KokohoV140Next8FixesTest {
 
     @Before
     fun setUp() {
+        KokohoDatabaseV2.closeAndResetForTest()
         ctx = ApplicationProvider.getApplicationContext()
         org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx).edit().clear().commit()
         ctx.getSharedPreferences("kokoho_agency_prefs", Context.MODE_PRIVATE).edit().clear().commit()
@@ -66,12 +67,15 @@ class KokohoV140Next8FixesTest {
         ctx.getSharedPreferences("kokoho_hub_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         File(ctx.filesDir, "witness_photos").deleteRecursively()
         File(ctx.filesDir, "field_telemetry").deleteRecursively()
+        KokohoDatabaseV2.replaceAllUserReports(ctx, emptyList(), synchronous = true)
         KokohoSignatures.clearWitnessAndConfirmedCacheInMemory()
         KokohoSignatures.ensureLoaded(ctx)
         KokohoReferenceTables.clearAircraftDeltaForTest()
         KokohoPostureEngine.clearLocalState()
+        KokohoEntityLedger.clearAll(ctx, synchronous = true)
         KokohoHubClient.clearCachedObjects()
         DeviceRegistry.clear()
+        DeviceRegistry.startSession(0L)
         RadioLog.clear()
         TpmsLog.clear()
         clearHeardBy()

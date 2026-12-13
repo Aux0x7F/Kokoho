@@ -1785,7 +1785,28 @@ class KokohoViews(
                     marginEnd = dp(12)
                 }
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageBitmap(renderAgentAvatarBitmap(activity, unit.uuid, witness?.photoDataUrl, dp(44)))
+                setImageBitmap(
+                    renderAgentAvatarBitmap(
+                        context = activity,
+                        entityUuid = unit.uuid,
+                        photoDataUrl = witness?.photoDataUrl,
+                        sizePx = dp(44),
+                        agency = unit.agency,
+                        whatCode = when {
+                            unit.isDrone || unit.agency == KokohoAgency.DRONE -> "DRONE"
+                            unit.isHelicopter -> "HELICOPTER"
+                            unit.isAircraft -> "FIXED_WING"
+                            else -> unit.whatCode
+                        },
+                        bodyOrAirframeHint = listOfNotNull(
+                            witness?.vehicleBodyType,
+                            witness?.vehicleMake,
+                            witness?.vehicleModel,
+                            unit.derivedCard?.whatResolution,
+                            unit.label
+                        ).joinToString(" ").takeIf { it.isNotBlank() }
+                    )
+                )
             }
 
             val textCol = LinearLayout(activity).apply {
@@ -1977,7 +1998,28 @@ class KokohoViews(
             val avatarView = ImageView(activity).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageBitmap(renderAgentAvatarBitmap(activity, unit.uuid, witness?.photoDataUrl, dp(44)))
+                setImageBitmap(
+                    renderAgentAvatarBitmap(
+                        context = activity,
+                        entityUuid = unit.uuid,
+                        photoDataUrl = witness?.photoDataUrl,
+                        sizePx = dp(44),
+                        agency = unit.agency,
+                        whatCode = when {
+                            unit.isDrone || unit.agency == KokohoAgency.DRONE -> "DRONE"
+                            unit.isHelicopter -> "HELICOPTER"
+                            unit.isAircraft -> "FIXED_WING"
+                            else -> unit.whatCode
+                        },
+                        bodyOrAirframeHint = listOfNotNull(
+                            witness?.vehicleBodyType,
+                            witness?.vehicleMake,
+                            witness?.vehicleModel,
+                            unit.derivedCard?.whatResolution,
+                            unit.label
+                        ).joinToString(" ").takeIf { it.isNotBlank() }
+                    )
+                )
             }
             val textCol = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2586,15 +2628,363 @@ class KokohoViews(
             }
         }
 
+        private fun agencyMonogram(agency: KokohoAgency?): String = when (agency) {
+            KokohoAgency.DHS_ICE -> "ICE"
+            KokohoAgency.DHS_AMO -> "AMO"
+            KokohoAgency.DHS_CBP -> "CBP"
+            KokohoAgency.DHS_HSI -> "HSI"
+            KokohoAgency.DHS_FPS -> "FPS"
+            KokohoAgency.FBI -> "FBI"
+            KokohoAgency.DEA -> "DEA"
+            KokohoAgency.USMS -> "USMS"
+            KokohoAgency.DOJ -> "DOJ"
+            KokohoAgency.FEDERAL -> "FED"
+            KokohoAgency.DHS_INTEROP -> "DHS"
+            KokohoAgency.STATE_POLICE -> "DPS"
+            KokohoAgency.COUNTY_SHERIFF -> "PCSD"
+            KokohoAgency.CITY_POLICE -> "PD"
+            KokohoAgency.CAMPUS_POLICE -> "UAPD"
+            KokohoAgency.DRONE -> "UAS"
+            KokohoAgency.FIRE -> "FIRE"
+            KokohoAgency.SAR -> "SAR"
+            KokohoAgency.MILITARY -> "MIL"
+            KokohoAgency.SUSPICIOUS -> "!"
+            KokohoAgency.UNKNOWN, null -> "?"
+        }
+
+        private fun blendArgb(baseArgb: Int, tintArgb: Int, tintWeight: Float): Int {
+            val w = tintWeight.coerceIn(0f, 1f)
+            val inv = 1f - w
+            val r = (Color.red(baseArgb) * inv + Color.red(tintArgb) * w).toInt().coerceIn(0, 255)
+            val g = (Color.green(baseArgb) * inv + Color.green(tintArgb) * w).toInt().coerceIn(0, 255)
+            val b = (Color.blue(baseArgb) * inv + Color.blue(tintArgb) * w).toInt().coerceIn(0, 255)
+            return Color.rgb(r, g, b)
+        }
+
         /**
-         * Renders either the Witness Report uploaded photo (if present) or a deterministic
-         * 5x5 symmetric Gravatar/Identicon avatar for `entityUuid`.
+         * Renders a crisp, agency-tinted ontological-specificity icon gravatar when an entity has
+         * no photo attached (`HELICOPTER`, `FIXED_WING`/`AIRCRAFT`, `DRONE`/`UAS`, `FACILITY`,
+         * `AGENT`/`BODYCAM`/`TACTICAL_RADIO`, `EQUIPPED_VEHICLE`/`VEHICLE`, or agency shield monogram).
+         */
+        fun renderOntologicalGravatarBitmap(
+            context: Context,
+            agency: KokohoAgency?,
+            whatCode: String?,
+            bodyOrAirframeHint: String? = null,
+            sizePx: Int = 128
+        ): Bitmap {
+            val s = sizePx.coerceAtLeast(24)
+            val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val w = s.toFloat()
+            val cx = w * 0.5f
+            val cy = w * 0.5f
+            val darkUi = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.isDarkUi(context)
+            val accentColor = agency?.mapColorArgb ?: 0xFF64748B.toInt()
+            val bgColor = blendArgb(
+                if (darkUi) 0xFF0F172A.toInt() else 0xFFF1F5F9.toInt(),
+                accentColor,
+                if (darkUi) 0.24f else 0.16f
+            )
+            val inkColor = if (darkUi) Color.WHITE else 0xFF0F172A.toInt()
+            val cutoutColor = bgColor
+
+            val corner = w * 0.22f
+            val strokeW = (w * 0.045f).coerceAtLeast(1.8f)
+            val halfStroke = strokeW * 0.5f
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = bgColor
+            }
+            c.drawRoundRect(RectF(0f, 0f, w, w), corner, corner, bgPaint)
+
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = Color.argb(if (darkUi) 46 else 36, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            }
+            c.drawCircle(cx, cy, w * 0.37f, glowPaint)
+
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = strokeW
+                color = accentColor
+            }
+            c.drawRoundRect(
+                RectF(halfStroke, halfStroke, w - halfStroke, w - halfStroke),
+                corner,
+                corner,
+                rimPaint
+            )
+
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = inkColor
+            }
+            val accentFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = accentColor
+            }
+            val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = inkColor
+                strokeWidth = (w * 0.055f).coerceAtLeast(1.8f)
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val accentStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = accentColor
+                strokeWidth = (w * 0.052f).coerceAtLeast(1.6f)
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val cutout = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = cutoutColor
+            }
+
+            val whatUp = whatCode?.trim()?.uppercase(Locale.US).orEmpty()
+            val hintLo = bodyOrAirframeHint?.trim()?.lowercase(Locale.US).orEmpty()
+            val hintHeli = hintLo.contains("heli") || hintLo.contains("rotor") ||
+                hintLo.contains("chopper") || hintLo.contains("as350") || hintLo.contains("h125") ||
+                hintLo.contains("ec135") || hintLo.contains("uh60") || hintLo.contains("b407") ||
+                hintLo.contains("b206") || hintLo.contains("md500")
+            val isHeli = whatUp == "HELICOPTER" || whatUp == "ROTORCRAFT" ||
+                ((whatUp == "AIRCRAFT" || whatUp.isEmpty()) && hintHeli)
+            val isFixedWing = !isHeli && (whatUp == "FIXED_WING" || whatUp == "AIRCRAFT" || whatUp == "PLANE")
+            val isDrone = whatUp == "DRONE" || whatUp == "UAS" || whatUp == "QUADCOPTER" ||
+                (whatUp.isEmpty() && agency == KokohoAgency.DRONE)
+            val isFacility = whatUp == "FACILITY" || whatUp == "LOCATION" || whatUp == "STATION" || whatUp == "OFFICE"
+            val isAgent = whatUp == "AGENT" || whatUp == "BODYCAM" || whatUp == "BWC" ||
+                whatUp == "TACTICAL_RADIO" || whatUp == "PORTABLE_RADIO" || whatUp == "PERSON"
+            val isVehicle = whatUp == "EQUIPPED_VEHICLE" || whatUp == "VEHICLE" ||
+                whatUp == "CRUISER" || whatUp == "SUV" || whatUp == "VAN" || whatUp == "TRUCK" || whatUp == "SEDAN" ||
+                (whatUp.isEmpty() && (hintLo.contains("suv") || hintLo.contains("van") ||
+                    hintLo.contains("truck") || hintLo.contains("sedan") || hintLo.contains("cruiser")))
+
+            when {
+                isHeli -> {
+                    // Side-profile rotorcraft: overhead main rotor + mast + fuselage cabin + tail boom + skids
+                    c.drawLine(w * 0.16f, w * 0.26f, w * 0.72f, w * 0.26f, accentStroke)
+                    c.drawLine(w * 0.44f, w * 0.26f, w * 0.44f, w * 0.40f, stroke)
+                    // Cabin pod
+                    c.drawOval(RectF(w * 0.20f, w * 0.38f, w * 0.62f, w * 0.66f), fill)
+                    // Cockpit window cutout
+                    val glass = android.graphics.Path().apply {
+                        moveTo(w * 0.26f, w * 0.50f)
+                        quadTo(w * 0.28f, w * 0.42f, w * 0.42f, w * 0.42f)
+                        lineTo(w * 0.42f, w * 0.52f)
+                        close()
+                    }
+                    c.drawPath(glass, cutout)
+                    // Tail boom & tail rotor
+                    val tail = android.graphics.Path().apply {
+                        moveTo(w * 0.58f, w * 0.46f)
+                        lineTo(w * 0.84f, w * 0.47f)
+                        lineTo(w * 0.84f, w * 0.54f)
+                        lineTo(w * 0.58f, w * 0.58f)
+                        close()
+                    }
+                    c.drawPath(tail, fill)
+                    c.drawLine(w * 0.84f, w * 0.37f, w * 0.84f, w * 0.61f, accentStroke)
+                    c.drawCircle(w * 0.84f, w * 0.50f, w * 0.045f, accentFill)
+                    // Landing skids
+                    c.drawLine(w * 0.34f, w * 0.64f, w * 0.30f, w * 0.75f, stroke)
+                    c.drawLine(w * 0.52f, w * 0.64f, w * 0.54f, w * 0.75f, stroke)
+                    c.drawLine(w * 0.21f, w * 0.75f, w * 0.62f, w * 0.75f, stroke)
+                }
+                isFixedWing -> {
+                    // Sleek fixed-wing aircraft silhouette
+                    val plane = android.graphics.Path().apply {
+                        moveTo(cx, w * 0.16f)
+                        lineTo(cx + w * 0.075f, w * 0.41f)
+                        lineTo(w * 0.84f, w * 0.55f)
+                        lineTo(w * 0.84f, w * 0.63f)
+                        lineTo(cx + w * 0.075f, w * 0.56f)
+                        lineTo(cx + w * 0.06f, w * 0.74f)
+                        lineTo(cx + w * 0.21f, w * 0.81f)
+                        lineTo(cx + w * 0.21f, w * 0.86f)
+                        lineTo(cx, w * 0.81f)
+                        lineTo(cx - w * 0.21f, w * 0.86f)
+                        lineTo(cx - w * 0.21f, w * 0.81f)
+                        lineTo(cx - w * 0.06f, w * 0.74f)
+                        lineTo(cx - w * 0.075f, w * 0.56f)
+                        lineTo(w * 0.16f, w * 0.63f)
+                        lineTo(w * 0.16f, w * 0.55f)
+                        lineTo(cx - w * 0.075f, w * 0.41f)
+                        close()
+                    }
+                    c.drawPath(plane, fill)
+                    c.drawCircle(cx, w * 0.35f, w * 0.042f, accentFill)
+                }
+                isDrone -> {
+                    // Quadcopter X-frame with 4 outer rotor rings + central camera gimbal pod
+                    val arm = w * 0.23f
+                    c.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, stroke)
+                    c.drawLine(cx - arm, cy + arm, cx + arm, cy - arm, stroke)
+                    val rr = w * 0.115f
+                    c.drawCircle(cx - arm, cy - arm, rr, accentStroke)
+                    c.drawCircle(cx + arm, cy - arm, rr, accentStroke)
+                    c.drawCircle(cx - arm, cy + arm, rr, accentStroke)
+                    c.drawCircle(cx + arm, cy + arm, rr, accentStroke)
+                    c.drawRoundRect(
+                        RectF(cx - w * 0.12f, cy - w * 0.15f, cx + w * 0.12f, cy + w * 0.15f),
+                        w * 0.05f,
+                        w * 0.05f,
+                        fill
+                    )
+                    c.drawCircle(cx, cy + w * 0.02f, w * 0.048f, accentFill)
+                }
+                isFacility -> {
+                    // Civic building / shield silhouette: gabled roof + columns + steps + agency crest
+                    val roof = android.graphics.Path().apply {
+                        moveTo(cx, w * 0.18f)
+                        lineTo(w * 0.80f, w * 0.38f)
+                        lineTo(w * 0.20f, w * 0.38f)
+                        close()
+                    }
+                    c.drawPath(roof, fill)
+                    c.drawRect(RectF(w * 0.24f, w * 0.40f, w * 0.76f, w * 0.74f), fill)
+                    // Three vertical column/window cutouts
+                    val colW = w * 0.09f
+                    c.drawRect(RectF(w * 0.30f, w * 0.46f, w * 0.30f + colW, w * 0.68f), cutout)
+                    c.drawRect(RectF(cx - colW * 0.5f, w * 0.46f, cx + colW * 0.5f, w * 0.68f), cutout)
+                    c.drawRect(RectF(w * 0.70f - colW, w * 0.46f, w * 0.70f, w * 0.68f), cutout)
+                    // Base plinth
+                    c.drawRoundRect(RectF(w * 0.18f, w * 0.74f, w * 0.82f, w * 0.82f), w * 0.02f, w * 0.02f, accentFill)
+                    c.drawCircle(cx, w * 0.30f, w * 0.042f, accentFill)
+                }
+                isAgent -> {
+                    // Tactical agent / bodycam + shoulder radio silhouette
+                    c.drawCircle(cx, w * 0.31f, w * 0.135f, fill)
+                    val vest = android.graphics.Path().apply {
+                        moveTo(w * 0.21f, w * 0.82f)
+                        quadTo(w * 0.21f, w * 0.49f, cx, w * 0.49f)
+                        quadTo(w * 0.79f, w * 0.49f, w * 0.79f, w * 0.82f)
+                        close()
+                    }
+                    c.drawPath(vest, fill)
+                    // Shoulder tactical radio whip on left
+                    c.drawLine(w * 0.28f, w * 0.55f, w * 0.22f, w * 0.24f, accentStroke)
+                    // Chest bodycam unit + lens on right
+                    c.drawRoundRect(
+                        RectF(cx + w * 0.04f, w * 0.57f, cx + w * 0.20f, w * 0.72f),
+                        w * 0.03f,
+                        w * 0.03f,
+                        cutout
+                    )
+                    c.drawCircle(cx + w * 0.12f, w * 0.645f, w * 0.045f, accentFill)
+                }
+                isVehicle -> {
+                    val isTruck = whatUp == "TRUCK" || hintLo.contains("truck") || hintLo.contains("pickup") ||
+                        hintLo.contains("f-150") || hintLo.contains("f150") || hintLo.contains("silverado") ||
+                        hintLo.contains("ram") || hintLo.contains("tundra")
+                    val isSuvOrVan = whatUp == "SUV" || whatUp == "VAN" || hintLo.contains("suv") ||
+                        hintLo.contains("van") || hintLo.contains("tahoe") || hintLo.contains("suburban") ||
+                        hintLo.contains("explorer") || hintLo.contains("yukon") || hintLo.contains("expedition") ||
+                        hintLo.contains("sprinter") || hintLo.contains("transit")
+                    when {
+                        isTruck -> {
+                            // Side-profile pickup truck: cab + open rear bed + wheels
+                            val cab = android.graphics.Path().apply {
+                                moveTo(w * 0.16f, w * 0.52f)
+                                lineTo(w * 0.26f, w * 0.35f)
+                                lineTo(w * 0.52f, w * 0.35f)
+                                lineTo(w * 0.52f, w * 0.52f)
+                                close()
+                            }
+                            c.drawPath(cab, fill)
+                            c.drawRoundRect(RectF(w * 0.14f, w * 0.50f, w * 0.86f, w * 0.69f), w * 0.04f, w * 0.04f, fill)
+                            c.drawRect(RectF(w * 0.29f, w * 0.39f, w * 0.48f, w * 0.49f), cutout)
+                            c.drawRect(RectF(w * 0.34f, w * 0.30f, w * 0.46f, w * 0.35f), accentFill)
+                            c.drawCircle(w * 0.30f, w * 0.71f, w * 0.085f, cutout)
+                            c.drawCircle(w * 0.70f, w * 0.71f, w * 0.085f, cutout)
+                            c.drawCircle(w * 0.30f, w * 0.71f, w * 0.055f, accentFill)
+                            c.drawCircle(w * 0.70f, w * 0.71f, w * 0.055f, accentFill)
+                        }
+                        isSuvOrVan -> {
+                            // Taller boxy SUV / tactical van side profile + roof bar + wheels
+                            c.drawRoundRect(RectF(w * 0.15f, w * 0.35f, w * 0.85f, w * 0.68f), w * 0.07f, w * 0.07f, fill)
+                            c.drawRect(RectF(w * 0.23f, w * 0.41f, w * 0.45f, w * 0.52f), cutout)
+                            c.drawRect(RectF(w * 0.50f, w * 0.41f, w * 0.77f, w * 0.52f), cutout)
+                            c.drawRoundRect(RectF(w * 0.38f, w * 0.29f, w * 0.62f, w * 0.35f), w * 0.02f, w * 0.02f, accentFill)
+                            c.drawCircle(w * 0.30f, w * 0.70f, w * 0.085f, cutout)
+                            c.drawCircle(w * 0.70f, w * 0.70f, w * 0.085f, cutout)
+                            c.drawCircle(w * 0.30f, w * 0.70f, w * 0.055f, accentFill)
+                            c.drawCircle(w * 0.70f, w * 0.70f, w * 0.055f, accentFill)
+                        }
+                        else -> {
+                            // Front-facing tactical cruiser silhouette + agency lightbar + headlights + tires
+                            c.drawRoundRect(RectF(cx - w * 0.14f, w * 0.22f, cx + w * 0.14f, w * 0.29f), w * 0.03f, w * 0.03f, accentFill)
+                            val cabin = android.graphics.Path().apply {
+                                moveTo(w * 0.24f, w * 0.49f)
+                                lineTo(w * 0.32f, w * 0.30f)
+                                lineTo(w * 0.68f, w * 0.30f)
+                                lineTo(w * 0.76f, w * 0.49f)
+                                close()
+                            }
+                            c.drawPath(cabin, fill)
+                            val windshield = android.graphics.Path().apply {
+                                moveTo(w * 0.30f, w * 0.46f)
+                                lineTo(w * 0.35f, w * 0.34f)
+                                lineTo(w * 0.65f, w * 0.34f)
+                                lineTo(w * 0.70f, w * 0.46f)
+                                close()
+                            }
+                            c.drawPath(windshield, cutout)
+                            c.drawRoundRect(RectF(w * 0.16f, w * 0.48f, w * 0.84f, w * 0.71f), w * 0.07f, w * 0.07f, fill)
+                            c.drawCircle(w * 0.28f, w * 0.60f, w * 0.055f, accentFill)
+                            c.drawCircle(w * 0.72f, w * 0.60f, w * 0.055f, accentFill)
+                            c.drawRoundRect(RectF(w * 0.21f, w * 0.70f, w * 0.35f, w * 0.80f), w * 0.03f, w * 0.03f, fill)
+                            c.drawRoundRect(RectF(w * 0.65f, w * 0.70f, w * 0.79f, w * 0.80f), w * 0.03f, w * 0.03f, fill)
+                        }
+                    }
+                }
+                else -> {
+                    // Fallback: agency shield emblem + short monogram
+                    val shield = android.graphics.Path().apply {
+                        moveTo(cx, w * 0.16f)
+                        lineTo(w * 0.78f, w * 0.27f)
+                        lineTo(w * 0.74f, w * 0.58f)
+                        quadTo(cx, w * 0.84f, cx, w * 0.84f)
+                        quadTo(w * 0.26f, w * 0.58f, w * 0.26f, w * 0.58f)
+                        lineTo(w * 0.22f, w * 0.27f)
+                        close()
+                    }
+                    c.drawPath(shield, accentStroke)
+                    val mono = agencyMonogram(agency)
+                    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = inkColor
+                        textAlign = Paint.Align.CENTER
+                        typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                        textSize = when {
+                            mono.length >= 4 -> w * 0.20f
+                            mono.length == 3 -> w * 0.24f
+                            else -> w * 0.32f
+                        }
+                    }
+                    val fm = textPaint.fontMetrics
+                    val textY = cy - (fm.ascent + fm.descent) * 0.5f + w * 0.02f
+                    c.drawText(mono, cx, textY, textPaint)
+                }
+            }
+            return bmp
+        }
+
+        /**
+         * Renders either the Witness Report uploaded photo (if present, strictly `CENTER_CROP` so
+         * aspect ratio is never distorted) or a crisp agency-tinted ontological-specificity icon
+         * gravatar for `entityUuid`.
          */
         fun renderAgentAvatarBitmap(
             context: Context,
             entityUuid: String,
             photoDataUrl: String?,
-            sizePx: Int
+            sizePx: Int,
+            agency: KokohoAgency? = null,
+            whatCode: String? = null,
+            bodyOrAirframeHint: String? = null
         ): Bitmap {
             val resolvedDataUrl = KokohoSignatures.resolveWitnessPhotoDataUrl(context, photoDataUrl)
             if (!resolvedDataUrl.isNullOrBlank()) {
@@ -2613,40 +3003,33 @@ class KokohoViews(
                     }
                 }
             }
-            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            val hash = entityUuid.hashCode()
-            val darkUi = org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.isDarkUi(context)
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (darkUi) 0xFF0F172A.toInt() else 0xFFE2E8F0.toInt()
-            }
-            val r = sizePx / 8f
-            canvas.drawRoundRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), r, r, bgPaint)
-
-            val hue = ((hash and 0x7FFFFFFF) % 360).toFloat()
-            val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.HSVToColor(floatArrayOf(hue, 0.72f, if (darkUi) 0.92f else 0.78f))
-            }
-            val pad = sizePx * 0.14f
-            val cell = (sizePx - pad * 2f) / 5f
-            var bitIdx = 0
-            for (row in 0 until 5) {
-                for (col in 0..2) {
-                    val on = ((hash ushr (bitIdx % 28)) and 1) == 1
-                    bitIdx++
-                    if (on) {
-                        val x1 = pad + col * cell
-                        val y1 = pad + row * cell
-                        canvas.drawRect(x1, y1, x1 + cell, y1 + cell, fgPaint)
-                        val mirrorCol = 4 - col
-                        if (mirrorCol != col) {
-                            val mx1 = pad + mirrorCol * cell
-                            canvas.drawRect(mx1, y1, mx1 + cell, y1 + cell, fgPaint)
-                        }
+            val trend = if (agency == null || whatCode == null) {
+                runCatching { KokohoHubClient.trendSummaryForEntity(entityUuid) }.getOrNull()
+            } else null
+            val resolvedAgency = agency
+                ?: trend?.category?.let { KokohoAgency.fromCode(it) }
+                ?: runCatching { KokohoPostureEngine.findThreatByUuid(context, entityUuid)?.agency }.getOrNull()
+                ?: KokohoAgency.UNKNOWN
+            val resolvedWhat = whatCode
+                ?: trend?.whatCode
+                ?: runCatching {
+                    val t = KokohoPostureEngine.findThreatByUuid(context, entityUuid)
+                    when {
+                        t == null -> null
+                        t.isDrone || t.agency == KokohoAgency.DRONE -> "DRONE"
+                        t.isHelicopter -> "HELICOPTER"
+                        t.isAircraft -> "FIXED_WING"
+                        else -> t.whatCode
                     }
-                }
-            }
-            return bmp
+                }.getOrNull()
+            val resolvedHint = bodyOrAirframeHint ?: trend?.label
+            return renderOntologicalGravatarBitmap(
+                context = context,
+                agency = resolvedAgency,
+                whatCode = resolvedWhat,
+                bodyOrAirframeHint = resolvedHint,
+                sizePx = sizePx
+            )
         }
     }
 }

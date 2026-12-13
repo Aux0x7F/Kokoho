@@ -4,6 +4,8 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.core.content.edit
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
@@ -16,9 +18,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -320,6 +324,7 @@ object KokohoHubClient {
         val notes: String = "",
         @SerializedName("photo_data_url") val photoDataUrl: String? = null,
         @SerializedName("photo_data_urls") val photoDataUrls: List<String>? = null,
+        @SerializedName("photo_thumb_urls") val photoThumbUrls: List<String>? = null,
         @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
         val status: String = "PENDING",
         @SerializedName("report_kind") val reportKind: String = "SIGHTING",
@@ -390,7 +395,10 @@ object KokohoHubClient {
         @SerializedName("approved_witness") val approvedWitness: RemoteWitnessDto? = null,
         @SerializedName("pending_review_count") val pendingReviewCount: Int = 0,
         val capabilities: List<String> = emptyList(),
-        @SerializedName("recent_tracks") val recentTracks: List<RemoteFlightTrack> = emptyList()
+        @SerializedName("recent_tracks") val recentTracks: List<RemoteFlightTrack> = emptyList(),
+        @SerializedName("epistemic_status") val epistemicStatus: String? = null,
+        @SerializedName("suspicion_weight") val suspicionWeight: Double? = null,
+        @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord>? = null
     )
 
     data class FetchedEntityDetails(
@@ -401,7 +409,10 @@ object KokohoHubClient {
         val corroborationCount: Int,
         val capabilities: List<String>,
         val recentTracks: List<RemoteFlightTrack>,
-        val derivedCard: DerivedEntityCardInfo? = null
+        val derivedCard: DerivedEntityCardInfo? = null,
+        val epistemicStatus: String? = null,
+        val suspicionWeight: Double? = null,
+        val galleryPhotos: List<GalleryPhotoRecord> = emptyList()
     )
 
     data class RemoteConfidence(
@@ -469,7 +480,10 @@ object KokohoHubClient {
         @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null,
         @SerializedName("flight_phase") val flightPhase: String? = null,
         @SerializedName("alt_agl_ft") val altAglFt: Double? = null,
-        @SerializedName("behavior_summary") val behaviorSummary: String? = null
+        @SerializedName("behavior_summary") val behaviorSummary: String? = null,
+        @SerializedName("epistemic_status") val epistemicStatus: String? = null,
+        @SerializedName("suspicion_weight") val suspicionWeight: Double? = null,
+        @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord> = emptyList()
     )
 
     private data class RemoteTrendEntity(
@@ -500,7 +514,10 @@ object KokohoHubClient {
         @SerializedName("is_comb_grid") val isCombGrid: Boolean? = null,
         @SerializedName("flight_phase") val flightPhase: String? = null,
         @SerializedName("alt_agl_ft") val altAglFt: Double? = null,
-        @SerializedName("behavior_summary") val behaviorSummary: String? = null
+        @SerializedName("behavior_summary") val behaviorSummary: String? = null,
+        @SerializedName("epistemic_status") val epistemicStatus: String? = null,
+        @SerializedName("suspicion_weight") val suspicionWeight: Double? = null,
+        @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord>? = null
     )
 
     data class RemoteHeatmapCell(
@@ -565,7 +582,9 @@ object KokohoHubClient {
         val flightPhase: String?,
         val altAglFt: Double?,
         val speedMps: Double?,
-        val behaviorSummary: String?
+        val behaviorSummary: String?,
+        val epistemicStatus: String? = null,
+        val suspicionWeight: Double? = null
     )
 
     @Volatile private var latestTrendsTracks: List<RemoteFlightTrack> = emptyList()
@@ -576,10 +595,36 @@ object KokohoHubClient {
     private val entityThreatLevelByUuid = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val entityDerivedCardByUuid = java.util.concurrent.ConcurrentHashMap<String, DerivedEntityCardInfo>()
     private val entityTrendSummaryByUuid = java.util.concurrent.ConcurrentHashMap<String, CachedTrendSummary>()
+    private val entityGalleryPhotosByUuid = java.util.concurrent.ConcurrentHashMap<String, List<GalleryPhotoRecord>>()
+    private val entityEpistemicByUuid = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Double?>>()
 
     fun cachedFlightTracks(): List<RemoteFlightTrack> = latestTrendsTracks
     fun cachedHeatmapCells(): List<RemoteHeatmapCell> = latestHeatmapCells
     fun cachedCheckpoints(): List<KokohoGraphBridge.EpochCheckpoint> = latestCheckpoints
+    fun galleryPhotosForEntity(entityUuid: String): List<GalleryPhotoRecord> {
+        val norm = KokohoSignatures.normalizeEntityId(entityUuid)
+        if (norm.isBlank()) return emptyList()
+        entityGalleryPhotosByUuid[norm]?.takeIf { it.isNotEmpty() }?.let { return it }
+        entityGalleryPhotosByUuid[entityUuid]?.takeIf { it.isNotEmpty() }?.let { return it }
+        objects[norm]?.galleryPhotos?.takeIf { it.isNotEmpty() }?.let { return it }
+        objects[entityUuid]?.galleryPhotos?.takeIf { it.isNotEmpty() }?.let { return it }
+        return emptyList()
+    }
+    fun epistemicStatusForEntity(entityUuid: String): Pair<String?, Double?> {
+        val norm = KokohoSignatures.normalizeEntityId(entityUuid)
+        if (norm.isBlank()) return null to null
+        entityEpistemicByUuid[norm]?.let { return it }
+        entityEpistemicByUuid[entityUuid]?.let { return it }
+        val obj = objects[norm] ?: objects[entityUuid]
+        if (obj != null && (!obj.epistemicStatus.isNullOrBlank() || obj.suspicionWeight != null)) {
+            return obj.epistemicStatus to obj.suspicionWeight
+        }
+        val ts = entityTrendSummaryByUuid[norm] ?: entityTrendSummaryByUuid[entityUuid]
+        if (ts != null && (!ts.epistemicStatus.isNullOrBlank() || ts.suspicionWeight != null)) {
+            return ts.epistemicStatus to ts.suspicionWeight
+        }
+        return null to null
+    }
     fun derivedCardForEntity(entityUuid: String): DerivedEntityCardInfo? {
         val norm = KokohoSignatures.normalizeEntityId(entityUuid)
         if (norm.isBlank()) return null
@@ -713,6 +758,12 @@ object KokohoHubClient {
                 objects[normObj.uuid] = normObj
                 if (normObj.threatLevel in 1..5) {
                     entityThreatLevelByUuid[normObj.uuid] = normObj.threatLevel
+                }
+                if (normObj.galleryPhotos.isNotEmpty()) {
+                    entityGalleryPhotosByUuid[normObj.uuid] = normObj.galleryPhotos
+                }
+                if (!normObj.epistemicStatus.isNullOrBlank() || normObj.suspicionWeight != null) {
+                    entityEpistemicByUuid[normObj.uuid] = normObj.epistemicStatus to normObj.suspicionWeight
                 }
             }
         }
@@ -967,6 +1018,11 @@ object KokohoHubClient {
         val resolvedSpeed = raw.speedMps ?: raw.location.velocityMps
         val resolvedCombGrid = raw.isCombGrid ?: if (hasCombGridFacet) true else null
         val resolvedOrbitActive = raw.orbitActive ?: if (hasTightOrbitFacet) true else null
+        @Suppress("USELESS_CAST")
+        val normGallery = (raw.galleryPhotos as List<GalleryPhotoRecord>?)
+            ?.filter { it.dedupKey().isNotEmpty() }
+            ?: emptyList()
+        val normEpistemic = EpistemicBadgeFormatter.normalizeStatus(raw.epistemicStatus)
         return raw.copy(
             uuid = normUuid,
             trackUuid = normTrack,
@@ -976,7 +1032,9 @@ object KokohoHubClient {
             orbitActive = resolvedOrbitActive,
             headingDeg = resolvedHeading,
             speedMps = resolvedSpeed,
-            isCombGrid = resolvedCombGrid
+            isCombGrid = resolvedCombGrid,
+            epistemicStatus = normEpistemic,
+            galleryPhotos = normGallery
         )
     }
 
@@ -991,6 +1049,12 @@ object KokohoHubClient {
             objects[obj.uuid] = obj
             if (obj.threatLevel in 1..5) {
                 entityThreatLevelByUuid[obj.uuid] = obj.threatLevel
+            }
+            if (obj.galleryPhotos.isNotEmpty()) {
+                entityGalleryPhotosByUuid[obj.uuid] = obj.galleryPhotos
+            }
+            if (!obj.epistemicStatus.isNullOrBlank() || obj.suspicionWeight != null) {
+                entityEpistemicByUuid[obj.uuid] = obj.epistemicStatus to obj.suspicionWeight
             }
         }
         return obj
@@ -1027,6 +1091,8 @@ object KokohoHubClient {
         entityThreatLevelByUuid.clear()
         entityDerivedCardByUuid.clear()
         entityTrendSummaryByUuid.clear()
+        entityGalleryPhotosByUuid.clear()
+        entityEpistemicByUuid.clear()
         latestTrendsTracks = emptyList()
         latestHeatmapCells = emptyList()
         latestCheckpoints = emptyList()
@@ -1036,6 +1102,7 @@ object KokohoHubClient {
         latestAmbientUpdatedAtMs = 0L
         lastAmbientFetchAttemptAtMs = 0L
         lastPublishedSensorPayloadJsonForTest = null
+        lastLinkEntityJsonForTest = null
         lastSilentTierBFlushForTest = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
@@ -1052,6 +1119,8 @@ object KokohoHubClient {
         entityThreatLevelByUuid.clear()
         entityDerivedCardByUuid.clear()
         entityTrendSummaryByUuid.clear()
+        entityGalleryPhotosByUuid.clear()
+        entityEpistemicByUuid.clear()
         latestCheckpoints = emptyList()
         lastSeq = 0L
         lastHubFlightSyncAtMs = 0L
@@ -1062,6 +1131,7 @@ object KokohoHubClient {
         CoMovingTpmsTracker.clear()
         KinematicPrivacyGate.reset()
         val app = context.applicationContext ?: context
+        clearMediaCacheForTest(app)
         KokohoSignatures.clearMilitaryOnRevocation(app)
         KokohoPrefsStore.settings(app).edit {
             remove(KEY_SYNCED_PLATES)
@@ -1972,6 +2042,17 @@ object KokohoHubClient {
                     entityDerivedCardByUuid[e.entityUuid] = dc
                     if (normUuid.isNotBlank()) entityDerivedCardByUuid[normUuid] = dc
                 }
+                val normGallery = e.galleryPhotos?.filter { it.dedupKey().isNotEmpty() }.orEmpty()
+                if (normGallery.isNotEmpty()) {
+                    entityGalleryPhotosByUuid[e.entityUuid] = normGallery
+                    if (normUuid.isNotBlank()) entityGalleryPhotosByUuid[normUuid] = normGallery
+                }
+                val normEpistemic = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus)
+                if (normEpistemic != null || e.suspicionWeight != null) {
+                    val pair = normEpistemic to e.suspicionWeight
+                    entityEpistemicByUuid[e.entityUuid] = pair
+                    if (normUuid.isNotBlank()) entityEpistemicByUuid[normUuid] = pair
+                }
                 val summary = CachedTrendSummary(
                     entityUuid = normUuid.ifBlank { e.entityUuid },
                     primaryFacetKey = normPrimaryFacet,
@@ -1985,7 +2066,9 @@ object KokohoHubClient {
                     flightPhase = e.flightPhase,
                     altAglFt = e.altAglFt,
                     speedMps = e.speedMps,
-                    behaviorSummary = e.behaviorSummary
+                    behaviorSummary = e.behaviorSummary,
+                    epistemicStatus = normEpistemic,
+                    suspicionWeight = e.suspicionWeight
                 )
                 entityTrendSummaryByUuid[e.entityUuid] = summary
                 if (normUuid.isNotBlank()) entityTrendSummaryByUuid[normUuid] = summary
@@ -2111,7 +2194,10 @@ object KokohoHubClient {
                     isCombGrid = trendCombGrid,
                     flightPhase = trendFlightPhase,
                     altAglFt = trendAltAglFt,
-                    behaviorSummary = trendBehavior
+                    behaviorSummary = trendBehavior,
+                    epistemicStatus = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus),
+                    suspicionWeight = e.suspicionWeight,
+                    galleryPhotos = e.galleryPhotos?.filter { it.dedupKey().isNotEmpty() }.orEmpty()
                 )
                 continue
             }
@@ -2189,7 +2275,10 @@ object KokohoHubClient {
                     shouldPersistLedger = !isAir && !overlapsActiveLocal,
                     whatCode = e.whatCode,
                     spatialResolution = trendSpatialRes,
-                    threatLevel = trendThreatLevel
+                    threatLevel = trendThreatLevel,
+                    epistemicStatus = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus),
+                    suspicionWeight = e.suspicionWeight,
+                    galleryPhotos = e.galleryPhotos?.filter { it.dedupKey().isNotEmpty() }.orEmpty()
                 )
             } else if (isStaleDroneTrend) {
                 objects.remove(e.entityUuid)
@@ -2251,7 +2340,9 @@ object KokohoHubClient {
                         whatCode = e.whatCode,
                         spatialResolution = effTrendRes,
                         threatLevel = trendThreatLevel,
-                        isIntelligenceOnly = isIntelOnly
+                        isIntelligenceOnly = isIntelOnly,
+                        epistemicStatus = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus),
+                        suspicionWeight = e.suspicionWeight
                     )
                 }
             }
@@ -2556,7 +2647,11 @@ object KokohoHubClient {
 
     private val rawWitnessGson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
 
-    internal fun serializeWitnessReportJson(report: WitnessReportRecord, context: Context? = null): String {
+    internal fun serializeWitnessReportJson(
+        report: WitnessReportRecord,
+        context: Context? = null,
+        photoThumbUrls: List<String> = emptyList()
+    ): String {
         val resolveCtx = context?.applicationContext ?: context ?: runCatching {
             org.tucsoncommunity.kokoho.KokohoApp.appContext
         }.getOrNull()
@@ -2567,6 +2662,26 @@ object KokohoHubClient {
                 rawRef
             }
         }
+        var sanitizedPacketSnapshotJson = report.packetSnapshotJson?.takeIf { it.isNotBlank() }
+        val extractedSnapshotThumbs = mutableListOf<String>()
+        val rawSnapshotForThumbs = sanitizedPacketSnapshotJson
+        if (rawSnapshotForThumbs != null && rawSnapshotForThumbs.contains("photo_thumb_urls")) {
+            runCatching {
+                val obj = org.json.JSONObject(rawSnapshotForThumbs)
+                val arr = obj.optJSONArray("photo_thumb_urls")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotEmpty()) extractedSnapshotThumbs.add(s)
+                    }
+                    obj.remove("photo_thumb_urls")
+                    sanitizedPacketSnapshotJson = if (obj.length() > 0) obj.toString() else null
+                }
+            }
+        }
+        val cleanThumbUrls = photoThumbUrls.map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { extractedSnapshotThumbs }
+            .take(6)
         val normTargetKey = KokohoSignatures.normalizeEntityId(report.targetKey)
         val normEntityUuid = report.entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) }
         val dto = RemoteWitnessDto(
@@ -2582,6 +2697,7 @@ object KokohoHubClient {
             notes = report.notes,
             photoDataUrl = allPhotos.firstOrNull(),
             photoDataUrls = allPhotos.takeIf { it.isNotEmpty() },
+            photoThumbUrls = cleanThumbUrls.takeIf { it.isNotEmpty() },
             updatedAtMs = report.updatedAtMs,
             status = "PENDING",
             reportKind = KokohoDatabaseV2.normalizeReportKindV2(report.reportKind),
@@ -2612,13 +2728,18 @@ object KokohoHubClient {
             lon = report.lon,
             nearbySignals = report.nearbySignals?.takeIf { it.isNotEmpty() },
             verificationBasis = report.verificationBasis?.takeIf { it.isNotBlank() },
-            packetSnapshotJson = report.packetSnapshotJson?.takeIf { it.isNotBlank() }
+            packetSnapshotJson = sanitizedPacketSnapshotJson
         )
         return rawWitnessGson.toJson(dto)
     }
 
     /** Submits a Witness Report (LE sighting, Confirm/Refine, or False Positive) to `/v1/witness`. */
-    fun submitWitnessReport(report: WitnessReportRecord, context: Context? = null, onComplete: ((Boolean) -> Unit)? = null) {
+    fun submitWitnessReport(
+        report: WitnessReportRecord,
+        context: Context? = null,
+        photoThumbUrls: List<String> = emptyList(),
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
         val appCtxImmediate = context?.applicationContext ?: context ?: runCatching {
             org.tucsoncommunity.kokoho.KokohoApp.appContext
         }.getOrNull()
@@ -2626,7 +2747,7 @@ object KokohoHubClient {
             android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true ||
             android.os.Looper.myLooper() != android.os.Looper.getMainLooper()
         val testPreview = if (isSyncOrOffMain && report.allPhotos().none { it.startsWith("file:", ignoreCase = true) }) {
-            serializeWitnessReportJson(report, appCtxImmediate)
+            serializeWitnessReportJson(report, appCtxImmediate, photoThumbUrls)
         } else {
             null
         }
@@ -2636,7 +2757,7 @@ object KokohoHubClient {
         scope.launch {
             val ok = runCatching {
                 val appCtx = appCtxImmediate ?: return@runCatching false
-                val serialized = testPreview ?: serializeWitnessReportJson(report, appCtx).also {
+                val serialized = testPreview ?: serializeWitnessReportJson(report, appCtx, photoThumbUrls).also {
                     lastSubmittedWitnessJsonForTest = it
                 }
                 postPublicOrSeatedJsonBlocking(appCtx, "/v1/witness", serialized)
@@ -2827,6 +2948,90 @@ object KokohoHubClient {
         return submission
     }
 
+    internal fun parseEntityDetailsJson(
+        app: Context?,
+        targetKey: String,
+        body: String
+    ): FetchedEntityDetails? {
+        if (body.isBlank()) return null
+        val dto = gson.fromJson(body, RemoteEntityDetailsDto::class.java) ?: return null
+        val approved = dto.approvedWitness?.let { w ->
+            WitnessReportRecord(
+                targetKey = KokohoSignatures.normalizeEntityId(w.targetKey),
+                entityUuid = w.entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) },
+                agencyCode = w.agencyCode,
+                department = w.department,
+                badgeNumber = w.badgeNumber,
+                agentName = w.agentName,
+                vehicleNumber = w.vehicleNumber,
+                notes = w.notes,
+                photoDataUrl = w.photoDataUrl,
+                photoDataUrls = w.photoDataUrls,
+                updatedAtMs = w.updatedAtMs,
+                status = w.status.ifBlank { "APPROVED" },
+                reportKind = KokohoDatabaseV2.normalizeReportKindV2(w.reportKind),
+                subjectKind = w.subjectKind.ifBlank { "VEHICLE" },
+                plateNumber = w.plateNumber,
+                plateState = w.plateState.ifBlank { "AZ" },
+                partialPlate = w.partialPlate,
+                vehicleColor = w.vehicleColor,
+                vehicleBodyType = w.vehicleBodyType,
+                vehicleMake = w.vehicleMake,
+                vehicleModel = w.vehicleModel,
+                vehicleVersion = w.vehicleVersion,
+                vehicleYear = w.vehicleYear,
+                icaoType = w.icaoType,
+                ownerName = w.ownerName,
+                callsign = w.callsign,
+                confidencePct = w.confidencePct,
+                accessoryKind = w.accessoryKind,
+                lat = w.lat,
+                lon = w.lon,
+                verificationBasis = w.verificationBasis.orEmpty(),
+                packetSnapshotJson = w.packetSnapshotJson
+            )
+        }
+        if (approved != null && app != null) {
+            KokohoSignatures.mergeRemoteWitnessReports(app, listOf(approved))
+        }
+        val normKey = KokohoSignatures.normalizeEntityId(dto.targetKey.ifBlank { targetKey })
+        val normCard = dto.entity?.derivedCard?.normalized()
+        if (normCard != null && normKey.isNotBlank()) {
+            entityDerivedCardByUuid[normKey] = normCard
+        }
+        val resolvedEpistemic = EpistemicBadgeFormatter.normalizeStatus(
+            dto.epistemicStatus ?: dto.entity?.epistemicStatus
+        )
+        val resolvedWeight = dto.suspicionWeight ?: dto.entity?.suspicionWeight
+        if (normKey.isNotBlank() && (resolvedEpistemic != null || resolvedWeight != null)) {
+            entityEpistemicByUuid[normKey] = resolvedEpistemic to resolvedWeight
+        }
+        val mergedGallery = LinkedHashMap<String, GalleryPhotoRecord>()
+        for (raw in dto.galleryPhotos.orEmpty() + dto.entity?.galleryPhotos.orEmpty()) {
+            val k = raw.dedupKey()
+            if (k.isNotEmpty() && !mergedGallery.containsKey(k)) {
+                mergedGallery[k] = raw
+            }
+        }
+        val galleryList = mergedGallery.values.toList()
+        if (normKey.isNotBlank() && galleryList.isNotEmpty()) {
+            entityGalleryPhotosByUuid[normKey] = galleryList
+        }
+        return FetchedEntityDetails(
+            targetKey = dto.targetKey.ifBlank { targetKey },
+            approvedWitness = approved,
+            pendingReviewCount = dto.pendingReviewCount,
+            sightingCount = dto.entity?.sightingCount ?: 1,
+            corroborationCount = dto.entity?.corroborationCount ?: 1,
+            capabilities = dto.capabilities.orEmpty(),
+            recentTracks = dto.recentTracks.orEmpty(),
+            derivedCard = normCard,
+            epistemicStatus = resolvedEpistemic,
+            suspicionWeight = resolvedWeight,
+            galleryPhotos = galleryList
+        )
+    }
+
     /**
      * Fetches the specific approved details and review metadata for an entity when the user
      * opens the Details screen (`GET /v1/details?target_key=...`).
@@ -2846,68 +3051,352 @@ object KokohoHubClient {
                 val encoded = java.net.URLEncoder.encode(targetKey.trim(), "UTF-8")
                 val envResp = executePublicOrEnvelopedGet(app, "/v1/details?target_key=$encoded")
                 if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
-                    val dto = gson.fromJson(envResp.body, RemoteEntityDetailsDto::class.java)
-                    if (dto != null) {
-                        val approved = dto.approvedWitness?.let { w ->
-                            WitnessReportRecord(
-                                targetKey = KokohoSignatures.normalizeEntityId(w.targetKey),
-                                entityUuid = w.entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) },
-                                agencyCode = w.agencyCode,
-                                department = w.department,
-                                badgeNumber = w.badgeNumber,
-                                agentName = w.agentName,
-                                vehicleNumber = w.vehicleNumber,
-                                notes = w.notes,
-                                photoDataUrl = w.photoDataUrl,
-                                updatedAtMs = w.updatedAtMs,
-                                status = w.status.ifBlank { "APPROVED" },
-                                reportKind = KokohoDatabaseV2.normalizeReportKindV2(w.reportKind),
-                                subjectKind = w.subjectKind.ifBlank { "VEHICLE" },
-                                plateNumber = w.plateNumber,
-                                plateState = w.plateState.ifBlank { "AZ" },
-                                partialPlate = w.partialPlate,
-                                vehicleColor = w.vehicleColor,
-                                vehicleBodyType = w.vehicleBodyType,
-                                vehicleMake = w.vehicleMake,
-                                vehicleModel = w.vehicleModel,
-                                vehicleVersion = w.vehicleVersion,
-                                vehicleYear = w.vehicleYear,
-                                icaoType = w.icaoType,
-                                ownerName = w.ownerName,
-                                callsign = w.callsign,
-                                confidencePct = w.confidencePct,
-                                accessoryKind = w.accessoryKind,
-                                lat = w.lat,
-                                lon = w.lon,
-                                verificationBasis = w.verificationBasis.orEmpty(),
-                                packetSnapshotJson = w.packetSnapshotJson
-                            )
-                        }
-                        if (approved != null) {
-                            KokohoSignatures.mergeRemoteWitnessReports(app, listOf(approved))
-                        }
-                        val normCard = dto.entity?.derivedCard?.normalized()
-                        if (normCard != null) {
-                            val normKey = KokohoSignatures.normalizeEntityId(dto.targetKey.ifBlank { targetKey })
-                            if (normKey.isNotBlank()) {
-                                entityDerivedCardByUuid[normKey] = normCard
-                            }
-                        }
-                        FetchedEntityDetails(
-                            targetKey = dto.targetKey.ifBlank { targetKey },
-                            approvedWitness = approved,
-                            pendingReviewCount = dto.pendingReviewCount,
-                            sightingCount = dto.entity?.sightingCount ?: 1,
-                            corroborationCount = dto.entity?.corroborationCount ?: 1,
-                            capabilities = dto.capabilities,
-                            recentTracks = dto.recentTracks,
-                            derivedCard = normCard
-                        )
-                    } else null
+                    parseEntityDetailsJson(app, targetKey, envResp.body)
                 } else null
             }.getOrNull()
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 onResult(result)
+            }
+        }
+    }
+
+    // ---- Dual-Resolution 100 MB LRU Media Disk Cache & Retroactive Entity Linking --------------
+
+    const val MEDIA_CACHE_DIR_NAME = "media_cache"
+    const val MEDIA_CACHE_MAX_BYTES = 100L * 1024L * 1024L
+
+    private val mediaCacheLock = Any()
+    private val mediaLruAccessTick = java.util.concurrent.atomic.AtomicLong(0L)
+    private val mediaLruOrder = LinkedHashMap<String, Long>(64, 0.75f, true)
+
+    internal fun mediaCacheDir(context: Context): File {
+        val app = context.applicationContext ?: context
+        return File(app.filesDir, MEDIA_CACHE_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+        }
+    }
+
+    internal fun mediaCacheSizeBytes(context: Context): Long = synchronized(mediaCacheLock) {
+        val dir = mediaCacheDir(context)
+        dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.sumOf { it.length() } ?: 0L
+    }
+
+    internal fun clearMediaCacheForTest(context: Context) = synchronized(mediaCacheLock) {
+        mediaLruOrder.clear()
+        val dir = File((context.applicationContext ?: context).filesDir, MEDIA_CACHE_DIR_NAME)
+        if (dir.exists()) {
+            dir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+    }
+
+    internal fun resolveMediaRequestPath(mediaUrlOrId: String, fullRes: Boolean): String {
+        val clean = mediaUrlOrId.trim()
+        if (clean.isEmpty()) return ""
+        val sizeParam = if (fullRes) "full" else "thumb"
+        if (clean.startsWith("data:", ignoreCase = true) || clean.startsWith("file:", ignoreCase = true)) {
+            return clean
+        }
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            return if (clean.contains("/v1/media/", ignoreCase = true)) {
+                rewriteSizeQueryParam(clean, sizeParam)
+            } else {
+                clean
+            }
+        }
+        if (clean.startsWith("/")) {
+            return if (clean.contains("/v1/media/", ignoreCase = true)) {
+                rewriteSizeQueryParam(clean, sizeParam)
+            } else {
+                clean
+            }
+        }
+        val encoded = runCatching { java.net.URLEncoder.encode(clean, "UTF-8") }.getOrDefault(clean)
+        return "/v1/media/$encoded?size=$sizeParam"
+    }
+
+    private fun rewriteSizeQueryParam(urlOrPath: String, sizeParam: String): String {
+        val regex = Regex("([?&])size=[^&]*", RegexOption.IGNORE_CASE)
+        return if (regex.containsMatchIn(urlOrPath)) {
+            regex.replace(urlOrPath, "$1size=$sizeParam")
+        } else if (urlOrPath.contains('?')) {
+            "$urlOrPath&size=$sizeParam"
+        } else {
+            "$urlOrPath?size=$sizeParam"
+        }
+    }
+
+    internal fun mediaCacheKey(mediaUrlOrId: String, fullRes: Boolean): String {
+        val resolved = resolveMediaRequestPath(mediaUrlOrId, fullRes)
+        val tier = if (fullRes) "full" else "thumb"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$tier|$resolved".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "${tier}_${hex.take(40)}.img"
+    }
+
+    private fun touchMediaEntryLocked(file: File) {
+        val tick = mediaLruAccessTick.incrementAndGet()
+        mediaLruOrder[file.name] = tick
+        runCatching { file.setLastModified(System.currentTimeMillis()) }
+    }
+
+    private fun enforceMediaCacheLimitLocked(dir: File, maxCacheBytes: Long, protectedFileName: String) {
+        val cap = maxCacheBytes.coerceAtLeast(1L)
+        val files = dir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+            ?.toMutableList()
+            ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= cap) return
+
+        // Sort oldest-accessed first (combining monotonic access tick and filesystem mtime).
+        files.sortWith(
+            compareBy<File>(
+                { mediaLruOrder[it.name] ?: 0L },
+                { it.lastModified() },
+                { it.name }
+            )
+        )
+        for (f in files) {
+            if (total <= cap) break
+            if (f.name == protectedFileName) continue
+            val len = f.length()
+            if (runCatching { f.delete() }.getOrDefault(false)) {
+                total -= len
+                mediaLruOrder.remove(f.name)
+            }
+        }
+    }
+
+    private fun downloadMediaBytesBlocking(app: Context, resolvedPathOrUrl: String): ByteArray? {
+        val base = hubUrl(app)
+        val isAbsolute = resolvedPathOrUrl.startsWith("http://", ignoreCase = true) ||
+            resolvedPathOrUrl.startsWith("https://", ignoreCase = true)
+        val hubRelPath: String? = when {
+            !isAbsolute -> if (resolvedPathOrUrl.startsWith("/")) resolvedPathOrUrl else "/$resolvedPathOrUrl"
+            resolvedPathOrUrl.startsWith(base, ignoreCase = true) -> {
+                val tail = resolvedPathOrUrl.substring(base.length)
+                if (tail.startsWith("/")) tail else "/$tail"
+            }
+            else -> null
+        }
+        if (hubRelPath != null && DeviceTrustManager.isEnrolled(app)) {
+            return DeviceTrustManager.executeEnvelopedGetBytes(app, hubRelPath)
+        }
+        val targetUrlStr = if (isAbsolute) resolvedPathOrUrl else "$base${hubRelPath ?: resolvedPathOrUrl}"
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            val host = runCatching { URL(targetUrlStr).host.lowercase(java.util.Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") {
+                return null
+            }
+        }
+        return runCatching {
+            val conn = (URL(targetUrlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("Accept", "image/*, application/octet-stream, application/json")
+                if (DeviceTrustManager.shouldCapScopeToStandard(app)) {
+                    setRequestProperty(DeviceTrustManager.HEADER_SCOPE_CAP, DeviceTrustManager.SCOPE_STANDARD)
+                }
+            }
+            try {
+                if (DeviceTrustManager.isEnrolled(app)) {
+                    DeviceTrustManager.attachSignedHeaders(app, conn)
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val seatHdr = conn.getHeaderField("x-kokoho-seat-status")
+                    val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    DeviceTrustManager.inspectResponseForRevocation(app, code, seatHdr, err)
+                    return@runCatching null
+                }
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.isEmpty()) return@runCatching null
+                val cType = conn.contentType.orEmpty()
+                if (cType.contains("application/json", ignoreCase = true)) {
+                    val jsonStr = String(bytes, Charsets.UTF_8)
+                    val obj = runCatching { org.json.JSONObject(jsonStr) }.getOrNull()
+                    val dataUrl = obj?.optString("data_url", "")?.takeIf { it.isNotBlank() }
+                        ?: obj?.optString("photo_data_url", "")?.takeIf { it.isNotBlank() }
+                    if (dataUrl != null) {
+                        val b64 = dataUrl.substringAfter("base64,", dataUrl)
+                        return@runCatching android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    }
+                }
+                bytes
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Synchronous dual-resolution media loader backed by the bounded `100 MB` LRU disk cache
+     * under `File(context.filesDir, "media_cache")`. Supports inline `data:image/...` URLs,
+     * local `file:` refs, Hub `/v1/media/{id}?size=thumb|full` paths, and custom test [fetcher].
+     */
+    internal fun fetchMediaBitmapBlocking(
+        context: Context,
+        mediaUrlOrId: String,
+        fullRes: Boolean,
+        maxCacheBytes: Long = MEDIA_CACHE_MAX_BYTES,
+        fetcher: ((resolvedPathOrUrl: String) -> ByteArray?)? = null
+    ): Bitmap? {
+        val app = context.applicationContext ?: context
+        val clean = mediaUrlOrId.trim()
+        if (clean.isEmpty()) return null
+
+        // Local inline data URL or spilled witness photo file
+        if (clean.startsWith("data:", ignoreCase = true) || clean.startsWith("file:", ignoreCase = true)) {
+            val maxSide = if (fullRes) 2048 else 640
+            return org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.decodeDataUrlBitmap(clean, maxSidePx = maxSide, context = app)
+        }
+
+        val resolved = resolveMediaRequestPath(clean, fullRes)
+        if (resolved.isEmpty()) return null
+        val key = mediaCacheKey(clean, fullRes)
+        val dir = mediaCacheDir(app)
+        val cacheFile = File(dir, key)
+
+        // 1. Check LRU disk cache
+        val cachedBytes: ByteArray? = synchronized(mediaCacheLock) {
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                touchMediaEntryLocked(cacheFile)
+                runCatching { cacheFile.readBytes() }.getOrNull()
+            } else {
+                null
+            }
+        }
+        if (cachedBytes != null && cachedBytes.isNotEmpty()) {
+            val decoded = runCatching { BitmapFactory.decodeByteArray(cachedBytes, 0, cachedBytes.size) }.getOrNull()
+            if (decoded != null) return decoded
+            synchronized(mediaCacheLock) {
+                runCatching { cacheFile.delete() }
+                mediaLruOrder.remove(cacheFile.name)
+            }
+        }
+
+        // 2. Fetch over seated HTTP (or injected test fetcher)
+        val rawBytes = if (fetcher != null) {
+            runCatching { fetcher(resolved) }.getOrNull()
+        } else {
+            downloadMediaBytesBlocking(app, resolved)
+        } ?: return null
+        if (rawBytes.isEmpty()) return null
+
+        val decoded = runCatching { BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) }.getOrNull()
+            ?: return null
+
+        // 3. Persist atomically into LRU disk cache and enforce byte cap
+        synchronized(mediaCacheLock) {
+            runCatching {
+                if (!dir.exists()) dir.mkdirs()
+                val tmp = File(dir, "$key.tmp")
+                tmp.writeBytes(rawBytes)
+                if (cacheFile.exists()) cacheFile.delete()
+                if (!tmp.renameTo(cacheFile)) {
+                    cacheFile.writeBytes(rawBytes)
+                    tmp.delete()
+                }
+                touchMediaEntryLocked(cacheFile)
+                enforceMediaCacheLimitLocked(dir, maxCacheBytes, cacheFile.name)
+            }
+        }
+        return decoded
+    }
+
+    /**
+     * Asynchronously loads a thumbnail (`fullRes = false`, 640 px) or full-resolution (`fullRes = true`, 1600 px)
+     * media bitmap from the bounded `100 MB` LRU disk cache or seated Hub `/v1/media/{id}` endpoint.
+     */
+    fun fetchMediaBitmap(
+        context: Context,
+        mediaUrlOrId: String,
+        fullRes: Boolean,
+        onReady: (Bitmap?) -> Unit
+    ) {
+        val app = context.applicationContext ?: context
+        if (mediaUrlOrId.isBlank()) {
+            onReady(null)
+            return
+        }
+        scope.launch {
+            val bmp = runCatching { fetchMediaBitmapBlocking(app, mediaUrlOrId, fullRes) }.getOrNull()
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onReady(bmp)
+            }
+        }
+    }
+
+    @Volatile
+    internal var lastLinkEntityJsonForTest: String? = null
+
+    internal fun linkEntityBlocking(
+        context: Context,
+        sourceUuid: String,
+        targetUuid: String,
+        reason: String = "",
+        postFn: ((path: String, bodyJson: String) -> DeviceTrustManager.EnvelopedHttpResponse?)? = null
+    ): Pair<Boolean, String?> {
+        val app = context.applicationContext ?: context
+        val cleanSource = KokohoSignatures.normalizeEntityId(sourceUuid)
+        val cleanTarget = KokohoSignatures.normalizeEntityId(targetUuid)
+        if (cleanSource.isBlank() || cleanTarget.isBlank()) {
+            return false to "Missing entity identifier."
+        }
+        if (cleanSource.equals(cleanTarget, ignoreCase = true)) {
+            return false to "Choose a different target entity."
+        }
+        val payload = linkedMapOf<String, Any>(
+            "source_uuid" to cleanSource,
+            "target_uuid" to cleanTarget
+        )
+        reason.trim().takeIf { it.isNotEmpty() }?.let { payload["reason"] = it }
+        val bodyJson = gson.toJson(payload)
+        lastLinkEntityJsonForTest = bodyJson
+        val resp = runCatching {
+            if (postFn != null) {
+                postFn("/v1/entities/link", bodyJson)
+            } else {
+                executePublicOrEnvelopedPost(app, "/v1/entities/link", bodyJson)
+            }
+        }.getOrNull()
+        val parsedMsg = resp?.body?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching {
+                val obj = org.json.JSONObject(raw)
+                obj.optString("message", "").takeIf { it.isNotBlank() }
+                    ?: obj.optString("error", "").takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        val ok = resp != null && resp.code in 200..299
+        return when {
+            ok -> true to (parsedMsg ?: "Entities linked.")
+            resp?.code == 403 -> false to (parsedMsg ?: "Seated trust required to link entities.")
+            resp != null -> false to (parsedMsg ?: "Link failed (HTTP ${resp.code}).")
+            else -> false to "Could not reach Hub."
+        }
+    }
+
+    /**
+     * Retroactively links a visual/suspected entity (`sourceUuid`) to a corroborated or emission entity
+     * (`targetUuid`) via `POST /v1/entities/link` using seated hardware auth.
+     */
+    fun linkEntity(
+        context: Context,
+        sourceUuid: String,
+        targetUuid: String,
+        reason: String = "",
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val app = context.applicationContext ?: context
+        scope.launch {
+            val (ok, msg) = linkEntityBlocking(app, sourceUuid, targetUuid, reason)
+            if (ok) {
+                syncHistoricalEntities(app)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onResult(ok, msg)
             }
         }
     }
