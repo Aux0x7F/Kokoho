@@ -476,6 +476,50 @@ object CaptureCvPolicy {
         return "Vehicle"
     }
 
+    const val AIRCRAFT_MIN_CROP_SHORT_EDGE_PX = 32
+    const val AIRCRAFT_FULL_DETAIL_CROP_SHORT_EDGE_PX = 44
+    const val AIRCRAFT_SMALL_CROP_MIN_COSINE = 0.60f
+    const val AIRCRAFT_SMALL_CROP_MIN_MARGIN = 0.12f
+
+    data class AircraftCropGate(
+        val shouldRunFineGrained: Boolean,
+        val effectiveMinCosine: Float,
+        val effectiveMinMargin: Float
+    )
+
+    /**
+     * Guards fine-grained aircraft prototype classification (`aircraft_v4`) against distant sky-speck
+     * hallucinations:
+     * - Short edge < 32 px: skip fine-grained classification completely and keep generic kind/ADS-B label.
+     * - Short edge in 32..43 px: require stricter cosine (>= 0.60) and margin (>= 0.12) thresholds.
+     * - Short edge >= 44 px: run with normal thresholds unchanged.
+     */
+    fun resolveAircraftCropGate(
+        cropWidthPx: Int,
+        cropHeightPx: Int,
+        normalMinCosine: Float,
+        normalMinMargin: Float
+    ): AircraftCropGate {
+        val shortEdgePx = min(cropWidthPx, cropHeightPx)
+        return when {
+            shortEdgePx < AIRCRAFT_MIN_CROP_SHORT_EDGE_PX -> AircraftCropGate(
+                shouldRunFineGrained = false,
+                effectiveMinCosine = max(normalMinCosine, AIRCRAFT_SMALL_CROP_MIN_COSINE),
+                effectiveMinMargin = max(normalMinMargin, AIRCRAFT_SMALL_CROP_MIN_MARGIN)
+            )
+            shortEdgePx < AIRCRAFT_FULL_DETAIL_CROP_SHORT_EDGE_PX -> AircraftCropGate(
+                shouldRunFineGrained = true,
+                effectiveMinCosine = max(normalMinCosine, AIRCRAFT_SMALL_CROP_MIN_COSINE),
+                effectiveMinMargin = max(normalMinMargin, AIRCRAFT_SMALL_CROP_MIN_MARGIN)
+            )
+            else -> AircraftCropGate(
+                shouldRunFineGrained = true,
+                effectiveMinCosine = normalMinCosine,
+                effectiveMinMargin = normalMinMargin
+            )
+        }
+    }
+
     /**
      * Formats the live HUD bounding-box label (before the overlay appends optional ` · <distance> ft`)
      * for `AIRCRAFT`, `HELICOPTER`, and `DRONE` detections:

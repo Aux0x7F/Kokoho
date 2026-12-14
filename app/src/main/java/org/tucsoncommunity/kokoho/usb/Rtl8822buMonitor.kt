@@ -30,7 +30,7 @@ class Rtl8822buMonitor {
     private val frames = MonitorFrames()
     private val pathSense = PathSense()
     /** A round of [hops] channels (at least the full cycle), with margin. */
-    private fun freshMs(hops: Int) = maxOf(hopCycle(0).size, hops) * DWELL_MS * 9 / 5
+    private fun freshMs(hops: Int) = (maxOf(hopCycle(0).size, hops) * DWELL_MS * 9 / 5).coerceAtLeast(3000L)
 
     fun abort() { stop = true }
 
@@ -62,7 +62,7 @@ class Rtl8822buMonitor {
             val tables = Rtl8822bTables.load(ctx)
             val c = Chip(conn, tx, tables, onStatus, label)
             chip = c
-            c.bringUp(hopCycle(0)[0])
+            c.bringUp(UsbWifi.hops(hopCycle(0))[0])
             // A stalled bulk-IN endpoint never delivers frames (CLEAR_FEATURE ENDPOINT_HALT).
             conn.controlTransfer(0x02, 0x01, 0, rx.address, null, 0, 500)
             onStatus("$label · live · 2.4 + 5 GHz monitor")
@@ -978,18 +978,18 @@ class Rtl8822buMonitor {
             }
         }
 
-        /** 2.4 GHz channels, every cycle. */
-        internal val HOP_24 = UsbWifi.HOP_24
+        /** Primary non-overlapping US 2.4 GHz channels (1, 6, 11), every cycle. */
+        internal val HOP_24 = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.primary24Channels.toIntArray()
         /** 5 GHz UNII-1 (36-48) and UNII-3 (149-165) tactical vehicle router channels, every cycle (DFS radar 52..144 excluded). */
-        internal val HOP_5 = intArrayOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
+        internal val HOP_5 = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.active5GhzChannels.toIntArray()
         /** 5 GHz radar (DFS) channels, kept only for explicit manual channel locks ([AntennaCheck.lockChannel]). */
         internal val HOP_DFS = intArrayOf(52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144)
 
-        /** Channels of mobile hop cycle [k]: strictly 2.4 GHz + non-DFS 5 GHz UNII-1 / UNII-3 (zero dead DFS channels). */
+        /** Channels of mobile hop cycle [k]: primary 2.4 GHz (1, 6, 11) + non-DFS 5 GHz UNII-1 / UNII-3. */
         @Suppress("UNUSED_PARAMETER")
         internal fun hopCycle(k: Int): IntArray = HOP_24 + HOP_5
 
-        private const val DWELL_MS = 200L
+        private const val DWELL_MS = 160L
         private const val DIG_MS = 200L
 
         /**

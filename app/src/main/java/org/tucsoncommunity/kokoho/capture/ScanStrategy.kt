@@ -18,27 +18,35 @@ data class ScanStrategyTable(
 data class WifiPatrolPolicy(
     /** Primary US 2.4 GHz non-overlapping channels (Ch 6 carries FAA Wi-Fi Beacon/NAN RID on 2437 MHz). */
     val primary24Channels: List<Int> = listOf(1, 6, 11),
-    /** Secondary US FCC-legal 2.4 GHz channels only (strictly excludes non-US channels 12, 13, 14). */
-    val secondary24Channels: List<Int> = listOf(3, 9, 2, 7, 4, 10, 5, 8),
+    /** Optional secondary US 2.4 GHz channels (empty by default so routine patrol drops overlapping 2..10). */
+    val secondary24Channels: List<Int> = emptyList(),
     /** Active US non-DFS 5 GHz UNII-1 and UNII-3 channels (DFS radar channels 52..144 excluded from patrol). */
     val active5GhzChannels: List<Int> = listOf(36, 40, 44, 48, 149, 153, 157, 161, 165),
-    /** 4:1 primary-to-secondary weighting on 2.4 GHz patrol schedule. */
+    /** 4:1 primary-to-secondary weighting on 2.4 GHz patrol schedule when secondary channels are explicitly enabled. */
     val primaryWeight: Int = 4,
-    /** Fast patrol dwell on 2.4 GHz channels (ms, within 180-220 ms target). */
-    val patrolDwell24Ms: Long = 200L,
-    /** Fast patrol dwell on 5 GHz channels (ms, within 180-220 ms target). */
-    val patrolDwell5Ms: Long = 200L,
+    /** Fast patrol dwell on 2.4 GHz channels (ms; 12-channel dual-band cycle ~1.9 s). */
+    val patrolDwell24Ms: Long = 160L,
+    /** Fast patrol dwell on 5 GHz channels (ms; 12-channel dual-band cycle ~1.9 s). */
+    val patrolDwell5Ms: Long = 160L,
     /** Channel dedicated to FAA Wi-Fi Beacon / NAN Remote ID holds. */
     val remoteIdChannel: Int = 6
 ) {
     val allUs24Channels: List<Int>
-        get() = listOf(1, 6, 11, 3, 9, 2, 7, 4, 10, 5, 8)
+        get() = (primary24Channels + secondary24Channels).distinct()
 
     val allUsPatrolChannels: List<Int>
         get() = allUs24Channels + active5GhzChannels
 
+    /** US FCC-legal channels allowed for explicit locks / investigative holds (1..11, active 5 GHz, 6 GHz). */
     fun isUsLegalPatrolChannel(channel: Int): Boolean =
         channel in 1..11 ||
+            channel in active5GhzChannels ||
+            channel >= 5_955
+
+    /** Routine patrol channels: strictly non-overlapping primary 2.4 GHz (1, 6, 11), optional secondary, active 5 GHz, 6 GHz. */
+    fun isRoutinePatrolChannel(channel: Int): Boolean =
+        channel in primary24Channels ||
+            channel in secondary24Channels ||
             channel in active5GhzChannels ||
             channel >= 5_955
 
@@ -46,15 +54,15 @@ data class WifiPatrolPolicy(
         if (channel > 14) patrolDwell5Ms else patrolDwell24Ms
 
     /**
-     * Builds the deterministic weighted US-legal patrol sequence for an adapter's [capableChannels].
-     * Strictly strips illegal channels (12, 13, 14) and weights 2.4 GHz primary channels (1, 6, 11)
-     * 4:1 over secondary 2.4 GHz channels while visiting every capable US-legal channel each round.
+     * Builds the deterministic US-legal routine patrol sequence for an adapter's [capableChannels].
+     * Strictly strips non-US channels (12, 13, 14), DFS channels (52..144), and overlapping 2.4 GHz
+     * channels (2, 3, 4, 5, 7, 8, 9, 10) unless explicitly configured in [secondary24Channels].
      */
     fun buildWeightedPatrolPlan(capableChannels: List<Int> = allUsPatrolChannels): List<Int> {
         val legal = capableChannels.filter { isUsLegalPatrolChannel(it) }.distinct()
         if (legal.isEmpty()) return primary24Channels
         val p24 = legal.filter { it in primary24Channels }
-        val s24 = legal.filter { it in 1..11 && it !in primary24Channels }
+        val s24 = legal.filter { it in secondary24Channels && it !in primary24Channels }
         val g5 = legal.filter { it > 14 }
 
         val weighted24 = if (p24.isNotEmpty() && s24.isNotEmpty()) {
@@ -71,10 +79,11 @@ data class WifiPatrolPolicy(
             p24 + s24
         }
 
+        if (weighted24.isEmpty() && g5.isEmpty()) return primary24Channels
         if (g5.isEmpty()) return weighted24
         if (weighted24.isEmpty()) return g5
 
-        // Interleave active 5 GHz UNII-1/UNII-3 channels evenly without starving 2.4 GHz 1/6/11 weighting.
+        // Interleave active 5 GHz UNII-1/UNII-3 channels evenly with non-overlapping 2.4 GHz 1/6/11.
         val out = ArrayList<Int>(weighted24.size + g5.size)
         val stride = maxOf(1, weighted24.size / g5.size)
         var g5Idx = 0

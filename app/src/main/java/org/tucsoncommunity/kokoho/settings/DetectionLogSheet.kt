@@ -9,10 +9,12 @@ import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor
@@ -22,8 +24,10 @@ import org.tucsoncommunity.kokoho.posture.KokohoDatabaseV2
 import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
+import org.tucsoncommunity.kokoho.sdr.SdrRadio
 import org.tucsoncommunity.kokoho.ui.DeviceDetailActivity
 import org.tucsoncommunity.kokoho.ui.KokohoJourneyUi
+import org.tucsoncommunity.kokoho.usb.UsbWifi
 
 /**
  * Native `KokohoDatabaseV2`-backed Detection Log bottom sheet and Sensor Health detail sheet
@@ -254,14 +258,16 @@ object DetectionLogSheet {
 
     /**
      * Shows the automated Sensor Health detail sheet (BLE, Onboard Wi-Fi, USB Wi-Fi, USB SDR, GPS)
-     * with an explicit Android Developer Options shortcut when Wi-Fi scan throttling is detected.
+     * with tappable USB Wi-Fi / USB SDR rows that trigger immediate retry/reconciliation, live
+     * badge updates while open, and an explicit Android Developer Options shortcut when Wi-Fi
+     * scan throttling is detected.
      */
     fun showSensorHealthSheet(context: Context): Dialog {
         val dialog = BottomSheetDialog(context)
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        val snap = SensorHealthSupervisor.snapshot()
+        val initialSnap = SensorHealthSupervisor.snapshot()
         val surfaceBg = KokohoJourneyUi.surfaceBg(context)
         val cardBg = KokohoJourneyUi.surfaceElevated(context)
         val borderColor = KokohoJourneyUi.borderSubtle(context)
@@ -282,16 +288,20 @@ object DetectionLogSheet {
             setPadding(0, 0, 0, dp(10))
         })
 
+        data class SensorRowViews(
+            val badgeTv: TextView,
+            val badgeBg: GradientDrawable,
+            val detailTv: TextView
+        )
+
+        val rowViews = LinkedHashMap<SensorHealthSupervisor.SensorKind, SensorRowViews>()
+
         for (kind in SensorHealthSupervisor.SensorKind.entries) {
-            val status = snap.statusOf(kind)
-            val badgeColor = when (status.health) {
-                is SensorHealthSupervisor.SensorHealth.Healthy -> if (status.active) 0xFF1B5E20.toInt() else 0xFF475569.toInt()
-                is SensorHealthSupervisor.SensorHealth.Degraded -> 0xFFB26A00.toInt()
-                is SensorHealthSupervisor.SensorHealth.Throttled -> 0xFFD84315.toInt()
-                is SensorHealthSupervisor.SensorHealth.Dropped -> 0xFFB71C1C.toInt()
-            }
+            val isUsbTappable = kind == SensorHealthSupervisor.SensorKind.USB_WIFI ||
+                kind == SensorHealthSupervisor.SensorKind.USB_SDR
             val rowCard = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                tag = "sensor_health_row_${kind.name}"
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
@@ -302,6 +312,31 @@ object DetectionLogSheet {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8) }
+                if (isUsbTappable) {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        when (kind) {
+                            SensorHealthSupervisor.SensorKind.USB_WIFI -> {
+                                Toast.makeText(
+                                    context,
+                                    KokohoLocale.t(context, "Checking USB Wi-Fi...", "Verificando Wi-Fi USB..."),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                UsbWifi.retry(context)
+                            }
+                            SensorHealthSupervisor.SensorKind.USB_SDR -> {
+                                Toast.makeText(
+                                    context,
+                                    KokohoLocale.t(context, "Checking USB SDR...", "Verificando SDR USB..."),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                SdrRadio.retry(context)
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
             }
             val top = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -314,61 +349,48 @@ object DetectionLogSheet {
                 setTextColor(primaryInk)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            top.addView(TextView(context).apply {
-                text = status.health.displayLabel(context, status.active)
+            val badgeBg = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+            }
+            val badgeTv = TextView(context).apply {
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
                 setPadding(dp(8), dp(2), dp(8), dp(2))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(6).toFloat()
-                    setColor(badgeColor)
-                }
-            })
-            rowCard.addView(top)
-            val subText = buildString {
-                append(status.detail)
-                if (status.recoveryCount > 0) {
-                    append(" · ")
-                    append(
-                        KokohoLocale.t(
-                            context,
-                            "${status.recoveryCount} auto-recoveries",
-                            "${status.recoveryCount} recuperaciones automaticas"
-                        )
-                    )
-                }
+                background = badgeBg
             }
-            rowCard.addView(TextView(context).apply {
-                text = subText
+            top.addView(badgeTv)
+            rowCard.addView(top)
+
+            val detailTv = TextView(context).apply {
                 textSize = 12.5f
                 setTextColor(secondaryInk)
                 setPadding(0, dp(4), 0, 0)
-            })
+            }
+            rowCard.addView(detailTv)
             root.addView(rowCard)
+            rowViews[kind] = SensorRowViews(badgeTv = badgeTv, badgeBg = badgeBg, detailTv = detailTv)
         }
 
-        val throttleHint = SensorHealthSupervisor.wifiThrottleHintLocalized(context)
-        if (throttleHint != null) {
-            val hintCard = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(0x33D84315)
-                    setStroke(dp(1), 0xFFD84315.toInt())
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+        val hintTextTv = TextView(context).apply {
+            textSize = 12.5f
+            setTextColor(primaryInk)
+        }
+        val hintCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "sensor_health_wifi_throttle_hint"
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0x33D84315)
+                setStroke(dp(1), 0xFFD84315.toInt())
             }
-            hintCard.addView(TextView(context).apply {
-                text = throttleHint
-                textSize = 12.5f
-                setTextColor(primaryInk)
-            })
-            hintCard.addView(MaterialButton(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+            addView(hintTextTv)
+            addView(MaterialButton(context).apply {
                 text = KokohoLocale.t(context, "Open Developer Options", "Abrir Opciones de Desarrollador")
                 isAllCaps = false
                 textSize = 12.5f
@@ -378,7 +400,64 @@ object DetectionLogSheet {
                     runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
                 }
             })
-            root.addView(hintCard)
+        }
+        root.addView(hintCard)
+
+        fun renderSnapshot(snap: SensorHealthSupervisor.HealthSnapshot) {
+            for (kind in SensorHealthSupervisor.SensorKind.entries) {
+                val views = rowViews[kind] ?: continue
+                val status = snap.statusOf(kind)
+                val badgeColor = when (status.health) {
+                    is SensorHealthSupervisor.SensorHealth.Healthy -> if (status.active) 0xFF1B5E20.toInt() else 0xFF475569.toInt()
+                    is SensorHealthSupervisor.SensorHealth.Degraded -> 0xFFB26A00.toInt()
+                    is SensorHealthSupervisor.SensorHealth.Throttled -> 0xFFD84315.toInt()
+                    is SensorHealthSupervisor.SensorHealth.Dropped -> 0xFFB71C1C.toInt()
+                }
+                views.badgeTv.text = status.health.displayLabel(context, status.active)
+                views.badgeBg.setColor(badgeColor)
+                views.detailTv.text = buildString {
+                    append(status.detail)
+                    if (status.recoveryCount > 0) {
+                        append(" · ")
+                        append(
+                            KokohoLocale.t(
+                                context,
+                                "${status.recoveryCount} auto-recoveries",
+                                "${status.recoveryCount} recuperaciones automaticas"
+                            )
+                        )
+                    }
+                }
+            }
+            val throttleHint = if (snap.isWifiThrottled) {
+                KokohoLocale.t(
+                    context,
+                    SensorHealthSupervisor.WIFI_THROTTLE_HINT_EN,
+                    SensorHealthSupervisor.WIFI_THROTTLE_HINT_ES
+                )
+            } else {
+                null
+            }
+            if (throttleHint != null) {
+                hintTextTv.text = throttleHint
+                hintCard.visibility = View.VISIBLE
+            } else {
+                hintCard.visibility = View.GONE
+            }
+        }
+
+        renderSnapshot(initialSnap)
+
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val unsubscribe = SensorHealthSupervisor.addListener { updatedSnap ->
+            mainHandler.post {
+                if (dialog.isShowing) {
+                    renderSnapshot(updatedSnap)
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            unsubscribe()
         }
 
         val closeBtn = MaterialButton(context).apply {

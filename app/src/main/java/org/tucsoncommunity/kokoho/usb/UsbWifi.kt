@@ -185,12 +185,23 @@ object UsbWifi {
 
     private fun supervisorSourceId(deviceName: String): String = "wifi:$deviceName"
 
+    private val promptedDeviceNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val stallReconnectByDevice =
+        java.util.concurrent.ConcurrentHashMap<String, org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker>()
+
+    private fun stallTrackerFor(deviceName: String) =
+        stallReconnectByDevice.computeIfAbsent(deviceName) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker()
+        }
+
     /** Refreshes UsbSensorSupervisor and SensorHealthSupervisor liveness whenever BulkRx receives bytes from the active adapter. */
     internal fun noteBulkRxActivity() {
         val s = current.get() ?: return
         if (!s.stopped) {
+            val now = System.currentTimeMillis()
+            stallTrackerFor(s.device).onHealthyData(now)
             UsbSensorSupervisor.onUsbActivity(supervisorSourceId(s.device), appContext)
-            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiActivity(s.device)
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiActivity(s.device, now)
         }
     }
 
@@ -200,21 +211,60 @@ object UsbWifi {
         if (s.stopped) return
         log("$tag: stall soft-reset invoked at ${elapsedMs} ms on ${s.device}")
         org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiStallSoftReset(s.device, elapsedMs)
+        val decision = stallTrackerFor(s.device).onStall()
+        if (decision != null) {
+            scheduleGraduatedStallReconnect(s.device, tag, "rx_stall_${elapsedMs}ms", decision)
+        }
     }
 
     /**
      * Called by BulkRx at 8,000 ms zero-transfer silence when soft-reset did not restore transfers:
-     * escalates to UsbSensorSupervisor drop, aborts the wedged session, and schedules clean re-open.
+     * triggers graduated soft reconnect (5 s, 15 s, 30 s; max 3 attempts per attach), or escalates
+     * to honest Dropped posture once attempts are exhausted.
      */
     internal fun onBulkRxStallHardDrop(tag: String, elapsedMs: Long) {
         val s = current.get() ?: return
         if (s.stopped) return
+        val decision = stallTrackerFor(s.device).onStall(
+            stallCountOverride = org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker.STALL_THRESHOLD
+        )
+        if (decision != null) {
+            scheduleGraduatedStallReconnect(s.device, tag, "rx_stall_${elapsedMs}ms", decision)
+            return
+        }
         val ctx = appContext
-        log("$tag: escalating ${elapsedMs} ms RX stall on ${s.device} to UsbSensorSupervisor drop")
+        log("$tag: RX stall (${elapsedMs} ms) on ${s.device} exhausted graduated reconnect attempts (3/3) - marking dropped")
         UsbSensorSupervisor.onUsbDropped(supervisorSourceId(s.device), "rx_stall_${elapsedMs}ms", ctx)
-        stopAdapter(s.device, "USB WiFi adapter stalled - reconnecting", reason = "rx_stall_${elapsedMs}ms", unexpectedDrop = true)
+        stopAdapter(
+            s.device,
+            "USB WiFi adapter stalled - replug or tap Sensor Health to retry",
+            reason = "rx_stall_${elapsedMs}ms",
+            unexpectedDrop = true
+        )
+    }
+
+    @Synchronized
+    private fun scheduleGraduatedStallReconnect(
+        deviceName: String,
+        tag: String,
+        reason: String,
+        decision: org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker.ReconnectDecision
+    ) {
+        val ctx = appContext
+        val target = sessions.firstOrNull { it.device == deviceName } ?: return
+        if (target.stopped) return
+        log("$tag: zero-transfer stall ($reason) on $deviceName - graduated soft reconnect attempt ${decision.attempt}/${decision.maxAttempts} in ${decision.delayMs / 1000} s")
+        target.reconnecting = true
+        target.stop()
+        sessions -= target
+        if (sessions.isEmpty()) {
+            idle = "USB WiFi (${target.chip.name}) - reconnecting (${decision.attempt}/${decision.maxAttempts})"
+        }
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiReconnecting(deviceName, decision.attempt)
         if (ctx != null && receiver != null) {
-            main.postDelayed({ if (receiver != null) connect(ctx, ask = false) }, 1_200L)
+            main.postDelayed({
+                if (receiver != null) connect(ctx, ask = false)
+            }, decision.delayMs)
         }
     }
 
@@ -239,6 +289,7 @@ object UsbWifi {
         /** The channels its driver can tune (the number; MHz on 6 GHz), known once the driver asked for its hops. */
         @Volatile var channels: Set<Int> = emptySet()
         @Volatile var stopped = false
+        @Volatile var reconnecting = false
         @Volatile var abortDriver: (() -> Unit)? = null
         /** Every channel its driver planned to visit since the last per-channel log line ([takePlanned]). */
         val planned: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -326,8 +377,8 @@ object UsbWifi {
         org.tucsoncommunity.kokoho.util.Prefs.WifiBand.HIGH -> high
         else -> true
     }
-    /** Primary patrol channels: 2.4 GHz (1, 6, 11) and 5 GHz UNII-1/UNII-3 (36, 40, 44, 48, 149, 153, 157, 161). */
-    internal val PATROL_PRIORITY_CHANNELS: Set<Int> = setOf(1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161)
+    /** Primary patrol channels: non-overlapping 2.4 GHz (1, 6, 11) and active non-DFS 5 GHz UNII-1/UNII-3. */
+    internal val PATROL_PRIORITY_CHANNELS: Set<Int> = setOf(1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165)
     internal const val PATROL_PRIORITY_WEIGHT: Int = 4
 
     /**
@@ -356,12 +407,19 @@ object UsbWifi {
 
     internal fun weightPatrolChannels(plan: List<Int>): List<Int> = weightPatrolChannels(plan) { it }
 
-    /** [all]'s US-legal channels in the chosen band (strictly 1-11 on 2.4 GHz; zero ch 12/13/14). */
+    /**
+     * Shared catch-all routine patrol schedule for all USB Wi-Fi drivers:
+     * keeps strictly non-overlapping US 2.4 GHz (1, 6, 11), active non-DFS 5 GHz UNII-1/UNII-3
+     * (36, 40, 44, 48, 149, 153, 157, 161, 165), and 6 GHz when supported by the adapter.
+     * Drops overlapping 2.4 GHz channels (2..5, 7..10), non-US channels (12..14), and DFS channels.
+     */
     fun hops(all: IntArray): IntArray {
-        val usLegal = all.filter { org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.isUsLegalPatrolChannel(it) }
+        val policy = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi
+        val patrol = all.filter { policy.isRoutinePatrolChannel(it) }
+            .distinct()
             .ifEmpty { HOP_24.toList() }
-        return (share(usLegal).filter { inBand(it > 14) }.takeIf { it.isNotEmpty() }
-            ?: usLegal.filter { inBand(it > 14) }.takeIf { it.isNotEmpty() } ?: usLegal)
+        return (share(patrol).filter { inBand(it > 14) }.takeIf { it.isNotEmpty() }
+            ?: patrol.filter { inBand(it > 14) }.takeIf { it.isNotEmpty() } ?: patrol)
             .let { p -> mostlyLow(p) { it <= 14 } }
             .let { p -> weightPatrolChannels(p) { it } }
             .let { p -> prioritizeDroneBeaconChannels(p, hasActiveUnpositionedDrone()) { it } }
@@ -525,12 +583,13 @@ object UsbWifi {
             .sortedBy { ch -> DRONE_PRIORITY_ORDER.indexOf(channelOf(ch)).let { if (it >= 0) it else 99 } }
         val others = plan.filter { channelOf(it) !in DRONE_BEACON_PRIORITY_CHANNELS }
         if (priority.isEmpty() || others.isEmpty()) return plan
-        val out = ArrayList<T>(plan.size + (others.size / DRONE_PRIORITY_STRIDE) + 1)
+        val stride = if (others.size <= 8) 3 else DRONE_PRIORITY_STRIDE
+        val out = ArrayList<T>(plan.size + (others.size / stride) + 1)
         out.addAll(priority)
         var pIdx = 0
         for (i in others.indices) {
             out.add(others[i])
-            if ((i + 1) % DRONE_PRIORITY_STRIDE == 0 && (others.size - 1 - i) >= 2) {
+            if ((i + 1) % stride == 0 && (others.size - 1 - i) >= 2) {
                 out.add(priority[pIdx++ % priority.size])
             }
         }
@@ -562,10 +621,9 @@ object UsbWifi {
     private const val LOW_PER_HIGH = 3
 
     /**
-     * Strictly US FCC-legal 2.4 GHz channels (1-11; zero ch 12, 13, 14) sourced from [ScanStrategyTable].
-     * Non-overlapping primary channels (1, 6, 11) lead the hop order and are weighted 4:1 by patrol scheduling.
+     * Strictly non-overlapping US 2.4 GHz routine patrol channels (1, 6, 11) sourced from [ScanStrategyTable].
      */
-    val HOP_24 = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.allUs24Channels.toIntArray()
+    val HOP_24 = org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.primary24Channels.toIntArray()
 
     /** The adapter waiting for its chip firmware (FOSS build, not downloaded yet), for [FirmwarePrompt]; null when none. */
     @Volatile var firmwareNeeded: Chip? = null
@@ -649,11 +707,17 @@ object UsbWifi {
                         ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> connect(app)
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
+                            if (d != null) {
+                                promptedDeviceNames.remove(d.deviceName)
+                                stallReconnectByDevice.remove(d.deviceName)
+                            }
                             if (d != null && sessions.any { it.device == d.deviceName }) {
                                 UsbSensorSupervisor.onUsbDropped(supervisorSourceId(d.deviceName), "detached", app)
                                 stopAdapter(d.deviceName, "USB WiFi adapter unplugged", reason = "detached", unexpectedDrop = true)
                             } else if (firmwareNeeded != null && d != null && chipOf(d) == firmwareNeeded) {
                                 firmwareNeeded = null; idle = ""; FirmwarePrompt.cancel(app)
+                            } else {
+                                reconcileUsbBus(app)
                             }
                         }
                     }
@@ -682,13 +746,99 @@ object UsbWifi {
         connect(app)
     }
 
-    /** Tries the plugged-in adapters again (firmware was just downloaded). */
-    fun retry(context: Context) = connect(context.applicationContext)
+    /** Tries the plugged-in adapters again (explicit user retry or after firmware download). */
+    @Synchronized
+    fun retry(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        promptedDeviceNames.clear()
+        stallReconnectByDevice.clear()
+        connect(app, ask = true)
+        reconcileUsbBus(app)
+    }
+
+    /**
+     * Reconciles the physical Android USB bus against active monitor sessions:
+     * - Supported adapter present + permission granted + not running -> auto-mounts immediately.
+     * - Supported adapter present + missing permission -> reports honest degraded state and prompts at most once per deviceName.
+     * - No supported adapter on bus + no active session -> reports standby cleanly.
+     */
+    @Synchronized
+    fun reconcileUsbBus(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        val mgr = app.getSystemService(UsbManager::class.java)
+        val all: List<UsbDevice> = runCatching { mgr?.deviceList?.values?.toList() }.getOrNull().orEmpty()
+        val saved = org.tucsoncommunity.kokoho.util.Prefs.usbPick(app, UsbPick.Kind.WIFI.key)
+        val wanted = UsbPick.candidates(UsbPick.Kind.WIFI, all).filter { saved == null || UsbPick.id(it) == saved }
+        val presentNames = wanted.mapTo(HashSet()) { it.deviceName }
+        promptedDeviceNames.removeIf { it !in presentNames }
+        stallReconnectByDevice.keys.removeIf { it !in presentNames }
+
+        if (wanted.isEmpty()) {
+            val activeCount = sessions.count { !it.stopped }
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiBusObserved(
+                attachedCount = 0,
+                missingPermissionCount = 0,
+                activeCount = activeCount
+            )
+            return
+        }
+
+        var missingPerm = 0
+        var shouldAutoMount = false
+        var firstPromptDevice: UsbDevice? = null
+        for (d in wanted) {
+            val isRunning = sessions.any { !it.stopped && it.device == d.deviceName }
+            val hasPerm = runCatching { mgr?.hasPermission(d) == true }.getOrDefault(false)
+            if (hasPerm) {
+                promptedDeviceNames.remove(d.deviceName)
+                if (!isRunning) shouldAutoMount = true
+            } else {
+                missingPerm++
+                if (!isRunning && firstPromptDevice == null && d.deviceName !in promptedDeviceNames) {
+                    firstPromptDevice = d
+                }
+            }
+        }
+
+        if (shouldAutoMount && (onSightings != null || receiver != null)) {
+            connect(app, ask = false)
+        }
+
+        if (firstPromptDevice != null && mgr != null) {
+            promptedDeviceNames.add(firstPromptDevice.deviceName)
+            idle = "Attached - USB permission needed"
+            log("%04x:%04x (%s) attached on USB bus - requesting USB access once".format(
+                firstPromptDevice.vendorId,
+                firstPromptDevice.productId,
+                chipOf(firstPromptDevice)?.name
+            ))
+            val pi = PendingIntent.getBroadcast(
+                app,
+                1,
+                Intent(ACTION_PERMISSION).setPackage(app.packageName),
+                PendingIntent.FLAG_MUTABLE
+            )
+            runCatching { mgr.requestPermission(firstPromptDevice, pi) }
+        } else if (missingPerm > 0 && sessions.isEmpty()) {
+            idle = "Attached - USB permission needed"
+        }
+
+        val activeCount = sessions.count { !it.stopped }
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiBusObserved(
+            attachedCount = wanted.size,
+            missingPermissionCount = missingPerm,
+            activeCount = activeCount
+        )
+    }
 
     @Synchronized
     fun stop(context: Context) {
         cancelPendingAttachGrace()
         runCatching { main.removeCallbacksAndMessages(null) }
+        promptedDeviceNames.clear()
+        stallReconnectByDevice.clear()
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiver = null
         cmdReceiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
@@ -724,13 +874,16 @@ object UsbWifi {
             return
         }
         var asked = false
+        var missingPerm = 0
         for (d in wanted) {
             if (sessions.any { it.device == d.deviceName }) continue
             if (!mgr.hasPermission(d)) {
-                idle = "USB WiFi adapter found - allow USB access on the prompt"
-                // One prompt at a time: Android shows the next adapter's after this one is answered.
-                if (ask && !asked) {
+                missingPerm++
+                idle = "Attached - USB permission needed"
+                // One prompt per unique deviceName: never spam OS USB permission popups.
+                if (ask && !asked && d.deviceName !in promptedDeviceNames) {
                     asked = true
+                    promptedDeviceNames.add(d.deviceName)
                     log("%04x:%04x (%s) plugged in - asking for USB access".format(d.vendorId, d.productId, chipOf(d)?.name))
                     val pi = PendingIntent.getBroadcast(context, 1, Intent(ACTION_PERMISSION).setPackage(context.packageName),
                         PendingIntent.FLAG_MUTABLE)
@@ -738,6 +891,7 @@ object UsbWifi {
                 }
                 continue
             }
+            promptedDeviceNames.remove(d.deviceName)
             val chip = chipOf(d)!!
             val missing = Firmware.missing(context, chip.driver)
             if (missing.isNotEmpty()) {
@@ -751,6 +905,13 @@ object UsbWifi {
             }
             if (firmwareNeeded == chip) firmwareNeeded = null
             launch(context, d, chip)
+        }
+        if (missingPerm > 0) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbWifiBusObserved(
+                attachedCount = wanted.size,
+                missingPermissionCount = missingPerm,
+                activeCount = sessions.count { !it.stopped }
+            )
         }
     }
 
@@ -818,6 +979,7 @@ object UsbWifi {
                     UsbSensorSupervisor.onUsbDropped(supervisorSourceId(s.device), "driver_ended", context)
                 }
                 sessions -= s
+                if (s.reconnecting) return@synchronized
                 // It ended on its own (an error, a failed start): its last word stays up while nothing else runs.
                 if (sessions.isEmpty()) {
                     if (!s.stopped) idle = last

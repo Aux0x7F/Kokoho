@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
@@ -32,6 +33,12 @@ class WifiScanEngine(
     /** Scan requests Android refused in a row (its limit of about 4 per 2 minutes, or WiFi scanning off). */
     @Volatile var refused = 0
         private set
+
+    @androidx.annotation.VisibleForTesting
+    internal var startScanHookForTest: (() -> Boolean)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var osThrottleHookForTest: (() -> Boolean)? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -65,8 +72,31 @@ class WifiScanEngine(
     }
 
     companion object {
-        /** Cached scan results older than this are ignored (ScanResult.timestamp is µs since boot). */
+        /** Cached scan results older than this are ignored (ScanResult.timestamp is us since boot). */
         const val MAX_RESULT_AGE_US = 30_000_000L
+
+        internal const val STATUS_SCANNING = "WiFi: scanning"
+        internal const val STATUS_OS_THROTTLED = "WiFi: Android Wi-Fi scan throttling is enabled (4 scans / 2 min limit)"
+        internal const val STATUS_DEFERRED = "WiFi: scan deferred by Android (radio busy or idle)"
+
+        internal fun formatScanStatus(refused: Int, osThrottleEnabled: Boolean): String = when {
+            refused >= 3 && osThrottleEnabled -> STATUS_OS_THROTTLED
+            refused >= 3 -> STATUS_DEFERRED
+            else -> STATUS_SCANNING
+        }
+    }
+
+    /**
+     * Queries whether Android's OS Wi-Fi scan throttling (Developer Options toggle) is enabled.
+     * On API 30+ queries [WifiManager.isScanThrottleEnabled]; returns true on older APIs.
+     */
+    fun isOsScanThrottleEnabled(): Boolean {
+        osThrottleHookForTest?.let { return it() }
+        return if (Build.VERSION.SDK_INT >= 30) {
+            runCatching { wifiManager.isScanThrottleEnabled }.getOrDefault(true)
+        } else {
+            true
+        }
     }
 
     fun start() {
@@ -96,21 +126,26 @@ class WifiScanEngine(
     fun requestScan(): Boolean {
         return try {
             @Suppress("DEPRECATION") // no replacement API; still the only way to request a scan
-            val started = wifiManager.startScan()
+            val started = startScanHookForTest?.invoke() ?: wifiManager.startScan()
             if (started) refused = 0 else refused++
+            val osThrottleEnabled = isOsScanThrottleEnabled()
             PassByWifiScanScheduler.onScanRequestResult(started = started, consecutiveRefusals = refused)
             org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
                 started = started,
-                consecutiveRefusals = refused
+                consecutiveRefusals = refused,
+                osThrottleEnabled = osThrottleEnabled
             )
-            org.tucsoncommunity.kokoho.util.HwLogs.phone.logStatus("WiFi", if (refused >= 3) "WiFi: Android is refusing scan requests (its limit, or WiFi scanning is off)" else "WiFi: scanning")
+            val statusMessage = formatScanStatus(refused, osThrottleEnabled)
+            org.tucsoncommunity.kokoho.util.HwLogs.phone.logStatus("WiFi", statusMessage)
             started
         } catch (e: Exception) {
             refused++
+            val osThrottleEnabled = isOsScanThrottleEnabled()
             PassByWifiScanScheduler.onScanRequestResult(started = false, consecutiveRefusals = refused)
             org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
                 started = false,
-                consecutiveRefusals = refused
+                consecutiveRefusals = refused,
+                osThrottleEnabled = osThrottleEnabled
             )
             // Throttled or disabled - safe to ignore, next cycle will retry.
             false

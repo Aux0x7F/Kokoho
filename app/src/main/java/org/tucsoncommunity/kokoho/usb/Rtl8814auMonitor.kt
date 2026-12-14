@@ -23,9 +23,9 @@ class Rtl8814auMonitor {
     @Volatile private var stop = false
 
     private val frames = MonitorFrames()
-    /** Hop round [k]: 2.4 GHz and non-DFS 5 GHz UNII-1 / UNII-3 channels, as the RTL8822BU driver. */
+    /** Hop round [k]: shared catch-all routine patrol schedule via [UsbWifi.hops]. */
     private fun round(k: Int) = UsbWifi.hops(Rtl8822buMonitor.hopCycle(k))
-    private var HOP = Rtl8822buMonitor.hopCycle(0)
+    private var HOP = round(0)
     private val FRESH_MS get() = (HOP.sumOf { dwellMsForChannel(it) } * 9 / 5).coerceAtLeast(3000L)
     private val RF_BASE = intArrayOf(0x2800, 0x2c00, 0x3800, 0x3c00)
 
@@ -193,6 +193,8 @@ class Rtl8814auMonitor {
         var activeDwellMs = DWELL_24G_MS
         var goodFrames = 0L
         var lastCrcAuditAt = 0L
+        var zeroTransferStalls = 0
+        var healthyFlowSinceMs = 0L
     }
 
     private fun rxLoop(chipName: String, ep: android.hardware.usb.UsbEndpoint,
@@ -203,12 +205,26 @@ class Rtl8814auMonitor {
         st.activeCh = HOP[0]; st.activeDwellMs = dwellMsForChannel(st.activeCh)
         val stats = BulkRx.Stats("RTL8814AU")
         val total = BulkRx.run("RTL8814AU", conn, ep, 24, 16384, { stop || UsbCtl.gone }, { b, n ->
+            val rxNow = System.currentTimeMillis()
+            if (st.healthyFlowSinceMs == 0L) {
+                st.healthyFlowSinceMs = rxNow
+            } else if (st.zeroTransferStalls > 0 && rxNow - st.healthyFlowSinceMs >= 15_000L) {
+                st.zeroTransferStalls = 0
+            }
             stats.transfer(n)
             stats.sample("$n bytes, first RX descriptor", b, 0, RXDESC_SIZE)
             forEachFrame(b, n, onBad = { crc -> if (crc) stats.badChecksum++ else stats.malformed++ }) { s, e, rssi, pa, pb ->
                 stats.frame(rssi)
                 st.goodFrames++
                 frames.frame(b, s, e, st.activeCh, rssi, pathA = pa, pathB = pb)
+            }
+        }, onDeaf = { elapsed ->
+            st.healthyFlowSinceMs = 0L
+            st.zeroTransferStalls++
+            UsbWifi.log("RTL8814AU: zero-transfer stall #${st.zeroTransferStalls} (${elapsed} ms) - retuning radio on ch ${st.activeCh}")
+            runCatching {
+                switchBand(st.activeCh > 14)
+                tune(st.activeCh)
             }
         }) { now ->
             stats.maybeLog(now) {
@@ -289,8 +305,8 @@ class Rtl8814auMonitor {
                 }
             } else ((u8(di + 4) shr 1) and 0x7f) - 110
         }
-        internal const val DWELL_24G_MS = 200L
-        internal const val DWELL_5G_MS = 200L
+        internal const val DWELL_24G_MS = 160L
+        internal const val DWELL_5G_MS = 160L
         internal fun dwellMsForChannel(ch: Int): Long =
             org.tucsoncommunity.kokoho.capture.ScanStrategyTable.DEFAULT.wifi.dwellMsForChannel(ch)
         private const val RXDESC_SIZE = 24

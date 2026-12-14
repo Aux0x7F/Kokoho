@@ -125,7 +125,8 @@ class ScanSchedulerTest {
             val cmd = outcome.command as ScanCommand.WifiTune
             assertFalse("Non-US channel ${cmd.channel} must NEVER be scheduled", cmd.channel in 12..14)
             assertFalse("DFS channel ${cmd.channel} must NEVER be scheduled in patrol", cmd.channel in 52..144)
-            assertTrue("Patrol dwell must be fast (180-220ms), got ${cmd.dwellMs}", cmd.dwellMs in 180L..220L)
+            assertFalse("Overlapping secondary 2.4 GHz channel ${cmd.channel} must be omitted from routine patrol", cmd.channel in listOf(2, 3, 4, 5, 7, 8, 9, 10))
+            assertTrue("Patrol dwell must be fast (140-200ms), got ${cmd.dwellMs}", cmd.dwellMs in 140L..200L)
             counts[cmd.channel] = (counts[cmd.channel] ?: 0) + 1
             nowMs += cmd.dwellMs
             steps++
@@ -134,9 +135,8 @@ class ScanSchedulerTest {
         assertEquals(1_000, steps)
         val primary24Hits = (counts[1] ?: 0) + (counts[6] ?: 0) + (counts[11] ?: 0)
         val secondary24Hits = listOf(2, 3, 4, 5, 7, 8, 9, 10).sumOf { counts[it] ?: 0 }
-        assertTrue("Secondary 2.4 GHz channels must still be visited", secondary24Hits > 0)
-        val ratio = primary24Hits.toDouble() / secondary24Hits.toDouble()
-        assertTrue("Primary 1/6/11 must be weighted ~4:1 over secondary 2.4 GHz, got ratio=$ratio", ratio in 3.6..4.4)
+        assertTrue("Primary 1/6/11 channels must be actively patrolled", primary24Hits > 0)
+        assertEquals("Dead overlapping 2.4 GHz channels must not waste routine patrol time", 0, secondary24Hits)
         for (ch5 in table.wifi.active5GhzChannels) {
             assertTrue("Active non-DFS 5 GHz channel $ch5 must be visited", (counts[ch5] ?: 0) > 0)
         }

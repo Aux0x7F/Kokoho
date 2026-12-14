@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.tucsoncommunity.kokoho.capture.ScanBudgetTier
 import org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor
+import org.tucsoncommunity.kokoho.capture.TravelMode
 import org.tucsoncommunity.kokoho.online.PoliceAircraft
 import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
 import org.tucsoncommunity.kokoho.posture.EvaluatedThreat
@@ -102,6 +104,12 @@ object KokohoRuntime {
     private val _shareStateFlow = MutableStateFlow(ShareState())
     val shareStateFlow: StateFlow<ShareState> = _shareStateFlow.asStateFlow()
 
+    private val _travelModeFlow = MutableStateFlow(TravelMode.STOPPED)
+    val travelModeFlow: StateFlow<TravelMode> = _travelModeFlow.asStateFlow()
+
+    private val _scanBudgetTierFlow = MutableStateFlow(ScanBudgetTier.FULL)
+    val scanBudgetTierFlow: StateFlow<ScanBudgetTier> = _scanBudgetTierFlow.asStateFlow()
+
     private val _eventsFlow = MutableSharedFlow<KokohoRuntimeEvent>(
         replay = 0,
         extraBufferCapacity = 64,
@@ -170,6 +178,8 @@ object KokohoRuntime {
         synchronized(lock) {
             serviceAttached = false
         }
+        _travelModeFlow.value = TravelMode.STOPPED
+        _scanBudgetTierFlow.value = ScanBudgetTier.FULL
         refreshShareState(app, sseStatusOverride = "stopped", scanningOverride = false)
         runCatching { StatusWidget.updateAll(app, force = false) }
     }
@@ -435,6 +445,20 @@ object KokohoRuntime {
         _sensorHealthFlow.value = snapshot
     }
 
+    /** Publishes the current hysteretic [TravelMode] into [travelModeFlow]. */
+    fun publishTravelMode(mode: TravelMode) {
+        if (_travelModeFlow.value != mode) {
+            _travelModeFlow.value = mode
+        }
+    }
+
+    /** Publishes the active [ScanBudgetTier] into [scanBudgetTierFlow]. */
+    fun publishScanBudgetTier(tier: ScanBudgetTier) {
+        if (_scanBudgetTierFlow.value != tier) {
+            _scanBudgetTierFlow.value = tier
+        }
+    }
+
     /** Publishes a live [UsbSensorSupervisor.State] transition into [shareStateFlow]. */
     fun publishUsbState(state: UsbSensorSupervisor.State) {
         if (_shareStateFlow.value.usbState != state) {
@@ -575,6 +599,8 @@ object KokohoRuntime {
         _panicsFlow.value = emptyList()
         _sensorHealthFlow.value = SensorHealthSupervisor.snapshot()
         _shareStateFlow.value = ShareState()
+        _travelModeFlow.value = TravelMode.STOPPED
+        _scanBudgetTierFlow.value = ScanBudgetTier.FULL
     }
 
     // ---- Internal Helpers ----

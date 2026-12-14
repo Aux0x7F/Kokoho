@@ -202,19 +202,20 @@ class KokohoV140Next8FixesTest {
         Prefs.setSdrP25(ctx, false)
         assertFalse(Prefs.sdrP25(ctx))
 
-        // 2. USB Wi-Fi US-legal DFS-free 20-channel mobile hop cycle (zero ch 12/13/14) & fast 180-220 ms dwell
+        // 2. USB Wi-Fi US-legal DFS-free 12-channel mobile hop cycle (1/6/11 + 9 non-DFS 5 GHz) & fast 160 ms dwell
         val mobileHop = Rtl8822buMonitor.hopCycle(0).toList()
-        assertEquals(20, mobileHop.size)
+        assertEquals(12, mobileHop.size)
         assertTrue("No non-US channels 12..14 allowed in mobile hop cycle", mobileHop.none { it in 12..14 })
         assertTrue("No DFS radar channels 52..144 allowed in mobile hop cycle", mobileHop.none { it in 52..144 })
+        assertTrue("No overlapping 2.4 GHz secondary channels in routine mobile hop cycle", mobileHop.none { it in listOf(2, 3, 4, 5, 7, 8, 9, 10) })
         assertEquals(
             listOf(36, 40, 44, 48, 149, 153, 157, 161, 165),
             mobileHop.filter { it > 14 }
         )
-        assertTrue(Rtl8814auMonitor.dwellMsForChannel(1) in 180L..220L)
-        assertTrue(Rtl8814auMonitor.dwellMsForChannel(11) in 180L..220L)
-        assertTrue(Rtl8814auMonitor.dwellMsForChannel(36) in 180L..220L)
-        assertTrue(Rtl8814auMonitor.dwellMsForChannel(149) in 180L..220L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(1) in 140L..200L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(11) in 140L..200L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(36) in 140L..200L)
+        assertTrue(Rtl8814auMonitor.dwellMsForChannel(149) in 140L..200L)
 
         // 3. 180-deg ALL_WAYS default rotation
         mainPrefs.edit().clear().commit()

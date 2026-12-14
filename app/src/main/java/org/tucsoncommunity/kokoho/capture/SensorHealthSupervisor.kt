@@ -104,10 +104,78 @@ object SensorHealthSupervisor {
 
     const val WIFI_THROTTLE_REFUSAL_THRESHOLD = 2
     const val WIFI_THROTTLE_REASON = "Android Wi-Fi scan throttle"
+    const val WIFI_DEFERRED_DETAIL = "Onboard Wi-Fi scan deferred by Android (radio busy or idle); passive scans active"
+    const val USB_PERMISSION_NEEDED_REASON = "USB permission needed"
+    const val USB_PERMISSION_NEEDED_DETAIL = "Attached on USB - tap to grant access"
+    const val USB_NOT_MOUNTED_REASON = "Not mounted"
+    const val USB_NOT_MOUNTED_DETAIL = "Attached on USB - tap to mount"
     const val WIFI_THROTTLE_HINT_EN =
         "Android is throttling onboard Wi-Fi scans (limit: 4 scans per 2 min). Disable 'Wi-Fi scan throttling' in Android Developer Options or attach an external USB Wi-Fi adapter."
     const val WIFI_THROTTLE_HINT_ES =
         "Android esta limitando los escaneos Wi-Fi integrados (limite: 4 cada 2 min). Desactiva la limitacion de escaneo Wi-Fi en Opciones de desarrollador o conecta un adaptador Wi-Fi USB."
+
+    /**
+     * Graduated soft-reconnect backoff tracker shared by USB Wi-Fi and USB SDR drivers.
+     * Triggers after [stallThreshold] consecutive zero-transfer stalls without detach,
+     * backing off across 5 s, 15 s, and 30 s (max 3 attempts per attach), and resets
+     * once healthy packets flow continuously for >= 15 s.
+     */
+    internal class UsbStallRepairTracker(
+        private val stallThreshold: Int = STALL_THRESHOLD,
+        private val backoffScheduleMs: LongArray = BACKOFF_MS,
+        private val healthyResetMs: Long = HEALTHY_RESET_MS
+    ) {
+        var consecutiveStalls: Int = 0
+            private set
+        var reconnectAttempts: Int = 0
+            private set
+        private var healthyFlowSinceMs: Long = 0L
+
+        data class ReconnectDecision(
+            val attempt: Int,
+            val maxAttempts: Int,
+            val delayMs: Long
+        )
+
+        @Synchronized
+        fun onHealthyData(nowMs: Long) {
+            consecutiveStalls = 0
+            if (healthyFlowSinceMs == 0L) {
+                healthyFlowSinceMs = nowMs
+            } else if (reconnectAttempts > 0 && nowMs - healthyFlowSinceMs >= healthyResetMs) {
+                reconnectAttempts = 0
+            }
+        }
+
+        @Synchronized
+        fun onStall(stallCountOverride: Int? = null): ReconnectDecision? {
+            healthyFlowSinceMs = 0L
+            consecutiveStalls = stallCountOverride ?: (consecutiveStalls + 1)
+            if (consecutiveStalls < stallThreshold) return null
+            if (reconnectAttempts >= backoffScheduleMs.size) return null
+            val delayMs = backoffScheduleMs[reconnectAttempts]
+            reconnectAttempts++
+            consecutiveStalls = 0
+            return ReconnectDecision(
+                attempt = reconnectAttempts,
+                maxAttempts = backoffScheduleMs.size,
+                delayMs = delayMs
+            )
+        }
+
+        @Synchronized
+        fun reset() {
+            consecutiveStalls = 0
+            reconnectAttempts = 0
+            healthyFlowSinceMs = 0L
+        }
+
+        companion object {
+            const val STALL_THRESHOLD = 3
+            val BACKOFF_MS = longArrayOf(5_000L, 15_000L, 30_000L)
+            const val HEALTHY_RESET_MS = 15_000L
+        }
+    }
 
     private const val BLE_SCAN_FAILED_TOO_OFTEN = 6
     private const val GPS_COARSE_ACCURACY_M = 120f
@@ -331,11 +399,20 @@ object SensorHealthSupervisor {
     fun onWifiScanRequestResult(
         started: Boolean,
         consecutiveRefusals: Int,
-        nowMs: Long = clockMs()
+        nowMs: Long = clockMs(),
+        osThrottleEnabled: Boolean = true
     ) {
         lastWifiRefusals = if (started) 0 else consecutiveRefusals
         val snap = synchronized(lock) {
-            if (!started && consecutiveRefusals >= WIFI_THROTTLE_REFUSAL_THRESHOLD) {
+            if (!started && !osThrottleEnabled) {
+                updateLocked(
+                    kind = SensorKind.ONBOARD_WIFI,
+                    health = SensorHealth.Healthy,
+                    active = true,
+                    detail = WIFI_DEFERRED_DETAIL,
+                    nowMs = nowMs
+                )
+            } else if (!started && osThrottleEnabled && consecutiveRefusals >= WIFI_THROTTLE_REFUSAL_THRESHOLD) {
                 updateLocked(
                     kind = SensorKind.ONBOARD_WIFI,
                     health = SensorHealth.Throttled(WIFI_THROTTLE_REASON),
@@ -433,6 +510,42 @@ object SensorHealthSupervisor {
                 active = true,
                 detail = formatUsbWifiHealthyDetail(nowMs),
                 nowMs = nowMs
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbWifiBusObserved(
+        attachedCount: Int,
+        missingPermissionCount: Int,
+        activeCount: Int,
+        nowMs: Long = clockMs()
+    ) {
+        onUsbBusObserved(
+            kind = SensorKind.USB_WIFI,
+            attachedCount = attachedCount,
+            missingPermissionCount = missingPermissionCount,
+            activeCount = activeCount,
+            healthyDetailProvider = { formatUsbWifiHealthyDetail(nowMs) },
+            nowMs = nowMs
+        )
+    }
+
+    fun onUsbWifiReconnecting(
+        deviceName: String,
+        attempt: Int,
+        nowMs: Long = clockMs()
+    ) {
+        val snap = synchronized(lock) {
+            val label = activeUsbWifiDevices[deviceName] ?: "USB Wi-Fi"
+            val maxAttempts = UsbStallRepairTracker.BACKOFF_MS.size
+            updateLocked(
+                kind = SensorKind.USB_WIFI,
+                health = SensorHealth.Degraded("Reconnecting ($attempt/$maxAttempts)"),
+                active = false,
+                detail = "Reconnecting $label after RX stall (attempt $attempt/$maxAttempts)",
+                nowMs = nowMs,
+                incrementRecovery = true
             )
         }
         notifyListeners(snap)
@@ -579,6 +692,113 @@ object SensorHealthSupervisor {
                 detail = activeUsbSdrDevices.values.joinToString(" + "),
                 nowMs = nowMs
             )
+        }
+        notifyListeners(snap)
+    }
+
+    fun onUsbSdrBusObserved(
+        attachedCount: Int,
+        missingPermissionCount: Int,
+        activeCount: Int,
+        nowMs: Long = clockMs()
+    ) {
+        onUsbBusObserved(
+            kind = SensorKind.USB_SDR,
+            attachedCount = attachedCount,
+            missingPermissionCount = missingPermissionCount,
+            activeCount = activeCount,
+            healthyDetailProvider = { activeUsbSdrDevices.values.joinToString(" + ").ifBlank { "RTL-SDR" } },
+            nowMs = nowMs
+        )
+    }
+
+    fun onUsbSdrReconnecting(
+        deviceName: String,
+        attempt: Int,
+        nowMs: Long = clockMs()
+    ) {
+        val snap = synchronized(lock) {
+            val label = activeUsbSdrDevices[deviceName] ?: "RTL-SDR"
+            val maxAttempts = UsbStallRepairTracker.BACKOFF_MS.size
+            updateLocked(
+                kind = SensorKind.USB_SDR,
+                health = SensorHealth.Degraded("Reconnecting ($attempt/$maxAttempts)"),
+                active = false,
+                detail = "Reconnecting $label after RX stall (attempt $attempt/$maxAttempts)",
+                nowMs = nowMs,
+                incrementRecovery = true
+            )
+        }
+        notifyListeners(snap)
+    }
+
+    private fun onUsbBusObserved(
+        kind: SensorKind,
+        attachedCount: Int,
+        missingPermissionCount: Int,
+        activeCount: Int,
+        healthyDetailProvider: () -> String,
+        nowMs: Long
+    ) {
+        val snap = synchronized(lock) {
+            val prev = states[kind]
+            when {
+                missingPermissionCount > 0 -> {
+                    val targetHealth = SensorHealth.Degraded(USB_PERMISSION_NEEDED_REASON)
+                    val isActive = activeCount > 0
+                    if (prev != null && prev.health == targetHealth && prev.active == isActive && prev.detail == USB_PERMISSION_NEEDED_DETAIL) {
+                        return
+                    }
+                    updateLocked(
+                        kind = kind,
+                        health = targetHealth,
+                        active = isActive,
+                        detail = USB_PERMISSION_NEEDED_DETAIL,
+                        nowMs = nowMs
+                    )
+                }
+                attachedCount > activeCount -> {
+                    val targetHealth = SensorHealth.Degraded(USB_NOT_MOUNTED_REASON)
+                    val isActive = activeCount > 0
+                    if (prev != null && prev.health == targetHealth && prev.active == isActive && prev.detail == USB_NOT_MOUNTED_DETAIL) {
+                        return
+                    }
+                    updateLocked(
+                        kind = kind,
+                        health = targetHealth,
+                        active = isActive,
+                        detail = USB_NOT_MOUNTED_DETAIL,
+                        nowMs = nowMs
+                    )
+                }
+                attachedCount == 0 && activeCount == 0 -> {
+                    if (prev != null && prev.health is SensorHealth.Healthy && !prev.active && prev.detail == "Not attached") {
+                        return
+                    }
+                    updateLocked(
+                        kind = kind,
+                        health = SensorHealth.Healthy,
+                        active = false,
+                        detail = "Not attached",
+                        nowMs = nowMs
+                    )
+                }
+                else -> {
+                    // All attached devices are mounted and active. Clear stale bus-degraded states cleanly.
+                    val wasBusDegraded = prev?.health is SensorHealth.Degraded &&
+                        (prev.health.reason == USB_PERMISSION_NEEDED_REASON || prev.health.reason == USB_NOT_MOUNTED_REASON)
+                    if (!wasBusDegraded && prev?.active == true) {
+                        return
+                    }
+                    updateLocked(
+                        kind = kind,
+                        health = SensorHealth.Healthy,
+                        active = true,
+                        detail = healthyDetailProvider(),
+                        nowMs = nowMs
+                    )
+                }
+            }
         }
         notifyListeners(snap)
     }

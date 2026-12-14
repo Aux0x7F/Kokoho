@@ -71,6 +71,8 @@ object SdrRadio {
     private const val IDENTIFY_GAP_MS = 3_000L // at most one such check this often, so the sweep keeps its pace
     internal const val PRIORITY_P25_NAC_CACHE_MS = 45_000L
     internal const val PRIORITY_P25_ATTEMPT_COOLDOWN_MS = 10_000L
+    internal const val P25_NEGATIVE_CACHE_MISS_THRESHOLD = 3
+    internal const val P25_NEGATIVE_CACHE_BACKOFF_MS = 300_000L // 5 min backoff after 3 consecutive misses
     internal const val MOBILE_UPLINK_VERIFY_START_HZ = 806_000_000L
     internal const val MOBILE_UPLINK_VERIFY_END_HZ = 815_000_000L
     internal const val MOBILE_UPLINK_VERIFY_MIN_SNR_DB = 28
@@ -79,6 +81,61 @@ object SdrRadio {
     private val recentPriorityP25NacBySlot = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Long>>()
     private val lastPriorityP25AttemptBySlot = java.util.concurrent.ConcurrentHashMap<Long, Long>()
     private val lastUplinkVerifyAttemptBySlot = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /**
+     * Per-12.5 kHz channel negative cache for [identifyP25].
+     * After [missThreshold] consecutive failed checks (0 P25 sync) on a slot, backs off
+     * [identifyP25] on that slot for [backoffMs] (5 min) so stationary non-P25 repeaters
+     * stop stalling wideband sweeps. Resets immediately on a decoded P25 sync.
+     */
+    internal class P25NegativeCache(
+        private val missThreshold: Int = P25_NEGATIVE_CACHE_MISS_THRESHOLD,
+        private val backoffMs: Long = P25_NEGATIVE_CACHE_BACKOFF_MS
+    ) {
+        private data class SlotState(
+            val consecutiveMisses: Int,
+            val suppressedUntilMs: Long
+        )
+
+        private val slots = java.util.concurrent.ConcurrentHashMap<Long, SlotState>()
+
+        fun slotOf(freqHz: Long): Long = freqHz / 12_500L
+
+        fun isSuppressed(freqHz: Long, nowMs: Long): Boolean {
+            val slot = slotOf(freqHz)
+            val st = slots[slot] ?: return false
+            if (st.suppressedUntilMs <= 0L) return false
+            if (nowMs < st.suppressedUntilMs) return true
+            slots.remove(slot, st)
+            return false
+        }
+
+        fun recordMiss(freqHz: Long, nowMs: Long) {
+            val slot = slotOf(freqHz)
+            slots.compute(slot) { _, prev ->
+                val baseMisses = if (prev != null && (prev.suppressedUntilMs == 0L || nowMs < prev.suppressedUntilMs)) {
+                    prev.consecutiveMisses
+                } else {
+                    0
+                }
+                val nextMisses = baseMisses + 1
+                val until = if (nextMisses >= missThreshold) nowMs + backoffMs else 0L
+                SlotState(consecutiveMisses = nextMisses, suppressedUntilMs = until)
+            }
+        }
+
+        fun recordHit(freqHz: Long) {
+            slots.remove(slotOf(freqHz))
+        }
+
+        fun consecutiveMisses(freqHz: Long): Int = slots[slotOf(freqHz)]?.consecutiveMisses ?: 0
+
+        fun clear() {
+            slots.clear()
+        }
+    }
+
+    internal val p25NegativeCache = P25NegativeCache()
 
     private data class PendingUplinkVerify(
         val freqHz: Long,
@@ -91,6 +148,7 @@ object SdrRadio {
         recentPriorityP25NacBySlot.clear()
         lastPriorityP25AttemptBySlot.clear()
         lastUplinkVerifyAttemptBySlot.clear()
+        p25NegativeCache.clear()
     }
 
     /**
@@ -114,6 +172,7 @@ object SdrRadio {
 
     internal fun recordDecodedPriorityP25(freqHz: Long, nac: Int, nowMs: Long) {
         recentPriorityP25NacBySlot[freqHz / 12_500L] = nac to nowMs
+        p25NegativeCache.recordHit(freqHz)
     }
 
     internal fun applyCachedPriorityP25(e: RadioWatch.Event, nowMs: Long): RadioWatch.Event {
@@ -143,6 +202,7 @@ object SdrRadio {
         if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMilitaryBaseRepeaterHz(freqHz, loc?.first, loc?.second)) return false
         if (lastDecodedAtMs != null && nowMs - lastDecodedAtMs < PRIORITY_P25_NAC_CACHE_MS) return false
         if (lastAttemptAtMs != null && nowMs - lastAttemptAtMs < PRIORITY_P25_ATTEMPT_COOLDOWN_MS) return false
+        if (p25NegativeCache.isSuppressed(freqHz, nowMs)) return false
         val inPriorityBlock = (freqHz in 162_000_000L..174_000_000L) ||
             (freqHz in 406_000_000L..420_000_000L) ||
             (freqHz in 769_000_000L..775_000_000L) ||
@@ -495,10 +555,145 @@ object SdrRadio {
     fun labelOf(d: UsbDevice) = if (HackRf.isHackRf(d.vendorId, d.productId)) "HackRF" else "RTL-SDR"
 
     private var attachGraceRunnable: Runnable? = null
+    private val promptedDeviceNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val stallReconnectByDevice =
+        java.util.concurrent.ConcurrentHashMap<String, org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker>()
+    @Volatile
+    private var pendingStallReconnect: Pair<String, org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker.ReconnectDecision>? = null
+    @Volatile
+    private var stallReconnectExhaustedDevice: String? = null
+
+    private fun stallTrackerFor(deviceName: String) =
+        stallReconnectByDevice.computeIfAbsent(deviceName) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker()
+        }
+
+    private fun handleUsbSdrStallEscalation(deviceName: String, stallCount: Int): Boolean {
+        if (deviceName.startsWith(NET) || gone(deviceName) || stallCount < org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker.STALL_THRESHOLD) {
+            return false
+        }
+        val decision = stallTrackerFor(deviceName).onStall(stallCountOverride = stallCount)
+        if (decision != null) {
+            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                "$deviceLabel: repeated RX stall (#$stallCount) without detach - graduated soft reconnect attempt ${decision.attempt}/${decision.maxAttempts} in ${decision.delayMs / 1000} s"
+            )
+            pendingStallReconnect = deviceName to decision
+            if (!halted) {
+                status = "$deviceLabel · reconnecting (${decision.attempt}/${decision.maxAttempts})..."
+            }
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrReconnecting(deviceName, decision.attempt)
+            return true
+        }
+        org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+            "$deviceLabel: repeated RX stall (#$stallCount) exhausted graduated reconnect attempts (3/3) - marking dropped"
+        )
+        stallReconnectExhaustedDevice = deviceName
+        return true
+    }
 
     private fun cancelPendingAttachGrace() {
         attachGraceRunnable?.let { main.removeCallbacks(it) }
         attachGraceRunnable = null
+    }
+
+    /** Tries the plugged-in SDR dongles again (explicit user action). */
+    @Synchronized
+    fun retry(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        promptedDeviceNames.clear()
+        stallReconnectByDevice.clear()
+        pendingStallReconnect = null
+        stallReconnectExhaustedDevice = null
+        connect(app, ask = true)
+        reconcileUsbBus(app)
+    }
+
+    /**
+     * Reconciles the physical Android USB bus against active SDR sessions:
+     * - Supported dongle present + permission granted + not running -> auto-mounts immediately.
+     * - Supported dongle present + missing permission -> reports honest degraded state and prompts at most once per deviceName.
+     * - No supported dongle on bus + no active session -> reports standby cleanly.
+     */
+    @Synchronized
+    fun reconcileUsbBus(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        val mgr = app.getSystemService(UsbManager::class.java)
+        if (mgr != null) usb = mgr
+        val all: List<UsbDevice> = runCatching { mgr?.deviceList?.values?.toList() }.getOrNull().orEmpty()
+        val saved = org.tucsoncommunity.kokoho.util.Prefs.usbPick(app, org.tucsoncommunity.kokoho.usb.UsbPick.Kind.SDR.key)
+        val candidates = org.tucsoncommunity.kokoho.usb.UsbPick.candidates(org.tucsoncommunity.kokoho.usb.UsbPick.Kind.SDR, all)
+        val wanted = if (saved == null) candidates else candidates.filter { org.tucsoncommunity.kokoho.usb.UsbPick.id(it) == saved }
+        val presentNames = wanted.mapTo(HashSet()) { it.deviceName }
+        promptedDeviceNames.removeIf { it !in presentNames }
+        stallReconnectByDevice.keys.removeIf { it !in presentNames }
+
+        val activeUsbNames = HashSet<String>().apply {
+            runningDevice?.takeIf { !it.startsWith(NET) }?.let { add(it) }
+            tpmsRx2?.first?.let { add(it) }
+            voiceRx?.first?.let { add(it) }
+        }
+
+        if (wanted.isEmpty()) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrBusObserved(
+                attachedCount = 0,
+                missingPermissionCount = 0,
+                activeCount = activeUsbNames.size
+            )
+            return
+        }
+
+        var missingPerm = 0
+        var shouldAutoMount = false
+        var firstPromptDevice: UsbDevice? = null
+        for (d in wanted) {
+            val isRunning = d.deviceName in activeUsbNames
+            val hasPerm = runCatching { mgr?.hasPermission(d) == true }.getOrDefault(false)
+            if (hasPerm) {
+                promptedDeviceNames.remove(d.deviceName)
+                if (!isRunning) shouldAutoMount = true
+            } else {
+                missingPerm++
+                if (!isRunning && firstPromptDevice == null && d.deviceName !in promptedDeviceNames) {
+                    firstPromptDevice = d
+                }
+            }
+        }
+
+        if (shouldAutoMount && (onEvent != null || receiver != null)) {
+            connect(app, ask = false)
+        }
+
+        if (firstPromptDevice != null && mgr != null) {
+            promptedDeviceNames.add(firstPromptDevice.deviceName)
+            deviceLabel = labelOf(firstPromptDevice)
+            status = "Attached - USB permission needed"
+            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                "%04x:%04x ($deviceLabel) attached on USB bus - requesting USB access once".format(
+                    firstPromptDevice.vendorId,
+                    firstPromptDevice.productId
+                )
+            )
+            val pi = PendingIntent.getBroadcast(
+                app,
+                2,
+                Intent(ACTION_PERMISSION).setPackage(app.packageName),
+                PendingIntent.FLAG_MUTABLE
+            )
+            runCatching { mgr.requestPermission(firstPromptDevice, pi) }
+        } else if (missingPerm > 0 && activeUsbNames.isEmpty()) {
+            status = "Attached - USB permission needed"
+        }
+
+        val updatedActiveCount = (if (runningDevice != null && !runningDevice!!.startsWith(NET)) 1 else 0) +
+            (if (tpmsRx2 != null) 1 else 0) +
+            (if (voiceRx != null) 1 else 0)
+        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrBusObserved(
+            attachedCount = wanted.size,
+            missingPermissionCount = missingPerm,
+            activeCount = updatedActiveCount
+        )
     }
 
     @Synchronized
@@ -543,6 +738,12 @@ object SdrRadio {
                         ACTION_PERMISSION, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ACTION_READY -> connect(app)
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
+                            if (d != null) {
+                                promptedDeviceNames.remove(d.deviceName)
+                                stallReconnectByDevice.remove(d.deviceName)
+                                if (pendingStallReconnect?.first == d.deviceName) pendingStallReconnect = null
+                                if (stallReconnectExhaustedDevice == d.deviceName) stallReconnectExhaustedDevice = null
+                            }
                             if (d != null && d.deviceName == runningDevice) {
                                 org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbDropped("sdr:${d.deviceName}", "detached", app)
                                 org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
@@ -560,6 +761,8 @@ object SdrRadio {
                                     unexpectedDrop = true
                                 )
                                 tpmsRx2 = null
+                            } else {
+                                reconcileUsbBus(app)
                             }
                         }
                     }
@@ -582,6 +785,10 @@ object SdrRadio {
     fun stop(context: Context) {
         cancelPendingAttachGrace()
         runCatching { main.removeCallbacksAndMessages(null) }
+        promptedDeviceNames.clear()
+        stallReconnectByDevice.clear()
+        pendingStallReconnect = null
+        stallReconnectExhaustedDevice = null
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
         receiver = null
         runningDevice?.takeIf { !it.startsWith(NET) }?.let { devName ->
@@ -677,14 +884,21 @@ object SdrRadio {
         }
         deviceLabel = labelOf(d)
         if (!mgr.hasPermission(d)) {
-            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("%04x:%04x ($deviceLabel) plugged in - asking for USB access".format(d.vendorId, d.productId))
             status = if (resetting) "$resetSays - allow USB access on the prompt to reconnect"
-                else "$deviceLabel found - allow USB access on the prompt; if it lists apps, pick Kokoho › Always so it reconnects by itself"
-            if (!ask) return
+                else "Attached - USB permission needed"
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrBusObserved(
+                attachedCount = org.tucsoncommunity.kokoho.usb.UsbPick.candidates(org.tucsoncommunity.kokoho.usb.UsbPick.Kind.SDR, all).size,
+                missingPermissionCount = 1,
+                activeCount = 0
+            )
+            if (!ask || d.deviceName in promptedDeviceNames) return
+            promptedDeviceNames.add(d.deviceName)
+            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("%04x:%04x ($deviceLabel) plugged in - asking for USB access".format(d.vendorId, d.productId))
             val pi = PendingIntent.getBroadcast(context, 2, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
             runCatching { mgr.requestPermission(d, pi) }
             return
         }
+        promptedDeviceNames.remove(d.deviceName)
         val conn = mgr.openDevice(d) ?: run { status = "$deviceLabel: couldn't open it"; return }
         deviceKey = "%04x:%04x/%s".format(d.vendorId, d.productId, runCatching { d.serialNumber }.getOrNull().orEmpty())
         launch(d.deviceName, "%04x:%04x".format(d.vendorId, d.productId), { conn.close() }) { device(conn, d) }
@@ -709,22 +923,30 @@ object SdrRadio {
         if (voiceWanted()) {
             if (voiceRx != null) return
             if (!mgr.hasPermission(x)) {
-                org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: a second ${labelOf(x)} is plugged in - asking for USB access")
-                val pi = PendingIntent.getBroadcast(context, 3, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
-                runCatching { mgr.requestPermission(x, pi) }
+                if (x.deviceName !in promptedDeviceNames) {
+                    promptedDeviceNames.add(x.deviceName)
+                    org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: a second ${labelOf(x)} is plugged in - asking for USB access")
+                    val pi = PendingIntent.getBroadcast(context, 3, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
+                    runCatching { mgr.requestPermission(x, pi) }
+                }
                 return
             }
+            promptedDeviceNames.remove(x.deviceName)
             val conn = mgr.openDevice(x) ?: run { org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("P25 voice: couldn't open the second ${labelOf(x)} - the first one plays calls"); return }
             launchVoice(x, conn)
             return
         }
         if (tpmsRx2 != null || onTpms == null) return
         if (!mgr.hasPermission(x)) {
-            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("Dual-SDR TPMS: a second ${labelOf(x)} is plugged in - asking for USB access")
-            val pi = PendingIntent.getBroadcast(context, 3, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
-            runCatching { mgr.requestPermission(x, pi) }
+            if (x.deviceName !in promptedDeviceNames) {
+                promptedDeviceNames.add(x.deviceName)
+                org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("Dual-SDR TPMS: a second ${labelOf(x)} is plugged in - asking for USB access")
+                val pi = PendingIntent.getBroadcast(context, 3, Intent(ACTION_PERMISSION).setPackage(context.packageName), PendingIntent.FLAG_MUTABLE)
+                runCatching { mgr.requestPermission(x, pi) }
+            }
             return
         }
+        promptedDeviceNames.remove(x.deviceName)
         val conn = mgr.openDevice(x) ?: return
         launchTpmsRx2(x, conn)
     }
@@ -873,6 +1095,30 @@ object SdrRadio {
                 if (worker !== Thread.currentThread()) return@synchronized
                 worker = null
                 runningDevice = null
+                val stallReconnect = pendingStallReconnect?.takeIf { it.first == name }
+                val stallExhausted = stallReconnectExhaustedDevice == name
+                if (stallReconnect != null) {
+                    pendingStallReconnect = null
+                    val decision = stallReconnect.second
+                    status = "$deviceLabel · reconnecting (${decision.attempt}/${decision.maxAttempts})..."
+                    appContext?.let { ctx ->
+                        main.postDelayed({ if (receiver != null) connect(ctx, ask = false) }, decision.delayMs)
+                    }
+                    return@synchronized
+                }
+                if (stallExhausted) {
+                    stallReconnectExhaustedDevice = null
+                    org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbDropped("sdr:$name", "rx_stall_exhausted", appContext)
+                    org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrDisconnected(
+                        context = appContext,
+                        deviceName = name,
+                        reason = "rx_stall_exhausted",
+                        unexpectedDrop = true
+                    )
+                    status = "$deviceLabel stalled - replug or tap Sensor Health to retry"
+                    org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.onSdrDisconnected()
+                    return@synchronized
+                }
                 // Never leave the last "live" line behind: unplugged, failed, or just stopped answering.
                 if (gone(name) || result.getOrNull() == true) {
                     org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: ${if (net) "can't reach it" else "unplugged or not answering"}")
@@ -923,7 +1169,7 @@ object SdrRadio {
         applyDeviceSettings(sdr, start = true)
         var tuned = false
         var resume: Mode? = null
-        while (!halted && !sdr.lost && !gone(name)) {
+        while (!halted && !sdr.lost && !gone(name) && pendingStallReconnect?.first != name && stallReconnectExhaustedDevice != name) {
             if (reapply) { applyDeviceSettings(sdr, start = false); tuned = true }
             if (tuneHz != null) { runTuned(sdr, name); tuned = true; continue }
             val nowMs = System.currentTimeMillis()
@@ -1050,15 +1296,23 @@ object SdrRadio {
             if (System.currentTimeMillis() - lastCheck >= 2_000L) { lastCheck = System.currentTimeMillis(); if (gone(name)) break }
             if (n <= 0) {
                 if (++fails % STALL_CHUNKS == 0) {
+                    val stallCount = fails / STALL_CHUNKS
                     if (fails <= STALL_CHUNKS * 3) org.tucsoncommunity.kokoho.util.HwLogs.sdr.log("$deviceLabel: no samples for $fails reads in a row - restarting the stream")
-                    if (!halted) status = "$deviceLabel · ADS-B · " + stalledLine(fails / STALL_CHUNKS, sdr is RtlTcp) + turnNote()
+                    if (!halted) status = "$deviceLabel · ADS-B · " + stalledLine(stallCount, sdr is RtlTcp) + turnNote()
+                    if (!name.startsWith(NET)) {
+                        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrStallRecovery(name, stallCount)
+                    }
                     sdr.resetBuffer()
+                    if (handleUsbSdrStallEscalation(name, stallCount)) break
                 }
                 continue
             }
             fails = 0
             if (!name.startsWith(NET)) {
+                val rxNow = System.currentTimeMillis()
+                stallTrackerFor(name).onHealthyData(rxNow)
                 org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbActivity("sdr:$name", appContext)
+                org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrActivity(name, rxNow)
             }
             ModeS.magnitudes(buf, n / 2, mag, have)
             val total = have + n / 2
@@ -1145,7 +1399,7 @@ object SdrRadio {
             else if (hot?.first?.freqHz == e.freqHz) hot = null
             sdr.setSampleRate(SAMPLE_RATE); sdr.setGain(GAIN_TENTHS_DB); sdr.resetBuffer()
         }
-        while (!halted && !sdr.lost && keeps(Mode.SWEEP)) {
+        while (!halted && !sdr.lost && keeps(Mode.SWEEP) && pendingStallReconnect?.first != name && stallReconnectExhaustedDevice != name) {
             // Settings changed: the new bands / targets / sensitivity from this sweep on.
             if (sweepConfig() != cfg) { cfg = sweepConfig(); plan = RadioWatch.plan(cfg); watch.config = cfg; logPlan() }
             for (center in plan) {
@@ -1173,14 +1427,17 @@ object SdrRadio {
                             org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrStallRecovery(name, stallCount)
                         }
                         sdr.resetBuffer()
+                        if (handleUsbSdrStallEscalation(name, stallCount)) break
                     }
                     emptyChunks++
                     continue
                 }
                 failedChunks = 0
                 if (!name.startsWith(NET)) {
+                    val rxNow = System.currentTimeMillis()
+                    stallTrackerFor(name).onHealthyData(rxNow)
                     org.tucsoncommunity.kokoho.usb.UsbSensorSupervisor.onUsbActivity("sdr:$name", appContext)
-                    org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrActivity(name)
+                    org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onUsbSdrActivity(name, rxNow)
                 }
                 if (center in 799_000_000L..815_500_000L) {
                     org.tucsoncommunity.kokoho.capture.ScanSchedulerTelemetry.recordUplinkBandVisit(System.currentTimeMillis())
@@ -1244,7 +1501,7 @@ object SdrRadio {
                             )
                         )
                     }
-                    val wantPriorityP25 = !queuedFor806Dwell && identifies(e) && (
+                    val wantPriorityP25 = !queuedFor806Dwell && identifies(e) && !p25NegativeCache.isSuppressed(e.freqHz, eventNow) && (
                         (!e.repeat && playable(e)) ||
                             (toPlay == null && shouldPriorityIdentifyP25(
                                 freqHz = e.freqHz,
@@ -1261,11 +1518,14 @@ object SdrRadio {
                         lastIdentify = attemptTs
                         lastPriorityP25AttemptBySlot[slot] = attemptTs
                         identified++
-                        identifyP25(sdr, e, center, psd)?.let { h ->
+                        val decoded = identifyP25(sdr, e, center, psd)
+                        if (decoded != null) {
                             p25Found++; activity(Mode.SWEEP)
-                            recordDecodedPriorityP25(e.freqHz, h.nac, System.currentTimeMillis())
-                            e = e.copy(p25Nac = h.nac, confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE))
+                            recordDecodedPriorityP25(e.freqHz, decoded.nac, System.currentTimeMillis())
+                            e = e.copy(p25Nac = decoded.nac, confidence = minOf(e.confidence + P25_BONUS, P25_MAX_CONFIDENCE))
                             if (e.repeat) newlyDecodedOnRepeat = true
+                        } else if (!halted && !sdr.lost) {
+                            p25NegativeCache.recordMiss(e.freqHz, attemptTs)
                         }
                     }
                     if (!e.repeat) {
@@ -1307,7 +1567,7 @@ object SdrRadio {
                 }
                 toPlay?.let { (e, hz) -> play(e, hz) }
             }
-            if (!keeps(Mode.SWEEP)) break // cut short: not a whole sweep
+            if (!keeps(Mode.SWEEP) || pendingStallReconnect?.first == name || stallReconnectExhaustedDevice == name) break // cut short: not a whole sweep
             watch.sweepDone()
             if (logAll) logHeard("sweep ${watch.sweeps}: ${P25Hunt.heard(heard)}")
             heard.clear()

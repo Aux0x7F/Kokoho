@@ -154,7 +154,7 @@ class KokohoViews(
     private val agencyStackContainer: LinearLayout
     val bottomConfidenceBar: TextView
     private val panicKyrButton: MaterialButton
-    private val panicHintBubble: TextView
+    private val panicSubtext: TextView
     private val panicHoldButton: MaterialButton
     private val panicActionRow: LinearLayout
     private val panicAllClearButton: MaterialButton
@@ -162,9 +162,49 @@ class KokohoViews(
     private var panicPulseAnimator: ValueAnimator? = null
     private var panicHoldHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var panicHoldRunnable: Runnable? = null
-    private var panicTipDismissRunnable: Runnable? = null
     private var panicHoldStartMs: Long = 0L
     private var activePanicState: PanicAlertManager.ActivePanicUiState? = null
+
+    internal fun panicHoldButtonForTest(): MaterialButton = panicHoldButton
+    internal fun panicSubtextForTest(): TextView = panicSubtext
+
+    private fun panicIdleLabel(): String =
+        KokohoLocale.t(activity, "Hold to Panic", "Manten para Panico")
+
+    private fun panicSubtextCopy(): String =
+        KokohoLocale.t(
+            activity,
+            "Hold 5 seconds to send an alert to nearby devices within 150 ft and mark your location on the public map.",
+            "Manten presionado 5 segundos para enviar alerta a dispositivos cercanos en 150 pies y marcar tu ubicacion en el mapa publico."
+        )
+
+    private fun computeIdlePanicMinWidthPx(landscape: Boolean): Int {
+        val baseMinW = if (landscape) dp(184) else dp(220)
+        val idleTextW = kotlin.math.ceil(panicHoldButton.paint.measureText(panicIdleLabel()).toDouble()).toInt()
+        val paddedW = idleTextW + panicHoldButton.paddingLeft + panicHoldButton.paddingRight + dp(12)
+        return maxOf(baseMinW, paddedW)
+    }
+
+    private fun syncPanicButtonWidthLock(landscape: Boolean = isLandscapeShellActive) {
+        val targetMinW = computeIdlePanicMinWidthPx(landscape)
+        panicHoldButton.minWidth = targetMinW
+        panicHoldButton.minimumWidth = targetMinW
+        if (panicHoldRunnable == null) {
+            (panicHoldButton.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                    panicHoldButton.layoutParams = lp
+                }
+            }
+        }
+    }
+
+    private fun restorePanicHoldIdleUi() {
+        panicHoldButton.gravity = Gravity.CENTER
+        panicHoldButton.textAlignment = View.TEXT_ALIGNMENT_CENTER
+        panicHoldButton.text = panicIdleLabel()
+        syncPanicButtonWidthLock()
+    }
 
     private var latestSnapshot: PostureSnapshot? = null
     private var runningState: Boolean = ScanForegroundService.isRunning
@@ -617,81 +657,83 @@ class KokohoViews(
             }
         }
 
-        panicHintBubble = TextView(activity).apply {
-            text = KokohoLocale.t(
-                activity,
-                "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
-                "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
-            )
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+        panicSubtext = TextView(activity).apply {
+            text = panicSubtextCopy()
+            textSize = 12.5f
+            setTextColor(0xD9FFFFFF.toInt())
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(14), dp(18), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(0xEE111827.toInt())
-                setStroke(dp(2), 0xCCEF4444.toInt())
-            }
-            visibility = View.GONE
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1.15f)
+            setPadding(dp(8), dp(2), dp(8), 0)
+            visibility = View.VISIBLE
         }
 
         panicHoldButton = MaterialButton(activity).apply {
-            text = KokohoLocale.t(activity, "PANIC", "PANICO")
-            isAllCaps = true
+            text = panicIdleLabel()
+            isAllCaps = false
             textSize = 19f
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
             minHeight = dp(68)
             minimumHeight = dp(68)
-            minWidth = dp(200)
-            setPadding(dp(36), dp(14), dp(36), dp(14))
+            minWidth = dp(220)
+            minimumWidth = dp(220)
+            setPadding(dp(32), dp(14), dp(32), dp(14))
             cornerRadius = dp(999)
             backgroundTintList = ColorStateList.valueOf(0xFFC62828.toInt())
             setTextColor(Color.WHITE)
             strokeColor = ColorStateList.valueOf(0xCCFFFFFF.toInt())
             strokeWidth = dp(2)
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (panicHoldRunnable == null && v.width > 0) {
+                    val locked = maxOf(minWidth, v.width)
+                    if (locked != minWidth || locked != minimumWidth) {
+                        minWidth = locked
+                        minimumWidth = locked
+                    }
+                }
+            }
             setOnTouchListener { v, ev ->
                 when (ev.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         panicHoldStartMs = System.currentTimeMillis()
-                        panicTipDismissRunnable?.let { panicHoldHandler.removeCallbacks(it) }
-                        panicHintBubble.text = KokohoLocale.t(
-                            activity,
-                            "Continue holding for 5 seconds to panic alert all devices within 150ft and report the general area on the map.",
-                            "Manten presionado 5 segundos para enviar alerta de panico a todos los dispositivos en 150 pies y marcar la zona en el mapa."
-                        )
-                        panicHintBubble.visibility = View.VISIBLE
+                        val lockW = maxOf(width, measuredWidth, minWidth, minimumWidth, computeIdlePanicMinWidthPx(isLandscapeShellActive))
+                        if (lockW > 0) {
+                            minWidth = lockW
+                            minimumWidth = lockW
+                            val lp = (layoutParams as? LinearLayout.LayoutParams)
+                                ?: LinearLayout.LayoutParams(lockW, ViewGroup.LayoutParams.WRAP_CONTENT)
+                            lp.width = lockW
+                            layoutParams = lp
+                        }
+                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                        text = "5s..."
                         panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
                         val tick = object : Runnable {
                             override fun run() {
                                 val elapsed = System.currentTimeMillis() - panicHoldStartMs
-                                val remSec = ((5000L - elapsed + 999L) / 1000L).coerceAtLeast(0L)
+                                val remSec = ((5000L - elapsed + 999L) / 1000L).coerceIn(1L, 5L)
                                 if (elapsed >= 5000L) {
-                                    panicHintBubble.visibility = View.GONE
-                                    text = KokohoLocale.t(activity, "PANIC", "PANICO")
+                                    panicHoldRunnable = null
+                                    restorePanicHoldIdleUi()
                                     triggerPanicFromMonitor()
                                 } else {
-                                    text = KokohoLocale.t(activity, "HOLD ${remSec}s...", "MANTEN ${remSec}s...")
+                                    text = "${remSec}s..."
                                     panicHoldHandler.postDelayed(this, 200L)
                                 }
                             }
                         }
                         panicHoldRunnable = tick
-                        panicHoldHandler.post(tick)
+                        panicHoldHandler.postDelayed(tick, 200L)
                         true
                     }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                         panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
                         panicHoldRunnable = null
-                        text = KokohoLocale.t(activity, "PANIC", "PANICO")
-                        val elapsed = System.currentTimeMillis() - panicHoldStartMs
-                        if (elapsed < 5000L) {
-                            panicHintBubble.visibility = View.VISIBLE
-                            panicTipDismissRunnable?.let { panicHoldHandler.removeCallbacks(it) }
-                            val hideTask = Runnable { panicHintBubble.visibility = View.GONE }
-                            panicTipDismissRunnable = hideTask
-                            panicHoldHandler.postDelayed(hideTask, 10_000L)
-                        }
+                        restorePanicHoldIdleUi()
                         v.performClick()
                         true
                     }
@@ -699,6 +741,7 @@ class KokohoViews(
                 }
             }
         }
+        syncPanicButtonWidthLock(landscape = false)
 
         panicAllClearButton = MaterialButton(activity).apply {
             text = KokohoLocale.t(activity, "All Clear", "Todo Despejado")
@@ -765,22 +808,22 @@ class KokohoViews(
                 ).apply { bottomMargin = dp(8) }
             )
             addView(
-                panicHintBubble,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(8)
-                    marginEnd = dp(8)
-                    bottomMargin = dp(44)
-                }
-            )
-            addView(
                 panicHoldButton,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
+            )
+            addView(
+                panicSubtext,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(12)
+                    topMargin = dp(8)
+                }
             )
             addView(
                 panicActionRow,
@@ -988,12 +1031,17 @@ class KokohoViews(
             panicHoldButton.textSize = 16f
             panicHoldButton.minHeight = dp(48)
             panicHoldButton.minimumHeight = dp(48)
-            panicHoldButton.minWidth = dp(164)
-            panicHoldButton.setPadding(dp(26), dp(8), dp(26), dp(8))
-            panicHintBubble.textSize = 13.5f
-            panicHintBubble.setPadding(dp(12), dp(8), dp(12), dp(8))
-            (panicHintBubble.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(10)
-            bottomFooterWrapper.setPadding(dp(12), dp(4), dp(12), dp(8))
+            panicHoldButton.setPadding(dp(24), dp(8), dp(24), dp(8))
+            syncPanicButtonWidthLock(landscape = true)
+            panicSubtext.textSize = 11.5f
+            panicSubtext.setPadding(dp(8), 0, dp(8), 0)
+            (panicSubtext.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = dp(4)
+                bottomMargin = 0
+                marginStart = dp(12)
+                marginEnd = dp(12)
+            }
+            bottomFooterWrapper.setPadding(dp(12), dp(4), dp(12), dp(6))
         } else {
             heroInner.setPadding(dp(18), dp(16), dp(18), dp(16))
             postureHeadline.textSize = 36f
@@ -1003,12 +1051,17 @@ class KokohoViews(
             panicHoldButton.textSize = 19f
             panicHoldButton.minHeight = dp(68)
             panicHoldButton.minimumHeight = dp(68)
-            panicHoldButton.minWidth = dp(200)
-            panicHoldButton.setPadding(dp(36), dp(14), dp(36), dp(14))
-            panicHintBubble.textSize = 15.5f
-            panicHintBubble.setPadding(dp(18), dp(14), dp(18), dp(14))
-            (panicHintBubble.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(44)
-            bottomFooterWrapper.setPadding(dp(16), dp(6), dp(16), dp(18))
+            panicHoldButton.setPadding(dp(32), dp(14), dp(32), dp(14))
+            syncPanicButtonWidthLock(landscape = false)
+            panicSubtext.textSize = 12.5f
+            panicSubtext.setPadding(dp(8), dp(2), dp(8), 0)
+            (panicSubtext.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = dp(8)
+                bottomMargin = 0
+                marginStart = dp(12)
+                marginEnd = dp(12)
+            }
+            bottomFooterWrapper.setPadding(dp(16), dp(6), dp(16), dp(14))
         }
 
         captureView?.applyOrientationLayout(landscape)
@@ -1035,7 +1088,10 @@ class KokohoViews(
             "Enciende Bluetooth para camaras y patrullas"
         )
         panicKyrButton.text = KokohoLocale.t(activity, "Know your rights!", "Conoce tus derechos!")
-        panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
+        panicSubtext.text = panicSubtextCopy()
+        if (panicHoldRunnable == null) {
+            restorePanicHoldIdleUi()
+        }
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
         landscapeRail.refreshLocalization()
@@ -1060,6 +1116,7 @@ class KokohoViews(
         stopSharePulse()
         stopPanicPulse()
         panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+        panicHoldRunnable = null
         captureView?.destroy()
         captureView = null
         searchView?.destroy()
@@ -1442,7 +1499,10 @@ class KokohoViews(
             agencyStackContainer.removeAllViews()
             agencyStackContainer.visibility = View.GONE
             bottomConfidenceBar.visibility = View.GONE
+            panicHoldRunnable?.let { panicHoldHandler.removeCallbacks(it) }
+            panicHoldRunnable = null
             panicHoldButton.visibility = View.GONE
+            panicSubtext.visibility = View.GONE
             panicActionRow.visibility = View.VISIBLE
             val acCount = panicState.panic.allClearCount
             val acReq = panicState.panic.allClearRequired.coerceAtLeast(3)
@@ -1459,7 +1519,11 @@ class KokohoViews(
             panicKyrButton.visibility = View.GONE
             panicActionRow.visibility = View.GONE
             panicHoldButton.visibility = View.VISIBLE
-            panicHoldButton.text = KokohoLocale.t(activity, "PANIC", "PANICO")
+            panicSubtext.visibility = View.VISIBLE
+            panicSubtext.text = panicSubtextCopy()
+            if (panicHoldRunnable == null) {
+                restorePanicHoldIdleUi()
+            }
         }
 
         postureHeadline.text = snap.headline

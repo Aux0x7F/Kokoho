@@ -1282,7 +1282,15 @@ object CaptureCvAnalyzer {
                     lbl = liveLabelTracker.cachedLabel(normBox, o.kind, fallbackLbl, liveNowMs)
                 }
             } else if (isAirClassifiable && airSess != null && airBank != null) {
-                if (classifiedLiveTargets < 2 && liveLabelTracker.shouldClassify(normBox, o.kind, liveFrameIdx, liveNowMs)) {
+                val airCropGate = CaptureCvPolicy.resolveAircraftCropGate(
+                    cropWidthPx = (o.x2 - o.x1).toInt(),
+                    cropHeightPx = (o.y2 - o.y1).toInt(),
+                    normalMinCosine = cachedAircraftMinCosine,
+                    normalMinMargin = cachedAircraftMinMargin
+                )
+                if (!airCropGate.shouldRunFineGrained) {
+                    lbl = fallbackLbl
+                } else if (classifiedLiveTargets < 2 && liveLabelTracker.shouldClassify(normBox, o.kind, liveFrameIdx, liveNowMs)) {
                     classifiedLiveTargets++
                     val crop = CaptureCvOnnxRunners.cropWithMargin(
                         bitmap, o.x1.toInt(), o.y1.toInt(), o.x2.toInt(), o.y2.toInt(), 0.08f, 0.08f
@@ -1297,8 +1305,8 @@ object CaptureCvAnalyzer {
                             airframeTypes = cachedAircraftTypes,
                             manufacturers = cachedAircraftMfrs,
                             bitmap = crop,
-                            minCosine = cachedAircraftMinCosine,
-                            minMargin = cachedAircraftMinMargin,
+                            minCosine = airCropGate.effectiveMinCosine,
+                            minMargin = airCropGate.effectiveMinMargin,
                             maxBgProb = cachedAircraftMaxBgProb
                         )
                     }.getOrNull()
@@ -1794,7 +1802,13 @@ object CaptureCvAnalyzer {
                                 var resAirModel = ""
                                 var resAirConf = 0f
                                 var resAirEmb: FloatArray? = null
-                                if (airSess != null && airBank != null) {
+                                val airCropGate = CaptureCvPolicy.resolveAircraftCropGate(
+                                    cropWidthPx = (o.x2 - o.x1).toInt(),
+                                    cropHeightPx = (o.y2 - o.y1).toInt(),
+                                    normalMinCosine = cachedAircraftMinCosine,
+                                    normalMinMargin = cachedAircraftMinMargin
+                                )
+                                if (airCropGate.shouldRunFineGrained && airSess != null && airBank != null) {
                                     val crop = CaptureCvOnnxRunners.cropWithMargin(
                                         bitmap, o.x1.toInt(), o.y1.toInt(), o.x2.toInt(), o.y2.toInt(), 0.08f, 0.08f
                                     )
@@ -1808,8 +1822,8 @@ object CaptureCvAnalyzer {
                                             airframeTypes = cachedAircraftTypes,
                                             manufacturers = cachedAircraftMfrs,
                                             bitmap = crop,
-                                            minCosine = cachedAircraftMinCosine,
-                                            minMargin = cachedAircraftMinMargin,
+                                            minCosine = airCropGate.effectiveMinCosine,
+                                            minMargin = airCropGate.effectiveMinMargin,
                                             maxBgProb = cachedAircraftMaxBgProb
                                         )
                                     }.getOrNull()

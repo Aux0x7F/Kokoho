@@ -148,6 +148,39 @@ class ScanForegroundService : Service() {
                 android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
             }
         }
+        internal fun resolveBleScanMode(
+            ctx: org.tucsoncommunity.kokoho.capture.PowerAndMobilityContext,
+            preferredMode: Int,
+            easedForAudio: Boolean
+        ): Int = org.tucsoncommunity.kokoho.capture.ScanPowerBudgetPolicy.resolve(
+            ctx = ctx,
+            preferredBleMode = preferredMode,
+            easedForAudio = easedForAudio
+        ).bleScanMode
+
+        internal fun parseBatteryState(intent: Intent?): Pair<Boolean, Int>? {
+            if (intent == null) return null
+            val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+            val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+            val isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL ||
+                plugged != 0
+            val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+            val pct = if (level >= 0 && scale > 0) {
+                ((level * 100) / scale).coerceIn(0, 100)
+            } else {
+                100
+            }
+            return isCharging to pct
+        }
+
+        private const val BLE_RESTART_WINDOW_MS = 30_000L
+        private const val BLE_RESTART_MAX_PER_WINDOW = 3
+        private const val BLE_RESTART_MIN_GAP_MS = 10_000L
+        private const val BLE_RESTART_STOP_PAUSE_MS = 150L
+        private const val USB_BUS_RECONCILE_INTERVAL_MS = 25_000L
+
         /** After the screen comes on, the unfiltered BLE scan should be delivering again within this long. */
         private const val SCREEN_ON_CHECK_MS = 10_000L
         private const val WIFI_SILENCE_MS = 3 * 60_000L
@@ -213,12 +246,20 @@ class ScanForegroundService : Service() {
             prefsIntervalMs: Long,
             isThrottled: Boolean,
             cruising: Boolean,
-            screenInteractive: Boolean
-        ): Long = when {
-            !screenInteractive && !cruising -> maxOf(prefsIntervalMs, WIFI_POLL_SCREEN_OFF_MIN_MS)
-            !isThrottled && cruising -> minOf(prefsIntervalMs, PassByWifiScanScheduler.UNTHROTTLED_CRUISING_MIN_GAP_MS)
-            isThrottled && cruising -> maxOf(WIFI_POLL_SCREEN_ON_MIN_MS, PassByWifiScanScheduler.CRUISING_ROUTINE_MIN_GAP_MS)
-            else -> maxOf(prefsIntervalMs, WIFI_POLL_SCREEN_ON_MIN_MS)
+            screenInteractive: Boolean,
+            budget: org.tucsoncommunity.kokoho.capture.ScanBudgetSpec? = null
+        ): Long {
+            val screenOnMin = budget?.wifiPollScreenOnMs ?: WIFI_POLL_SCREEN_ON_MIN_MS
+            val screenOffMin = budget?.wifiPollScreenOffMs ?: WIFI_POLL_SCREEN_OFF_MIN_MS
+            return when {
+                !screenInteractive && !cruising -> maxOf(prefsIntervalMs, screenOffMin)
+                !isThrottled && cruising -> when (budget?.tier) {
+                    org.tucsoncommunity.kokoho.capture.ScanBudgetTier.LOW_BATTERY -> maxOf(prefsIntervalMs, screenOnMin)
+                    else -> minOf(prefsIntervalMs, PassByWifiScanScheduler.UNTHROTTLED_CRUISING_MIN_GAP_MS)
+                }
+                isThrottled && cruising -> maxOf(screenOnMin, PassByWifiScanScheduler.CRUISING_ROUTINE_MIN_GAP_MS)
+                else -> maxOf(prefsIntervalMs, screenOnMin)
+            }
         }
 
         internal fun shouldPostServiceNotification(lastText: String?, nextText: String): Boolean =
@@ -645,23 +686,64 @@ class ScanForegroundService : Service() {
     private var radarJob: Job? = null
     private var btStateReceiverRegistered = false
     private var screenStateReceiverRegistered = false
+    private var batteryReceiverRegistered = false
+    @Volatile private var batteryCharging: Boolean = false
+    @Volatile private var batteryPct: Int = 100
     private var lastHistoryFlush = 0L
     @Volatile private var lastNotificationText: String? = null
     private val stationaryTracker = StationaryMotionTracker()
+    private val travelModeTracker = org.tucsoncommunity.kokoho.capture.TravelModeTracker()
 
     private fun isScreenInteractive(): Boolean = runCatching {
         (getSystemService(POWER_SERVICE) as? PowerManager)?.isInteractive != false
     }.getOrDefault(true)
+
+    private fun updateBatteryFromIntent(intent: Intent?, triggerReeval: Boolean) {
+        val parsed = parseBatteryState(intent) ?: return
+        val (nextCharging, nextPct) = parsed
+        val prevCharging = batteryCharging
+        val prevPct = batteryPct
+        batteryCharging = nextCharging
+        batteryPct = nextPct
+        if (!triggerReeval || !isRunning) return
+        val chargingChanged = prevCharging != nextCharging
+        val prevBand = when {
+            prevPct < 25 -> 0
+            prevPct < 50 -> 1
+            else -> 2
+        }
+        val nextBand = when {
+            nextPct < 25 -> 0
+            nextPct < 50 -> 1
+            else -> 2
+        }
+        if (chargingChanged || prevBand != nextBand) {
+            onPowerOrMobilityChanged("battery")
+        }
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
+                updateBatteryFromIntent(intent, triggerReeval = true)
+            }
+        }
+    }
+
+    private fun onPowerOrMobilityChanged(@Suppress("UNUSED_PARAMETER") reason: String) {
+        if (!isRunning) return
+        updateLocationOnMain()
+        locatingHandler.post {
+            if (isRunning) applyBle()
+        }
+    }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!isRunning) return
             when (intent.action) {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> {
-                    updateLocationOnMain()
-                    android.os.Handler(Looper.getMainLooper()).post {
-                        if (isRunning) applyBle()
-                    }
+                    onPowerOrMobilityChanged(intent.action ?: "screen")
                 }
             }
         }
@@ -671,8 +753,9 @@ class ScanForegroundService : Service() {
     /** Monotonic-aligned GPS fix ring buffer (~120 s) so delayed Wi-Fi ScanResults are placed where the packet arrived. */
     private val recentFixes = java.util.ArrayDeque<Pair<Long, Location>>()
     private var locationListening = false
-    /** 0 = balanced, 1 = precise every 3 s, 2 = precise every second (pinpointing a flagged device). */
+    /** 0 = balanced, 1 = precise moving, 2 = precise every second (pinpointing a flagged device). */
     private var locationMode = 0
+    private var locationIntervalMs = 0L
     /** A flagged device was heard recently: GPS runs precise and fast so it can be pinpointed. */
     @Volatile private var locatingUntil = 0L
     /** This round of [locatingUntil] pinpoints (the setting is on and precise location allowed). */
@@ -754,6 +837,15 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.ui.MapGps.offer(it)
         org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.onLocation(it, fixWallMs)
         val wasStationaryMode = locationMode == 0
+        val prevTravelMode = travelModeTracker.currentMode()
+        val nextTravelMode = travelModeTracker.update(
+            lat = it.latitude,
+            lon = it.longitude,
+            accuracyM = if (it.hasAccuracy()) it.accuracy else null,
+            speedMps = if (it.hasSpeed()) it.speed else null,
+            nowMs = sysNow
+        )
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishTravelMode(nextTravelMode)
         stationaryTracker.onFix(
             it.latitude,
             it.longitude,
@@ -761,11 +853,8 @@ class ScanForegroundService : Service() {
             sysNow,
             if (it.hasAccuracy()) it.accuracy else null
         )
-        if (wasStationaryMode && !stationaryTracker.isStationary(sysNow)) {
-            updateLocationOnMain()
-            android.os.Handler(Looper.getMainLooper()).post {
-                if (isRunning) applyBle()
-            }
+        if ((wasStationaryMode && !stationaryTracker.isStationary(sysNow)) || nextTravelMode != prevTravelMode) {
+            onPowerOrMobilityChanged("gps-motion")
         }
         if (isRunning && wifiWanted()) {
             val smoothedSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(sysNow)
@@ -846,6 +935,10 @@ class ScanForegroundService : Service() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kokoho::ScanWakeLock")
         wakeLock?.setReferenceCounted(false)
+        val stickyBattery = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        updateBatteryFromIntent(stickyBattery, triggerReeval = false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -895,11 +988,28 @@ class ScanForegroundService : Service() {
             )
             screenStateReceiverRegistered = true
         }
+        if (!batteryReceiverRegistered) {
+            val stickyBattery = runCatching {
+                ContextCompat.registerReceiver(
+                    this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            }.getOrNull()
+            batteryReceiverRegistered = true
+            updateBatteryFromIntent(stickyBattery, triggerReeval = false)
+        } else {
+            val stickyBattery = runCatching {
+                registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            updateBatteryFromIntent(stickyBattery, triggerReeval = false)
+        }
 
         if (!isRunning) {
             DeviceRegistry.startSession()
             classified.clear()
             stationaryClutterRecordedThisSession.clear()
+            travelModeTracker.reset()
+            org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishTravelMode(travelModeTracker.currentMode())
             lastGoodGpsAt = 0L
             gpsAt = 0L; gpsAccuracyM = null
             AlertPlayer.preload(this)
@@ -1073,12 +1183,35 @@ class ScanForegroundService : Service() {
     private fun isLocatingNow(now: Long = System.currentTimeMillis()): Boolean =
         Prefs.pinpointFlagged(this) && now < locatingUntil
 
+    private fun hasActiveThreatOrLocating(now: Long = System.currentTimeMillis()): Boolean {
+        if (isLocatingNow(now)) return true
+        return DeviceRegistry.snapshot(now).any { d -> isCloseLiveFlaggedForGps(d, now) }
+    }
+
+    private fun currentScanBudget(now: Long = System.currentTimeMillis()): org.tucsoncommunity.kokoho.capture.ScanBudgetSpec {
+        val ctx = org.tucsoncommunity.kokoho.capture.PowerAndMobilityContext(
+            isCharging = batteryCharging,
+            batteryPct = batteryPct,
+            travelMode = travelModeTracker.currentMode(),
+            screenInteractive = isScreenInteractive(),
+            activeThreatOrLocating = hasActiveThreatOrLocating(now)
+        )
+        val spec = org.tucsoncommunity.kokoho.capture.ScanPowerBudgetPolicy.resolve(
+            ctx = ctx,
+            preferredBleMode = Prefs.bleScanMode(this),
+            easedForAudio = bleEased()
+        )
+        org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishScanBudgetTier(spec.tier)
+        return spec
+    }
+
     private fun bleBatchReportDelayMs(now: Long = System.currentTimeMillis()): Long =
-        resolveBleBatchReportDelayMs(locating = isLocatingNow(now))
+        currentScanBudget(now).bleReportDelayMs
 
     // Exact addresses only: a name rule can be 17 characters long too.
     private fun bleWatched() = OuiWatchlist.allEntries().filter { it.isCustom && org.tucsoncommunity.kokoho.util.MacUtil.isValidMac(it.prefix) }.map { it.prefix }
-    private fun bleSettingsKey() = "${bleMode()}|${bleEased()}|${bleBatchReportDelayMs()}|${bleWatched()}|${Prefs.blePassive(this)}|${Prefs.bleScreenOffAll(this)}"
+    private fun bleSettingsKey(budget: org.tucsoncommunity.kokoho.capture.ScanBudgetSpec = currentScanBudget()) =
+        "${budget.bleScanMode}|${bleEased()}|${budget.bleReportDelayMs}|${bleWatched()}|${Prefs.blePassive(this)}|${Prefs.bleScreenOffAll(this)}"
 
     /** Settings › Ease off for Bluetooth audio, with headphones, a car or a speaker connected. */
     private fun bleEased(): Boolean {
@@ -1090,20 +1223,9 @@ class ScanForegroundService : Service() {
         return am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in bt }
     }
 
-    /** Use LOW_LATENCY only while driving (>= 15 mph) or pinpoint locating; stay BALANCED while walking/stationary or audio-eased. */
-    private fun bleMode(): Int {
-        val now = System.currentTimeMillis()
-        val smoothedSpeed = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now).toFloat()
-        val speedMps = smoothedSpeed.takeIf { it.isFinite() && it > 0f } ?: lastFix?.takeIf { it.hasSpeed() }?.speed
-        return resolveBleScanMode(
-            preferredMode = Prefs.bleScanMode(this),
-            easedForAudio = bleEased(),
-            screenInteractive = isScreenInteractive(),
-            speedMps = speedMps,
-            isStationary = stationaryTracker.isStationary(now),
-            locating = isLocatingNow(now)
-        )
-    }
+    /** Resolves BLE scan mode from power, battery, charging, travel mode, screen state, and active threats. */
+    private fun bleMode(now: Long = System.currentTimeMillis()): Int =
+        currentScanBudget(now).bleScanMode
 
     /** Bluetooth audio coming and going re-checks the scan (restarted only when easing changes it). */
     private val audioDevices = object : android.media.AudioDeviceCallback() {
@@ -1122,6 +1244,59 @@ class ScanForegroundService : Service() {
     private fun bleWanted() = Prefs.bleEnabled(this)
     private fun wifiWanted() = Prefs.wifiEnabled(this)
 
+    private val blePolicyRetryRunnable = Runnable {
+        if (isRunning) applyBle()
+    }
+    private val bleDelayedStartRunnable = Runnable {
+        if (isRunning && bleWanted()) startBle(recordAttempt = false)
+    }
+
+    private fun recordBleStartAttempt(tNow: Long = android.os.SystemClock.elapsedRealtime()) {
+        synchronized(bleRestartWindowMs) {
+            bleRestartWindowMs.removeAll { tNow - it > BLE_RESTART_WINDOW_MS }
+            bleRestartWindowMs.addLast(tNow)
+        }
+    }
+
+    /**
+     * Serialized BLE restart guard respecting Android's 5-starts-per-30s OS scan throttle:
+     * cap at <= 3 restarts per 30 s, enforce >= 10 s gap, and pause 150 ms between stop and start.
+     */
+    private fun restartBleSafely(reason: String, rescheduleOnDefer: Boolean = false): Boolean {
+        val tNow = android.os.SystemClock.elapsedRealtime()
+        val deferDelayMs: Long? = synchronized(bleRestartWindowMs) {
+            bleRestartWindowMs.removeAll { tNow - it > BLE_RESTART_WINDOW_MS }
+            val lastRestart = bleRestartWindowMs.lastOrNull() ?: 0L
+            val tooMany = bleRestartWindowMs.size >= BLE_RESTART_MAX_PER_WINDOW
+            val tooSoon = lastRestart > 0L && (tNow - lastRestart) < BLE_RESTART_MIN_GAP_MS
+            if (tooMany || tooSoon) {
+                val gapWait = if (tooSoon) BLE_RESTART_MIN_GAP_MS - (tNow - lastRestart) else 0L
+                val windowWait = if (tooMany && bleRestartWindowMs.isNotEmpty()) {
+                    BLE_RESTART_WINDOW_MS - (tNow - bleRestartWindowMs.first())
+                } else 0L
+                maxOf(gapWait, windowWait, 500L) + 100L
+            } else {
+                bleRestartWindowMs.addLast(tNow)
+                null
+            }
+        }
+        if (deferDelayMs != null) {
+            Log.i(TAG, "BLE restart deferred ($reason; retry in ${deferDelayMs}ms)")
+            if (rescheduleOnDefer && isRunning) {
+                locatingHandler.removeCallbacks(blePolicyRetryRunnable)
+                locatingHandler.postDelayed(blePolicyRetryRunnable, deferDelayMs)
+            }
+            return false
+        }
+        locatingHandler.removeCallbacks(blePolicyRetryRunnable)
+        locatingHandler.removeCallbacks(bleDelayedStartRunnable)
+        locatingHandler.post {
+            bleEngine.stop()
+            locatingHandler.postDelayed(bleDelayedStartRunnable, BLE_RESTART_STOP_PAUSE_MS)
+        }
+        return true
+    }
+
     private fun applyBle() {
         if (Prefs.bleEaseForAudio(this) != audioDevicesWatched) {
             val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
@@ -1130,15 +1305,29 @@ class ScanForegroundService : Service() {
             audioDevicesWatched = !audioDevicesWatched
         }
         if (bleWanted()) {
-            if (!bleEngine.isScanning() || bleSettingsKey() != bleStartedWith) { bleEngine.stop(); startBle() }
+            val budget = currentScanBudget()
+            val nextKey = bleSettingsKey(budget)
+            if (!bleEngine.isScanning()) {
+                locatingHandler.removeCallbacks(blePolicyRetryRunnable)
+                locatingHandler.removeCallbacks(bleDelayedStartRunnable)
+                bleEngine.stop()
+                startBle(recordAttempt = true, budgetOverride = budget)
+            } else if (nextKey != bleStartedWith) {
+                restartBleSafely("policy-change", rescheduleOnDefer = true)
+            }
         } else stopBle()
     }
 
-    private fun startBle() {
+    private fun startBle(
+        recordAttempt: Boolean = true,
+        budgetOverride: org.tucsoncommunity.kokoho.capture.ScanBudgetSpec? = null
+    ) {
+        if (recordAttempt) recordBleStartAttempt()
         bleStartedAt = System.currentTimeMillis()
+        val budget = budgetOverride ?: currentScanBudget(bleStartedAt)
         val watched = bleWatched()
-        bleStartedWith = bleSettingsKey()
-        bleEngine.start(bleMode(), watched, bleEased(), batchReportDelayMs = bleBatchReportDelayMs(bleStartedAt))
+        bleStartedWith = bleSettingsKey(budget)
+        bleEngine.start(budget.bleScanMode, watched, bleEased(), batchReportDelayMs = budget.bleReportDelayMs)
         org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
         bleRestartJob?.cancel()
         bleRestartJob = serviceScope.launch {
@@ -1146,15 +1335,19 @@ class ScanForegroundService : Service() {
                 delay(BLE_RESTART_INTERVAL_MS)
                 bleEngine.stop()
                 delay(1_000)
+                recordBleStartAttempt()
                 bleStartedAt = System.currentTimeMillis()
-                bleStartedWith = bleSettingsKey()
-                bleEngine.start(bleMode(), watched, bleEased(), batchReportDelayMs = bleBatchReportDelayMs(bleStartedAt))
-        org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
+                val nextBudget = currentScanBudget(bleStartedAt)
+                bleStartedWith = bleSettingsKey(nextBudget)
+                bleEngine.start(nextBudget.bleScanMode, watched, bleEased(), batchReportDelayMs = nextBudget.bleReportDelayMs)
+                org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStarted(bleStartedAt)
             }
         }
     }
 
     private fun stopBle() {
+        locatingHandler.removeCallbacks(blePolicyRetryRunnable)
+        locatingHandler.removeCallbacks(bleDelayedStartRunnable)
         bleRestartJob?.cancel()
         bleEngine.stop()
         org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onBleStopped()
@@ -1173,11 +1366,13 @@ class ScanForegroundService : Service() {
                     val curSpeedMps = org.tucsoncommunity.kokoho.posture.KinematicPrivacyGate.effectiveSpeedMps(now)
                     val isThrottled = PassByWifiScanScheduler.refreshOsThrottleState(this@ScanForegroundService)
                     val cruising = curSpeedMps.isFinite() && curSpeedMps >= PassByWifiScanScheduler.PASS_BY_SPEED_MPS
+                    val budget = currentScanBudget(now)
                     val nextDelay = computeWifiPollDelayMs(
                         prefsIntervalMs = interval,
                         isThrottled = isThrottled,
                         cruising = cruising,
-                        screenInteractive = interactive
+                        screenInteractive = interactive,
+                        budget = budget
                     )
                     org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = nextDelay
                     org.tucsoncommunity.kokoho.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
@@ -1217,8 +1412,11 @@ class ScanForegroundService : Service() {
         val hasActiveFlagged = locating || DeviceRegistry.snapshot(now).any { d ->
             isCloseLiveFlaggedForGps(d, now)
         }
+        val budget = currentScanBudget(now)
+        val isStationary = stationaryTracker.isStationary(now) &&
+            travelModeTracker.currentMode() == org.tucsoncommunity.kokoho.capture.TravelMode.STOPPED
         val gpsMode = resolveGpsPowerMode(
-            isStationary = stationaryTracker.isStationary(now),
+            isStationary = isStationary,
             screenInteractive = isScreenInteractive(),
             mapVisible = mapVisible,
             locating = locating,
@@ -1230,12 +1428,18 @@ class ScanForegroundService : Service() {
             GpsPowerMode.ACTIVE_FAST -> 1
             GpsPowerMode.STATIONARY_RELAXED -> 0
         }
+        val targetIntervalMs = when (gpsMode) {
+            GpsPowerMode.PINPOINT_FAST -> GPS_PINPOINT_INTERVAL_MS
+            GpsPowerMode.ACTIVE_FAST -> budget.gpsMovingIntervalMs
+            GpsPowerMode.STATIONARY_RELAXED -> budget.gpsStationaryIntervalMs
+        }
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
-        if (locationListening && (!wanted || mode != locationMode)) {
+        if (locationListening && (!wanted || mode != locationMode || targetIntervalMs != locationIntervalMs)) {
             stopLocationUpdates(lm)
         }
         if (wanted && !locationListening) {
             locationMode = mode
+            locationIntervalMs = targetIntervalMs
             val fused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.hasProvider(LocationManager.FUSED_PROVIDER)
             if (fused) {
                 requestFixes(lm, listOf(LocationManager.FUSED_PROVIDER), locationListener)
@@ -1259,6 +1463,7 @@ class ScanForegroundService : Service() {
         val fast = locationMode >= 1
         val intervalMs = when {
             locating -> GPS_PINPOINT_INTERVAL_MS
+            locationIntervalMs > 0L -> locationIntervalMs
             fast -> GPS_FAST_INTERVAL_MS
             else -> GPS_STATIONARY_INTERVAL_MS
         }
@@ -1323,7 +1528,11 @@ class ScanForegroundService : Service() {
 
     @SuppressLint("MissingPermission") // only called from updateLocationUpdates(), which checks it
     private fun requestDotFixes(lm: LocationManager) {
-        gpsStaleMs = if (locationMode >= 1) 10_000L else 90_000L
+        gpsStaleMs = if (locationMode >= 1) {
+            maxOf(10_000L, locationIntervalMs * 3L)
+        } else {
+            maxOf(90_000L, (locationIntervalMs * 3L) / 2L)
+        }
         if (!lm.allProviders.contains(LocationManager.PASSIVE_PROVIDER)) return
         runCatching { lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 1_000L, 0f, dotListener, Looper.getMainLooper()) }
             .onFailure { Log.w(TAG, "Passive location unavailable", it) }
@@ -1838,6 +2047,11 @@ class ScanForegroundService : Service() {
                     classified.keys.retainAll(devices.map { it.mac }.toSet())
                     pruneTimestamps(nowMs)
                     watchdog()
+                    if (nowMs - lastUsbBusReconcileAt >= USB_BUS_RECONCILE_INTERVAL_MS) {
+                        lastUsbBusReconcileAt = nowMs
+                        runCatching { org.tucsoncommunity.kokoho.usb.UsbWifi.reconcileUsbBus(this@ScanForegroundService) }
+                        runCatching { org.tucsoncommunity.kokoho.sdr.SdrRadio.reconcileUsbBus(this@ScanForegroundService) }
+                    }
                     // Re-evaluate stationary screen-off GPS & BLE power modes once dwell crosses 120 s.
                     updateLocationOnMain()
                     android.os.Handler(Looper.getMainLooper()).post {
@@ -1868,6 +2082,7 @@ class ScanForegroundService : Service() {
 
     @Volatile private var lastBleResultAt = 0L
     @Volatile private var lastWifiResultAt = 0L
+    @Volatile private var lastUsbBusReconcileAt = 0L
     @Volatile private var bleStartedAt = 0L
     @Volatile private var wifiStartedAt = 0L
     /** Set when the watchdog restarted a scanner; cleared by its next result. */
@@ -1915,25 +2130,6 @@ class ScanForegroundService : Service() {
         )
         if (bleWatchdogRestartAt == null) {
             bleSilenceMs = baseBleSilenceMs
-        }
-        // Serialized BLE restart guard respecting Android's 5-starts-per-30s OS scan throttle:
-        // cap at <= 3 restarts per 30 s, enforce >= 10 s gap, and pause 150 ms between stop and start.
-        val restartBleSafely: (String) -> Boolean = { reason ->
-            val tNow = android.os.SystemClock.elapsedRealtime()
-            bleRestartWindowMs.removeAll { tNow - it > 30_000L }
-            val lastRestart = bleRestartWindowMs.lastOrNull() ?: 0L
-            if (bleRestartWindowMs.size >= 3 || (lastRestart > 0L && tNow - lastRestart < 10_000L)) {
-                Log.i(TAG, "Watchdog: BLE restart deferred ($reason; ${bleRestartWindowMs.size} restarts in 30s)")
-                false
-            } else {
-                bleRestartWindowMs.addLast(tNow)
-                val mainH = android.os.Handler(Looper.getMainLooper())
-                mainH.post {
-                    bleEngine.stop()
-                    mainH.postDelayed({ if (bleWanted()) startBle() }, 150L)
-                }
-                true
-            }
         }
         if (interactive && adapterOn && bleWanted() &&
             now - maxOf(lastBleResultAt, bleStartedAt) > bleSilenceMs
@@ -2468,6 +2664,9 @@ class ScanForegroundService : Service() {
         org.tucsoncommunity.kokoho.usb.KarmaWatch.clear()
         org.tucsoncommunity.kokoho.usb.PcapRecorder.stop()
         locatingHandler.removeCallbacks(locatingCheck)
+        locatingHandler.removeCallbacks(blePolicyRetryRunnable)
+        locatingHandler.removeCallbacks(bleDelayedStartRunnable)
+        synchronized(bleRestartWindowMs) { bleRestartWindowMs.clear() }
         org.tucsoncommunity.kokoho.usb.UsbWifi.stop(this)
         org.tucsoncommunity.kokoho.usb.UsbBluetooth.stop(this)
         org.tucsoncommunity.kokoho.sdr.SdrRadio.stop(this)
@@ -2499,10 +2698,16 @@ class ScanForegroundService : Service() {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Exception) {}
             screenStateReceiverRegistered = false
         }
+        if (batteryReceiverRegistered) {
+            try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+            batteryReceiverRegistered = false
+        }
         if (locationListening) stopLocationUpdates(getSystemService(LOCATION_SERVICE) as LocationManager)
         AlertPlayer.shutdown(this)
         lastNotificationText = null
         stationaryTracker.reset()
+        travelModeTracker.reset()
+        locationIntervalMs = 0L
         serviceScope.cancel()
         pipelineThread.quitSafely()
         wakeLock?.let { if (it.isHeld) it.release() }
