@@ -21,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doAfterTextChanged
 import org.tucsoncommunity.kokoho.posture.CaptureCvAnalyzer
 import org.tucsoncommunity.kokoho.posture.CaptureCvPolicy
+import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
@@ -737,6 +738,7 @@ object KokohoReportWizard {
         // ============================================================
         // SECTION 1: AFFILIATION (Pills + Suspicion Slider + Confidence)
         // ============================================================
+        val hasIntel = DeviceTrustManager.hasIntelligenceAccess(activity)
         body.addView(makeSectionLabel(activity, t(activity, "1. Affiliation", "1. Afiliacion")))
 
         val selectedAffContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -744,7 +746,11 @@ object KokohoReportWizard {
 
         val affFilterInput = makeInput(
             activity,
-            t(activity, "Filter affiliation (Civilian, DHS, ICE, CBP, Sheriff, Police, Military...)", "Filtrar afiliacion..."),
+            if (hasIntel) {
+                t(activity, "Filter affiliation (Civilian, DHS, ICE, CBP, Sheriff, Police, Military...)", "Filtrar afiliacion (Civilian, DHS, ICE, CBP, Sheriff, Policia, Militar...)")
+            } else {
+                t(activity, "Filter affiliation (Civilian, DHS, ICE, CBP, Sheriff, Police...)", "Filtrar afiliacion (Civilian, DHS, ICE, CBP, Sheriff, Policia...)")
+            },
             ""
         )
         body.addView(affFilterInput)
@@ -1083,13 +1089,21 @@ object KokohoReportWizard {
             val q = affFilterInput.text?.toString()?.trim()?.lowercase(Locale.US).orEmpty()
             val selectedParents = selectedPills.filter { (cat.affiliationHierarchy[it]?.isNotEmpty()) == true }
             val candidates = ArrayList<String>()
+            fun isMilitaryPill(v: String): Boolean =
+                v.trim().equals("Military", ignoreCase = true) ||
+                    KokohoReportCatalog.isMilitarySelected(cat, listOf(v))
             fun pushCand(v: String) {
+                if (!hasIntel && isMilitaryPill(v)) return
                 if (v !in selectedPills && v !in candidates) candidates += v
             }
             if (selectedParents.isNotEmpty()) {
-                selectedParents.forEach { p -> cat.affiliationHierarchy[p].orEmpty().forEach(::pushCand) }
+                selectedParents.forEach { p ->
+                    if (!hasIntel && isMilitaryPill(p)) return@forEach
+                    cat.affiliationHierarchy[p].orEmpty().forEach(::pushCand)
+                }
             } else {
                 for ((parent, kids) in cat.affiliationHierarchy) {
+                    if (!hasIntel && isMilitaryPill(parent)) continue
                     pushCand(parent)
                     if (q.isNotEmpty()) {
                         kids.filter { KokohoReportCatalog.matchesAffiliationQuery(it, q) }.forEach(::pushCand)
