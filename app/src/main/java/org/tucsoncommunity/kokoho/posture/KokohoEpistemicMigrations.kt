@@ -44,12 +44,56 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.mergeOrFindExistin
  */
 object KokohoEpistemicMigrations {
 
+    const val MIGRATION_V160_CACHE_RESET = "migration_v160_cache_reset_r1"
+
     fun ensureEpistemicRebuildMigrationIfDue(context: Context): Boolean {
         val app = context.applicationContext ?: context
         val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(app)
         if (prefs.getBoolean(MIGRATION_V1446_EPISTEMIC_REBUILD, false)) return false
         runEpistemicRebuildMigration(app)
         return true
+    }
+
+    /**
+     * One-time `1.6.0` local cache resync migration:
+     * Clears pre-`1.6.0` cached detection rows (`entities`, `evidence_catalog`,
+     * `location_sightings`, `emitter_relations`), resets Hub sync cursors & landed-air cache,
+     * and lets the next `/v1/trends?since_ms=0` pull repopulate clean post-`reconsider-v3`
+     * entities automatically. Strictly preserves seat enrollment/trust, whitelist, favorites,
+     * mutes, aliases, false alerts, user reports, stationary clutter, capture shots, settings,
+     * and locale.
+     */
+    @Synchronized
+    fun ensureV160CacheResyncIfDue(context: Context): Boolean {
+        val app = context.applicationContext ?: context
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(app)
+        if (prefs.getBoolean(MIGRATION_V160_CACHE_RESET, false)) return false
+        runV160CacheResyncMigration(app)
+        prefs.edit().putBoolean(MIGRATION_V160_CACHE_RESET, true).apply()
+        return true
+    }
+
+    @Synchronized
+    fun runV160CacheResyncMigration(context: Context) {
+        val app = context.applicationContext ?: context
+        KokohoEntityLedger.clearAll(app, synchronous = true)
+        KokohoSightingsStore.clearAll(app, synchronous = true)
+        KokohoDatabaseV2.clearSyncCursorsForCacheReset(app)
+        org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.clearCacheFile(app, "kokoho_landed_air")
+        localThreatCache.clear()
+        seenRemoteIdDroneMacs.clear()
+        spatialHistory.clear()
+        triangulationCache.clear()
+        coMovingState.clear()
+        lastHeardByLocalHardwareAtMs.clear()
+        priorPeakRssiByUuid.clear()
+        firstObsCoordsByUuid.clear()
+        settledGraphCoordsByUuid.clear()
+        peakCpaByUuid.clear()
+        KokohoGraphBridge.reset()
+        graphToPostureUuidMap.clear()
+        PostureAlertSubscriber.reset()
+        latestSnapshot = null
     }
 
     /**

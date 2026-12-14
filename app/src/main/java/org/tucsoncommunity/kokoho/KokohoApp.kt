@@ -142,6 +142,7 @@ class KokohoApp : Application() {
         if (!isRobolectric) {
             appScope.launch(Dispatchers.IO) {
                 runCatching { org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.ensureEpistemicRebuildMigrationIfDue(this@KokohoApp) }
+                runCatching { org.tucsoncommunity.kokoho.posture.KokohoEpistemicMigrations.ensureV160CacheResyncIfDue(this@KokohoApp) }
             }
         }
         org.tucsoncommunity.kokoho.ui.DeviceFilter.excludeAirTags = org.tucsoncommunity.kokoho.util.Prefs.excludeAirTags(this)

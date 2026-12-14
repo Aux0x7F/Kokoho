@@ -140,6 +140,15 @@ object KokohoPrefsStore {
         }
     }
 
+    /** Clears a non-auth cache SharedPreferences file (for example `kokoho_landed_air`). */
+    fun clearCacheFile(context: Context, fileName: String) {
+        if (fileName == TRUST_PREFS || fileName == SETTINGS_PREFS) return
+        val app = context.applicationContext ?: context
+        runCatching {
+            app.getSharedPreferences(fileName, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
     fun isInternalMigrationKey(key: String): Boolean =
         key == KEY_MIGRATED_TRUST_V1 || key == KEY_MIGRATED_SETTINGS_V1
 

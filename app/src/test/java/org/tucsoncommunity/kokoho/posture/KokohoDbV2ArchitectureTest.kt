@@ -337,4 +337,60 @@ class KokohoDbV2ArchitectureTest {
         )
         assertTrue("Live located entity present on Monitor and Map must alert", liveAction.shouldAlert)
     }
+
+    @Test
+    fun v160OneTimeCacheResyncClearsStaleDetectionsWhilePreservingUserStateAndIsIdempotent() {
+        val now = 1_797_200_000_000L
+        val prefs = org.tucsoncommunity.kokoho.storage.KokohoPrefsStore.settings(ctx)
+        prefs.edit().remove(KokohoEpistemicMigrations.MIGRATION_V160_CACHE_RESET).commit()
+
+        // Seed stale pre-1.6.0 detection, sync cursor, landed-air cache, and user-owned prefs
+        val staleThreat = EvaluatedThreat(
+            uuid = "stale-pre160-uuid",
+            trackUuid = "stale-pre160-uuid",
+            agency = KokohoAgency.DHS_AMO,
+            label = "Stale Pre-1.6.0 Detection",
+            posture = PostureColor.ORANGE,
+            overallConfidence = 80,
+            classificationConfidence = 80,
+            spatialConfidence = 40,
+            estimatedDistanceM = 120,
+            uncertaintyRadiusM = 299,
+            bearingDeg = null,
+            closingVelocityMps = null,
+            recurrenceSummary = "Stale",
+            evidenceSources = emptyList(),
+            updatedAtMs = now,
+            lat = 32.2373,
+            lon = -110.89085
+        )
+        KokohoEntityLedger.upsertBatch(ctx, listOf(staleThreat), nowMs = now)
+        KokohoDatabaseV2.writeMeta(ctx, "hub_full_catalog_revision_public", "12", now)
+        KokohoDatabaseV2.writeMeta(ctx, "trends_cursor_ms_2_0_public", now.toString(), now)
+        ctx.getSharedPreferences("kokoho_landed_air", android.content.Context.MODE_PRIVATE)
+            .edit().putString("N12345", "cached").commit()
+
+        // User-owned state that MUST survive
+        KokohoDatabaseV2.addWhitelist(ctx, org.tucsoncommunity.kokoho.data.WhitelistEntity("AA:BB:CC:11:22:33", "mine"), synchronous = true)
+        KokohoDatabaseV2.setFavorite(ctx, "DD:EE:FF:44:55:66", true, synchronous = true)
+        KokohoDatabaseV2.setAlias(ctx, "DD:EE:FF:44:55:66", "My Unit", synchronous = true)
+
+        assertTrue("First call must run the 1.6.0 cache reset", KokohoEpistemicMigrations.ensureV160CacheResyncIfDue(ctx))
+        assertTrue("Stale entities must be purged", KokohoEntityLedger.snapshotMemoryMirror(ctx).isEmpty())
+        assertTrue("Persisted entities table must be purged", KokohoDatabaseV2.intentionalDetectionRows(ctx).isEmpty())
+        assertEquals("Catalog revision cursor must be cleared", null, KokohoDatabaseV2.readMeta(ctx, "hub_full_catalog_revision_public"))
+        assertEquals("Trends cursor must be cleared", null, KokohoDatabaseV2.readMeta(ctx, "trends_cursor_ms_2_0_public"))
+        assertTrue(
+            "Landed air cache must be cleared",
+            ctx.getSharedPreferences("kokoho_landed_air", android.content.Context.MODE_PRIVATE).all.isEmpty()
+        )
+        assertTrue("Whitelist must be preserved", KokohoDatabaseV2.isWhitelistedInTable("AA:BB:CC:11:22:33"))
+        assertTrue("Favorites must be preserved", "DD:EE:FF:44:55:66" in KokohoDatabaseV2.getFavorites(ctx))
+        assertEquals("Aliases must be preserved", "My Unit", KokohoDatabaseV2.getAliases(ctx)["DD:EE:FF:44:55:66"])
+
+        // Re-seed after migration and ensure second call is a strict no-op
+        KokohoEntityLedger.upsertBatch(ctx, listOf(staleThreat.copy(uuid = "fresh-post160-uuid")), nowMs = now + 1000L)
+        assertFalse("Second call must be idempotent no-op", KokohoEpistemicMigrations.ensureV160CacheResyncIfDue(ctx))
+        assertEquals(1, KokohoEntityLedger.snapshotMemoryMirror(ctx).size)
+    }
 }

@@ -415,6 +415,22 @@ object KokohoDatabaseV2 {
         runCatching { writeSchemaMeta(opened, key, value, nowMs) }
     }
 
+    /**
+     * Resets Hub sync cursors and catalog revision markers in `schema_meta` so the next Hub
+     * sync executes a complete `since_ms=0` authoritative pull. Leaves all user-owned tables
+     * (`entity_mutes_watches`, `user_reports`, `stationary_clutter`, `capture_shots`) untouched.
+     */
+    fun clearSyncCursorsForCacheReset(context: Context) {
+        val opened = getDatabase(context) ?: return
+        runCatching {
+            opened.delete(
+                "schema_meta",
+                "meta_key LIKE ? OR meta_key LIKE ?",
+                arrayOf("hub_full_catalog_revision_%", "trends_cursor_ms_%")
+            )
+        }
+    }
+
     private fun readSchemaMeta(v2Db: SQLiteDatabase, key: String): String? = runCatching {
         v2Db.rawQuery("SELECT meta_value FROM schema_meta WHERE meta_key = ?", arrayOf(key)).use { c ->
             if (c.moveToFirst()) c.getString(0) else null
