@@ -45,6 +45,7 @@ object KokohoRootMenuBuilder {
     const val ENTRY_WEB_AUTH = "web_auth"
     const val ENTRY_BACK_SYNC = "back_sync"
     const val ENTRY_SETTINGS = "settings"
+    const val ENTRY_GUIDE = "guide"
     const val ENTRY_BUG_REPORT = "bug_report"
 
     data class RootMenuEntry(
@@ -132,6 +133,17 @@ object KokohoRootMenuBuilder {
             onClick = {
                 onBeforeNavigate?.invoke()
                 activity.startActivity(Intent(activity, SettingsActivity::class.java))
+            }
+        )
+
+        entries += RootMenuEntry(
+            id = ENTRY_GUIDE,
+            iconKind = KokohoJourneyUi.VectorIconKind.GUIDE_BOOK,
+            label = "Guide",
+            tag = "nav_menu_guide",
+            onClick = {
+                onBeforeNavigate?.invoke()
+                DeviceTrustManager.openAuthenticatedWebPage(activity, "/guide")
             }
         )
 

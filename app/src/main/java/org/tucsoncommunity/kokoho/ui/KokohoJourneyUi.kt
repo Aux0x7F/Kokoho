@@ -846,6 +846,7 @@ object KokohoJourneyUi {
         WIFI_SIGNAL,
         TOOLBOX,
         GEAR_SETTINGS,
+        GUIDE_BOOK,
         BUG_REPORT,
         QR_SCAN,
         BACK_SYNC,
@@ -1070,6 +1071,24 @@ object KokohoJourneyUi {
                 VectorIconKind.GEAR_SETTINGS -> {
                     canvas.drawCircle(cx, cy, w * 0.15f, paint)
                     canvas.drawCircle(cx, cy, w * 0.30f, paint)
+                }
+                VectorIconKind.GUIDE_BOOK -> {
+                    // Open book: two arched leaves joined along the center spine
+                    val leftLeaf = Path().apply {
+                        moveTo(cx, t + h * 0.28f)
+                        quadTo(l + w * 0.32f, t + h * 0.20f, l + w * 0.16f, t + h * 0.26f)
+                        lineTo(l + w * 0.16f, t + h * 0.74f)
+                        quadTo(l + w * 0.32f, t + h * 0.68f, cx, t + h * 0.76f)
+                    }
+                    val rightLeaf = Path().apply {
+                        moveTo(cx, t + h * 0.28f)
+                        quadTo(l + w * 0.68f, t + h * 0.20f, l + w * 0.84f, t + h * 0.26f)
+                        lineTo(l + w * 0.84f, t + h * 0.74f)
+                        quadTo(l + w * 0.68f, t + h * 0.68f, cx, t + h * 0.76f)
+                    }
+                    canvas.drawPath(leftLeaf, paint)
+                    canvas.drawPath(rightLeaf, paint)
+                    canvas.drawLine(cx, t + h * 0.28f, cx, t + h * 0.76f, paint)
                 }
                 VectorIconKind.BUG_REPORT -> {
                     // Oval carapace + head arc + center split + 3 leg pairs

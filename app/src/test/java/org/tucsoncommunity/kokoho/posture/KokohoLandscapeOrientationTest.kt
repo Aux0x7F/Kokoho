@@ -156,6 +156,12 @@ class KokohoLandscapeOrientationTest {
             assertEquals("Menu ^", views.landscapeRail.navMenuToggleButton.text.toString())
 
             val canonicalEntries = KokohoJourneyUi.buildRootMenuEntries(activity, onFiltersChanged = {})
+            val canonicalIds = canonicalEntries.map { it.id }
+            val settingsIdx = canonicalIds.indexOf(KokohoRootMenuBuilder.ENTRY_SETTINGS)
+            val guideIdx = canonicalIds.indexOf(KokohoRootMenuBuilder.ENTRY_GUIDE)
+            val bugIdx = canonicalIds.indexOf(KokohoRootMenuBuilder.ENTRY_BUG_REPORT)
+            assertTrue("Guide entry must appear immediately below Settings", settingsIdx >= 0 && guideIdx == settingsIdx + 1)
+            assertTrue("Guide entry must appear immediately above Bug Report", bugIdx == guideIdx + 1)
             assertEquals(
                 "Landscape inline menu items must match single-source RootMenuEntries 1:1",
                 canonicalEntries.map { it.label },

@@ -128,6 +128,7 @@ object KokohoLocale {
         "Filters" to "Filtros",
         "Utilities" to "Utilidades",
         "Settings" to "Ajustes",
+        "Guide" to "Guia",
         "Monitoring" to "Vigilando",
         "Local Private" to "Privado Local",
         "Monitoring · Local Private" to "Vigilando · Privado Local",

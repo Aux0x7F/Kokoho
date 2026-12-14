@@ -524,7 +524,7 @@ class KokohoViews(
         }
 
         postureHeadline = TextView(activity).apply {
-            text = "Area clear"
+            text = "No detections nearby"
             textSize = 36f
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -1677,7 +1677,7 @@ class KokohoViews(
                 postureBadge.setOnClickListener(null)
                 postureBadge.visibility = View.GONE
             }
-            postureHeadline.text = KokohoLocale.t(activity, "Area clear", "Zona despejada")
+            postureHeadline.text = KokohoLocale.t(activity, "No detections nearby", "Sin detecciones cercanas")
             postureHeadline.visibility = View.VISIBLE
             postureHeadline.setOnClickListener(null)
             postureDistance.text = ""

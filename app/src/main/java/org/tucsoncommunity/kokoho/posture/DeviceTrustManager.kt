@@ -1534,6 +1534,105 @@ object DeviceTrustManager {
         }.getOrElse { Triple(false, 0, "") }
     }
 
+    /**
+     * Resolves a browser URL for a same-origin Hub page (default `/guide`).
+     *
+     * When the device holds an enrolled seat, performs a signed `POST /v1/auth/web-handoff`
+     * to mint a single-use, 30-second RAM-only redirect (`/auth/handoff?h=<nonce>`) that sets
+     * the standard `kokoho_hub_sess` browser cookie and lands directly on [targetPath].
+     * Unseated devices (or offline/fallback states) open `$base$cleanTarget` directly.
+     */
+    fun openAuthenticatedWebPage(
+        activity: androidx.appcompat.app.AppCompatActivity,
+        targetPath: String = "/guide"
+    ) {
+        val app = activity.applicationContext ?: activity
+        val cleanTarget = targetPath.trim().takeIf { it.startsWith("/") && !it.startsWith("//") } ?: "/guide"
+        val base = KokohoHubClient.hubUrl(app).trimEnd('/')
+        val directUrl = "$base$cleanTarget"
+
+        fun launchBrowser(url: String) {
+            if (activity.isFinishing || activity.isDestroyed) return
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                runCatching {
+                    activity.startActivity(
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url)
+                        )
+                    )
+                }
+            }
+        }
+
+        if (!isEnrolled(app)) {
+            launchBrowser(directUrl)
+            return
+        }
+
+        inFlightIoCount.incrementAndGet()
+        scope.launch {
+            val resolvedUrl = try {
+                val url = URL("$base/v1/auth/web-handoff")
+                val blockedInTest = android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true &&
+                    url.host != "127.0.0.1" && url.host != "localhost"
+                if (blockedInTest) {
+                    directUrl
+                } else {
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    try {
+                        val tag = attachSignedHeadersWithTag(app, conn)
+                        if (tag == null) {
+                            directUrl
+                        } else {
+                            val bodyBytes = gson.toJson(mapOf("target" to cleanTarget)).toByteArray(Charsets.UTF_8)
+                            conn.outputStream.use { it.write(bodyBytes) }
+                            val code = conn.responseCode
+                            val seatHdr = conn.getHeaderField("x-kokoho-seat-status")
+                            if (code in 200..299) {
+                                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                                val json = org.json.JSONObject(text)
+                                val handoffPath = json.optString("handoff_url", "").trim()
+                                if (handoffPath.startsWith("/auth/handoff?h=")) {
+                                    "$base$handoffPath"
+                                } else {
+                                    directUrl
+                                }
+                            } else {
+                                val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }
+                                    .getOrNull()
+                                    .orEmpty()
+                                inspectResponseForRevocationIfCurrent(
+                                    context = app,
+                                    httpCode = code,
+                                    seatStatusHeader = seatHdr,
+                                    errorBody = err,
+                                    expectedEpoch = tag.epoch,
+                                    expectedSeatId = tag.seatId
+                                )
+                                directUrl
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            } catch (_: Throwable) {
+                directUrl
+            } finally {
+                inFlightIoCount.decrementAndGet()
+            }
+            launchBrowser(resolvedUrl)
+        }
+    }
+
     fun grantWebSession(
         context: Context,
         challengeId: String,
