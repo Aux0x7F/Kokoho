@@ -340,6 +340,16 @@ object DeviceTrustManager {
         return target in enrolledRoles(context)
     }
 
+    /** True when the enrolled seat has Validator / Owner / legacy Admin approval authority. */
+    fun isValidator(context: Context): Boolean {
+        if (!isEnrolled(context)) return false
+        val roles = enrolledRoles(context)
+        return "OWNER" in roles || "VALIDATOR" in roles || "ADMIN" in roles
+    }
+
+    /** True when the device is enrolled as a seated Responder (or higher role). */
+    fun isResponder(context: Context): Boolean = isEnrolled(context)
+
     private val ELEVATED_ROLES = setOf(
         "OWNER",
         "ADMIN",

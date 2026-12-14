@@ -1310,10 +1310,17 @@ class DeviceDetailActivity : AppCompatActivity() {
         val explicitWeight = remoteDetails?.suspicionWeight
             ?: threat?.suspicionWeight
             ?: cachedEpistemic.second
-        val effectiveConfForBadge = threat?.combinedConfidence ?: witness?.confidencePct ?: 90
-        val derivedEpistemic = explicitEpistemic ?: when {
-            witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true) -> "EXONERATED"
+        val effectiveConfForBadge = when {
+            witness != null && witness.isSighting && witness.confidencePct > 0 -> witness.confidencePct.coerceIn(0, 100)
+            else -> threat?.combinedConfidence ?: witness?.confidencePct ?: 90
+        }
+        val derivedEpistemic = when {
+            witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true) && witness.isApproved -> "EXONERATED"
             witness != null && witness.isSighting && witness.isApproved -> "CONFIRMED"
+            witness != null && witness.isSighting -> {
+                if (explicitEpistemic == "CONFIRMED") "CONFIRMED" else "SUSPECTED"
+            }
+            explicitEpistemic != null -> explicitEpistemic
             (remoteDetails?.corroborationCount ?: threat?.evidenceSources?.size ?: 0) >= 2 &&
                 agency != KokohoAgency.UNKNOWN && agency != KokohoAgency.SUSPICIOUS -> "CORROBORATED"
             agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.UNKNOWN -> "SUSPECTED"
@@ -1406,8 +1413,12 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ?: trendSummary?.uncertaintyRadiusM?.toInt()?.takeIf { it > 0 }
                 ?: if (cachedTrack != null) 25 else 40
         )
-        val confPct = threat?.combinedConfidence ?: 90
-        val confirmedEvidence = threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
+        val confPct = when {
+            witness != null && witness.isSighting && witness.confidencePct > 0 -> witness.confidencePct.coerceIn(0, 100)
+            else -> threat?.combinedConfidence ?: 90
+        }
+        val confirmedEvidence = (witness != null && witness.isSighting && witness.isApproved) ||
+            threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
 
         val isStandaloneBleRadio = threat?.let { org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.isStandaloneBluetoothTacticalRadio(it) } == true ||
             graphEntity?.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
@@ -1533,13 +1544,27 @@ class DeviceDetailActivity : AppCompatActivity() {
             if (isStandaloneBleRadio) "Tactical Radio (Bluetooth)" else resolvedDerivedCard.whatResolution.ifBlank { "Equipped Vehicle" }
         )
 
-        val isUnconfirmedOrSuspicious = (witness == null || !witness.isSighting) && (
+        val hasAttributedSightingReport = witness != null && witness.isSighting &&
+            agency != KokohoAgency.UNKNOWN && agency != KokohoAgency.SUSPICIOUS
+        val isUnconfirmedOrSuspicious = !hasAttributedSightingReport && (witness == null || !witness.isSighting) && (
             agency == KokohoAgency.SUSPICIOUS ||
                 agency == KokohoAgency.UNKNOWN ||
                 resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) ||
                 !confirmedEvidence
             )
         val affiliationText = when {
+            hasAttributedSightingReport -> {
+                val dept = witness.department.trim()
+                val baseName = if (dept.isNotEmpty() &&
+                    !agency.fullName.contains(dept, ignoreCase = true) &&
+                    !agency.shortName.equals(dept, ignoreCase = true)
+                ) {
+                    "${agency.fullName} ($dept)"
+                } else {
+                    agency.fullName
+                }
+                if (witness.isApproved) baseName else "$baseName (Pending Review)"
+            }
             agency == KokohoAgency.SUSPICIOUS ||
                 agency == KokohoAgency.UNKNOWN ||
                 resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) -> "Unattributed · Suspicious"
@@ -1566,7 +1591,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val affValTv = TextView(this).apply {
-            text = if (savedFeedback != null) {
+            text = if (!hasAttributedSightingReport && savedFeedback != null) {
                 String.format(Locale.US, "%s (%+.1f)", affiliationText, savedFeedback.weight)
             } else {
                 affiliationText
@@ -1576,7 +1601,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         affValWrap.addView(affValTv)
-        if (isUnconfirmedOrSuspicious || savedFeedback != null) {
+        if (!hasAttributedSightingReport && (isUnconfirmedOrSuspicious || savedFeedback != null)) {
             val thumbsBubble = KokohoJourneyUi.buildThumbsSurveyBubbleButton(
                 context = this,
                 hasSavedFeedback = savedFeedback != null
@@ -1589,7 +1614,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                     lon = lon,
                     isAirborneHint = isAirOrTrack && !isDroneEntity,
                     isDroneHint = isDroneEntity,
-                    initialDerivedCard = resolvedDerivedCard
+                    initialDerivedCard = resolvedDerivedCard,
+                    initialObservedAtMs = updatedMs
                 ) {
                     renderCurrentNode()
                 }
@@ -1625,11 +1651,19 @@ class DeviceDetailActivity : AppCompatActivity() {
             return null
         }
 
-        val makeModelJoined = listOfNotNull(resolvedDerivedCard.derivedMake, resolvedDerivedCard.derivedModel)
+        val makeModelJoined = listOfNotNull(
+            witness?.vehicleMake?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedDerivedCard.derivedMake,
+            witness?.vehicleModel?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedDerivedCard.derivedModel
+        )
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(" ")
-        val primaryIdent = threat?.activePlate?.takeIf { it.isNotBlank() }
+        val witnessPlateIdent = witness?.plateNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { pn ->
+            val st = witness.plateState.trim().uppercase(Locale.US)
+            if (st.isNotEmpty()) "$st ${pn.uppercase(Locale.US)}" else pn.uppercase(Locale.US)
+        }
+        val primaryIdent = witnessPlateIdent
+            ?: threat?.activePlate?.takeIf { it.isNotBlank() }
             ?: graphEntity?.activePlate?.takeIf { it.isNotBlank() }
             ?: resolvedDerivedCard.derivedIdentifier?.takeIf { it.isNotBlank() }
             ?: facetVal("adsb:tail:")
@@ -1741,7 +1775,11 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         addKeyValueRow(derivedCardView, "Accuracy", accText)
         addKeyValueRow(derivedCardView, "Last Detected", ageText)
-        addKeyValueRow(derivedCardView, "Confidence", "$confPct% (${KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)})")
+        val confStatusLabel = when {
+            witness != null && witness.isSighting && !witness.isApproved -> "Pending Review"
+            else -> KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)
+        }
+        addKeyValueRow(derivedCardView, "Confidence", "$confPct% ($confStatusLabel)")
         val allCaps = (threat?.capabilities.orEmpty() + remoteDetails?.capabilities.orEmpty())
             .filter { cap ->
                 val l = cap.trim().lowercase(Locale.US)
@@ -1816,7 +1854,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                             lon,
                             isAirborneHint = isAirOrTrack && !isDroneEntity,
                             isDroneHint = isDroneEntity,
-                            initialDerivedCard = resolvedDerivedCard
+                            initialDerivedCard = resolvedDerivedCard,
+                            initialObservedAtMs = updatedMs
                         )
                     },
                     KokohoJourneyUi.SubjourneyMenuItem("Bug Report") {
@@ -1956,7 +1995,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                         ?.split('_')
                         ?.joinToString(" ") { it.replaceFirstChar { c -> c.uppercaseChar() } }
                     emitGlance("Profile", listOfNotNull(altGlance, phaseGlance).joinToString(" · "), derivedCardView)
-                    emitGlance("Attribution", matchSource ?: affiliationText, derivedCardView)
+                    emitGlance("Attribution", if (hasAttributedSightingReport) affiliationText else (matchSource ?: affiliationText), derivedCardView)
                 }
                 isDroneEntity -> {
                     emitGlance("Drone", highestTitle, derivedCardView)
@@ -3489,7 +3528,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         isAirborneHint: Boolean = false,
         isDroneHint: Boolean = false,
         isFacilityHint: Boolean = false,
-        initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null
+        initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null,
+        initialObservedAtMs: Long? = null
     ) {
         KokohoReportWizard.open(
             activity = this,
@@ -3502,6 +3542,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             isDroneHint = isDroneHint,
             isFacilityHint = isFacilityHint,
             initialDerivedCard = initialDerivedCard,
+            initialObservedAtMs = initialObservedAtMs,
             requestPickPhoto = { cb ->
                 pendingPhotoCallback = cb
                 pickPhotoLauncher.launch("image/*")
@@ -3513,6 +3554,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                     return@open
                 }
                 val newUuid = KokohoSignatures.normalizeEntityId(entityKey)
+                KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
                 if (breadcrumbStack.peek() is DetailNode.Entity && (breadcrumbStack.peek() as DetailNode.Entity).uuid == newUuid) {
                     renderCurrentNode()
                 } else {

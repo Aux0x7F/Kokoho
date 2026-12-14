@@ -260,6 +260,7 @@ internal object CaptureReelFusionBridge {
             initialCaptureCv = mergedCv,
             initialCaptureLos = los,
             initialCaptureMetadataJson = metaJson,
+            initialObservedAtMs = primary.capturedAtMs.takeIf { it >= 1_577_836_800_000L },
             allowFastSkipSubmit = true,
             onSubmitted = { onSubmitted() }
         )

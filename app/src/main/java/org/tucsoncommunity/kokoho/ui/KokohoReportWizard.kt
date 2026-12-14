@@ -1,5 +1,7 @@
 package org.tucsoncommunity.kokoho.ui
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -30,6 +32,9 @@ import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.posture.PanicAlertManager
 import org.tucsoncommunity.kokoho.posture.RecentSignalRingBuffer
 import org.tucsoncommunity.kokoho.posture.WitnessReportRecord
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -408,6 +413,7 @@ object KokohoReportWizard {
         isAirborneHint: Boolean = false,
         isDroneHint: Boolean = false,
         initialDerivedCard: org.tucsoncommunity.kokoho.posture.DerivedEntityCardInfo? = null,
+        initialObservedAtMs: Long? = null,
         onSaved: () -> Unit = {}
     ) {
         open(
@@ -420,6 +426,7 @@ object KokohoReportWizard {
             isAirborneHint = isAirborneHint,
             isDroneHint = isDroneHint,
             initialDerivedCard = initialDerivedCard,
+            initialObservedAtMs = initialObservedAtMs,
             onSubmitted = { onSaved() }
         )
     }
@@ -454,6 +461,7 @@ object KokohoReportWizard {
         initialCaptureCv: org.tucsoncommunity.kokoho.posture.CaptureCvAnalyzer.CaptureCvResult? = null,
         initialCaptureLos: org.tucsoncommunity.kokoho.posture.CaptureLosMatcher.LosCandidate? = null,
         initialCaptureMetadataJson: String? = null,
+        initialObservedAtMs: Long? = null,
         allowFastSkipSubmit: Boolean = false,
         onSubmitted: (entityKey: String) -> Unit
     ): android.app.Dialog {
@@ -1528,9 +1536,123 @@ object KokohoReportWizard {
         renderLocationSection()
 
         // ============================================================
-        // SECTION 4: ADDITIONAL DETAILS + PHOTOS
+        // SECTION 4: TIME (Defaults to detection time when adjusting; datetime picker on tap + Now button)
         // ============================================================
-        body.addView(makeSectionLabel(activity, t(activity, "4. Additional Details", "4. Detalles Adicionales")))
+        val minValidReportTsMs = 1_577_836_800_000L // 2020-01-01T00:00:00Z
+        val detectionDefaultTsMs: Long? = listOfNotNull<Long>(
+            initialObservedAtMs?.takeIf { it >= minValidReportTsMs },
+            threat?.updatedAtMs?.takeIf { it >= minValidReportTsMs },
+            trendSummary?.lastSeenMs?.takeIf { it >= minValidReportTsMs },
+            matchedAmbientAir?.updatedAtMs?.takeIf { it >= minValidReportTsMs },
+            existing?.updatedAtMs?.takeIf { it >= minValidReportTsMs }
+        ).firstOrNull()
+        val defaultedToDetectionTime = (existingEntityUuid != null || !panicId.isNullOrBlank()) && detectionDefaultTsMs != null
+        var selectedObservedAtMs = detectionDefaultTsMs ?: System.currentTimeMillis()
+        var timeManuallyChanged = false
+
+        body.addView(makeSectionLabel(activity, t(activity, "4. Time", "4. Hora")))
+        val timeFmt = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
+        val timeRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(activity, 4) }
+        }
+        lateinit var timeDisplayTv: TextView
+        lateinit var timeHintTv: TextView
+        fun refreshTimeUi() {
+            timeDisplayTv.text = timeFmt.format(Date(selectedObservedAtMs))
+            timeHintTv.text = if (defaultedToDetectionTime && !timeManuallyChanged) {
+                t(
+                    activity,
+                    "Defaulted to detection time (tap to adjust, or tap Now for current time).",
+                    "Hora original de deteccion (toca para ajustar, o toca Ahora para hora actual)."
+                )
+            } else {
+                t(
+                    activity,
+                    "Tap field to pick date and time, or tap Now for current time.",
+                    "Toca el campo para elegir fecha y hora, o toca Ahora para la hora actual."
+                )
+            }
+        }
+        timeDisplayTv = TextView(activity).apply {
+            tag = "wizard_time_display"
+            textSize = 14f
+            setTextColor(KokohoJourneyUi.inkPrimary(activity))
+            background = KokohoJourneyUi.pillDrawable(
+                activity,
+                KokohoJourneyUi.surfaceElevated(activity),
+                KokohoJourneyUi.borderStrong(activity),
+                radiusDp = 10
+            )
+            setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(activity, 8)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val cal = Calendar.getInstance().apply { timeInMillis = selectedObservedAtMs }
+                DatePickerDialog(
+                    activity,
+                    { _, year, month, dayOfMonth ->
+                        val pickedCal = Calendar.getInstance().apply {
+                            timeInMillis = selectedObservedAtMs
+                            set(Calendar.YEAR, year)
+                            set(Calendar.MONTH, month)
+                            set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        TimePickerDialog(
+                            activity,
+                            { _, hourOfDay, minute ->
+                                pickedCal.set(Calendar.HOUR_OF_DAY, hourOfDay)
+                                pickedCal.set(Calendar.MINUTE, minute)
+                                selectedObservedAtMs = pickedCal.timeInMillis
+                                timeManuallyChanged = true
+                                refreshTimeUi()
+                            },
+                            pickedCal.get(Calendar.HOUR_OF_DAY),
+                            pickedCal.get(Calendar.MINUTE),
+                            android.text.format.DateFormat.is24HourFormat(activity)
+                        ).show()
+                    },
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH),
+                    cal.get(Calendar.DAY_OF_MONTH)
+                ).show()
+            }
+        }
+        val nowTimeBtn = KokohoJourneyUi.secondaryActionButton(
+            activity,
+            t(activity, "Now", "Ahora")
+        ) {
+            selectedObservedAtMs = System.currentTimeMillis()
+            timeManuallyChanged = true
+            refreshTimeUi()
+        }.apply {
+            tag = "wizard_time_now_btn"
+        }
+        timeRow.addView(timeDisplayTv)
+        timeRow.addView(nowTimeBtn)
+        body.addView(timeRow)
+
+        timeHintTv = TextView(activity).apply {
+            textSize = 11.5f
+            setTextColor(KokohoJourneyUi.inkSecondary(activity))
+            setPadding(dp(activity, 2), 0, dp(activity, 2), dp(activity, 6))
+        }
+        body.addView(timeHintTv)
+        refreshTimeUi()
+
+        // ============================================================
+        // SECTION 5: ADDITIONAL DETAILS + PHOTOS
+        // ============================================================
+        body.addView(makeSectionLabel(activity, t(activity, "5. Additional Details", "5. Detalles Adicionales")))
         val notesInp = makeInput(
             activity,
             t(activity, "Details (direction of travel, markings, activity...)", "Detalles..."),
@@ -1702,6 +1824,8 @@ object KokohoReportWizard {
                 return@primaryActionButton
             }
 
+            val autoApproveOptionB = existingEntityUuid != null &&
+                (DeviceTrustManager.isValidator(activity) || DeviceTrustManager.isResponder(activity))
             val record = WitnessReportRecord(
                 targetKey = targetUuid,
                 entityUuid = existingEntityUuid?.let { KokohoSignatures.normalizeEntityId(it) },
@@ -1713,8 +1837,8 @@ object KokohoReportWizard {
                 notes = finalNotes,
                 photoDataUrl = attachedPhotos.firstOrNull(),
                 photoDataUrls = attachedPhotos.toList().takeIf { it.isNotEmpty() },
-                updatedAtMs = System.currentTimeMillis(),
-                status = "PENDING",
+                updatedAtMs = selectedObservedAtMs,
+                status = if (autoApproveOptionB) "APPROVED" else "PENDING",
                 reportKind = if (isFp) "FALSE_POSITIVE" else "SIGHTING",
                 subjectKind = subjectKind,
                 titleOrRole = if (subjectKind == "AGENT") agentRole.trim() else "",

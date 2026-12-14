@@ -47,9 +47,9 @@ import org.tucsoncommunity.kokoho.posture.KokohoSignatures.lookupVerifiedAgentTp
  * prefixing, capability badges, and ontological evidence descriptions.
  */
 object KokohoTitleFormatter {
-    /** True when a user or peer has submitted a report confirming this sighting (`reportKind` is `SIGHTING` or legacy `LE`). */
+    /** True when an APPROVED sighting report confirms this sighting (`reportKind` is `SIGHTING` or legacy `LE`). */
     fun hasConfirmingReport(witness: WitnessReportRecord?): Boolean =
-        witness != null && witness.isSighting
+        witness != null && witness.isSighting && witness.isApproved
 
     /**
      * True when either:

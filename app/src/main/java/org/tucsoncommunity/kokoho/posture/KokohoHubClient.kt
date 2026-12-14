@@ -326,6 +326,7 @@ object KokohoHubClient {
         @SerializedName("photo_data_urls") val photoDataUrls: List<String>? = null,
         @SerializedName("photo_thumb_urls") val photoThumbUrls: List<String>? = null,
         @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("observed_at_ms") val observedAtMs: Long? = null,
         val status: String = "PENDING",
         @SerializedName("report_kind") val reportKind: String = "SIGHTING",
         @SerializedName("confidence_pct") val confidencePct: Int = 85,
@@ -456,6 +457,7 @@ object KokohoHubClient {
         val uuid: String = "",
         @SerializedName("track_uuid") val trackUuid: String = "",
         @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("observed_at_ms") val observedAtMs: Long? = null,
         val confidence: RemoteConfidence = RemoteConfidence(),
         val location: RemoteLocation = RemoteLocation(),
         val classification: RemoteClassification = RemoteClassification(),
@@ -679,6 +681,7 @@ object KokohoHubClient {
         @SerializedName("upgraded_details") val upgradedDetails: String = "",
         @SerializedName("created_at_ms") val createdAtMs: Long = 0L,
         @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("observed_at_ms") val observedAtMs: Long? = null,
         @SerializedName("expires_at_ms") val expiresAtMs: Long = 0L
     )
 
@@ -2486,6 +2489,7 @@ object KokohoHubClient {
     private data class AmbientFlightsResponse(
         @SerializedName("server_time_ms") val serverTimeMs: Long = 0L,
         @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L,
+        @SerializedName("observed_at_ms") val observedAtMs: Long? = null,
         @SerializedName("count") val count: Int = 0,
         @SerializedName("aircraft") val aircraft: List<AmbientAircraftRecord>? = null
     )
@@ -2701,7 +2705,8 @@ object KokohoHubClient {
             photoDataUrls = allPhotos.takeIf { it.isNotEmpty() },
             photoThumbUrls = cleanThumbUrls.takeIf { it.isNotEmpty() },
             updatedAtMs = report.updatedAtMs,
-            status = "PENDING",
+            observedAtMs = report.updatedAtMs.takeIf { it >= 1_577_836_800_000L },
+            status = report.status.ifBlank { "PENDING" },
             reportKind = KokohoDatabaseV2.normalizeReportKindV2(report.reportKind),
             confidencePct = report.confidencePct,
             subjectKind = report.subjectKind,

@@ -617,8 +617,10 @@ object KokohoWitnessStore {
     fun saveWitnessReport(context: Context, report: WitnessReportRecord, syncRemote: Boolean = true) {
         ensureLoaded(context)
         val normKey = normalizeEntityId(report.targetKey)
-        val newStatus = if (syncRemote) "PENDING" else report.status.ifBlank { "APPROVED" }
-        val effectiveUpdatedAtMs = if (!syncRemote && report.updatedAtMs > 0L) {
+        val newStatus = report.status.trim().uppercase(java.util.Locale.US).takeIf {
+            it == "APPROVED" || it == "PENDING" || it == "REJECTED" || it == "EXONERATED"
+        } ?: if (syncRemote) "PENDING" else "APPROVED"
+        val effectiveUpdatedAtMs = if (report.updatedAtMs > 0L) {
             report.updatedAtMs
         } else {
             System.currentTimeMillis()
