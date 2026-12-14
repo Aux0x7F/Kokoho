@@ -987,10 +987,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             layer("$NAV_ROUTES-line", "line", NAV_ROUTES, filter = a("==", get("sel"), true), layout = routeLine,
                 paint = o("line-color" to NAV_ROUTE_COLOR, "line-width" to 7.0))
         ) + agencyHeatLayers + listOf(
-            // Flagged signal radius / centroid bubbles (cumulative overlap capped at <= 80% opacity so the basemap always reads through).
+            // Flagged signal radius / centroid bubbles (cumulative overlap capped at <= 80% opacity;
+            // agency-ranked via fill-sort-key / line-sort-key so higher-priority agencies like ICE render above TPD).
             layer("$PRECISION-fill", "fill", PRECISION, filter = a("!=", get("droneDome"), true),
+                layout = o("fill-sort-key" to a("coalesce", get("sortKey"), 0)),
                 paint = o("fill-color" to color, "fill-opacity" to get("fillOpacity"))),
             layer("$PRECISION-line", "line", PRECISION, filter = a("!=", get("droneDome"), true),
+                layout = o("line-sort-key" to a("coalesce", get("sortKey"), 0)),
                 paint = o("line-color" to color, "line-width" to 2.4, "line-opacity" to get("lineOpacity"))),
             // Sliding distance-accuracy travel ribbons (3-lane roadway width max + terminal heading chevron).
             layer("$TRAVEL_CORRIDORS-fill", "fill", TRAVEL_CORRIDORS,
@@ -1170,11 +1173,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "isFacility" to isFacPin
             )
         })
-        val circlePins = shown.filter { it.radiusM != null && it.radiusM > 0.0 } +
-            extraCircles.filter { it.radiusM != null && it.radiusM > 0.0 }
+        val circlePins = (shown.filter { it.radiusM != null && it.radiusM > 0.0 } +
+            extraCircles.filter { it.radiusM != null && it.radiusM > 0.0 })
+            .sortedBy { p -> circlePinSortKey(p) }
         val streetZoom = map.camera.zoom >= 15.0
         set(PRECISION, circlePins.map { p ->
             val pRad = p.radiusM!!
+            val pSortKey = circlePinSortKey(p)
             var overlapCount = 0
             for (q in circlePins) {
                 val qRad = q.radiusM ?: continue
@@ -1206,9 +1211,22 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 "opacity" to p.opacity,
                 "fillOpacity" to fillOpacity,
                 "lineOpacity" to lineOpacity,
+                "sortKey" to pSortKey,
                 "droneDome" to p.isDroneDome
             )
         })
+    }
+
+    private fun circlePinSortKey(p: MapPin): Int {
+        val memberRank = p.groupMembers.minOfOrNull { it.agency.priorityRank }
+        val agencyRank = memberRank
+            ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.entries
+                .firstOrNull { it.id.equals(p.agencyId, ignoreCase = true) }
+                ?.priorityRank
+            ?: 10
+        val clampedRank = agencyRank.coerceIn(1, 99)
+        val clampedRad = (p.radiusM?.toInt() ?: 0).coerceIn(0, 9999)
+        return (100 - clampedRank) * 10000 - clampedRad
     }
 
     /** Draws a single drone's operator pin and tether line on detail views (clears when opLat/opLon are null). */
@@ -3357,6 +3375,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             if (selectOrOpenAirborneUuid(trackEntityUuid, tapLat, tapLon, me)) return
         }
         val bubblePins = precisionHits.distinct().mapNotNull { pins[it] }
+            .sortedByDescending { circlePinSortKey(it) }
         if (bubblePins.isNotEmpty()) {
             val allFacilities = bubblePins.flatMap { it.groupFacilities }.distinctBy { it.id }
             val allMembers = bubblePins.flatMap { it.groupMembers }.distinctBy { it.uuid }
