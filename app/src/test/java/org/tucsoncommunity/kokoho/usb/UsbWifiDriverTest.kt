@@ -133,10 +133,17 @@ class UsbWifiDriverTest {
         val t = MonitorFrames()
         val b = beacon("c0:94:35:fc:65:48", "Alaindion", 3 to byteArrayOf(1))
         t.frame(b, 0, b.size, 1, rssi = null, now = 0)
-        assertEquals(MonitorFrames.NOMINAL_RSSI, t.drain(0, 5000).single().rssi) // nothing measured yet
-        t.frame(b, 0, b.size, 1, rssi = -82, now = 100)                            // the first real reading wins at once
+        val unmeasured = t.drain(0, 5000).single()
+        assertFalse("Unmeasured frame must set rssiMeasured=false", unmeasured.rssiMeasured)
+        assertNull("Unmeasured frame must expose null measuredRssi", unmeasured.measuredRssi)
+        assertEquals(MonitorFrames.UNMEASURED_RSSI, unmeasured.rssi)
+        assertEquals("Alaindion", unmeasured.ssid) // MAC/SSID presence still registered
+        t.frame(b, 0, b.size, 1, rssi = -82, now = 100) // the first real reading wins at once
         t.frame(b, 0, b.size, 1, rssi = null, now = 200)
-        assertEquals(-82, t.drain(200, 5000).single().rssi)
+        val measured = t.drain(200, 5000).single()
+        assertTrue(measured.rssiMeasured)
+        assertEquals(-82, measured.rssi)
+        assertEquals(-82, measured.measuredRssi)
     }
 
     @Test
@@ -182,7 +189,10 @@ class UsbWifiDriverTest {
         val out = t.drain(System.currentTimeMillis(), 60_000).associateBy { it.mac }
         assertEquals(setOf("00:30:44:11:22:33", "da:a1:19:00:00:01"), out.keys)
         assertEquals(-58, out.getValue("00:30:44:11:22:33").rssi) // strongest path from the PHY status
-        assertEquals(-60, out.getValue("da:a1:19:00:00:01").rssi) // no PHY status: nominal
+        val unmeasuredProbe = out.getValue("da:a1:19:00:00:01")
+        assertFalse(unmeasuredProbe.rssiMeasured) // no PHY status: unmeasured (never synthetic -60)
+        assertNull(unmeasuredProbe.measuredRssi)
+        assertEquals(MonitorFrames.UNMEASURED_RSSI, unmeasuredProbe.rssi)
     }
 
     @Test

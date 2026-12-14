@@ -503,7 +503,7 @@ object KokohoPostureQuery {
                 )
                 continue
             }
-            val wrIsAir = wr.subjectKind.equals("AIRCRAFT", ignoreCase = true)
+            val wrIsAir = KokohoEntityLedger.isAircraftWitnessRecord(wr)
             val pointEntity = EvaluatedThreat(
                 uuid = wrUuid,
                 trackUuid = wrUuid,

@@ -246,11 +246,12 @@ object KokohoTitleFormatter {
                 }
             } else {
                 val ag = (witnessAg ?: threat.agency).friendlyLabel
+                val treatAsAircraft = threat.isAircraft || KokohoEntityLedger.isAircraftWitnessRecord(witness)
                 val subjectText = when {
                     witness.agentName.isNotBlank() && witness.badgeNumber.isNotBlank() -> "${witness.agentName} (#${witness.badgeNumber.removePrefix("#")})"
                     witness.agentName.isNotBlank() -> witness.agentName
-                    witness.vehicleNumber.isNotBlank() -> if (threat.isAircraft) witness.vehicleNumber.removePrefix("#") else "Veh #${witness.vehicleNumber.removePrefix("#")}"
-                    witness.plateNumber.isNotBlank() -> if (threat.isAircraft) witness.plateNumber else "Plate ${witness.plateNumber}"
+                    witness.vehicleNumber.isNotBlank() -> if (treatAsAircraft) witness.vehicleNumber.removePrefix("#") else "Veh #${witness.vehicleNumber.removePrefix("#")}"
+                    witness.plateNumber.isNotBlank() -> if (treatAsAircraft) witness.plateNumber else "Plate ${witness.plateNumber}"
                     witness.accessoryKind.isNotBlank() -> witness.accessoryKind
                     witness.badgeNumber.isNotBlank() -> "Badge #${witness.badgeNumber.removePrefix("#")}"
                     else -> ""

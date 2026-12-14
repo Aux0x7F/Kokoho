@@ -144,9 +144,7 @@ object KokohoThreatFusionHelpers {
                     val mac = KokohoSignatures.normalizeMac(t.substringAfter("hw:mac:").substringAfter("HW:MAC:"))
                     if (mac.length == 17 && mac.count { it == ':' } == 5) {
                         out += "hw:mac:${KokohoSignatures.routerRadioGroupKey(mac)}"
-                        if (KokohoSignatures.isCompanionKitDevice(mac, null, null)) {
-                            out += "kitmac:$mac"
-                        }
+                        out += "kitmac:$mac"
                     }
                 }
                 t.startsWith("hw:kit:tpms:", ignoreCase = true) || t.startsWith("tpms:", ignoreCase = true) -> {
@@ -163,6 +161,12 @@ object KokohoThreatFusionHelpers {
                         out += "kitmac:$mac"
                     } else if (idPart.isNotEmpty()) {
                         out += "hw:kit:$kind:${idPart.uppercase(Locale.US)}"
+                    }
+                }
+                t.length == 17 && t.count { it == ':' } == 5 -> {
+                    val mac = KokohoSignatures.normalizeMac(t)
+                    if (mac.length == 17 && mac.count { it == ':' } == 5) {
+                        out += "kitmac:$mac"
                     }
                 }
                 t.startsWith("uas:id:", ignoreCase = true) ||

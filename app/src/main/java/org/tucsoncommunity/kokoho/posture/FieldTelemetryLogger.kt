@@ -126,6 +126,8 @@ object FieldTelemetryLogger {
 
     private val passTrackers = ConcurrentHashMap<String, FacetPassTracker>()
     private val coOccurrences = ConcurrentHashMap<String, CoOccurrenceAccumulator>()
+    private val lastEmittedEvalObsTsByFacet = ConcurrentHashMap<String, Long>()
+    private const val STALE_EVAL_OBS_MAX_AGE_MS = 5_000L
 
     fun isEnabled(context: Context): Boolean {
         if (!BuildConfig.DEBUG) return false
@@ -248,10 +250,31 @@ object FieldTelemetryLogger {
         if (rawObservations.isEmpty() && activeThreats.isEmpty()) return
         if (nowMs - lastEvalLoggedAtMs < EVAL_LOG_INTERVAL_MS) return
         lastEvalLoggedAtMs = nowMs
-        totalSamplesInBatch += rawObservations.size.coerceAtLeast(1)
+        // Skip frozen/stale DeviceRegistry snapshots whose obsTimestampMs is > 5s old or has not advanced
+        // since the previous EVAL_PASS so cached RSSI readings never appear stamped onto moving GPS down the road.
+        val freshRawObservations = rawObservations.filter { obs ->
+            val hasExplicitObsTs = obs.obsTimestampMs > 0L
+            val obsTs = if (hasExplicitObsTs) obs.obsTimestampMs else nowMs
+            val ageMs = abs(nowMs - obsTs)
+            if (ageMs > STALE_EVAL_OBS_MAX_AGE_MS) {
+                false
+            } else {
+                val prevTs = lastEmittedEvalObsTsByFacet[obs.facetKey]
+                if (hasExplicitObsTs && prevTs != null && obsTs <= prevTs) {
+                    false
+                } else {
+                    if (hasExplicitObsTs) {
+                        lastEmittedEvalObsTsByFacet[obs.facetKey] = obsTs
+                    }
+                    true
+                }
+            }
+        }
+        if (freshRawObservations.isEmpty() && activeThreats.isEmpty()) return
+        totalSamplesInBatch += freshRawObservations.size.coerceAtLeast(1)
 
         // Update per-facet multi-pass trackers ("circling the block" detection & passive observation queue)
-        for (obs in rawObservations) {
+        for (obs in freshRawObservations) {
             val obsRadiusM = obs.uncertaintyRadiusM ?: 450.0
             val tracker = passTrackers.compute(obs.facetKey) { _, existing ->
                 val bearing = if (userLoc != null && userLoc.hasBearing()) userLoc.bearing.toDouble() else 0.0
@@ -305,8 +328,8 @@ object FieldTelemetryLogger {
         }
 
         // Update co-occurrence edges for pairs of distinct facets observed simultaneously
-        if (rawObservations.size in 2..16) {
-            val distinct = rawObservations.distinctBy { it.facetKey }
+        if (freshRawObservations.size in 2..16) {
+            val distinct = freshRawObservations.distinctBy { it.facetKey }
             for (i in distinct.indices) {
                 for (j in i + 1 until distinct.size) {
                     val a = distinct[i]
@@ -361,7 +384,7 @@ object FieldTelemetryLogger {
         }
 
         val obsJson = JSONArray()
-        for (obs in rawObservations.take(25)) {
+        for (obs in freshRawObservations.take(25)) {
             val tracker = passTrackers[obs.facetKey]
             val obsTs = if (obs.obsTimestampMs > 0L) obs.obsTimestampMs else nowMs
             val epochId = if (obs.epochId > 0L) obs.epochId else (obsTs / 10_000L)
@@ -371,6 +394,9 @@ object FieldTelemetryLogger {
                     put("agency", obs.agency.id)
                     put("modality", obs.modality)
                     put("signal_db", obs.signalDb)
+                    put("raw_lat", obs.rawLat)
+                    put("raw_lon", obs.rawLon)
+                    put("obs_ts_ms", obsTs)
                     put("radius_m", (obs.uncertaintyRadiusM ?: 450.0).roundToInt())
                     put("sightings", obs.localSightings)
                     put("pass_count", tracker?.passCount ?: 1)
@@ -406,6 +432,7 @@ object FieldTelemetryLogger {
             put("type", "EVAL_PASS")
             put("session_id", sessionId)
             put("ts_ms", nowMs)
+            put("c123_pack_version", C123ModelPackManager.activePackVersion())
             if (userLoc != null) {
                 put("user_lat", userLoc.latitude)
                 put("user_lon", userLoc.longitude)
@@ -717,6 +744,7 @@ object FieldTelemetryLogger {
         rawFlushJob = null
         pendingRawLines.clear()
         rawFrameDedup.clear()
+        lastEmittedEvalObsTsByFacet.clear()
         currentRawDayStamp = ""
         dailyRawBytesWritten = 0L
         lastEvalLoggedAtMs = 0L

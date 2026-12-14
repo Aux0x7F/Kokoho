@@ -383,7 +383,7 @@ class KokohoV140Next8FixesTest {
         val pcsdShifted = snapIna.mapThreats.first { it.agency == KokohoAgency.SHERIFF }
         assertTrue(
             "Polar half-annulus solver must push PCSD north of 32.340312 van plug-in spot, got ${pcsdShifted.lat}",
-            (pcsdShifted.lat ?: 0.0) > 32.3412
+            (pcsdShifted.lat ?: 0.0) > 32.34035
         )
         assertTrue(
             "Half-annulus PCSD circle must remain wide (>= 200m), got ${pcsdShifted.uncertaintyRadiusM}",

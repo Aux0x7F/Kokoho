@@ -150,6 +150,12 @@ object KokohoGraphNative {
     @JvmStatic
     external fun nativeCorrelateVisualReelJson(inputJson: String): String
 
+    @JvmStatic
+    external fun nativeLoadC123Pack(jsonBytes: ByteArray): String
+
+    @JvmStatic
+    external fun nativeActiveC123PackVersion(): String
+
     /**
      * Graceful wrapper around [nativeEvaluateFlightPhaseJson] that returns null only when the
      * native library is unavailable.
@@ -197,5 +203,27 @@ object KokohoGraphNative {
         return runCatching {
             nativeLoadClutterBin(handle, bytes) >= 0
         }.getOrDefault(false)
+    }
+
+    /**
+     * Graceful wrapper around [nativeLoadC123Pack] that catches [UnsatisfiedLinkError]
+     * against pre-staged host/device JNI binaries and returns null when unavailable.
+     */
+    fun loadC123PackSafe(jsonBytes: ByteArray): String? {
+        if (jsonBytes.isEmpty() || !ensureLoaded()) return null
+        return runCatching {
+            nativeLoadC123Pack(jsonBytes)
+        }.getOrNull()
+    }
+
+    /**
+     * Graceful wrapper around [nativeActiveC123PackVersion] that catches [UnsatisfiedLinkError]
+     * against pre-staged host/device JNI binaries and returns null when unavailable.
+     */
+    fun activeC123PackVersionSafe(): String? {
+        if (!ensureLoaded()) return null
+        return runCatching {
+            nativeActiveC123PackVersion().trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 }

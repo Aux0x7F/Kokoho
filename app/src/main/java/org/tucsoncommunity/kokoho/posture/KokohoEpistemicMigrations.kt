@@ -556,13 +556,14 @@ object KokohoEpistemicMigrations {
                         isValidatorConfirmed = wr.status.equals("APPROVED", ignoreCase = true)
                     )
                 } else {
+                    val wrIsAir = KokohoEntityLedger.isAircraftWitnessRecord(wr)
                     replayObs += KokohoGraphBridge.Observation(
                         timestampMs = wrTs,
                         emitterKey = canonW,
                         emitterKind = KokohoGraphBridge.EmitterKind.WITNESS_REPORT,
                         lat = wr.lat,
                         lon = wr.lon,
-                        claimedWhat = wr.subjectKind.ifBlank { "VEHICLE" },
+                        claimedWhat = if (wrIsAir) "AIRCRAFT" else wr.subjectKind.ifBlank { "VEHICLE" },
                         exactAgencyCode = exactAg,
                         exactUnitId = wr.vehicleNumber.takeIf { it.isNotBlank() },
                         makeModel = makeModel,

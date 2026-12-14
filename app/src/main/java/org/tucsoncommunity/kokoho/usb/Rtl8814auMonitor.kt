@@ -293,16 +293,36 @@ class Rtl8814auMonitor {
 
     companion object {
 
+        /**
+         * RTL8814A CCK RSSI from the AGC byte's LNA (bits 7..5) and VGA (bits 4..0) gain indices.
+         *
+         * Follows the Linux mainline `rtw8814a_cck_rx_pwr` and Realtek `phydm_cck_rssi_8814a`
+         * curve on the four primary hardware CCK LNA stages (`7 -> -38`, `5 -> -28`, `3 -> -8`,
+         * `2 -> -1`) and monotonically interpolates intermediate stages (`6 -> -32`, `4 -> -16`,
+         * `1 -> 12`, `0 -> 18`) from the 2.4 GHz `S_AGC` gain table so AGC handoffs across
+         * `lna = 7 -> 6 -> 5 -> ... -> 0` stay continuous without a +10 dB cliff.
+         */
+        internal fun cckRssi(lna: Int, vga: Int): Int {
+            val clampedVga = vga.coerceIn(0, 31)
+            val base = when (lna and 0x07) {
+                7 -> -38
+                6 -> -32
+                5 -> -28
+                4 -> -16
+                3 -> -8
+                2 -> -1
+                1 -> 12
+                else -> 18
+            }
+            return base - 2 * clampedVga
+        }
+
         /** Signal from the PHY status: CCK (rates 0-3) from the LNA / VGA gain, OFDM from the power report. */
         private fun rtlRssi(b: ByteArray, di: Int, rate: Int): Int {
             fun u8(i: Int) = b[i].toInt() and 0xff
             return if (rate <= 3) {
                 val agc = u8(di + 5); val lna = (agc and 0xE0) shr 5; val vga = agc and 0x1F
-                when (lna) {
-                    7 -> if (vga <= 27) -94 + 2 * (27 - vga) else -94
-                    6 -> -42 + 2 * (2 - vga); 5 -> -36 + 2 * (7 - vga); 4 -> -30 + 2 * (7 - vga)
-                    3 -> -18 + 2 * (7 - vga); 2 -> 2 * (5 - vga); 1 -> 14 - 2 * vga; else -> 20 - 2 * vga
-                }
+                cckRssi(lna, vga)
             } else ((u8(di + 4) shr 1) and 0x7f) - 110
         }
         internal const val DWELL_24G_MS = 160L

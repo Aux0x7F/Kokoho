@@ -39,6 +39,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveRfCoords
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.deduplicateRemoteRfEchoes
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.estimateRfDistanceMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.estimateRssiDistanceMeters
+import org.tucsoncommunity.kokoho.posture.KokohoSpatialLocalization.estimateBleRssiDistanceMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.haversineMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.bearingDeg
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.normalizeWifiSignalDbForAdapter
@@ -194,19 +195,38 @@ object KokohoEntityReconciler {
                     val tKeys = canonicalUnificationKeys(t)
                     if (tKeys.any { it in graphDroneCanonKeys }) return true
                 }
+                fun stripHardwareMacPrefix(key: String): String = when {
+                    key.startsWith("HW:MAC:") -> key.substring(7)
+                    key.startsWith("HW:KIT:BWC:") -> key.substring(11)
+                    key.startsWith("HW:KIT:RADIO:") -> key.substring(13)
+                    key.startsWith("HW:KIT:PRINTER:") -> key.substring(15)
+                    key.startsWith("HW:KIT:MDT:") -> key.substring(11)
+                    key.startsWith("HW:KIT:ACC:") -> key.substring(11)
+                    else -> key
+                }
+                val constituentBareMacs = constituentSet.mapNotNull { fk ->
+                    val stripped = stripHardwareMacPrefix(fk)
+                    stripped.takeIf { it.length == 17 && it.count { c -> c == ':' } == 5 }
+                }.toSet()
                 val hw = t.hardwareIdentifier?.uppercase(Locale.US)
                 if (hw != null) {
-                    if (hw in constituentSet || "HW:MAC:$hw" in constituentSet || "UAS:MAC:$hw" in constituentSet ||
+                    val hwMac = stripHardwareMacPrefix(hw)
+                    if (hw in constituentSet || hwMac in constituentBareMacs || "HW:MAC:$hwMac" in constituentSet ||
+                        "HW:KIT:BWC:$hwMac" in constituentSet || "HW:KIT:RADIO:$hwMac" in constituentSet ||
+                        "HW:KIT:PRINTER:$hwMac" in constituentSet || "HW:KIT:MDT:$hwMac" in constituentSet ||
+                        "HW:KIT:ACC:$hwMac" in constituentSet || "UAS:MAC:$hw" in constituentSet ||
                         "UAS:ID:$hw" in constituentSet || "UAS:MAC:ID:$hw" in constituentSet
                     ) return true
-                    if (hw.length == 17 && hw.count { it == ':' } == 5 && KokohoSignatures.routerRadioGroupKey(hw) in constituentGroups) return true
+                    if (hwMac.length == 17 && hwMac.count { it == ':' } == 5 && KokohoSignatures.routerRadioGroupKey(hwMac) in constituentGroups) return true
                 }
                 val airHex = t.aircraftHex?.uppercase(Locale.US)
                 if (airHex != null && ("ADSB:ICAO:$airHex" in constituentSet || airHex in constituentSet)) return true
                 return t.evidenceSources.any { b ->
                     val fk = b.facetKey.trim().uppercase(Locale.US)
+                    val stripped = stripHardwareMacPrefix(fk)
                     fk in constituentSet ||
-                        fk.removePrefix("HW:MAC:") in constituentSet ||
+                        stripped in constituentSet ||
+                        stripped in constituentBareMacs ||
                         "UAS:MAC:${fk.removePrefix("UAS:")}" in constituentSet
                 }
             }
@@ -403,8 +423,20 @@ object KokohoEntityReconciler {
                 val mergedThreatLvl = if (ge.threatLevel in 1..5) ge.threatLevel else primaryAnchor.threatLevel
                 val anchorLat = ge.lat ?: primaryAnchor.lat
                 val anchorLon = ge.lon ?: primaryAnchor.lon
-                val anchorUncertM = exactHardwareGpsRadiusM
-                    ?: ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
+                val isBleBodycamAnchor = !effectiveIsAir && !isDroneEntity && !isFacilityEntity && (
+                    whatUp == "AGENT" ||
+                        primaryAnchor.whatCode.equals("AGENT", ignoreCase = true) ||
+                        mergedBadges.any { b ->
+                            b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                        }
+                    ) && mergedBadges.none { b ->
+                    b.kind == "WIFI_BLE_OUI" || b.facetKey.startsWith("hw:mac:", ignoreCase = true)
+                }
+                val anchorUncertM = when {
+                    exactHardwareGpsRadiusM != null -> exactHardwareGpsRadiusM
+                    isBleBodycamAnchor -> ge.uncertaintyRadiusM.roundToInt().coerceIn(15, 60)
+                    else -> ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
+                }
                 val updated = primaryAnchor.copy(
                     agency = upgradedAgency,
                     label = when {
@@ -553,18 +585,32 @@ object KokohoEntityReconciler {
                     } else {
                         latestLocalLat to latestLocalLon
                     }
-                    val weakSignalFloorM = if (exactHardwareGpsRadiusM == null && bestLocalRssiDbm != null && bestLocalRssiDbm <= -80) {
-                        (estimateRssiDistanceMeters(bestLocalRssiDbm) * 0.70).roundToInt().coerceAtLeast(95)
-                    } else {
-                        20
+                    val isBleBodycamEntity = !isAirEntity && !isDroneEntity && !isFacilityEntity && (
+                        whatUp == "AGENT" ||
+                            dedupedRichBadges.any { b ->
+                                b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
+                            }
+                        ) && dedupedRichBadges.none { b ->
+                        b.kind == "WIFI_BLE_OUI" || b.facetKey.startsWith("hw:mac:", ignoreCase = true)
+                    }
+                    val weakSignalFloorM = when {
+                        exactHardwareGpsRadiusM != null -> 20
+                        isBleBodycamEntity -> bestLocalRssiDbm?.let { estimateBleRssiDistanceMeters(it) }?.coerceIn(15, 60) ?: 35
+                        bestLocalRssiDbm != null && bestLocalRssiDbm <= -80 ->
+                            (estimateRssiDistanceMeters(bestLocalRssiDbm) * 0.70).roundToInt().coerceAtLeast(95)
+                        else -> 20
                     }
                     val minAllowedRadius = exactHardwareGpsRadiusM ?: weakSignalFloorM
-                    val uncertM = exactHardwareGpsRadiusM
-                        ?: ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(minAllowedRadius)
+                    val uncertM = when {
+                        exactHardwareGpsRadiusM != null -> exactHardwareGpsRadiusM
+                        isBleBodycamEntity -> ge.uncertaintyRadiusM.roundToInt().coerceIn(minAllowedRadius.coerceAtMost(60), 60)
+                        else -> ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(minAllowedRadius)
+                    }
                     if (!isAirEntity && !isDroneEntity && bestLocalRssiDbm != null && effGeLat != null && effGeLon != null) {
                         updatePeakCpaAnchor(ge.entityUuid, effGeLat, effGeLon, bestLocalRssiDbm, uncertM, ge.lastSeenMs)
                     }
                     val localEstRangeM = when {
+                        isBleBodycamEntity && bestLocalRssiDbm != null -> estimateBleRssiDistanceMeters(bestLocalRssiDbm)
                         bestLocalRssiDbm != null -> estimateRssiDistanceMeters(bestLocalRssiDbm)
                         bestLocalRfSnrDb != null -> estimateRfDistanceMeters(bestLocalRfSnrDb, "DIRECT_TACTICAL")
                         else -> uncertM

@@ -97,8 +97,12 @@ object DeviceRegistry {
         /** Latest unsmoothed raw packet RSSI for spatial solver ingestion (keeps EMA smoothRssi strictly for UI gauges). */
         val rawRssi: Int = rssi,
         /** Spatially distinct raw (time, lat, lon, rssi) cell readings captured by DeviceRegistry for full-fidelity graph ingestion. */
-        val rawSpatialReadings: List<Locator.Reading> = emptyList()
+        val rawSpatialReadings: List<Locator.Reading> = emptyList(),
+        /** True only when at least one real measured RSSI reading has been recorded on this track. */
+        val rssiMeasured: Boolean = rawRssi > -127
     ) {
+        /** Real measured raw RSSI in dBm, or null when only unmeasured frames have been observed. */
+        val measuredRawRssi: Int? get() = if (rssiMeasured && rawRssi > -127) rawRssi else null
         val best: Hit? get() = hits.firstOrNull()
         /** Legacy UI helper: exact broadcast if present, else Locator estimate if available, else bestPosition. */
         val place: GeoSample? get() = broadcast ?: located?.let { GeoSample(it.time, it.lat, it.lon) } ?: bestPosition
@@ -122,6 +126,8 @@ object DeviceRegistry {
         var rssi = -127
         /** Latest raw unsmoothed packet RSSI (fed into kokoho-graph 10 m spatial cell p75 MLE). */
         var rawRssi = -127
+        /** True once at least one packet with a real PHY signal measurement has been received. */
+        var rssiMeasured = false
         /** Exponentially smoothed RSSI; raw readings jump by 10 dB between packets. */
         var smoothRssi = Double.NaN
         var bestRssi = -127
@@ -255,14 +261,20 @@ object DeviceRegistry {
                 w.bssid?.let { t.joined = it }
                 if (w.dataBytes > 0) t.dataBytes = w.dataBytes
             }
-            // Smooth for the displayed signal, distance and radar; keep raw packet RSSI un-smeared for kokoho-graph.
-            t.rawRssi = a.rssi
-            t.smoothRssi = if (t.smoothRssi.isNaN() || now - t.lastSeen > SMOOTH_RESET_MS) a.rssi.toDouble()
-                else t.smoothRssi + RSSI_SMOOTHING * (a.rssi - t.smoothRssi)
-            t.rssi = t.smoothRssi.roundToInt()
-            if (location != null && (a.rssi >= t.bestRssi || t.bestPosition == null)) t.bestPosition = location
+            val hasMeasuredRssi = a.rssiMeasured && a.rssi > -127
+            if (hasMeasuredRssi) {
+                // Smooth for the displayed signal, distance and radar; keep raw packet RSSI un-smeared for kokoho-graph.
+                t.rssiMeasured = true
+                t.rawRssi = a.rssi
+                t.smoothRssi = if (t.smoothRssi.isNaN() || now - t.lastSeen > SMOOTH_RESET_MS) a.rssi.toDouble()
+                    else t.smoothRssi + RSSI_SMOOTHING * (a.rssi - t.smoothRssi)
+                t.rssi = t.smoothRssi.roundToInt()
+                if (location != null && (a.rssi >= t.bestRssi || t.bestPosition == null)) t.bestPosition = location
+                if (a.rssi > t.bestRssi) t.bestRssi = a.rssi
+            } else if (location != null && t.bestPosition == null) {
+                t.bestPosition = location
+            }
             if (location != null) t.lastPosition = location
-            if (a.rssi > t.bestRssi) t.bestRssi = a.rssi
             // By GPS where the signal says nothing about how far it is from here; NaN when unknown.
             fun from(p: GeoSample?) = if (p != null && here != null) metersBetween(here.lat, here.lon, p.lat, p.lon) else Double.NaN
             t.distance = when {
@@ -270,12 +282,13 @@ object DeviceRegistry {
                 lora && via -> Double.NaN                             // the other Sentinel doesn't send the node's position
                 lora -> from(t.broadcast)                             // the position the node shares
                 via -> from(location)                                 // near the Sentinel that heard it
+                !t.rssiMeasured || t.smoothRssi.isNaN() -> Double.NaN // no real PHY RSSI measured yet
                 else -> DeviceIntel.distanceMeters(a, t.smoothRssi)
             }
             if (!via) t.localAt = now
             t.lastSeen = now
             t.sightings++
-            if (t.history.isEmpty() || now - t.history.last.time >= HISTORY_MIN_SPACING_MS) {
+            if (hasMeasuredRssi && (t.history.isEmpty() || now - t.history.last.time >= HISTORY_MIN_SPACING_MS)) {
                 t.history.addLast(Sample(now, a.rssi))
                 if (t.history.size > HISTORY_MAX) t.history.removeFirst()
             }
@@ -283,7 +296,7 @@ object DeviceRegistry {
                 t.path.addLast(location)
                 if (t.path.size > 200) t.path.removeFirst()
             }
-            if (location != null && t.hits.isNotEmpty() && (t.readings.isEmpty() || now - t.readings.last.time >= LOCATE_SPACING_MS)) {
+            if (hasMeasuredRssi && location != null && t.hits.isNotEmpty() && (t.readings.isEmpty() || now - t.readings.last.time >= LOCATE_SPACING_MS)) {
                 val last = t.readings.lastOrNull()
                 // Stopped at a light, a spot's readings would push the rest of the route out: one per spot, its strongest.
                 if (last != null && metersBetween(last.lat, last.lon, location.lat, location.lon) < Locator.CELL_M) {
@@ -727,8 +740,9 @@ object DeviceRegistry {
         broadcast = t.broadcast,
         upSince = t.upSince ?: t.advert?.wifi?.upSince,
         lastPosition = t.lastPosition,
-        rawRssi = if (t.rawRssi > -127) t.rawRssi else t.rssi,
-        rawSpatialReadings = t.readings.toList()
+        rawRssi = if (t.rssiMeasured && t.rawRssi > -127) t.rawRssi else if (t.rssiMeasured) t.rssi else -127,
+        rawSpatialReadings = t.readings.toList(),
+        rssiMeasured = t.rssiMeasured && (t.rawRssi > -127 || t.rssi > -127)
     )
 
     /**

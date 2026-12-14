@@ -610,7 +610,8 @@ object KokohoPostureEngine {
         val locatedFit: org.tucsoncommunity.kokoho.detect.Locator.Estimate? = null,
         val adapterSource: String = "INTERNAL_WIFI",
         val uptimeMs: Long? = null,
-        val isFacility: Boolean = false
+        val isFacility: Boolean = false,
+        val rssiMeasured: Boolean = true
     )
 
     internal data class KitEntry(

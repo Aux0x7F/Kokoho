@@ -1548,19 +1548,44 @@ class ScanForegroundService : Service() {
 
     // ---- Pipeline -------------------------------------------------------------
 
+    /** Resolves an arrival-time GPS fix for raw frame telemetry without waiting on DeviceRegistry. */
+    private fun arrivalLocationFor(now: Long): Location? {
+        val best = lastLocation ?: lastFix ?: return null
+        val usable = best.takeIf { usableForPlacing(it) } ?: return null
+        val geo = placeAt(now, usable) ?: return usable
+        return Location(usable).apply {
+            latitude = geo.lat
+            longitude = geo.lon
+            time = now
+        }
+    }
+
     /** Something the phone's own Bluetooth or Wi-Fi chip heard. */
     private fun processPhone(a: Advert) {
         HeardBy.phone.mark(a.mac)
         if (a.source == Advert.Source.WIFI) {
-            org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordInternalWifi(
-                mac = a.mac,
-                freqMhz = a.wifi?.frequencyMhz,
-                rssiDbm = a.rssi,
-                nowMs = a.timestamp
-            )
+            if (a.rssiMeasured && a.rssi > -127) {
+                org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordInternalWifi(
+                    mac = a.mac,
+                    freqMhz = a.wifi?.frequencyMhz,
+                    rssiDbm = a.rssi,
+                    nowMs = a.timestamp
+                )
+            }
         } else {
             org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordBle(a.mac, a.timestamp)
         }
+        org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.logRawSensorFrame(
+            context = this,
+            sensor = if (a.source == Advert.Source.WIFI) "INTERNAL_WIFI" else "BLE",
+            identifier = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(a.mac),
+            ssidOrName = a.name,
+            rawRssiDbm = a.measuredRssi,
+            snrDb = null,
+            freqMhz = a.wifi?.frequencyMhz,
+            userLoc = arrivalLocationFor(a.timestamp),
+            tsMs = a.timestamp
+        )
         process(a)
     }
 
@@ -1803,11 +1828,24 @@ class ScanForegroundService : Service() {
         val now = System.currentTimeMillis()
         val mac = org.tucsoncommunity.kokoho.util.MacUtil.normalize(m.mac)
         org.tucsoncommunity.kokoho.usb.HeardBy.usb.mark(mac, now)
-        org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordUsbWifi(
-            mac = mac,
-            freqMhz = m.frequencyMhz,
-            rssiDbm = m.rssi,
-            nowMs = now
+        if (m.rssiMeasured && m.rssi > -127) {
+            org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordUsbWifi(
+                mac = mac,
+                freqMhz = m.frequencyMhz,
+                rssiDbm = m.rssi,
+                nowMs = now
+            )
+        }
+        org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.logRawSensorFrame(
+            context = this,
+            sensor = "USB_WIFI",
+            identifier = mac,
+            ssidOrName = m.ssid ?: m.wps?.label,
+            rawRssiDbm = m.measuredRssi,
+            snrDb = null,
+            freqMhz = m.frequencyMhz.takeIf { it > 0 },
+            userLoc = arrivalLocationFor(now),
+            tsMs = now
         )
         if (!m.ssid.isNullOrBlank()) {
             org.tucsoncommunity.kokoho.usb.UsbWifi.onWifiSsidCaptured(mac, now)
@@ -1835,7 +1873,8 @@ class ScanForegroundService : Service() {
                 probeRun = m.probeRun,
                 bssid = m.bssid?.takeIf { !m.isAccessPoint }?.let { org.tucsoncommunity.kokoho.util.MacUtil.normalize(it) }?.takeIf { it != mac },
                 upSince = m.upSince, dataBytes = m.dataBytes),
-            timestamp = now
+            timestamp = now,
+            rssiMeasured = m.rssiMeasured
         )
         process(a, null)
     }
@@ -1845,6 +1884,17 @@ class ScanForegroundService : Service() {
         val a = AdvertFactory.fromHci(r)
         org.tucsoncommunity.kokoho.usb.HeardBy.usbBt.mark(a.mac, a.timestamp)
         org.tucsoncommunity.kokoho.usb.WifiAdapterCalibrator.recordBle(a.mac, a.timestamp)
+        org.tucsoncommunity.kokoho.posture.FieldTelemetryLogger.logRawSensorFrame(
+            context = this,
+            sensor = "USB_BT",
+            identifier = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeMac(a.mac),
+            ssidOrName = a.name,
+            rawRssiDbm = a.measuredRssi,
+            snrDb = null,
+            freqMhz = null,
+            userLoc = arrivalLocationFor(a.timestamp),
+            tsMs = a.timestamp
+        )
         process(a)
     }
 

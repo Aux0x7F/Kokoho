@@ -11,7 +11,7 @@ class MonitorFrames {
 
     private class Sighting(val mac: String, var isAp: Boolean) {
         var ssid: String? = null; var bssid: String? = null
-        var rssi = NOMINAL_RSSI; var rssiAt = 0L; var measured = false; var channel = 0
+        var rssi: Int? = null; var rssiAt = 0L; var measured = false; var channel = 0
         /** Heard transmitting itself, not only named as the receiver of someone else's frame. */
         var heard = false
         var lastSeen = 0L
@@ -89,7 +89,8 @@ class MonitorFrames {
             val rssi = rssi.takeIf { sent }
             if (sent) s.heard = true
             // Strongest reading of the last couple of seconds, so a device that drove off fades.
-            if (rssi != null && (!s.measured || rssi > s.rssi || now - s.rssiAt > RSSI_WINDOW_MS)) {
+            val prevRssi = s.rssi
+            if (rssi != null && (!s.measured || prevRssi == null || rssi > prevRssi || now - s.rssiAt > RSSI_WINDOW_MS)) {
                 s.rssi = rssi; s.rssiAt = now; s.measured = true
             }
             s.channel = ch; s.lastSeen = now
@@ -257,10 +258,11 @@ class MonitorFrames {
         // A client only ever named as the receiver of a router's frames was never heard itself: it waits for its
         // first own frame instead of showing at a made-up level.
         val batch = sightings.values.filter { now - it.lastSeen < freshMs && (it.isAp || it.heard) }.map { s ->
+            val measuredRssi = s.rssi?.takeIf { s.measured }
             MonitorSighting(
                 mac = s.mac,
                 ssid = s.ssid,
-                rssi = s.rssi.coerceIn(-120, -20),
+                rssi = measuredRssi?.coerceIn(-120, -20) ?: UNMEASURED_RSSI,
                 frequencyMhz = frequencyOf(s.channel),
                 isAccessPoint = s.isAp,
                 bssid = s.bssid,
@@ -278,7 +280,8 @@ class MonitorFrames {
                 standard = s.ies?.let { standard(it) },
                 upSince = s.upSince,
                 dataBytes = s.dataBytes,
-                previousMac = s.previous
+                previousMac = s.previous,
+                rssiMeasured = measuredRssi != null
             )
         }
         sightings.entries.removeAll { now - it.value.lastSeen > pruneMs }
@@ -301,8 +304,10 @@ class MonitorFrames {
         val tag = UsbWifi.label
         if (UsbWifi.logAll) for (s in sightings.values) {
             if (!s.logged && (s.isAp || s.heard)) { s.logged = true; UsbWifi.log("$tag: ${heardLine(s, now)}") }
-            else if (s.logged && now - s.lastSeen > PRUNE_MS)
-                UsbWifi.log("$tag: #${s.id} gone, heard for ${(s.lastSeen - s.firstSeen) / 1000} s, last ${s.rssi} dBm on ch ${s.channel}")
+            else if (s.logged && now - s.lastSeen > PRUNE_MS) {
+                val sigText = if (s.measured && s.rssi != null) "last ${s.rssi} dBm" else "no signal reading"
+                UsbWifi.log("$tag: #${s.id} gone, heard for ${(s.lastSeen - s.firstSeen) / 1000} s, $sigText on ch ${s.channel}")
+            }
         }
         if (chSince == 0L) chSince = now
         if (now - chSince < if (UsbWifi.logAll) 30_000L else 60_000L) return
@@ -394,8 +399,8 @@ class MonitorFrames {
         val frameCount = java.util.concurrent.atomic.AtomicLong()
 
         const val PRUNE_MS = 60_000L
-        /** Reported for a device whose frames never carried a signal reading. */
-        const val NOMINAL_RSSI = -60
+        /** Sentinel RSSI value for sightings whose frames carried no PHY signal status (never fed into signal pipelines). */
+        const val UNMEASURED_RSSI = -127
         private const val RSSI_WINDOW_MS = 2_000L
 
         fun validChannel(ch: Int) = ch in 1..14 || ch in 32..177

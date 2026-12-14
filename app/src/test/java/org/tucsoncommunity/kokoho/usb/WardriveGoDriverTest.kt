@@ -66,6 +66,56 @@ class WardriveGoDriverTest {
         assertEquals("Unit-1", ssidOf(t, got[0].first, got[0].second, 36))
     }
 
+    @Test
+    fun rtl8814auCckLnaTableIsMonotonicAndContinuousAcrossAgcHandoffs() {
+        // Fixed VGA: stepping LNA attenuation down (7 -> 0) must increase RSSI strictly monotonically.
+        for (vga in listOf(0, 6, 12, 16, 20, 27)) {
+            var prev = Int.MIN_VALUE
+            for (lna in 7 downTo 0) {
+                val rssi = Rtl8814auMonitor.cckRssi(lna, vga)
+                assertTrue(
+                    "Expected strict monotonic increase at vga=$vga, lna=$lna (prev=$prev, got=$rssi)",
+                    rssi > prev
+                )
+                prev = rssi
+            }
+        }
+        // Fixed LNA: increasing VGA attenuation must decrease RSSI by 2 dB per step.
+        for (lna in 7 downTo 0) {
+            for (vga in 0 until 31) {
+                assertEquals(
+                    "Expected -2 dB per VGA step at lna=$lna, vga=$vga",
+                    -2,
+                    Rtl8814auMonitor.cckRssi(lna, vga + 1) - Rtl8814auMonitor.cckRssi(lna, vga)
+                )
+            }
+        }
+        // Hardware AGC handoff checks:
+        // 1) Primary phydm CCK handoff (lna=7, vga=16) -> (lna=5, vga=20) must step +2 dB without a +10 dB cliff.
+        val r7At16 = Rtl8814auMonitor.cckRssi(7, 16)
+        val r5At20 = Rtl8814auMonitor.cckRssi(5, 20)
+        assertEquals(-70, r7At16)
+        assertEquals(-68, r5At20)
+        assertEquals(2, r5At20 - r7At16)
+        // 2) S_AGC 2.4 GHz handoff (lna=7, vga=13) -> (lna=6, vga=15) must step +2 dB smoothly.
+        val r7At13 = Rtl8814auMonitor.cckRssi(7, 13)
+        val r6At15 = Rtl8814auMonitor.cckRssi(6, 15)
+        assertEquals(-64, r7At13)
+        assertEquals(-62, r6At15)
+        assertEquals(2, r6At15 - r7At13)
+        // 3) End-to-end PHY descriptor parsing for CCK rate=0 verifies wire-format AGC byte decoding.
+        val frame = beacon("00:c0:ca:00:00:14", "CckCheck", 6)
+        fun cckTransfer(lna: Int, vga: Int): ByteArray {
+            val t = rtlTransfer(frame, rate = 0, power = 0)
+            t[24 + 5] = (((lna and 0x07) shl 5) or (vga and 0x1F)).toByte()
+            return t
+        }
+        val parsed = mutableListOf<Int?>()
+        val combined = cckTransfer(7, 16) + cckTransfer(6, 15) + cckTransfer(5, 20)
+        Rtl8814auMonitor.forEachFrame(combined, combined.size) { _, _, r, _, _ -> parsed += r }
+        assertEquals(listOf(-70, -62, -68), parsed)
+    }
+
     // --- MT7612U: | DMA header (4) | RXWI (32) | 802.11 header | L2 pad | body | ---
 
     private fun mtTransfer(frame: ByteArray, l2pad: Boolean = false, crc: Boolean = false, rssi: Int = -55): ByteArray {

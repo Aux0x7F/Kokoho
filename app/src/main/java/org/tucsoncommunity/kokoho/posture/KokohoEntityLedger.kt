@@ -69,8 +69,38 @@ object KokohoEntityLedger {
         "${t.updatedAtMs}|${t.agency.id}|${t.label}|${t.sightingCount}|${t.uncertaintyRadiusM}|${t.isPinpointed}|${t.lat}|${t.lon}|${t.operatorLat}|${t.operatorLon}|${t.altitudeFtAgl}|${t.evidenceSources.size}|${t.capabilities.size}|${t.activePlate}|${t.priorPlates.size}|${t.whatCode}|${t.operationId}|${t.derivedCard?.whatResolution}|${t.derivedCard?.whoResolution}|${t.spatialResolution.name}|${t.threatLevel}"
 
     private val suppressedLedgerTextRegex = Regex(
-        "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b|\\bSOFA[0-9A-Z]{6,}\\b|\\bPairlink\\b)"
+        "(?i)(?:\\b(?:QT|DR)[_\\s]+[0-9A-F]{8}\\b|\\bIDW\\d+\\b|\\bVeh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?\\b|\\bCrystalMT\\b|\\bMcDonalds|\\bMcD[-_]|\\beBOS\\b|\\bAloha_POS|\\bToast_POS|\\bTrakkaStream\\b|\\bsc-RD\\w*-Maint\\b|\\bSOFA[0-9A-Z]{6,}\\b|\\bPairlink\\b|\\bJob\\s+Air\\s+CP\\b|\\bPPCSec\\b|\\bAMRED[-_ ]|\\bS700-[0-9A-Z]{2,}\\b|\\bG5-[0-9A-Z]{2,}\\b)"
     )
+
+    internal val FAA_TAIL_NUMBER_REGEX = Regex("(?i)^#?N[1-9][0-9]{0,4}[A-Z]{0,2}$")
+
+    /**
+     * Single-source check for whether a witness report describes an aircraft (including helicopters
+     * or reports filed with default/legacy `subjectKind = "VEHICLE"` whose `vehicleNumber` / `callsign`
+     * is an FAA N-number tail such as `N822AZ` or whose target key is `adsb:icao:*`).
+     */
+    internal fun isAircraftWitnessRecord(wr: WitnessReportRecord?): Boolean {
+        if (wr == null) return false
+        val subjUp = wr.subjectKind.trim().uppercase()
+        if (subjUp == "AIRCRAFT" || subjUp == "HELICOPTER" || subjUp == "FIXED_WING" || subjUp == "ROTORCRAFT") {
+            return true
+        }
+        if (wr.icaoType.isNotBlank()) return true
+        val keys = listOfNotNull(wr.targetKey, wr.entityUuid)
+        if (keys.any { k ->
+                val clean = k.trim()
+                clean.startsWith("adsb:", ignoreCase = true) ||
+                    clean.startsWith("icao:", ignoreCase = true) ||
+                    clean.startsWith("air:", ignoreCase = true)
+            }
+        ) {
+            return true
+        }
+        val vehClean = wr.vehicleNumber.trim()
+        val callClean = wr.callsign.trim()
+        return (vehClean.isNotEmpty() && FAA_TAIL_NUMBER_REGEX.matches(vehClean)) ||
+            (callClean.isNotEmpty() && FAA_TAIL_NUMBER_REGEX.matches(callClean))
+    }
 
     private val verifiedP25NacFacetRegex = Regex("(?i)(?:\\brf:chan:\\d+:(?!ANY\\b|NONE\\b)[0-9A-F]{1,4}\\b|\\bNAC[\\s:=]+0x?[0-9A-F]{1,4}\\b|\\bRF_P25\\b)")
     private val nonRfCorroboratingFacetRegex = Regex("(?i)\\b(?:hw:mac:|hw:kit:(?!tpms:)|plate:|witness:|p25:unit:|rf:rid:|bt:uuid:|adsb:icao:|uas:mac:)")
@@ -106,7 +136,8 @@ object KokohoEntityLedger {
         if (isAircraftFlag) return true
         val whatUp = whatCode?.trim()?.uppercase().orEmpty()
         if (whatUp == "AIRCRAFT" || whatUp == "HELICOPTER" || whatUp == "FIXED_WING" || whatUp == "UAS") return true
-        if (subjectKindHint?.trim().equals("AIRCRAFT", ignoreCase = true)) return true
+        val subjUp = subjectKindHint?.trim()?.uppercase().orEmpty()
+        if (subjUp == "AIRCRAFT" || subjUp == "HELICOPTER" || subjUp == "FIXED_WING" || subjUp == "ROTORCRAFT") return true
         return facetKeys.any { fk ->
             val clean = fk.trim()
             clean.startsWith("adsb:", ignoreCase = true) || clean.startsWith("ICAO:", ignoreCase = true)
@@ -251,11 +282,14 @@ object KokohoEntityLedger {
         val combinedUp = combined.uppercase()
         val hasWitnessOrPlate = !activePlate.isNullOrBlank() || witnessOrPlateBackingRegex.containsMatchIn(combined)
 
-        // Purge commercial WatchGuard 00:01:21:* (e.g. CBCAlohaMobile / Aloha_POS)
+        // Purge commercial WatchGuard 00:01:21:* (e.g. CBCAlohaMobile / Aloha_POS) and Pairlink EC:C5:7F:* (SOFA*)
         if (hwClean.startsWith("00:01:21:") ||
             canonHwMac.startsWith("00:01:21:") ||
             combinedUp.contains("00:01:21:") ||
-            combinedUp.contains("CBCALOHA")
+            combinedUp.contains("CBCALOHA") ||
+            hwClean.startsWith("EC:C5:7F:") ||
+            canonHwMac.startsWith("EC:C5:7F:") ||
+            combinedUp.contains("EC:C5:7F:")
         ) {
             return true
         }

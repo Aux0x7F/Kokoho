@@ -184,6 +184,7 @@ class KokohoApp : Application() {
         appScope.launch(Dispatchers.IO) {
             runCatching { org.tucsoncommunity.kokoho.posture.KokohoAviationRules.ensureLoaded(this@KokohoApp) }
             runCatching { org.tucsoncommunity.kokoho.posture.FaaRidCatalog.ensureLoaded(this@KokohoApp) }
+            runCatching { org.tucsoncommunity.kokoho.posture.C123ModelPackManager.ensureCachedPackLoaded(this@KokohoApp) }
         }
     }
 }

@@ -257,6 +257,9 @@ object KokohoSnapshotPublisher {
     ): EvaluatedThreat? {
         val witnessGraphUuid = deterministicUuidV5(canonWitnessFacet)
         val normPlate = wr.plateNumber.trim().uppercase(Locale.US)
+        val wrIsAir = KokohoEntityLedger.isAircraftWitnessRecord(wr)
+        val wrTailUpper = (wr.vehicleNumber.trim().removePrefix("#").takeIf { it.isNotEmpty() }
+            ?: wr.callsign.trim().takeIf { it.isNotEmpty() })?.uppercase(Locale.US)
         val existing = targetMap[wrUuid]
             ?: targetMap[witnessGraphUuid]
             ?: targetMap.values.firstOrNull { t ->
@@ -266,9 +269,14 @@ object KokohoSnapshotPublisher {
                         b.facetKey.startsWith("witness:", ignoreCase = true) &&
                             KokohoSignatures.canonicalWitnessFacetKey(b.facetKey) == canonWitnessFacet
                     } ||
+                    (wrIsAir && t.isAircraft && !wrTailUpper.isNullOrBlank() && (
+                        t.label.contains(wrTailUpper, ignoreCase = true) ||
+                            t.recurrenceSummary.contains(wrTailUpper, ignoreCase = true) ||
+                            t.hardwareIdentifier.orEmpty().contains(wrTailUpper, ignoreCase = true)
+                        )) ||
                     (normPlate.isNotEmpty() && !t.activePlate.isNullOrBlank() &&
                         t.activePlate.replace(" ", "").uppercase(Locale.US).endsWith(normPlate)) ||
-                    (!wr.subjectKind.equals("AIRCRAFT", ignoreCase = true) &&
+                    (!wrIsAir &&
                         !t.isAircraft && !t.isDrone &&
                         wr.lat != null && wr.lon != null &&
                         t.lat != null && t.lon != null &&
@@ -371,7 +379,26 @@ object KokohoSnapshotPublisher {
                 distM <= 850 -> PostureColor.ORANGE
                 else -> PostureColor.YELLOW
             }
-            val wrIsAir = wr.subjectKind.equals("AIRCRAFT", ignoreCase = true)
+            val wrIsAir = KokohoEntityLedger.isAircraftWitnessRecord(wr)
+            val wrAirHex = listOfNotNull(wr.targetKey, wr.entityUuid)
+                .firstNotNullOfOrNull { k ->
+                    val clean = k.trim()
+                    if (clean.startsWith("adsb:icao:", ignoreCase = true) || clean.startsWith("icao:", ignoreCase = true)) {
+                        clean.substringAfterLast(':').trim().removePrefix("~").uppercase(Locale.US)
+                            .takeIf { it.length == 6 && it.all { c -> c.isDigit() || c in 'A'..'F' } }
+                    } else null
+                }
+            val wrIsHeli = wrIsAir && (
+                wr.subjectKind.equals("HELICOPTER", ignoreCase = true) ||
+                    wr.subjectKind.equals("ROTORCRAFT", ignoreCase = true) ||
+                    KokohoSignatures.isHelicopterAirframe(
+                        wr.icaoType.takeIf { it.isNotBlank() },
+                        null,
+                        "${wr.notes} ${wr.vehicleMake} ${wr.vehicleModel} ${wr.vehicleNumber}",
+                        agency = wrAgency,
+                        hex = wrAirHex
+                    )
+                )
             val pointEntity = EvaluatedThreat(
                 uuid = wrUuid,
                 trackUuid = wrUuid,
@@ -401,6 +428,9 @@ object KokohoSnapshotPublisher {
                 isApproximatedPosition = true,
                 isPinpointed = false,
                 isAircraft = wrIsAir,
+                isHelicopter = wrIsHeli,
+                aircraftHex = wrAirHex,
+                whatCode = if (wrIsAir) "AIRCRAFT" else null,
                 sightingCount = 1,
                 shouldPersistLedger = !wrIsAir
             )
@@ -502,6 +532,11 @@ object KokohoSnapshotPublisher {
             .filter { !KokohoSignatures.isEntityWhitelisted(context, it.uuid) }
             .map { t ->
                 val witness = KokohoSignatures.getWitnessReport(context, t.uuid, approvedOnly = false)
+                    ?: t.evidenceSources.firstNotNullOfOrNull { b ->
+                        if (b.facetKey.startsWith("witness:", ignoreCase = true)) {
+                            KokohoSignatures.getWitnessReport(context, b.facetKey.substringAfter(':'), approvedOnly = false)
+                        } else null
+                    }
                 val effectiveAgency = witness
                     ?.takeIf { it.isSighting }
                     ?.agencyCode
@@ -515,8 +550,13 @@ object KokohoSnapshotPublisher {
                 )).distinct().let { list ->
                     if (isFac) list.filterNot { it.contains("TPMS", ignoreCase = true) } else list
                 }
-                val rawHighestTitle = KokohoSignatures.formatHighestOrderTitle(t.copy(agency = effectiveAgency, capabilities = inferredCaps), witness)
-                val isStandaloneOp = !t.isAircraft && isStandaloneDroneOperator(t.evidenceSources, t.hardwareIdentifier)
+                val witnessIsAir = KokohoEntityLedger.isAircraftWitnessRecord(witness)
+                val effectiveIsAircraft = t.isAircraft || witnessIsAir
+                val rawHighestTitle = KokohoSignatures.formatHighestOrderTitle(
+                    t.copy(agency = effectiveAgency, capabilities = inferredCaps, isAircraft = effectiveIsAircraft),
+                    witness
+                )
+                val isStandaloneOp = !effectiveIsAircraft && isStandaloneDroneOperator(t.evidenceSources, t.hardwareIdentifier)
                 val highestOrderTitle = if (t.isDrone || isStandaloneOp) sanitizeDroneOperatorSuffix(rawHighestTitle) else rawHighestTitle
                 val rawSummary = if (t.recurrenceSummary.isBlank()) highestOrderTitle else t.recurrenceSummary
                 val cleanedSummary = if (t.isDrone || isStandaloneOp) sanitizeDroneOperatorSuffix(rawSummary) else rawSummary
@@ -534,8 +574,14 @@ object KokohoSnapshotPublisher {
                     recurrenceSummary = cleanedSummary,
                     uncertaintyRadiusM = if (isStandaloneOp) 15 else t.uncertaintyRadiusM,
                     isPinpointed = if (isStandaloneOp) true else t.isPinpointed,
+                    isAircraft = effectiveIsAircraft,
+                    shouldPersistLedger = if (effectiveIsAircraft) false else t.shouldPersistLedger,
                     capabilities = inferredCaps,
-                    whatCode = if (isFac) "FACILITY" else t.whatCode
+                    whatCode = when {
+                        isFac -> "FACILITY"
+                        effectiveIsAircraft -> "AIRCRAFT"
+                        else -> t.whatCode
+                    }
                 )
                 val fallbackCard = buildFallbackDerivedCard(context, updatedBase)
                 val existingCard = updatedBase.derivedCard

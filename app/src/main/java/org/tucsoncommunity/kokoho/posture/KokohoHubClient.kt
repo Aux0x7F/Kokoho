@@ -1562,6 +1562,7 @@ object KokohoHubClient {
                     syncAircraftDelta(app)
                     syncDroneRidCatalog(app)
                     syncClutter(app)
+                    C123ModelPackManager.syncAsync(app)
                     syncHistoricalEntities(app)
                     syncWitnessReports(app)
                 } else {
@@ -1575,6 +1576,7 @@ object KokohoHubClient {
                     syncAircraftDelta(app)
                     syncDroneRidCatalog(app)
                     syncClutter(app)
+                    C123ModelPackManager.syncAsync(app)
                     syncHistoricalEntities(app)
                 } else {
                     trendsDeferredWhileScreenOff = true

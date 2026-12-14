@@ -671,13 +671,22 @@ object KokohoGraphBridge {
     }
 
     fun newSession(): Session {
-        val h = if (KokohoGraphNative.ensureLoaded()) KokohoGraphNative.nativeCreate() else 0L
+        val loaded = KokohoGraphNative.ensureLoaded()
+        if (loaded) {
+            org.tucsoncommunity.kokoho.KokohoApp.appContext?.let { app ->
+                runCatching { C123ModelPackManager.ensureCachedPackLoaded(app) }
+            }
+        }
+        val h = if (loaded) KokohoGraphNative.nativeCreate() else 0L
         return Session(h)
     }
 
     private fun ensureSingletonHandleLocked(): Long {
         if (singletonHandle != 0L) return singletonHandle
         if (!KokohoGraphNative.ensureLoaded()) return 0L
+        org.tucsoncommunity.kokoho.KokohoApp.appContext?.let { app ->
+            runCatching { C123ModelPackManager.ensureCachedPackLoaded(app) }
+        }
         singletonHandle = KokohoGraphNative.nativeCreate()
         return singletonHandle
     }
@@ -825,6 +834,7 @@ object KokohoGraphBridge {
     }
 
     fun ensureClutterSeedLoaded(context: android.content.Context): Boolean {
+        runCatching { C123ModelPackManager.ensureCachedPackLoaded(context) }
         if (clutterSeedAttempted) return false
         clutterSeedAttempted = true
         val gzBytes = runCatching {

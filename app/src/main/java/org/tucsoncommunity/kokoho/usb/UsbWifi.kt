@@ -48,8 +48,13 @@ data class MonitorSighting(
     /** Data bytes it sent while heard. */
     val dataBytes: Long = 0,
     /** The random address this client used before it changed it, when linked ([MonitorFrames]: probe fingerprint and sequence number). */
-    val previousMac: String? = null
-)
+    val previousMac: String? = null,
+    /** True only when at least one received frame carried a real PHY signal reading. */
+    val rssiMeasured: Boolean = true
+) {
+    /** Real measured RSSI in dBm, or null when no frame carried a PHY signal report. */
+    val measuredRssi: Int? get() = if (rssiMeasured && rssi > -127) rssi else null
+}
 
 /**
  * USB WiFi adapters on an OTG cable, put in receive-only monitor mode while

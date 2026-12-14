@@ -655,6 +655,16 @@ object KokohoSpatialLocalization {
         else -> 380
     }
 
+    /** Honest 1 mW BLE path-loss estimate for bodycams and wearables, strictly capped at <= 60 m. */
+    internal fun estimateBleRssiDistanceMeters(rssiDbm: Int): Int = when {
+        rssiDbm >= -58 -> 12
+        rssiDbm >= -68 -> 20
+        rssiDbm >= -76 -> 32
+        rssiDbm >= -84 -> 45
+        rssiDbm >= -92 -> 54
+        else -> 60
+    }
+
     internal fun solvePolarAnnulus2d(
         best: SpatialSample,
         samples: List<SpatialSample>

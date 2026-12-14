@@ -43,6 +43,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.isStandaloneDroneO
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.recordAndTriangulate
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.spatiallyCompatible
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveRfCoords
+import org.tucsoncommunity.kokoho.posture.KokohoSpatialLocalization.estimateBleRssiDistanceMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.estimateRssiDistanceMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.isHeadingTowardUser
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.haversineMeters
@@ -89,7 +90,7 @@ object KokohoLocalOuiStage {
             ) {
                 return@mapNotNull null
             }
-            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name)) {
+            if (KokohoSignatures.isIgnoredInfrastructureOrRetail(snap.mac, snap.name, snap.vendor)) {
                 return@mapNotNull null
             }
             val normMac = KokohoSignatures.normalizeMac(snap.mac)
@@ -100,16 +101,25 @@ object KokohoLocalOuiStage {
             val (snapObsLat, snapObsLon) = snapshotObsCoords(snap)
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
             val snapFreqMhz = snap.advert?.wifi?.frequencyMhz
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(snap.rawRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
-            val snapNormBestRssi = normalizeWifiSignalDbForAdapter(snap.bestRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
+            val snapHasMeasuredRssi = snap.rssiMeasured && snap.rawRssi > -127
+            val snapNormRssi = if (snapHasMeasuredRssi) {
+                normalizeWifiSignalDbForAdapter(snap.rawRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
+            } else {
+                -127
+            }
+            val snapNormBestRssi = if (snapHasMeasuredRssi && snap.bestRssi > -127) {
+                normalizeWifiSignalDbForAdapter(snap.bestRssi, snapAdapter, snapFreqMhz, normMac, nowMs)
+            } else {
+                snapNormRssi
+            }
             val upSince = snap.upSince ?: snap.advert?.wifi?.upSince
             val uptimeMs = if (upSince != null && snap.lastSeen >= upSince) (snap.lastSeen - upSince) else null
             // Suppress traffic cabinets, >16h TSF uptime fixed routers, and Open [ESS] commercial guest VAP groups
-            // while still queuing them as passive observations for bulk telemetry batch upload.
+            // while still queuing fresh measured hits as passive observations for bulk telemetry batch upload.
             if (!isWatchedGroup && KokohoSignatures.isStationaryOrCommercialRouterGroup(groupSnaps, context)) {
                 val passiveLat = snap.place?.lat ?: snapObsLat
                 val passiveLon = snap.place?.lon ?: snapObsLon
-                if (passiveLat != null && passiveLon != null) {
+                if (snapHasMeasuredRssi && abs(nowMs - snap.lastSeen) <= 5_000L && passiveLat != null && passiveLon != null) {
                     localRawObservations += RawSensorReportCandidate(
                         facetKey = "hw:mac:$groupKey",
                         rawLat = passiveLat,
@@ -188,7 +198,7 @@ object KokohoLocalOuiStage {
             ) {
                 val passiveLat = snap.place?.lat ?: snapObsLat
                 val passiveLon = snap.place?.lon ?: snapObsLon
-                if (passiveLat != null && passiveLon != null) {
+                if (snapHasMeasuredRssi && abs(nowMs - snap.lastSeen) <= 5_000L && passiveLat != null && passiveLon != null) {
                     localRawObservations += RawSensorReportCandidate(
                         facetKey = "hw:mac:$groupKey",
                         rawLat = passiveLat,
@@ -249,7 +259,7 @@ object KokohoLocalOuiStage {
                 // which was recorded at an earlier location and would poison receding path-loss gradients!
                 rssi = snapNormRssi,
                 sightings = snap.sightings.coerceAtLeast(1),
-                rising = !isFacility && (nowMs - snap.lastSeen <= 15_000L) && snapNormRssi >= snapNormBestRssi - 3 && snap.sightings >= 2 && snapNormRssi >= -74,
+                rising = snapHasMeasuredRssi && !isFacility && (nowMs - snap.lastSeen <= 15_000L) && snapNormRssi >= snapNormBestRssi - 3 && snap.sightings >= 2 && snapNormRssi >= -74,
                 firstSeen = snap.firstSeen,
                 lastSeen = snap.lastSeen,
                 lat = snap.place?.lat ?: snapObsLat,
@@ -262,7 +272,8 @@ object KokohoLocalOuiStage {
                 locatedFit = snap.located,
                 adapterSource = snapAdapter,
                 uptimeMs = uptimeMs,
-                isFacility = isFacility
+                isFacility = isFacility,
+                rssiMeasured = snapHasMeasuredRssi
             )
         }
 
@@ -574,7 +585,7 @@ object KokohoLocalOuiStage {
                     !oui.isGenericRouter ||
                     (tri.isApproximatedPosition && tri.sampleCount >= 2)
                 ))
-            if (obsLat != null && obsLon != null) {
+            if (oui.rssiMeasured && abs(nowMs - oui.lastSeen) <= 5_000L && obsLat != null && obsLon != null) {
                 localRawObservations += RawSensorReportCandidate(
                     facetKey = facetKey,
                     rawLat = obsLat,
@@ -613,21 +624,28 @@ object KokohoLocalOuiStage {
             val tierBUuid = deterministicUuidV5(facetKey)
             val (sLat, sLon) = snapshotObsCoords(snap)
             val tierBAdapter = resolveDeviceAdapterSource(snap, nowMs)
-            val tierBNormRssi = normalizeWifiSignalDbForAdapter(
-                rawRssiDbm = snap.rssi,
-                adapterSource = tierBAdapter,
-                freqMhz = snap.advert?.wifi?.frequencyMhz,
-                mac = normMac,
-                nowMs = nowMs
-            )
-            CoMovingTpmsTracker.recordEmitterSample(
-                emitterKey = tierBUuid,
-                timestampMs = snap.lastSeen,
-                signalDb = tierBNormRssi.toDouble(),
-                obsLat = sLat,
-                obsLon = sLon
-            )
-            if (sLat != null && sLon != null) {
+            val tierBHasMeasuredRssi = snap.rssiMeasured && snap.rssi > -127
+            val tierBNormRssi = if (tierBHasMeasuredRssi) {
+                normalizeWifiSignalDbForAdapter(
+                    rawRssiDbm = snap.rssi,
+                    adapterSource = tierBAdapter,
+                    freqMhz = snap.advert?.wifi?.frequencyMhz,
+                    mac = normMac,
+                    nowMs = nowMs
+                )
+            } else {
+                -127
+            }
+            if (tierBHasMeasuredRssi) {
+                CoMovingTpmsTracker.recordEmitterSample(
+                    emitterKey = tierBUuid,
+                    timestampMs = snap.lastSeen,
+                    signalDb = tierBNormRssi.toDouble(),
+                    obsLat = sLat,
+                    obsLon = sLon
+                )
+            }
+            if (tierBHasMeasuredRssi && abs(nowMs - snap.lastSeen) <= 5_000L && sLat != null && sLon != null) {
                 val invPrefix = KokohoSignatures.matchInvestigativeMac(context, normMac, snap.name)
                 localRawObservations += RawSensorReportCandidate(
                     facetKey = facetKey,
@@ -908,13 +926,20 @@ object KokohoLocalOuiStage {
                     }
                 }
                 val kitAdapter = resolveDeviceAdapterSource(kitSnap, nowMs)
-                val kitNormRssi = normalizeWifiSignalDbForAdapter(
-                    rawRssiDbm = kitSnap.rssi,
-                    adapterSource = kitAdapter,
-                    freqMhz = kitSnap.advert?.wifi?.frequencyMhz,
-                    mac = kitMac,
-                    nowMs = nowMs
-                )
+                val kitHasMeasuredRssi = kitSnap.rssiMeasured && kitSnap.rssi > -127
+                val kitNormRssi = if (kitHasMeasuredRssi) {
+                    normalizeWifiSignalDbForAdapter(
+                        rawRssiDbm = kitSnap.rssi,
+                        adapterSource = kitAdapter,
+                        freqMhz = kitSnap.advert?.wifi?.frequencyMhz,
+                        mac = kitMac,
+                        nowMs = nowMs
+                    )
+                } else {
+                    -127
+                }
+                val isBleBodycam = entry.isBodycam &&
+                    (kitSnap.advert?.isBle == true || kitSnap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.BLE)
                 val nameUp = (kitSnap.name ?: "").uppercase()
                 val isAgnostic = KokohoSignatures.isAxonOrAgencyAgnosticAccessory(kitMac, kitSnap.name, kitSnap.vendor, kitSnap.advert)
                 val primaryPresence = resolvePrimaryAgencyPresence(kitSnap.lastSeen, entry.obsLat, entry.obsLon)
@@ -936,7 +961,11 @@ object KokohoLocalOuiStage {
                 if (kitAgency !in enabled && !kitSuspiciousAllowed) continue
                 val kitFacetKey = "${entry.facetPrefix}:$kitMac"
                 val kitUuid = deterministicUuidV5(kitFacetKey)
-                val kitEstDistM = estimateRssiDistanceMeters(kitNormRssi)
+                val kitEstDistM = if (isBleBodycam) {
+                    if (kitHasMeasuredRssi) estimateBleRssiDistanceMeters(kitNormRssi) else 45
+                } else {
+                    if (kitHasMeasuredRssi) estimateRssiDistanceMeters(kitNormRssi) else 145
+                }
                 val obsLat = entry.obsLat ?: kitSnap.place?.lat
                 val obsLon = entry.obsLon ?: kitSnap.place?.lon
                 val rawKitTri = recordAndTriangulate(
@@ -950,9 +979,13 @@ object KokohoLocalOuiStage {
                     userLat = userLoc?.latitude,
                     userLon = userLoc?.longitude,
                     evalNowMs = nowMs
-                )
-                updatePeakCpaAnchor(kitFacetKey, obsLat, obsLon, kitNormRssi, kitEstDistM, kitSnap.lastSeen)
-                updatePeakCpaAnchor(kitUuid, obsLat, obsLon, kitNormRssi, kitEstDistM, kitSnap.lastSeen)
+                ).let { raw ->
+                    if (isBleBodycam) raw.copy(uncertaintyRadiusM = raw.uncertaintyRadiusM.coerceAtMost(60)) else raw
+                }
+                if (kitHasMeasuredRssi) {
+                    updatePeakCpaAnchor(kitFacetKey, obsLat, obsLon, kitNormRssi, kitEstDistM, kitSnap.lastSeen)
+                    updatePeakCpaAnchor(kitUuid, obsLat, obsLon, kitNormRssi, kitEstDistM, kitSnap.lastSeen)
+                }
                 val tri = when {
                     kitSnap.broadcast != null -> {
                         val bDist = if (userLoc != null) {
@@ -1007,15 +1040,17 @@ object KokohoLocalOuiStage {
                 if (mintLegacyLocalEntities) {
                     upsertAndFuseThreat(evaluated, kitThreat)
                 }
-                CoMovingTpmsTracker.recordEmitterSample(
-                    emitterKey = kitUuid,
-                    timestampMs = kitSnap.lastSeen,
-                    signalDb = kitNormRssi.toDouble(),
-                    obsLat = obsLat,
-                    obsLon = obsLon
-                )
+                if (kitHasMeasuredRssi) {
+                    CoMovingTpmsTracker.recordEmitterSample(
+                        emitterKey = kitUuid,
+                        timestampMs = kitSnap.lastSeen,
+                        signalDb = kitNormRssi.toDouble(),
+                        obsLat = obsLat,
+                        obsLon = obsLon
+                    )
+                }
                 if (entry.isBodycam) standaloneBodycamUuids += kitUuid
-                if (obsLat != null && obsLon != null) {
+                if (kitHasMeasuredRssi && abs(nowMs - kitSnap.lastSeen) <= 5_000L && obsLat != null && obsLon != null) {
                     localRawObservations += RawSensorReportCandidate(
                         facetKey = kitFacetKey,
                         rawLat = obsLat,

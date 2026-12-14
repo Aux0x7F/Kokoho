@@ -65,6 +65,7 @@ object KokohoHardwareSignatures {
         "04:F0:21:",    // Compex Systems highway light-pole / intersection V2X backhaul modules
         "00:40:29:",    // Compex Systems fixed wireless backhaul modules
         "00:80:48:",    // Compex Incorporated fixed wireless backhaul modules
+        "EC:C5:7F:",    // Suzhou Pairlink smart-furniture BLE/Wi-Fi controllers (e.g. SOFA3544654BDEN)
         "24:B2:B9:"     // Flock Safety / Liteon ALPR cameras (collected in local DB, never shown on maps)
     )
 
@@ -74,11 +75,11 @@ object KokohoHardwareSignatures {
 
     /** Fixed indoor branch/failover router SSIDs (NEVER R920/R980/R1900/IBR900/IBR1700, which are ruggedized IN-VEHICLE patrol routers!). */
     private val FIXED_BRANCH_ROUTER_MODEL_SSID_REGEX = Regex(
-        "(?i)^\\s*(E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|AISMobile.*|MimoSeries.*)\\s*$"
+        "(?i)^\\s*(E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|S700-[0-9A-Za-z_-]*|G5-[0-9A-Za-z_-]*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|AISMobile.*|MimoSeries.*)\\s*$"
     )
 
-    /** Smart-furniture BLE names (e.g. Suzhou Pairlink motorized sofa controllers `SOFA3544654BDEN`). */
-    private val SMART_FURNITURE_BLE_NAME_REGEX = Regex("(?i)^\\s*SOFA[0-9A-Z]{6,}\\s*$")
+    /** Smart-furniture BLE/Wi-Fi names (e.g. Suzhou Pairlink motorized sofa controllers `SOFA3544654BDEN`). */
+    private val SMART_FURNITURE_BLE_NAME_REGEX = Regex("(?i)\\bSOFA[0-9A-Z]{6,}\\b")
 
     /** Word-bounded Sierra Wireless / AirLink matcher so "Suzhou Pairlink" never matches "AirLink". */
     private val SIERRA_AIRLINK_REGEX = Regex("(?i)(?:\\bSierra\\s+Wireless\\b|\\bAirLink\\b)")
@@ -108,7 +109,7 @@ object KokohoHardwareSignatures {
     internal val KARR_DEALER_BLE_ALARM_REGEX = Regex("^\\s*(DR|QT)\\s+[0-9A-Fa-f]{8}\\s*$")
 
     private val IGNORED_INFRA_OR_RETAIL_SSID_REGEX = Regex(
-        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|AMRED[-_ ]?(?:COLLECTIONS|RAPIDPASS|GUEST|LAN|.*)|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Job\\s*Air\\s*CP|PPCSec|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
+        "(?i)^\\s*(rmat|cotwifi|cotpublic|cot-iot|AMRED[-_ ]?(?:COLLECTIONS|RAPIDPASS|GUEST|LAN|.*)|CBCAloha.*|SunTran.*|SunLink.*|CatTran.*|TD-Wi-?Fi|Job\\s*Air\\s*CP|PPCSec|Veh\\s+\\d{2,4}(?:[-_ ]?(?:2\\.?4|5)g?)?|MimoSeries.*|Chill N NW|Tap4G.*|RAI-SIGNAGE.*|H&R Block.*|Saladandgo.*|McDonalds.*|McD[-_ ].*|Waystation.*|eBOS|CrystalMT|GoEnergy.*|HCI Mobile.*|MWMBackUp.*|AISMobile.*|Phone|Guys Win|Tucsonmemorials|Club Demonstration.*|TeslaWiFi.*|sscw_Store_WIFI.*|SBXL.*|Aloha_POS.*|Toast_POS.*|sc-RD.*-Maint|TrakkaStream.*|PEPLINK_[0-9A-Fa-f]{4}|E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|S700-[0-9A-Za-z_-]*|G5-[0-9A-Za-z_-]*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|Young Donut.*|ArmMan WiFi.*|NWAF.*|SUSD-BUS.*|TUSD[-_ ].*|MUSD[-_ ].*|VAIL[-_ ].*|.*-BUS.*|PioneerStore.*|WRANGLERS.*|OutOfService|XFINITY|xfinitywifi|CableWiFi)\\s*$"
     )
 
     /** Inseego / Novatel 5G FWA & MiFi OUIs widely deployed as Verizon/T-Mobile business broadband gateways. */
@@ -401,7 +402,7 @@ object KokohoHardwareSignatures {
             return false
         }
         for (s in groupSnapshots) {
-            if (isIgnoredInfrastructureOrRetail(s.mac, s.name)) return true
+            if (isIgnoredInfrastructureOrRetail(s.mac, s.name, s.vendor)) return true
             if (isFixedRoomOrBuildingWifiAp(s)) return true
             val upSince = s.upSince ?: s.advert?.wifi?.upSince
             if (upSince != null && s.lastSeen > upSince && (s.lastSeen - upSince) > MAX_MOBILE_BEACON_UPTIME_MS) {
@@ -656,7 +657,7 @@ object KokohoHardwareSignatures {
         val vendLow = vendor?.trim()?.lowercase(java.util.Locale.US).orEmpty()
         val effNameLow = effectiveName?.trim()?.lowercase(java.util.Locale.US).orEmpty()
         if (vendLow.contains("pairlink") || effNameLow.contains("pairlink")) return true
-        if (!effectiveName.isNullOrBlank() && SMART_FURNITURE_BLE_NAME_REGEX.matches(effectiveName)) return true
+        if (!effectiveName.isNullOrBlank() && SMART_FURNITURE_BLE_NAME_REGEX.containsMatchIn(effectiveName)) return true
         if (isRetailStoreBleOrWifiName(effectiveName)) return true
         if (isDesktopOrRetailZebraPrinter(effectiveName, vendor)) return true
         val normMac = normalizeMac(mac)

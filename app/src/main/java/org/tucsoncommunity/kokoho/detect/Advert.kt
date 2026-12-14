@@ -30,8 +30,12 @@ class Advert(
     val phy: String? = null,
     /** WiFi only. */
     val wifi: WifiInfo? = null,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    /** False when a monitor-mode frame arrived without PHY signal status; never feed into RSSI pipelines. */
+    val rssiMeasured: Boolean = true
 ) {
+    /** Real measured RSSI in dBm, or null when [rssiMeasured] is false. */
+    val measuredRssi: Int? get() = if (rssiMeasured && rssi > -127) rssi else null
     enum class Source { BLE, WIFI }
 
     class WifiInfo(

@@ -33,6 +33,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.SynthesizedGraphCo
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveDroneRidLabel
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.resolveRfCoords
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.estimateRssiDistanceMeters
+import org.tucsoncommunity.kokoho.posture.KokohoSpatialLocalization.estimateBleRssiDistanceMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.haversineMeters
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.calibratedGraphAdapterSource
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.normalizeWifiSignalDbForAdapter
@@ -291,13 +292,18 @@ object KokohoGraphIngestAdapter {
             val groupKey = KokohoSignatures.routerRadioGroupKey(normMac)
             val snapAdapter = resolveDeviceAdapterSource(snap, nowMs)
             val snapGraphAdapter = calibratedGraphAdapterSource(snapAdapter)
-            val snapNormRssi = normalizeWifiSignalDbForAdapter(
-                rawRssiDbm = snap.rawRssi,
-                adapterSource = snapAdapter,
-                freqMhz = snap.advert?.wifi?.frequencyMhz,
-                mac = normMac,
-                nowMs = nowMs
-            )
+            val snapHasMeasuredRssi = snap.rssiMeasured && snap.rawRssi > -127
+            val snapNormRssi: Int? = if (snapHasMeasuredRssi) {
+                normalizeWifiSignalDbForAdapter(
+                    rawRssiDbm = snap.rawRssi,
+                    adapterSource = snapAdapter,
+                    freqMhz = snap.advert?.wifi?.frequencyMhz,
+                    mac = normMac,
+                    nowMs = nowMs
+                )
+            } else {
+                null
+            }
             val freshUserLoc = userLoc?.takeIf { abs(nowMs - snap.lastSeen) <= 5_000L }
             val obsLat = snap.broadcast?.lat ?: snap.lastPosition?.lat ?: snap.bestPosition?.lat ?: freshUserLoc?.latitude
             val obsLon = snap.broadcast?.lon ?: snap.lastPosition?.lon ?: snap.bestPosition?.lon ?: freshUserLoc?.longitude
@@ -305,21 +311,8 @@ object KokohoGraphIngestAdapter {
             // (`snap.broadcast`: Remote ID / ADS-B / LRRP), NEVER legacy heuristic `Locator.kt` (`snap.located`).
             val directTargetLat = snap.broadcast?.lat
             val directTargetLon = snap.broadcast?.lon
-            if (abs(nowMs - snap.lastSeen) <= 5_000L) {
-                FieldTelemetryLogger.logRawSensorFrame(
-                    context = context,
-                    sensor = snapAdapter,
-                    identifier = normMac,
-                    ssidOrName = snap.name,
-                    rawRssiDbm = snap.rawRssi,
-                    snrDb = null,
-                    freqMhz = snap.advert?.wifi?.frequencyMhz,
-                    userLoc = freshUserLoc,
-                    broadcastLat = directTargetLat,
-                    broadcastLon = directTargetLon,
-                    tsMs = snap.lastSeen
-                )
-            }
+            // RAW_FRAME is logged directly at packet arrival in ScanForegroundService (processPhone / processUsbWifi /
+            // processUsbBt) so concurrent INTERNAL_WIFI and USB_WIFI frames never race through DeviceRegistry.Snapshot.
             // Stale-GPS guard: NEVER fall back to live `userLat`/`userLon` on a stale cached snapshot
             // (`abs(nowMs - snap.lastSeen) > 5s`); doing so stamps old `-98 dBm` BLE readings onto the
             // user's current position kilometers down the road!
@@ -525,8 +518,26 @@ object KokohoGraphIngestAdapter {
                     isPatrolMdt && !hasColocatedRouter -> KokohoGraphBridge.EmitterKind.FLEET_ROUTER
                     else -> KokohoGraphBridge.EmitterKind.BLE_BEACON
                 }
-                val kitEmitterKey = if (isPrinter) "hw:kit:printer:$normMac" else "hw:mac:$normMac"
-                updatePeakCpaAnchor(kitEmitterKey, obsLat, obsLon, snapNormRssi, estimateRssiDistanceMeters(snapNormRssi), snap.lastSeen)
+                val kitEmitterKey = when {
+                    isPrinter -> "hw:kit:printer:$normMac"
+                    isBodycam -> "hw:kit:bwc:$normMac"
+                    else -> "hw:mac:$normMac"
+                }
+                val isBleBodycam = isBodycam && (snap.advert?.isBle == true || snap.source == org.tucsoncommunity.kokoho.detect.Advert.Source.BLE)
+                if (snapNormRssi != null) {
+                    val kitEstDistM = if (isBleBodycam) {
+                        estimateBleRssiDistanceMeters(snapNormRssi)
+                    } else {
+                        estimateRssiDistanceMeters(snapNormRssi)
+                    }
+                    updatePeakCpaAnchor(kitEmitterKey, obsLat, obsLon, snapNormRssi, kitEstDistM, snap.lastSeen)
+                }
+                val kitUncertM = if (isBleBodycam) {
+                    val bleEst = snapNormRssi?.let { estimateBleRssiDistanceMeters(it).toDouble() } ?: 45.0
+                    min(snapUncertM ?: bleEst, 60.0)
+                } else {
+                    snapUncertM
+                }
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = snap.lastSeen,
                     emitterKey = kitEmitterKey,
@@ -534,7 +545,7 @@ object KokohoGraphIngestAdapter {
                     lat = directTargetLat,
                     lon = directTargetLon,
                     rssiDbm = snapNormRssi,
-                    uncertaintyM = snapUncertM,
+                    uncertaintyM = kitUncertM,
                     observerLat = effObsLat,
                     observerLon = effObsLon,
                     ssid = snap.name,
@@ -623,32 +634,36 @@ object KokohoGraphIngestAdapter {
                 }.ifEmpty { listOf(snap) }
                 val groupAdapter = if (coincidentSiblings.any { resolveDeviceAdapterSource(it, nowMs) == "USB_WIFI" }) "USB_WIFI" else snapAdapter
                 val groupGraphAdapter = calibratedGraphAdapterSource(groupAdapter)
-                val coincidentNormRssi = coincidentSiblings.maxOfOrNull {
-                    normalizeWifiSignalDbForAdapter(
-                        rawRssiDbm = it.rawRssi,
-                        adapterSource = resolveDeviceAdapterSource(it, nowMs),
-                        freqMhz = it.advert?.wifi?.frequencyMhz,
-                        mac = KokohoSignatures.normalizeMac(it.mac),
-                        nowMs = nowMs
-                    )
-                } ?: snapNormRssi
+                val coincidentNormRssi: Int? = coincidentSiblings
+                    .filter { it.rssiMeasured && it.rawRssi > -127 }
+                    .maxOfOrNull {
+                        normalizeWifiSignalDbForAdapter(
+                            rawRssiDbm = it.rawRssi,
+                            adapterSource = resolveDeviceAdapterSource(it, nowMs),
+                            freqMhz = it.advert?.wifi?.frequencyMhz,
+                            mac = KokohoSignatures.normalizeMac(it.mac),
+                            nowMs = nowMs
+                        )
+                    } ?: snapNormRssi
                 val coincidentSeenAtMs = snap.lastSeen
-                updatePeakCpaAnchor(
-                    key = "hw:mac:$groupKey",
-                    obsLat = obsLat,
-                    obsLon = obsLon,
-                    normalizedDb = coincidentNormRssi,
-                    estRadiusM = estimateRssiDistanceMeters(coincidentNormRssi),
-                    obsTsMs = coincidentSeenAtMs
-                )
-                updatePeakCpaAnchor(
-                    key = groupUuidForStationary,
-                    obsLat = obsLat,
-                    obsLon = obsLon,
-                    normalizedDb = coincidentNormRssi,
-                    estRadiusM = estimateRssiDistanceMeters(coincidentNormRssi),
-                    obsTsMs = coincidentSeenAtMs
-                )
+                if (coincidentNormRssi != null) {
+                    updatePeakCpaAnchor(
+                        key = "hw:mac:$groupKey",
+                        obsLat = obsLat,
+                        obsLon = obsLon,
+                        normalizedDb = coincidentNormRssi,
+                        estRadiusM = estimateRssiDistanceMeters(coincidentNormRssi),
+                        obsTsMs = coincidentSeenAtMs
+                    )
+                    updatePeakCpaAnchor(
+                        key = groupUuidForStationary,
+                        obsLat = obsLat,
+                        obsLon = obsLon,
+                        normalizedDb = coincidentNormRssi,
+                        estRadiusM = estimateRssiDistanceMeters(coincidentNormRssi),
+                        obsTsMs = coincidentSeenAtMs
+                    )
+                }
                 if (isFacilityGroup) {
                     val baseSummary = ouiSig?.label ?: bySsid?.second ?: "${KokohoSignatures.tacticalAgencyShortLabel(resolvedRouterAgencyEnum)} Facility"
                     val ssidSuffix = effectiveRouterSsid?.takeIf { it.isNotBlank() && !baseSummary.contains(it, ignoreCase = true) }
@@ -659,7 +674,7 @@ object KokohoGraphIngestAdapter {
                         summary = "$baseSummary$ssidSuffix",
                         ssid = effectiveRouterSsid,
                         confidence = max(ouiSig?.confidence ?: 88, 88),
-                        rssiDbm = coincidentNormRssi,
+                        rssiDbm = coincidentNormRssi ?: -85,
                         sightings = coincidentSiblings.maxOfOrNull { it.sightings } ?: snap.sightings,
                         lastSeenMs = coincidentSeenAtMs,
                         lat = obsLat,
@@ -1018,13 +1033,14 @@ object KokohoGraphIngestAdapter {
                     isValidatorConfirmed = wr.status.equals("APPROVED", ignoreCase = true)
                 )
             } else {
+                val wrIsAir = KokohoEntityLedger.isAircraftWitnessRecord(wr)
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = wr.updatedAtMs.coerceAtLeast(1L),
                     emitterKey = KokohoSignatures.canonicalWitnessFacetKey(wr.entityUuid ?: wr.targetKey),
                     emitterKind = KokohoGraphBridge.EmitterKind.WITNESS_REPORT,
                     lat = wr.lat,
                     lon = wr.lon,
-                    claimedWhat = wr.subjectKind.ifBlank { "VEHICLE" },
+                    claimedWhat = if (wrIsAir) "AIRCRAFT" else wr.subjectKind.ifBlank { "VEHICLE" },
                     exactAgencyCode = exactAg,
                     exactUnitId = wr.vehicleNumber.takeIf { it.isNotBlank() },
                     makeModel = makeModel,
@@ -1159,11 +1175,14 @@ object KokohoGraphIngestAdapter {
                             continue
                         }
                         val isKit = keyUp.startsWith("HW:KIT:") || bleKind != null || KokohoSignatures.isCompanionKitDevice(mac, snap?.name, snap?.vendor, snap?.advert)
-                        val sNormRssi = snap?.let { normalizeWifiSignalDbForAdapter(it.rssi, resolveDeviceAdapterSource(it, nowMs)) }
-                        if (snap != null && sNormRssi != null) {
+                        val sNormRssi = snap?.takeIf { it.rssiMeasured && it.rssi > -127 }
+                            ?.let { normalizeWifiSignalDbForAdapter(it.rssi, resolveDeviceAdapterSource(it, nowMs)) }
+                        if (snap != null) {
                             hasLocalHardwareHit = true
                             maxSightings = max(maxSightings, snap.sightings)
-                            bestLocalRssiDbm = max(bestLocalRssiDbm ?: sNormRssi, sNormRssi)
+                            if (sNormRssi != null) {
+                                bestLocalRssiDbm = max(bestLocalRssiDbm ?: sNormRssi, sNormRssi)
+                            }
                             val sLat = snap.broadcast?.lat ?: snap.lastPosition?.lat ?: snap.bestPosition?.lat
                             val sLon = snap.broadcast?.lon ?: snap.lastPosition?.lon ?: snap.bestPosition?.lon
                             if (sLat != null && sLon != null && snap.lastSeen >= latestLocalTs) {
@@ -1226,8 +1245,10 @@ object KokohoGraphIngestAdapter {
                             val groupSnaps = snapshotsByGroup[groupKey].orEmpty()
                             for (gs in groupSnaps) {
                                 maxSightings = max(maxSightings, gs.sightings)
-                                val gsNormRssi = normalizeWifiSignalDbForAdapter(gs.rssi, resolveDeviceAdapterSource(gs, nowMs))
-                                bestLocalRssiDbm = max(bestLocalRssiDbm ?: gsNormRssi, gsNormRssi)
+                                if (gs.rssiMeasured && gs.rssi > -127) {
+                                    val gsNormRssi = normalizeWifiSignalDbForAdapter(gs.rssi, resolveDeviceAdapterSource(gs, nowMs))
+                                    bestLocalRssiDbm = max(bestLocalRssiDbm ?: gsNormRssi, gsNormRssi)
+                                }
                                 val gsOui = KokohoSignatures.matchOui(gs.mac, gs.name)
                                 if (gsOui != null && !KokohoSignatures.isGenericUnmarkedFleetRouter(gs.mac, gs.name)) {
                                     bestAttestedOuiConf = max(bestAttestedOuiConf, gsOui.confidence)
