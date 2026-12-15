@@ -361,6 +361,16 @@ object KokohoGraphIngestAdapter {
             if (isDrone) {
                 if (KokohoSignatures.isDroneDetectionEnabled(context)) {
                     val hasExactDroneGps = rid?.latitude != null && rid.longitude != null
+                    val droneAuthFacets = listOfNotNull(
+                        "uas:mac:$normMac",
+                        rid?.uasId?.takeIf { it.isNotBlank() }?.let { "uas:rid:$it" }
+                    )
+                    val isDroneExonerated = KokohoWitnessStore.isFacetExonerated(context, droneAuthFacets, normMac, null)
+                    val droneAuthority = if (isDroneExonerated) {
+                        null
+                    } else {
+                        KokohoWitnessStore.lookupConfirmedAuthorityForFacets(context, droneAuthFacets, normMac, null)
+                    }
                     obsBatch += KokohoGraphBridge.Observation(
                         timestampMs = snap.lastSeen,
                         emitterKey = "uas:mac:$normMac",
@@ -376,8 +386,10 @@ object KokohoGraphIngestAdapter {
                         observerLon = effObsLon,
                         ssid = snap.name,
                         labelHint = snap.vendor,
+                        exactAgencyCode = droneAuthority?.agencyCode,
                         makeModel = resolveDroneRidLabel(rid?.uasId),
                         identifier = rid?.uasId,
+                        isValidatorConfirmed = !isDroneExonerated && droneAuthority != null,
                         deviceTypeHint = baseDeviceTypeHint ?: "Tactical Drone",
                         uptimeMs = uptimeMs,
                         isOpenWifi = isOpenWifi,
@@ -538,6 +550,32 @@ object KokohoGraphIngestAdapter {
                 } else {
                     snapUncertM
                 }
+                val kitAuthFacets = listOfNotNull(
+                    kitEmitterKey,
+                    if (isPortableRadio) "hw:kit:radio:$normMac" else null
+                )
+                val isKitExonerated = KokohoWitnessStore.isFacetExonerated(context, kitAuthFacets, normMac, null)
+                val kitAuthority = if (isKitExonerated) {
+                    null
+                } else {
+                    KokohoWitnessStore.lookupConfirmedAuthorityForFacets(context, kitAuthFacets, normMac, null)
+                }
+                val confirmedKitAgency = kitAuthority?.agencyCode ?: if (!isKitExonerated) {
+                    KokohoWitnessStore.lookupConfirmedAgencyForHardware(
+                        context,
+                        kitEmitterKey,
+                        normMac,
+                        null
+                    )
+                } else {
+                    null
+                }
+                val finalKitAgency = confirmedKitAgency ?: explicitKitAgency
+                val isKitConfirmed = !isKitExonerated && (
+                    kitAuthority != null ||
+                        confirmedKitAgency != null ||
+                        KokohoSignatures.isConfirmedHardwareFacet(kitEmitterKey)
+                    )
                 obsBatch += KokohoGraphBridge.Observation(
                     timestampMs = snap.lastSeen,
                     emitterKey = kitEmitterKey,
@@ -550,7 +588,8 @@ object KokohoGraphIngestAdapter {
                     observerLon = effObsLon,
                     ssid = snap.name,
                     labelHint = snap.vendor ?: bleKind?.defaultSummary ?: kitTypeHint,
-                    exactAgencyCode = explicitKitAgency,
+                    exactAgencyCode = finalKitAgency,
+                    isValidatorConfirmed = isKitConfirmed,
                     deviceTypeHint = kitTypeHint,
                     uptimeMs = uptimeMs,
                     isOpenWifi = isOpenWifi,
@@ -605,8 +644,36 @@ object KokohoGraphIngestAdapter {
                     else -> null
                 }
                 val groupUuidForStationary = deterministicUuidV5("hw:mac:$groupKey")
+                val routerAuthFacets = listOf("hw:mac:$canonRouterMac", "hw:mac:$groupKey")
+                val isRouterExonerated = KokohoWitnessStore.isFacetExonerated(
+                    context,
+                    routerAuthFacets,
+                    normMac,
+                    groupUuidForStationary
+                )
+                val routerAuthority = if (isRouterExonerated) {
+                    null
+                } else {
+                    KokohoWitnessStore.lookupConfirmedAuthorityForFacets(
+                        context,
+                        routerAuthFacets,
+                        normMac,
+                        groupUuidForStationary
+                    )
+                }
+                val confirmedRouterAgency = routerAuthority?.agencyCode ?: if (!isRouterExonerated) {
+                    KokohoWitnessStore.lookupConfirmedAgencyForHardware(
+                        context,
+                        "hw:mac:$canonRouterMac",
+                        normMac,
+                        groupUuidForStationary
+                    )
+                } else {
+                    null
+                }
+                val finalRouterAgency = confirmedRouterAgency ?: attestedAgency
                 if (!isFacilityGroup &&
-                    attestedAgency == null &&
+                    finalRouterAgency == null &&
                     isStationary20MinUnattributedWifiGroup(groupSnaps, localDevices, groupUuidForStationary, uptimeMs, isWatched, hasCorroboratedLearned)
                 ) {
                     if (KokohoGraphBridge.hasIngestedRouterGroup(groupKey)) {
@@ -686,9 +753,13 @@ object KokohoGraphIngestAdapter {
                     groupUuidForStationary,
                     approvedOnly = false
                 )
-                val isConfirmed = (groupWitness != null && KokohoSignatures.hasConfirmingReport(groupWitness)) ||
-                    KokohoSignatures.isConfirmedHardwareFacet("hw:mac:$groupKey") ||
-                    KokohoSignatures.isConfirmedHardwareFacet("hw:mac:$normMac")
+                val isConfirmed = !isRouterExonerated && (
+                    routerAuthority != null ||
+                        confirmedRouterAgency != null ||
+                        (groupWitness != null && KokohoSignatures.hasConfirmingReport(groupWitness)) ||
+                        KokohoSignatures.isConfirmedHardwareFacet("hw:mac:$groupKey") ||
+                        KokohoSignatures.isConfirmedHardwareFacet("hw:mac:$normMac")
+                    )
                 val hasColocatedTacticalKit = preindexedTacticalKits.any { tk ->
                     tk.groupKey != groupKey &&
                         abs(tk.snap.lastSeen - coincidentSeenAtMs) <= 15_000L &&
@@ -720,7 +791,7 @@ object KokohoGraphIngestAdapter {
                             ssid = effectiveRouterSsid,
                             labelHint = snap.vendor ?: ouiSig?.label ?: bySsid?.second,
                             claimedWhat = if (isFacilityGroup) "FACILITY" else null,
-                            exactAgencyCode = attestedAgency,
+                            exactAgencyCode = finalRouterAgency,
                             isValidatorConfirmed = isConfirmed,
                             isStationaryHint = isStaticFamiliar && !isFacilityGroup,
                             deviceTypeHint = if (isFacilityGroup) "Facility AP" else (baseDeviceTypeHint ?: "Fleet Router"),
@@ -744,7 +815,7 @@ object KokohoGraphIngestAdapter {
                     ssid = effectiveRouterSsid,
                     labelHint = snap.vendor ?: ouiSig?.label ?: bySsid?.second,
                     claimedWhat = if (isFacilityGroup) "FACILITY" else null,
-                    exactAgencyCode = attestedAgency,
+                    exactAgencyCode = finalRouterAgency,
                     isValidatorConfirmed = isConfirmed,
                     isStationaryHint = isStaticFamiliar && !isFacilityGroup,
                     deviceTypeHint = if (isFacilityGroup) "Facility AP" else (baseDeviceTypeHint ?: "Fleet Router"),
@@ -857,9 +928,21 @@ object KokohoGraphIngestAdapter {
         for (tgRow in SdrRadio.p25Log.rows()) {
             val tgId = tgRow.tg ?: continue
             if (tgRow.inputAt <= 0L || nowMs - tgRow.inputAt > rfWindowMs) continue
-            val tgSig = KokohoSignatures.matchTalkgroup(tgId) ?: continue
+            val tgSig = KokohoSignatures.matchTalkgroup(tgId)
             val srcUnit = tgRow.lastSource ?: tgId
+            val p25AuthFacets = listOf("rf:rid:$srcUnit", "rf:tg:$tgId")
+            val isP25Exonerated = KokohoWitnessStore.isFacetExonerated(context, p25AuthFacets, null, null)
+            val p25Authority = if (isP25Exonerated) {
+                null
+            } else {
+                KokohoWitnessStore.lookupConfirmedAuthorityForFacets(context, p25AuthFacets, null, null)
+            }
+            if (tgSig == null && p25Authority == null) continue
+            val resolvedP25Agency = p25Authority?.agencyCode ?: tgSig?.agencyEnum?.takeIf {
+                it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
+            }?.id
             val freshP25Loc = userLoc?.takeIf { abs(nowMs - tgRow.inputAt) <= 5_000L }
+            // `rf:tg:` carries `NEVER_MERGE` continuity: stamp confirmed agency without collapsing distinct units.
             obsBatch += KokohoGraphBridge.Observation(
                 timestampMs = tgRow.inputAt,
                 emitterKey = "p25:unit:$srcUnit",
@@ -869,11 +952,10 @@ object KokohoGraphIngestAdapter {
                 rssiDbm = if (tgRow.inputSnr > 0) tgRow.inputSnr else 25,
                 observerLat = userLat,
                 observerLon = userLon,
-                labelHint = "${tgSig.label} (RID $srcUnit)",
-                exactAgencyCode = tgSig.agencyEnum.takeIf {
-                    it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
-                }?.id,
+                labelHint = "${tgSig?.label ?: "TG $tgId"} (RID $srcUnit)",
+                exactAgencyCode = resolvedP25Agency,
                 identifier = "RID $srcUnit",
+                isValidatorConfirmed = !isP25Exonerated && p25Authority != null,
                 deviceTypeHint = "P25 Portable Radio",
                 observerSpeedMps = observerSpeedMps,
                 rfRole = "MOBILE_INPUT",
@@ -888,6 +970,13 @@ object KokohoGraphIngestAdapter {
             if (tg != null && KokohoReferenceTables.lookupTalkgroup(tg)?.agencyCode == "IGNORE") continue
             val tgSig = tg?.let { KokohoSignatures.matchTalkgroup(it) }
             val freqSig = fix.hz?.let { KokohoSignatures.matchFrequency(it, includeRepeaters = true) }
+            val lrrpAuthFacets = listOfNotNull("rf:rid:$rid", tg?.let { "rf:tg:$it" })
+            val isLrrpExonerated = KokohoWitnessStore.isFacetExonerated(context, lrrpAuthFacets, null, null)
+            val lrrpAuthority = if (isLrrpExonerated) {
+                null
+            } else {
+                KokohoWitnessStore.lookupConfirmedAuthorityForFacets(context, lrrpAuthFacets, null, null)
+            }
             val lrrpAgency = when {
                 tgSig != null -> tgSig.agencyEnum
                 freqSig != null -> freqSig.agencyEnum
@@ -897,6 +986,9 @@ object KokohoGraphIngestAdapter {
                 fix.hz != null && fix.hz in 769_000_000L..861_000_000L -> defaultLocalLeAgency
                 else -> KokohoAgency.SUSPICIOUS
             }
+            val finalLrrpAgency = lrrpAuthority?.agencyCode ?: lrrpAgency.takeIf {
+                it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
+            }?.id
             val freqHint = fix.hz?.let { String.format(Locale.US, "%.4f MHz", it / 1_000_000.0) }
             val lrrpRadiusM = (fix.pos.radiusM ?: 18.0).coerceIn(10.0, 150.0)
             obsBatch += KokohoGraphBridge.Observation(
@@ -911,10 +1003,9 @@ object KokohoGraphIngestAdapter {
                 observerLat = userLat,
                 observerLon = userLon,
                 labelHint = listOfNotNull("P25 RID $rid", tg?.let { "TG $it" }, freqHint).joinToString(" "),
-                exactAgencyCode = lrrpAgency.takeIf {
-                    it != KokohoAgency.DHS_INTEROP && it != KokohoAgency.SUSPICIOUS && it != KokohoAgency.UNKNOWN
-                }?.id,
+                exactAgencyCode = finalLrrpAgency,
                 identifier = "RID $rid",
+                isValidatorConfirmed = !isLrrpExonerated && lrrpAuthority != null,
                 deviceTypeHint = "LRRP GPS Radio",
                 observerSpeedMps = observerSpeedMps,
                 rfRole = "LRRP_GPS",
@@ -956,6 +1047,17 @@ object KokohoGraphIngestAdapter {
             } else {
                 "HUB_PEER"
             }
+            val airAuthFacets = listOfNotNull(
+                "adsb:icao:$hexKey",
+                resolvedAirTail?.let { "adsb:tail:$it" }
+            )
+            val isAirExonerated = KokohoWitnessStore.isFacetExonerated(context, airAuthFacets, null, air.uuid)
+            val airAuthority = if (isAirExonerated) {
+                null
+            } else {
+                KokohoWitnessStore.lookupConfirmedAuthorityForFacets(context, airAuthFacets, null, air.uuid)
+            }
+            val finalAirAgency = airAuthority?.agencyCode ?: exactAirAgency
             obsBatch += KokohoGraphBridge.Observation(
                 timestampMs = air.updatedAtMs,
                 emitterKey = "adsb:icao:$hexKey",
@@ -970,10 +1072,11 @@ object KokohoGraphIngestAdapter {
                 observerLon = userLon,
                 labelHint = air.recurrenceSummary,
                 claimedWhat = if (air.isHelicopter) "HELICOPTER" else "FIXED_WING",
-                exactAgencyCode = exactAirAgency,
+                exactAgencyCode = finalAirAgency,
                 makeModel = combinedMakeModel,
                 identifier = resolvedAirTail ?: "ICAO $hexKey",
                 isCircling = air.isCircling,
+                isValidatorConfirmed = !isAirExonerated && airAuthority != null,
                 observerSpeedMps = observerSpeedMps,
                 adapterSource = airAdapter,
                 aircraftTail = resolvedAirTail,

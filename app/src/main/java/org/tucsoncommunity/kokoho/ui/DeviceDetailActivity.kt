@@ -48,6 +48,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoHubClient
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.posture.KokohoViews
+import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore
 import org.tucsoncommunity.kokoho.posture.PostureColor
 import org.tucsoncommunity.kokoho.posture.WitnessReportRecord
 import org.tucsoncommunity.kokoho.sdr.RadioLog
@@ -1196,7 +1197,21 @@ class DeviceDetailActivity : AppCompatActivity() {
             ?.agencyCode
             ?.let { KokohoAgency.fromCode(it) }
             ?.takeUnless { isDroneHint && (it == KokohoAgency.UNKNOWN || it == KokohoAgency.SUSPICIOUS) }
+        val threatFacets = threat?.evidenceSources?.map { it.facetKey }.orEmpty()
+        val isExoneratedAuthority = threat != null &&
+            KokohoWitnessStore.isFacetExonerated(this, threatFacets, threat.hardwareIdentifier, threat.uuid)
+        val isFalsePosWitness = isExoneratedAuthority ||
+            (witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true))
+        val confirmedHwAgency = if (!isFalsePosWitness && threat != null) {
+            KokohoWitnessStore.lookupConfirmedAuthorityForFacets(this, threatFacets, threat.hardwareIdentifier, threat.uuid)
+                ?.agencyCode?.let { KokohoAgency.fromCode(it) }
+                ?.takeIf { it != KokohoAgency.UNKNOWN && it != KokohoAgency.SUSPICIOUS }
+                ?: KokohoSignatures.lookupConfirmedAgencyForThreat(this, threat)
+        } else {
+            null
+        }
         val agency = witnessAgency
+            ?: confirmedHwAgency
             ?: threat?.agency
             ?: graphEntity?.agencyCode?.let { KokohoAgency.fromCode(it) }
             ?: trendSummary?.category?.let { KokohoAgency.fromCode(it) }
@@ -1314,9 +1329,16 @@ class DeviceDetailActivity : AppCompatActivity() {
             witness != null && witness.isSighting && witness.confidencePct > 0 -> witness.confidencePct.coerceIn(0, 100)
             else -> threat?.combinedConfidence ?: witness?.confidencePct ?: 90
         }
+        val isConfirmedByEvidence = !isFalsePosWitness && (
+            (witness != null && witness.isSighting && witness.isApproved) ||
+                explicitEpistemic.equals("CONFIRMED", ignoreCase = true) ||
+                confirmedHwAgency != null ||
+                threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
+            )
         val derivedEpistemic = when {
+            isExoneratedAuthority -> "EXONERATED"
             witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true) && witness.isApproved -> "EXONERATED"
-            witness != null && witness.isSighting && witness.isApproved -> "CONFIRMED"
+            isConfirmedByEvidence -> "CONFIRMED"
             witness != null && witness.isSighting -> {
                 if (explicitEpistemic == "CONFIRMED") "CONFIRMED" else "SUSPECTED"
             }
@@ -1351,6 +1373,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             isHelicopterEntity -> MapIcons.BadgeIconKind.HELICOPTER
             isAirOrTrack -> MapIcons.BadgeIconKind.SMALL_PLANE
             threat?.whatCode.equals("AGENT", ignoreCase = true) ||
+                threat?.whatCode.equals("BODYCAM", ignoreCase = true) ||
                 (threat == null && witness?.subjectKind.equals("AGENT", ignoreCase = true)) ->
                 MapIcons.BadgeIconKind.AGENT
             else -> MapIcons.BadgeIconKind.CAR
@@ -1413,12 +1436,12 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ?: trendSummary?.uncertaintyRadiusM?.toInt()?.takeIf { it > 0 }
                 ?: if (cachedTrack != null) 25 else 40
         )
+        val confirmedEvidence = isConfirmedByEvidence
         val confPct = when {
+            confirmedEvidence -> 100
             witness != null && witness.isSighting && witness.confidencePct > 0 -> witness.confidencePct.coerceIn(0, 100)
             else -> threat?.combinedConfidence ?: 90
         }
-        val confirmedEvidence = (witness != null && witness.isSighting && witness.isApproved) ||
-            threat?.let { KokohoSignatures.isExactEvidenceConfirmed(it, witness) } == true
 
         val isStandaloneBleRadio = threat?.let { org.tucsoncommunity.kokoho.posture.KokohoTitleFormatter.isStandaloneBluetoothTacticalRadio(it) } == true ||
             graphEntity?.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) ||
@@ -1567,7 +1590,8 @@ class DeviceDetailActivity : AppCompatActivity() {
             }
             agency == KokohoAgency.SUSPICIOUS ||
                 agency == KokohoAgency.UNKNOWN ||
-                resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) -> "Unattributed · Suspicious"
+                (!confirmedEvidence && resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true)) -> "Unattributed · Suspicious"
+            confirmedEvidence && resolvedDerivedCard.whoResolution.contains("Unattributed", ignoreCase = true) -> agency.fullName
             resolvedDerivedCard.whoResolution.isNotBlank() -> resolvedDerivedCard.whoResolution
             else -> agency.fullName
         }

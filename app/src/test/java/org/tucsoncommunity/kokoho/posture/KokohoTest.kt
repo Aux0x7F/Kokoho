@@ -1298,7 +1298,7 @@ class KokohoTest {
         val officers = vehicleWithTwoOfficersSnap.activeThreats.filter { it.whatCode.equals("AGENT", true) }
         assertEquals(2, officers.size)
         assertEquals(KokohoAgency.COUNTY_SHERIFF, squadCar.agency)
-        assertTrue(officers.all { it.agency == KokohoAgency.COUNTY_SHERIFF && it.label.contains("Agent") })
+        assertTrue(officers.all { it.agency == KokohoAgency.COUNTY_SHERIFF && (it.label.contains("Bodycam") || it.label.contains("Agent")) })
 
         org.tucsoncommunity.kokoho.service.ScanForegroundService.setLastFixForTest(null)
         KokohoPostureEngine.clearLocalState()

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -399,6 +400,10 @@ object KokohoHubClient {
         @SerializedName("recent_tracks") val recentTracks: List<RemoteFlightTrack> = emptyList(),
         @SerializedName("epistemic_status") val epistemicStatus: String? = null,
         @SerializedName("suspicion_weight") val suspicionWeight: Double? = null,
+        @SerializedName("display_title") val displayTitle: String? = null,
+        @SerializedName("role_noun") val roleNoun: String? = null,
+        @SerializedName("epistemic_tier") val epistemicTier: String? = null,
+        @SerializedName("epistemic_badge") val epistemicBadge: String? = null,
         @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord>? = null
     )
 
@@ -485,6 +490,10 @@ object KokohoHubClient {
         @SerializedName("behavior_summary") val behaviorSummary: String? = null,
         @SerializedName("epistemic_status") val epistemicStatus: String? = null,
         @SerializedName("suspicion_weight") val suspicionWeight: Double? = null,
+        @SerializedName("display_title") val displayTitle: String? = null,
+        @SerializedName("role_noun") val roleNoun: String? = null,
+        @SerializedName("epistemic_tier") val epistemicTier: String? = null,
+        @SerializedName("epistemic_badge") val epistemicBadge: String? = null,
         @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord> = emptyList()
     )
 
@@ -519,7 +528,32 @@ object KokohoHubClient {
         @SerializedName("behavior_summary") val behaviorSummary: String? = null,
         @SerializedName("epistemic_status") val epistemicStatus: String? = null,
         @SerializedName("suspicion_weight") val suspicionWeight: Double? = null,
+        @SerializedName("display_title") val displayTitle: String? = null,
+        @SerializedName("role_noun") val roleNoun: String? = null,
+        @SerializedName("epistemic_tier") val epistemicTier: String? = null,
+        @SerializedName("epistemic_badge") val epistemicBadge: String? = null,
         @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord>? = null
+    )
+
+    data class RemoteFacetAuthorityEntry(
+        @SerializedName("facet_key_norm") val facetKeyNorm: String = "",
+        @SerializedName("rule_id") val ruleId: String = "",
+        @SerializedName("identity_scope") val identityScope: String = "",
+        @SerializedName("entity_continuity") val entityContinuity: String = "SAME_ENTITY",
+        @SerializedName("agency_inheritance") val agencyInheritance: String = "ABSOLUTE",
+        @SerializedName("cross_link_mode") val crossLinkMode: String = "NONE",
+        val verdict: String = "CONFIRMED",
+        @SerializedName("agency_code") val agencyCode: String = "",
+        @SerializedName("entity_uuid") val entityUuid: String = "",
+        @SerializedName("witness_target_key") val witnessTargetKey: String = "",
+        @SerializedName("updated_at_ms") val updatedAtMs: Long = 0L
+    )
+
+    data class RemoteFacetAuthorityResponse(
+        @SerializedName("schema_version") val schemaVersion: String = "",
+        @SerializedName("version_ms") val versionMs: Long = 0L,
+        val count: Int = 0,
+        val entries: List<RemoteFacetAuthorityEntry> = emptyList()
     )
 
     data class RemoteHeatmapCell(
@@ -586,7 +620,11 @@ object KokohoHubClient {
         val speedMps: Double?,
         val behaviorSummary: String?,
         val epistemicStatus: String? = null,
-        val suspicionWeight: Double? = null
+        val suspicionWeight: Double? = null,
+        val displayTitle: String? = null,
+        val roleNoun: String? = null,
+        val epistemicTier: String? = null,
+        val epistemicBadge: String? = null
     )
 
     @Volatile private var latestTrendsTracks: List<RemoteFlightTrack> = emptyList()
@@ -767,6 +805,17 @@ object KokohoHubClient {
                 }
                 if (!normObj.epistemicStatus.isNullOrBlank() || normObj.suspicionWeight != null) {
                     entityEpistemicByUuid[normObj.uuid] = normObj.epistemicStatus to normObj.suspicionWeight
+                }
+                if (context != null && normObj.epistemicStatus.equals("CONFIRMED", ignoreCase = true)) {
+                    val confirmedAg = KokohoWitnessStore.canonicalConfirmedAgencyCode(normObj.classification.category)
+                    if (confirmedAg != null) {
+                        val facets = (normObj.classification.evidenceSources.map { it.facetKey } +
+                            normObj.derivedCard?.constituentEmitterKeys.orEmpty())
+                            .filter { it.isNotBlank() && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                            .distinct()
+                        KokohoWitnessStore.recordConfirmedHardwareAgency(context, facets, confirmedAg, normObj.uuid)
+                        KokohoDatabaseV2.propagateConfirmedAgency(context, normObj.uuid, facets, confirmedAg)
+                    }
                 }
             }
         }
@@ -1088,6 +1137,7 @@ object KokohoHubClient {
     }
 
     fun clearCachedObjects() {
+        scope.coroutineContext.cancelChildren()
         objects.clear()
         entityPrimaryFacetByUuid.clear()
         entityFacetsByUuid.clear()
@@ -1111,6 +1161,7 @@ object KokohoHubClient {
         lastHubFlightSyncAtMs = 0L
         trendsDeferredWhileScreenOff = false
         lastSseTriggeredTrendsAtMs = 0L
+        lastFacetAuthoritySyncAtMs = 0L
         screenInteractiveOverrideForTest = null
         outboundCoalescer.reset()
     }
@@ -1356,6 +1407,7 @@ object KokohoHubClient {
                         if (isScreenInteractive(app)) {
                             lastTrendsRefreshAt = nowLoop
                             syncHistoricalEntities(app)
+                            syncFacetAuthority(app)
                             if (enrolled) {
                                 syncWitnessReports(app)
                             }
@@ -1560,6 +1612,7 @@ object KokohoHubClient {
             }
             // C123 model pack manifest check is tiny (~200 bytes) and self-throttled to 15 min: run even when screen is off.
             C123ModelPackManager.syncAsync(app)
+            syncFacetAuthority(app)
             val interactive = isScreenInteractive(app)
             if (enrolled) {
                 if (interactive) {
@@ -1880,6 +1933,7 @@ object KokohoHubClient {
                     lastHubFlightSyncAtMs = syncedAtMs
                     applyTrendsSnapshotBody(app, envResp.body, syncedAtMs, minThreat, includeMilitary, explicitWindowMs)
                 }
+                syncFacetAuthority(app)
             }
             if (onComplete != null) {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -1988,6 +2042,7 @@ object KokohoHubClient {
         val incomingCatalogRev = snap?.catalogRevision ?: 0L
         val catalogRevAdvanced = incomingCatalogRev > 0L && incomingCatalogRev > prevCatalogRev
         val ledgerHydrated = ArrayList<EvaluatedThreat>()
+        val confirmedHubPropagations = ArrayList<Triple<String, List<String>, String>>()
         for (e in snap?.entities.orEmpty()) {
             if (e.entityUuid.isBlank()) continue
             val normPrimaryFacet = KokohoSignatures.canonicalFacetKey(e.primaryFacetKey)
@@ -2059,6 +2114,17 @@ object KokohoHubClient {
                     entityEpistemicByUuid[e.entityUuid] = pair
                     if (normUuid.isNotBlank()) entityEpistemicByUuid[normUuid] = pair
                 }
+                if (normEpistemic.equals("CONFIRMED", ignoreCase = true)) {
+                    val confirmedHubAgency = KokohoWitnessStore.canonicalConfirmedAgencyCode(resolvedCategory)
+                    if (confirmedHubAgency != null) {
+                        val hubFacets = (allNormFacets + e.derivedCard?.constituentEmitterKeys.orEmpty())
+                            .filter { it.isNotBlank() && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                            .distinct()
+                        val targetId = normUuid.ifBlank { e.entityUuid }
+                        KokohoWitnessStore.recordConfirmedHardwareAgency(app, hubFacets, confirmedHubAgency, targetId)
+                        confirmedHubPropagations += Triple(targetId, hubFacets, confirmedHubAgency)
+                    }
+                }
                 val summary = CachedTrendSummary(
                     entityUuid = normUuid.ifBlank { e.entityUuid },
                     primaryFacetKey = normPrimaryFacet,
@@ -2074,7 +2140,11 @@ object KokohoHubClient {
                     speedMps = e.speedMps,
                     behaviorSummary = e.behaviorSummary,
                     epistemicStatus = normEpistemic,
-                    suspicionWeight = e.suspicionWeight
+                    suspicionWeight = e.suspicionWeight,
+                    displayTitle = e.displayTitle?.takeIf { it.isNotBlank() },
+                    roleNoun = e.roleNoun?.takeIf { it.isNotBlank() },
+                    epistemicTier = e.epistemicTier?.takeIf { it.isNotBlank() },
+                    epistemicBadge = e.epistemicBadge?.takeIf { it.isNotBlank() }
                 )
                 entityTrendSummaryByUuid[e.entityUuid] = summary
                 if (normUuid.isNotBlank()) entityTrendSummaryByUuid[normUuid] = summary
@@ -2292,7 +2362,12 @@ object KokohoHubClient {
             if (!isAir && !overlapsActiveLocal) {
                 val ag = KokohoAgency.fromCode(resolvedCategory)
                 if (ag != null) {
-                    val cInt = (confVal * 100.0).toInt().coerceIn(50, 96)
+                    val normTrendEpistemic = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus)
+                    val cInt = if (normTrendEpistemic.equals("CONFIRMED", ignoreCase = true)) {
+                        100
+                    } else {
+                        (confVal * 100.0).toInt().coerceIn(50, 96)
+                    }
                     val uncertM = kotlin.math.round(e.uncertaintyRadiusM).toInt().coerceAtLeast(15)
                     val badges = evidenceList.map {
                         EvidenceBadge(
@@ -2381,6 +2456,9 @@ object KokohoHubClient {
             }
         } else if (ledgerHydrated.isNotEmpty()) {
             KokohoEntityLedger.upsertBatch(app, ledgerHydrated, nowMs)
+        }
+        for ((entUuid, hubFacets, confirmedHubAgency) in confirmedHubPropagations) {
+            KokohoDatabaseV2.propagateConfirmedAgency(app, entUuid, hubFacets, confirmedHubAgency)
         }
         // Mutate-Before-Notify law: emit sync completion AFTER `objects` and
         // `KokohoEntityLedger.reconcileAuthoritativeHubWindow` have converged so an open
@@ -2770,6 +2848,9 @@ object KokohoHubClient {
                 }
                 postPublicOrSeatedJsonBlocking(appCtx, "/v1/witness", serialized)
             }.getOrDefault(false)
+            if (ok && appCtxImmediate != null) {
+                syncFacetAuthority(appCtxImmediate, force = true)
+            }
             if (onComplete != null) {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     onComplete(ok)
@@ -3013,6 +3094,20 @@ object KokohoHubClient {
         val resolvedWeight = dto.suspicionWeight ?: dto.entity?.suspicionWeight
         if (normKey.isNotBlank() && (resolvedEpistemic != null || resolvedWeight != null)) {
             entityEpistemicByUuid[normKey] = resolvedEpistemic to resolvedWeight
+        }
+        if (app != null && resolvedEpistemic.equals("CONFIRMED", ignoreCase = true)) {
+            val confirmedAg = KokohoWitnessStore.canonicalConfirmedAgencyCode(
+                approved?.agencyCode ?: dto.entity?.category ?: normCard?.agencyPillsHint?.firstOrNull()
+            )
+            if (confirmedAg != null) {
+                val detailFacets = (listOfNotNull(dto.entity?.primaryFacetKey) +
+                    dto.entity?.facets.orEmpty() +
+                    normCard?.constituentEmitterKeys.orEmpty())
+                    .filter { it.isNotBlank() && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                    .distinct()
+                KokohoWitnessStore.recordConfirmedHardwareAgency(app, detailFacets, confirmedAg, normKey.ifBlank { null })
+                KokohoDatabaseV2.propagateConfirmedAgency(app, normKey.ifBlank { null }, detailFacets, confirmedAg)
+            }
         }
         val mergedGallery = LinkedHashMap<String, GalleryPhotoRecord>()
         for (raw in dto.galleryPhotos.orEmpty() + dto.entity?.galleryPhotos.orEmpty()) {
@@ -3477,6 +3572,120 @@ object KokohoHubClient {
                             )
                         }
                     KokohoSignatures.mergeRemoteWitnessReports(app, mapped)
+                }
+                syncFacetAuthority(app)
+            }
+        }
+    }
+
+    private const val FACET_AUTHORITY_SYNC_MIN_INTERVAL_MS = 60_000L
+    @Volatile
+    private var lastFacetAuthoritySyncAtMs: Long = 0L
+
+    private fun executePublicHttpsGet(app: Context, cleanPath: String): DeviceTrustManager.EnvelopedHttpResponse? {
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            val host = runCatching { URL(hubUrl(app)).host.lowercase(java.util.Locale.US) }.getOrNull()
+            if (host != "127.0.0.1" && host != "localhost") {
+                return null
+            }
+        }
+        return runCatching {
+            val base = hubUrl(app)
+            val conn = (URL("$base$cleanPath").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                DeviceTrustManager.EnvelopedHttpResponse(
+                    code = code,
+                    body = body,
+                    etag = conn.getHeaderField("ETag")
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    internal fun applyFacetAuthorityBody(
+        app: Context,
+        body: String,
+        synchronous: Boolean = false
+    ): Int {
+        val parsed = runCatching {
+            gson.fromJson(body, RemoteFacetAuthorityResponse::class.java)
+        }.getOrNull() ?: return 0
+        if (parsed.entries.isEmpty()) return 0
+        val mapped = parsed.entries.map { entry ->
+            ConfirmedFacetAuthorityRecord(
+                facetKey = entry.facetKeyNorm,
+                agencyCode = entry.agencyCode,
+                verdict = entry.verdict.ifBlank { "CONFIRMED" },
+                ruleId = entry.ruleId,
+                identityScope = entry.identityScope,
+                entityContinuity = entry.entityContinuity.ifBlank { "SAME_ENTITY" },
+                crossLinkMode = entry.crossLinkMode.ifBlank { "NONE" },
+                entityUuid = entry.entityUuid,
+                updatedAtMs = entry.updatedAtMs
+            )
+        }
+        return KokohoWitnessStore.mergeRemoteFacetAuthority(app, mapped, synchronous = synchronous)
+    }
+
+    /**
+     * Synchronizes all-time confirmed/exonerated facet authority from `GET /v1/authority/facets`.
+     * Uses ECDH AEAD envelope when enrolled/seated (so authenticated members receive `face:` entries
+     * too), falling back cleanly to public HTTPS GET when unseated so all users retain non-biometric
+     * hardware/channel/plate confirmation authority completely offline.
+     */
+    fun syncFacetAuthority(
+        context: Context,
+        force: Boolean = false,
+        onComplete: ((Int) -> Unit)? = null
+    ) {
+        val app = context.applicationContext ?: context
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+            onComplete?.invoke(0)
+            return
+        }
+        if (!KokohoSignatures.isAuxnetEnabled(app)) {
+            onComplete?.invoke(0)
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (!force && lastFacetAuthoritySyncAtMs > 0L && nowMs - lastFacetAuthoritySyncAtMs < FACET_AUTHORITY_SYNC_MIN_INTERVAL_MS) {
+            onComplete?.invoke(0)
+            return
+        }
+        lastFacetAuthoritySyncAtMs = nowMs
+        scope.launch {
+            val merged = runCatching {
+                val path = "/v1/authority/facets"
+                val resp = if (DeviceTrustManager.isEnrolled(app)) {
+                    val envResp = DeviceTrustManager.executeEnvelopedGet(app, path)
+                    if (envResp != null && envResp.code in 200..299 && !envResp.body.isNullOrBlank()) {
+                        envResp
+                    } else {
+                        executePublicHttpsGet(app, path)
+                    }
+                } else {
+                    executePublicHttpsGet(app, path)
+                }
+                if (!isActive) return@runCatching 0
+                if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+                    applyFacetAuthorityBody(app, resp.body)
+                } else {
+                    0
+                }
+            }.getOrDefault(0)
+            if (onComplete != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onComplete(merged)
                 }
             }
         }

@@ -101,6 +101,42 @@ data class WitnessReportRecord(
 
 
 /**
+ * Canonical single-source facet authority record stored in `KokohoWitnessStore.confirmedFacetAuthority`
+ * and persisted in `confirmed_facet_authority_v2`.
+ */
+data class ConfirmedFacetAuthorityRecord(
+    val facetKey: String,
+    val agencyCode: String,
+    val verdict: String = "CONFIRMED",
+    val ruleId: String = "",
+    val identityScope: String = "",
+    val entityContinuity: String = "SAME_ENTITY",
+    val crossLinkMode: String = "NONE",
+    val entityUuid: String = "",
+    val updatedAtMs: Long = 0L
+) {
+    val isConfirmed: Boolean
+        get() = verdict.equals("CONFIRMED", ignoreCase = true)
+
+    val isExonerated: Boolean
+        get() = verdict.equals("EXONERATED", ignoreCase = true) ||
+            verdict.equals("FALSE_POSITIVE", ignoreCase = true)
+
+    val isSameEntity: Boolean
+        get() = entityContinuity.equals("SAME_ENTITY", ignoreCase = true)
+
+    val isPlateMountRelational: Boolean
+        get() = crossLinkMode.equals("PLATE_MOUNT_RELATIONAL", ignoreCase = true) ||
+            identityScope.equals("PLATE", ignoreCase = true)
+
+    internal fun priorityRank(): Int = when {
+        identityScope.equals("PLATE", ignoreCase = true) -> 1
+        isSameEntity -> 0
+        else -> 2
+    }
+}
+
+/**
  * Local custody for witness reports, photo file spilling/resolution, confirmed hardware facets,
  * custom entity overrides (whitelist/watch/labels), and graded suspicion feedback.
  */
@@ -111,7 +147,10 @@ object KokohoWitnessStore {
     private const val KEY_WITNESS_REPORTS_JSON = "witness_reports_json"
     private const val WITNESS_PHOTOS_DIR = "witness_photos"
     private const val WITNESS_PHOTO_FILE_PREFIX = "file:witness_photos/"
-    private const val KEY_CONFIRMED_EVIDENCE_FACETS = "confirmed_evidence_facets_v1"
+    private const val KEY_CONFIRMED_FACET_AUTHORITY_V2 = "confirmed_facet_authority_v2"
+    private const val KEY_LEGACY_CONFIRMED_EVIDENCE_FACETS = "confirmed_evidence_facets_v1"
+    private const val KEY_LEGACY_CONFIRMED_EVIDENCE_V1 = "confirmed_evidence_v1"
+    private const val KEY_LEGACY_CONFIRMED_FACET_AGENCY = "confirmed_facet_agency_v1"
 
     @Volatile
     internal var witnessCache: MutableMap<String, WitnessReportRecord> = mutableMapOf()
@@ -119,25 +158,76 @@ object KokohoWitnessStore {
     @Volatile
     internal var witnessCacheLoaded = false
 
-    internal val confirmedEvidenceFacets: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Single canonical in-memory facet authority map keyed by normalized lowercase `facet_key_norm`. */
+    internal val confirmedFacetAuthority: java.util.concurrent.ConcurrentHashMap<String, ConfirmedFacetAuthorityRecord> =
+        java.util.concurrent.ConcurrentHashMap()
+
+    /** Thin backward-compatible read-only facade backed by [confirmedFacetAuthority]. */
+    internal val confirmedEvidenceFacets: Set<String>
+        get() {
+            val out = LinkedHashSet<String>()
+            for (rec in confirmedFacetAuthority.values) {
+                if (!rec.isConfirmed) continue
+                out += rec.facetKey
+                if (rec.entityUuid.isNotBlank() && rec.isSameEntity) {
+                    out += "entity:${rec.entityUuid}"
+                }
+            }
+            return out
+        }
+
+    /** Thin backward-compatible read-only facade backed by [confirmedFacetAuthority]. */
+    internal val confirmedFacetAgency: Map<String, String>
+        get() {
+            val out = LinkedHashMap<String, String>()
+            for (rec in confirmedFacetAuthority.values) {
+                if (!rec.isConfirmed || rec.agencyCode.isBlank()) continue
+                out[rec.facetKey] = rec.agencyCode
+                if (rec.entityUuid.isNotBlank() && rec.isSameEntity) {
+                    out["entity:${rec.entityUuid}"] = rec.agencyCode
+                }
+            }
+            return out
+        }
+
     private val whitelistedEntitiesCache: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val watchedEntitiesCache: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     @Volatile private var whitelistedLoaded = false
     @Volatile private var watchedLoaded = false
 
-    fun isConfirmedHardwareFacet(facetKey: String): Boolean =
-        facetKey.trim() in confirmedEvidenceFacets
+    fun isConfirmedHardwareFacet(facetKey: String): Boolean {
+        val trimmed = facetKey.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("entity:", ignoreCase = true)) {
+            val normEnt = normalizeEntityId(trimmed.substring(7))
+            if (normEnt.isEmpty()) return false
+            return lookupConfirmedAuthorityForFacets(null, emptyList(), null, normEnt) != null
+        }
+        return lookupConfirmedAuthorityForFacets(null, listOf(trimmed), null, null) != null
+    }
 
     internal fun clearInMemoryCaches() {
         witnessCache.clear()
         witnessCacheLoaded = false
         suspicionFeedbackCache.clear()
         suspicionFeedbackLoaded = false
-        confirmedEvidenceFacets.clear()
+        confirmedFacetAuthority.clear()
         whitelistedEntitiesCache.clear()
         watchedEntitiesCache.clear()
         whitelistedLoaded = false
         watchedLoaded = false
+    }
+
+    fun clearForTest(context: Context? = null) {
+        clearInMemoryCaches()
+        if (context != null) {
+            KokohoPrefsStore.settings(context).edit {
+                remove(KEY_CONFIRMED_FACET_AUTHORITY_V2)
+                remove(KEY_LEGACY_CONFIRMED_EVIDENCE_FACETS)
+                remove(KEY_LEGACY_CONFIRMED_EVIDENCE_V1)
+                remove(KEY_LEGACY_CONFIRMED_FACET_AGENCY)
+            }
+        }
     }
 
     // ---- Local-Only Entity Overrides & Witness Reports ----
@@ -471,11 +561,127 @@ object KokohoWitnessStore {
         }
     }
 
+    private fun upsertAuthorityRecord(incoming: ConfirmedFacetAuthorityRecord): Boolean {
+        val key = incoming.facetKey.trim().lowercase(java.util.Locale.US)
+        if (key.isEmpty()) return false
+        var changed = false
+        confirmedFacetAuthority.compute(key) { _, existing ->
+            if (existing == null || incoming.updatedAtMs >= existing.updatedAtMs) {
+                val mergedEntityUuid = incoming.entityUuid.ifBlank { existing?.entityUuid.orEmpty() }
+                val next = incoming.copy(
+                    facetKey = key,
+                    entityUuid = mergedEntityUuid
+                )
+                if (next != existing) changed = true
+                next
+            } else {
+                existing
+            }
+        }
+        return changed
+    }
+
+    private fun resolveAuthorityRecordsForPersistence(
+        facetKeys: Collection<String>,
+        hardwareIdentifier: String? = null
+    ): List<ResolvedFacetAuthority> {
+        val out = LinkedHashMap<String, ResolvedFacetAuthority>()
+        val extracted = KokohoFacetAuthority.extractAbsoluteAuthorityFacets(facetKeys, hardwareIdentifier)
+        for (res in extracted) {
+            out.putIfAbsent(res.facetKeyNorm, res)
+            if (res.ruleId.equals("facet:fleet_router_mac", ignoreCase = true)) {
+                val rawMac = res.facetKeyNorm.removePrefix("hw:mac:")
+                val grp = routerRadioGroupKey(rawMac).lowercase(java.util.Locale.US)
+                if (grp != rawMac) {
+                    val grpRes = KokohoFacetAuthority.resolve("hw:mac:$grp")
+                    if (grpRes.isAbsoluteAgency) {
+                        out.putIfAbsent(grpRes.facetKeyNorm, grpRes)
+                    }
+                }
+            }
+        }
+        return out.values.toList()
+    }
+
     internal fun loadWitnessCache(context: Context) {
         val prefs = KokohoPrefsStore.settings(context)
-        prefs.getStringSet(KEY_CONFIRMED_EVIDENCE_FACETS, null)?.forEach { f ->
-            if (f.isNotBlank()) confirmedEvidenceFacets.add(f.trim())
+        var migratedLegacy = false
+
+        // 1. Load canonical `confirmed_facet_authority_v2`, re-validating every key through KokohoFacetAuthority
+        prefs.getString(KEY_CONFIRMED_FACET_AUTHORITY_V2, null)?.takeIf { it.isNotBlank() }?.let { rawV2 ->
+            runCatching {
+                val type = object : TypeToken<List<ConfirmedFacetAuthorityRecord>>() {}.type
+                val parsed: List<ConfirmedFacetAuthorityRecord> = Gson().fromJson(rawV2, type) ?: emptyList()
+                for (entry in parsed) {
+                    val resolved = KokohoFacetAuthority.resolve(entry.facetKey)
+                    if (!resolved.isAbsoluteAgency) continue
+                    val verdict = if (entry.isExonerated) "EXONERATED" else "CONFIRMED"
+                    val agency = if (verdict == "EXONERATED") {
+                        "UNKNOWN"
+                    } else {
+                        canonicalConfirmedAgencyCode(entry.agencyCode) ?: continue
+                    }
+                    upsertAuthorityRecord(
+                        ConfirmedFacetAuthorityRecord(
+                            facetKey = resolved.facetKeyNorm,
+                            agencyCode = agency,
+                            verdict = verdict,
+                            ruleId = resolved.ruleId,
+                            identityScope = resolved.identityScope,
+                            entityContinuity = resolved.entityContinuity,
+                            crossLinkMode = resolved.crossLinkMode,
+                            entityUuid = entry.entityUuid.takeIf { it.isNotBlank() }?.let { normalizeEntityId(it) }.orEmpty(),
+                            updatedAtMs = entry.updatedAtMs.coerceAtLeast(1L)
+                        )
+                    )
+                }
+            }
         }
+
+        // 2. Migrate any legacy `confirmed_facet_agency_v1` / `confirmed_evidence_facets_v1` / `confirmed_evidence_v1`
+        //    through KokohoFacetAuthority, automatically purging invalid keys (hw:oui:*, hw:kit:tpms:*, LAA MACs, ~MLAT, trunked rf:freq:*).
+        prefs.getString(KEY_LEGACY_CONFIRMED_FACET_AGENCY, null)?.takeIf { it.isNotBlank() }?.let { rawMap ->
+            migratedLegacy = true
+            runCatching {
+                val type = object : TypeToken<Map<String, String>>() {}.type
+                val parsed: Map<String, String> = Gson().fromJson(rawMap, type) ?: emptyMap()
+                for ((k, v) in parsed) {
+                    val canonAgency = canonicalConfirmedAgencyCode(v) ?: continue
+                    for (res in resolveAuthorityRecordsForPersistence(listOf(k))) {
+                        upsertAuthorityRecord(
+                            ConfirmedFacetAuthorityRecord(
+                                facetKey = res.facetKeyNorm,
+                                agencyCode = canonAgency,
+                                verdict = "CONFIRMED",
+                                ruleId = res.ruleId,
+                                identityScope = res.identityScope,
+                                entityContinuity = res.entityContinuity,
+                                crossLinkMode = res.crossLinkMode,
+                                entityUuid = "",
+                                updatedAtMs = 1L
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val legacyFacetSets = listOfNotNull(
+            prefs.getStringSet(KEY_LEGACY_CONFIRMED_EVIDENCE_FACETS, null),
+            prefs.getStringSet(KEY_LEGACY_CONFIRMED_EVIDENCE_V1, null)
+        )
+        if (legacyFacetSets.isNotEmpty()) {
+            migratedLegacy = true
+        }
+        if (migratedLegacy) {
+            persistConfirmedEvidence(context)
+            prefs.edit {
+                remove(KEY_LEGACY_CONFIRMED_FACET_AGENCY)
+                remove(KEY_LEGACY_CONFIRMED_EVIDENCE_FACETS)
+                remove(KEY_LEGACY_CONFIRMED_EVIDENCE_V1)
+            }
+        }
+
+        // 3. Load persisted user witness reports and harvest monotonic authority records
         runCatching {
             val rows = KokohoDatabaseV2.loadAllUserReports(context)
             val next = java.util.concurrent.ConcurrentHashMap<String, WitnessReportRecord>()
@@ -484,10 +690,44 @@ object KokohoWitnessStore {
                 val normTarget = normalizeEntityId(r.targetKey)
                 next[normTarget] = r
                 r.entityUuid?.let { next[normalizeEntityId(it)] = r }
-                if (hasConfirmingReport(r)) {
-                    confirmedEvidenceFacets.add("entity:$normTarget")
-                    r.entityUuid?.let { confirmedEvidenceFacets.add("entity:${normalizeEntityId(it)}") }
-                    confirmedEvidenceFacets.addAll(canonicalConfirmableFacetKeys(listOfNotNull(r.targetKey, r.entityUuid), null))
+                val rawKeys = listOfNotNull(r.targetKey, r.entityUuid)
+                val ts = r.updatedAtMs.coerceAtLeast(1L)
+                val entityId = r.entityUuid?.let { normalizeEntityId(it) } ?: normTarget
+                if (r.reportKind.equals("FALSE_POSITIVE", ignoreCase = true)) {
+                    for (res in resolveAuthorityRecordsForPersistence(rawKeys)) {
+                        upsertAuthorityRecord(
+                            ConfirmedFacetAuthorityRecord(
+                                facetKey = res.facetKeyNorm,
+                                agencyCode = "UNKNOWN",
+                                verdict = "EXONERATED",
+                                ruleId = res.ruleId,
+                                identityScope = res.identityScope,
+                                entityContinuity = res.entityContinuity,
+                                crossLinkMode = res.crossLinkMode,
+                                entityUuid = if (res.isSameEntity) entityId else "",
+                                updatedAtMs = ts
+                            )
+                        )
+                    }
+                } else if (hasConfirmingReport(r)) {
+                    val canonAgency = canonicalConfirmedAgencyCode(r.agencyCode)
+                    if (canonAgency != null) {
+                        for (res in resolveAuthorityRecordsForPersistence(rawKeys)) {
+                            upsertAuthorityRecord(
+                                ConfirmedFacetAuthorityRecord(
+                                    facetKey = res.facetKeyNorm,
+                                    agencyCode = canonAgency,
+                                    verdict = "CONFIRMED",
+                                    ruleId = res.ruleId,
+                                    identityScope = res.identityScope,
+                                    entityContinuity = res.entityContinuity,
+                                    crossLinkMode = res.crossLinkMode,
+                                    entityUuid = if (res.isSameEntity) entityId else "",
+                                    updatedAtMs = ts
+                                )
+                            )
+                        }
+                    }
                 }
             }
             witnessCache = next
@@ -495,104 +735,622 @@ object KokohoWitnessStore {
     }
 
     internal fun persistConfirmedEvidence(context: Context) {
+        val list = confirmedFacetAuthority.values.sortedBy { it.facetKey }
+        val listJson = runCatching { Gson().toJson(list) }.getOrNull()
         KokohoPrefsStore.settings(context).edit {
-            putStringSet(KEY_CONFIRMED_EVIDENCE_FACETS, confirmedEvidenceFacets.toSet())
+            if (listJson != null) {
+                putString(KEY_CONFIRMED_FACET_AUTHORITY_V2, listJson)
+            }
+            remove(KEY_LEGACY_CONFIRMED_EVIDENCE_FACETS)
+            remove(KEY_LEGACY_CONFIRMED_EVIDENCE_V1)
+            remove(KEY_LEGACY_CONFIRMED_FACET_AGENCY)
         }
     }
 
+    internal fun isAmbientTpmsKey(raw: String): Boolean {
+        val t = raw.trim()
+        return t.startsWith("hw:kit:tpms:", ignoreCase = true) ||
+            t.startsWith("tpms:", ignoreCase = true)
+    }
+
+    fun canonicalConfirmedAgencyCode(rawAgency: String?): String? {
+        if (rawAgency.isNullOrBlank()) return null
+        val norm = KokohoDatabaseV2.normalizeAgencyCodeV2(rawAgency).trim().uppercase(java.util.Locale.US)
+        if (norm.isEmpty() || norm == "UNKNOWN" || norm == "SUSPICIOUS" || norm == "UNATTRIBUTED") {
+            return null
+        }
+        val ag = KokohoAgency.fromCode(norm)
+        if (ag == KokohoAgency.UNKNOWN || ag == KokohoAgency.SUSPICIOUS) return null
+        return ag?.id ?: norm
+    }
+
+    private fun extractNormalizedMacFromToken(raw: String): String? {
+        val t = raw.trim()
+        if (t.isEmpty() || isAmbientTpmsKey(t)) return null
+        val lower = KokohoFacetAuthority.extractColonMacLower(t) ?: return null
+        return lower.uppercase(java.util.Locale.US)
+    }
+
     /**
-     * Extracts canonical unit-specific evidence keys (`hw:mac:*`, `hw:kit:*`, `kitmac:*`, `uas:mac:*`,
-     * `adsb:icao:*`, `rf:rid:*`) that uniquely identify hardware/radios across time.
-     * Deliberately excludes shared channels (`rf:chan:*`) and shared talkgroups (`p25:tg:*`).
+     * Expands absolute-authority facets into case/prefix variants for retroactive matching against
+     * historical SQLite rows (`entities`, `location_sightings`, `evidence_catalog`).
+     * Strictly gated through [KokohoFacetAuthority] so non-identity facets (TPMS, OUI, LAA MAC,
+     * dynamic MLAT ICAO, trunked RF frequencies) are never included.
      */
-    fun canonicalConfirmableFacetKeys(facets: Collection<String>, hardwareIdentifier: String? = null): Set<String> {
+    internal fun expandConfirmedHardwareKeys(
+        facetKeys: Collection<String>,
+        entityUuid: String? = null
+    ): Set<String> {
         val out = LinkedHashSet<String>()
-        fun absorbToken(raw: String) {
+        val resolvedList = KokohoFacetAuthority.extractAbsoluteAuthorityFacets(facetKeys, null)
+        for (res in resolvedList) {
+            val norm = res.facetKeyNorm
+            out += norm
+            val macLower = KokohoFacetAuthority.extractColonMacLower(norm)
+            if (macLower != null) {
+                val macUpper = macLower.uppercase(java.util.Locale.US)
+                val prefix = norm.substringBeforeLast(macLower)
+                out += "$prefix$macUpper"
+                out += macUpper
+                out += macLower
+                if (res.ruleId.equals("facet:fleet_router_mac", ignoreCase = true)) {
+                    val grpUpper = routerRadioGroupKey(macUpper)
+                    val grpLower = grpUpper.lowercase(java.util.Locale.US)
+                    out += "hw:mac:$grpUpper"
+                    out += "hw:mac:$grpLower"
+                    out += "kitmac:$macUpper"
+                } else if (norm.startsWith("hw:kit:")) {
+                    out += "kitmac:$macUpper"
+                }
+            } else if (norm.startsWith("adsb:icao:")) {
+                val hexUpper = norm.substring(10).uppercase(java.util.Locale.US)
+                out += "adsb:icao:$hexUpper"
+            } else if (norm.startsWith("plate:")) {
+                out += "plate:${norm.substring(6).uppercase(java.util.Locale.US)}"
+            }
+        }
+        // Preserve bare MAC lookups when caller passes an unprefixed hardware_id (only if non-LAA)
+        for (raw in facetKeys) {
             val t = raw.trim()
-            if (t.isEmpty()) return
-            when {
-                t.startsWith("hw:mac:", ignoreCase = true) -> {
-                    val mac = normalizeMac(t.substringAfter("hw:mac:"))
-                    if (mac.length == 17) {
-                        out += "hw:mac:$mac"
-                        out += "hw:mac:${routerRadioGroupKey(mac)}"
-                    }
-                }
-                t.startsWith("hw:kit:tpms:", ignoreCase = true) || t.startsWith("tpms:", ignoreCase = true) -> {
-                    // Ambient TPMS wheel sensors must NEVER be stamped into confirmedEvidenceFacets by witness reports.
-                }
-                t.startsWith("hw:kit:", ignoreCase = true) -> {
-                    val afterKit = t.substringAfter("hw:kit:")
-                    val kind = afterKit.substringBefore(':').lowercase()
-                    val mac = normalizeMac(afterKit.substringAfter(':', ""))
-                    if (mac.length == 17) {
-                        out += "hw:kit:$kind:$mac"
-                        out += "kitmac:$mac"
-                        out += "hw:mac:${routerRadioGroupKey(mac)}"
-                    }
-                }
-                t.startsWith("uas:mac:", ignoreCase = true) -> {
-                    val mac = normalizeMac(t.substringAfter("uas:mac:"))
-                    if (mac.length == 17) out += "uas:mac:$mac"
-                }
-                t.startsWith("adsb:icao:", ignoreCase = true) -> {
-                    val hex = t.substringAfter("adsb:icao:").trim().uppercase()
-                    if (hex.length == 6 && hex.all { it.isDigit() || it in 'A'..'F' }) out += "adsb:icao:$hex"
-                }
-                t.startsWith("rf:rid:", ignoreCase = true) -> {
-                    val rid = t.substringAfter("rf:rid:").trim()
-                    if (rid.isNotEmpty() && rid.all { it.isDigit() }) out += "rf:rid:$rid"
-                }
-                else -> {
-                    val maybeMac = normalizeMac(t)
-                    if (maybeMac.length == 17 && maybeMac.count { it == ':' } == 5) {
-                        out += "hw:mac:$maybeMac"
-                        out += "hw:mac:${routerRadioGroupKey(maybeMac)}"
-                        out += "kitmac:$maybeMac"
-                    } else if (t.startsWith("RID ", ignoreCase = true)) {
-                        val rid = t.removePrefix("RID ").removePrefix("rid ").trim().takeWhile { it.isDigit() }
-                        if (rid.isNotEmpty()) out += "rf:rid:$rid"
-                    } else if (t.contains("ICAO ", ignoreCase = true)) {
-                        val hex = t.substringAfter("ICAO ").trim().takeWhile { it.isLetterOrDigit() }.uppercase()
-                        if (hex.length == 6) out += "adsb:icao:$hex"
+            if (t.startsWith("entity:", ignoreCase = true)) {
+                val normEnt = normalizeEntityId(t.substring(7))
+                if (normEnt.isNotEmpty()) out += "entity:$normEnt"
+            } else if (!t.contains(':') || t.length == 17) {
+                val macLower = KokohoFacetAuthority.formatColonMacLower(t)
+                if (macLower != null) {
+                    val r = KokohoFacetAuthority.resolve("hw:mac:$macLower")
+                    if (r.isAbsoluteAgency) {
+                        val macUpper = macLower.uppercase(java.util.Locale.US)
+                        out += "hw:mac:$macLower"
+                        out += "hw:mac:$macUpper"
+                        out += macUpper
+                        out += macLower
+                        val grpUpper = routerRadioGroupKey(macUpper)
+                        out += "hw:mac:$grpUpper"
+                        out += "hw:mac:${grpUpper.lowercase(java.util.Locale.US)}"
                     }
                 }
             }
         }
-        facets.forEach(::absorbToken)
-        hardwareIdentifier?.let(::absorbToken)
+        if (!entityUuid.isNullOrBlank()) {
+            val normEnt = normalizeEntityId(entityUuid)
+            if (normEnt.isNotEmpty()) out += "entity:$normEnt"
+        }
         return out
     }
 
-    /** Marks one or more exact unit facets/MACs/RIDs as having been confirmed before. */
+    /**
+     * Persists a permanent absolute-authority facet -> canonical agency attribution for confirmed
+     * entities (from approved witness reports, Hub CONFIRMED entities, or `/v1/authority/facets`).
+     * Filters every facet through [KokohoFacetAuthority.resolve] so only `AgencyInheritance::Absolute`
+     * facets are persisted, and enforces `updatedAtMs` monotonicity.
+     */
+    fun recordConfirmedHardwareAgency(
+        context: Context?,
+        facetKeys: Collection<String>,
+        agencyCode: String,
+        entityUuid: String? = null,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val canonAgency = canonicalConfirmedAgencyCode(agencyCode) ?: return
+        if (context != null) ensureLoaded(context)
+        val resolvedList = resolveAuthorityRecordsForPersistence(facetKeys)
+        if (resolvedList.isEmpty()) return
+        val normEntity = entityUuid?.takeIf { it.isNotBlank() }?.let { normalizeEntityId(it) }.orEmpty()
+        val ts = updatedAtMs.coerceAtLeast(1L)
+        var changed = false
+        for (res in resolvedList) {
+            val rec = ConfirmedFacetAuthorityRecord(
+                facetKey = res.facetKeyNorm,
+                agencyCode = canonAgency,
+                verdict = "CONFIRMED",
+                ruleId = res.ruleId,
+                identityScope = res.identityScope,
+                entityContinuity = res.entityContinuity,
+                crossLinkMode = res.crossLinkMode,
+                entityUuid = if (res.isSameEntity) normEntity else "",
+                updatedAtMs = ts
+            )
+            if (upsertAuthorityRecord(rec)) changed = true
+        }
+        if (changed && context != null) {
+            persistConfirmedEvidence(context)
+        }
+    }
+
+    /**
+     * Persists an `EXONERATED` verdict on all `AgencyInheritance::Absolute` facets for an entity,
+     * monotonically superseding any older `CONFIRMED` verdict when `updatedAtMs >= existing.updatedAtMs`.
+     */
+    fun recordExoneratedHardware(
+        context: Context?,
+        facetKeys: Collection<String>,
+        entityUuid: String? = null,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        if (context != null) ensureLoaded(context)
+        val resolvedList = resolveAuthorityRecordsForPersistence(facetKeys)
+        val normEntity = entityUuid?.takeIf { it.isNotBlank() }?.let { normalizeEntityId(it) }.orEmpty()
+        val ts = updatedAtMs.coerceAtLeast(1L)
+        var changed = false
+        for (res in resolvedList) {
+            val rec = ConfirmedFacetAuthorityRecord(
+                facetKey = res.facetKeyNorm,
+                agencyCode = "UNKNOWN",
+                verdict = "EXONERATED",
+                ruleId = res.ruleId,
+                identityScope = res.identityScope,
+                entityContinuity = res.entityContinuity,
+                crossLinkMode = res.crossLinkMode,
+                entityUuid = if (res.isSameEntity) normEntity else "",
+                updatedAtMs = ts
+            )
+            if (upsertAuthorityRecord(rec)) changed = true
+        }
+        if (normEntity.isNotEmpty()) {
+            for (existing in confirmedFacetAuthority.values.toList()) {
+                if (existing.isSameEntity && existing.entityUuid.equals(normEntity, ignoreCase = true) && ts >= existing.updatedAtMs) {
+                    if (upsertAuthorityRecord(
+                            existing.copy(
+                                agencyCode = "UNKNOWN",
+                                verdict = "EXONERATED",
+                                updatedAtMs = ts
+                            )
+                        )
+                    ) {
+                        changed = true
+                    }
+                }
+            }
+        }
+        if (changed && context != null) {
+            persistConfirmedEvidence(context)
+        }
+    }
+
+    private fun candidateAuthorityNormKeys(
+        facets: Collection<String>,
+        hardwareIdentifier: String?
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+
+        fun absorbBareMac(rawMac: String) {
+            val macLower = KokohoFacetAuthority.formatColonMacLower(rawMac) ?: return
+            val prefixes = listOf(
+                "hw:kit:bwc:",
+                "hw:kit:radio:",
+                "hw:kit:mdt:",
+                "hw:kit:printer:",
+                "hw:mac:",
+                "uas:mac:"
+            )
+            for (p in prefixes) {
+                val res = KokohoFacetAuthority.resolve("$p$macLower")
+                if (res.isAbsoluteAgency) {
+                    out += res.facetKeyNorm
+                }
+            }
+            val grpLower = routerRadioGroupKey(macLower).lowercase(java.util.Locale.US)
+            if (grpLower != macLower) {
+                val grpRes = KokohoFacetAuthority.resolve("hw:mac:$grpLower")
+                if (grpRes.isAbsoluteAgency) {
+                    out += grpRes.facetKeyNorm
+                }
+            }
+        }
+
+        for (raw in facets) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val res = KokohoFacetAuthority.resolve(trimmed)
+            if (res.isAbsoluteAgency) {
+                out += res.facetKeyNorm
+                if (res.ruleId.equals("facet:fleet_router_mac", ignoreCase = true)) {
+                    val macLower = res.facetKeyNorm.removePrefix("hw:mac:")
+                    val grpLower = routerRadioGroupKey(macLower).lowercase(java.util.Locale.US)
+                    if (grpLower != macLower) {
+                        val grpRes = KokohoFacetAuthority.resolve("hw:mac:$grpLower")
+                        if (grpRes.isAbsoluteAgency) out += grpRes.facetKeyNorm
+                    }
+                }
+            } else {
+                val legacy = KokohoFacetAuthority.coerceLegacyAuthorityToken(trimmed)
+                if (legacy != null) {
+                    val legRes = KokohoFacetAuthority.resolve(legacy)
+                    if (legRes.isAbsoluteAgency) out += legRes.facetKeyNorm
+                } else if (trimmed.length == 17 && trimmed.count { it == ':' } == 5) {
+                    absorbBareMac(trimmed)
+                }
+            }
+        }
+
+        val cleanHw = hardwareIdentifier?.trim().orEmpty()
+        if (cleanHw.isNotEmpty()) {
+            val hwRes = KokohoFacetAuthority.resolve(cleanHw)
+            if (hwRes.isAbsoluteAgency) {
+                out += hwRes.facetKeyNorm
+            } else {
+                val legacy = KokohoFacetAuthority.coerceLegacyAuthorityToken(cleanHw)
+                if (legacy != null) {
+                    val legRes = KokohoFacetAuthority.resolve(legacy)
+                    if (legRes.isAbsoluteAgency) out += legRes.facetKeyNorm
+                } else {
+                    absorbBareMac(cleanHw)
+                }
+            }
+        }
+
+        return out.toList()
+    }
+
+    private fun lookupBestAuthorityRecord(
+        context: Context?,
+        facets: Collection<String>,
+        hardwareIdentifier: String? = null,
+        entityUuid: String? = null
+    ): ConfirmedFacetAuthorityRecord? {
+        if (context != null) ensureLoaded(context)
+        val normKeys = candidateAuthorityNormKeys(facets, hardwareIdentifier)
+        var best: ConfirmedFacetAuthorityRecord? = null
+
+        fun consider(rec: ConfirmedFacetAuthorityRecord) {
+            val cur = best
+            if (cur == null) {
+                best = rec
+                return
+            }
+            val rNew = rec.priorityRank()
+            val rCur = cur.priorityRank()
+            if (rNew < rCur || (rNew == rCur && rec.updatedAtMs > cur.updatedAtMs)) {
+                best = rec
+            }
+        }
+
+        for (k in normKeys) {
+            confirmedFacetAuthority[k]?.let(::consider)
+        }
+
+        val normEntity = entityUuid?.takeIf { it.isNotBlank() }?.let { normalizeEntityId(it) }.orEmpty()
+        if (normEntity.isNotEmpty()) {
+            for (rec in confirmedFacetAuthority.values) {
+                if (rec.isSameEntity && rec.entityUuid.equals(normEntity, ignoreCase = true)) {
+                    consider(rec)
+                }
+            }
+        }
+        return best
+    }
+
+    /**
+     * Single-source O(1) facet authority lookup prioritizing:
+     *  1. `SAME_ENTITY` hardware / airframe / person facets
+     *  2. `PLATE` facets (`PLATE_MOUNT_RELATIONAL`)
+     *  3. `NEVER_MERGE` org-channel facets (`rf:tg:`)
+     * Returns `null` if no entry exists OR if the winning verdict is `EXONERATED`.
+     */
+    fun lookupConfirmedAuthorityForFacets(
+        context: Context?,
+        facets: Collection<String>,
+        hardwareIdentifier: String? = null,
+        entityUuid: String? = null
+    ): ConfirmedFacetAuthorityRecord? {
+        val hit = lookupBestAuthorityRecord(context, facets, hardwareIdentifier, entityUuid) ?: return null
+        if (!hit.isConfirmed || hit.isExonerated) return null
+        val canonAg = canonicalConfirmedAgencyCode(hit.agencyCode) ?: return null
+        return if (canonAg == hit.agencyCode) hit else hit.copy(agencyCode = canonAg)
+    }
+
+    /** True when the winning authority verdict for these facets/entity is `EXONERATED`. */
+    fun isFacetExonerated(
+        context: Context?,
+        facets: Collection<String>,
+        hardwareIdentifier: String? = null,
+        entityUuid: String? = null
+    ): Boolean {
+        val hit = lookupBestAuthorityRecord(context, facets, hardwareIdentifier, entityUuid) ?: return false
+        return hit.isExonerated
+    }
+
+    /**
+     * Merges Hub's `GET /v1/authority/facets` payload monotonically by `updatedAtMs`, persists
+     * `confirmed_facet_authority_v2`, and retroactively propagates confirmed entries through
+     * `KokohoDatabaseV2.propagateConfirmedAgency`.
+     */
+    fun mergeRemoteFacetAuthority(
+        context: Context,
+        entries: List<ConfirmedFacetAuthorityRecord>,
+        synchronous: Boolean = isSynchronousTestEnv()
+    ): Int {
+        if (entries.isEmpty()) return 0
+        ensureLoaded(context)
+        var changedCount = 0
+        val confirmedToPropagate = ArrayList<ConfirmedFacetAuthorityRecord>()
+
+        for (raw in entries) {
+            val resolved = KokohoFacetAuthority.resolve(raw.facetKey)
+            if (!resolved.isAbsoluteAgency) continue
+            val verdict = if (raw.isExonerated) "EXONERATED" else "CONFIRMED"
+            val agency = if (verdict == "EXONERATED") {
+                "UNKNOWN"
+            } else {
+                canonicalConfirmedAgencyCode(raw.agencyCode) ?: continue
+            }
+            val normEntity = if (resolved.isSameEntity && raw.entityUuid.isNotBlank()) {
+                normalizeEntityId(raw.entityUuid)
+            } else {
+                ""
+            }
+            val rec = ConfirmedFacetAuthorityRecord(
+                facetKey = resolved.facetKeyNorm,
+                agencyCode = agency,
+                verdict = verdict,
+                ruleId = resolved.ruleId,
+                identityScope = resolved.identityScope,
+                entityContinuity = resolved.entityContinuity,
+                crossLinkMode = resolved.crossLinkMode,
+                entityUuid = normEntity,
+                updatedAtMs = raw.updatedAtMs.coerceAtLeast(1L)
+            )
+            if (upsertAuthorityRecord(rec)) {
+                changedCount++
+                if (rec.isConfirmed) {
+                    confirmedToPropagate += rec
+                }
+            }
+            // Mirror fleet router radio group key so sibling VAPs inherit confirmation offline
+            if (resolved.ruleId.equals("facet:fleet_router_mac", ignoreCase = true)) {
+                val rawMac = resolved.facetKeyNorm.removePrefix("hw:mac:")
+                val grp = routerRadioGroupKey(rawMac).lowercase(java.util.Locale.US)
+                if (grp != rawMac) {
+                    val grpRes = KokohoFacetAuthority.resolve("hw:mac:$grp")
+                    if (grpRes.isAbsoluteAgency) {
+                        val grpRec = rec.copy(facetKey = grpRes.facetKeyNorm)
+                        if (upsertAuthorityRecord(grpRec)) {
+                            changedCount++
+                        }
+                    }
+                }
+            }
+        }
+
+        if (changedCount > 0) {
+            persistConfirmedEvidence(context)
+            val grouped = confirmedToPropagate.groupBy { rec ->
+                val targetUuid = if (rec.isSameEntity) rec.entityUuid.ifBlank { null } else null
+                targetUuid to rec.agencyCode
+            }
+            for ((keyPair, recs) in grouped) {
+                val (targetUuid, agencyCode) = keyPair
+                val facets = recs.map { it.facetKey }.distinct()
+                KokohoDatabaseV2.propagateConfirmedAgency(
+                    context = context,
+                    entityUuid = targetUuid,
+                    facetKeys = facets,
+                    agencyCode = agencyCode,
+                    synchronous = synchronous
+                )
+            }
+        }
+        return changedCount
+    }
+
+    /** Zero-I/O lock-free in-memory lookup of confirmed hardware agency for hot paths. */
+    fun peekConfirmedAgencyInMemory(
+        emitterKey: String?,
+        mac: String? = null,
+        entityUuid: String? = null
+    ): String? {
+        val facets = listOfNotNull(emitterKey?.takeIf { it.isNotBlank() })
+        return lookupConfirmedAuthorityForFacets(null, facets, mac, entityUuid)?.agencyCode
+    }
+
+    fun peekConfirmedAgencyForThreatInMemory(threat: EvaluatedThreat): KokohoAgency? {
+        val facets = threat.evidenceSources.map { it.facetKey }
+        val hit = lookupConfirmedAuthorityForFacets(null, facets, threat.hardwareIdentifier, threat.uuid) ?: return null
+        return KokohoAgency.fromCode(hit.agencyCode)
+            ?.takeIf { it != KokohoAgency.UNKNOWN && it != KokohoAgency.SUSPICIOUS }
+    }
+
+    /**
+     * Resolves a permanently confirmed canonical agency code for a hardware emitter / MAC / entity
+     * across:
+     *  1. Single-source durable [confirmedFacetAuthority] map (respecting `EXONERATED` overrides),
+     *  2. Approved sighting witness reports in `witnessCache` / `user_reports`,
+     *  3. Confirmed `evidence_catalog` `agency_hint` and `kokoho_v2.db` confirmed entity rows.
+     */
+    fun lookupConfirmedAgencyForHardware(
+        context: Context,
+        emitterKey: String?,
+        mac: String?,
+        entityUuid: String? = null
+    ): String? {
+        if (!emitterKey.isNullOrBlank() && isAmbientTpmsKey(emitterKey)) return null
+        ensureLoaded(context)
+        val facets = listOfNotNull(emitterKey?.takeIf { it.isNotBlank() })
+        val bestAuth = lookupBestAuthorityRecord(context, facets, mac, entityUuid)
+        if (bestAuth != null) {
+            if (bestAuth.isExonerated) return null
+            if (bestAuth.isConfirmed) {
+                canonicalConfirmedAgencyCode(bestAuth.agencyCode)?.let { return it }
+            }
+        }
+
+        val candidates = candidateAuthorityNormKeys(facets, mac)
+        val normEntity = entityUuid?.takeIf { it.isNotBlank() }?.let { normalizeEntityId(it) }
+        if (candidates.isEmpty() && normEntity.isNullOrBlank()) return null
+
+        // 2. Approved witness reports (by entityUuid, normalized authority keys, and deterministic UUIDv5)
+        val witnessKeys = LinkedHashSet<String>()
+        if (!normEntity.isNullOrBlank()) witnessKeys += normEntity
+        for (k in candidates) {
+            witnessKeys += k
+            witnessKeys += k.uppercase(java.util.Locale.US)
+            witnessKeys += KokohoPostureEngine.deterministicUuidV5(k)
+        }
+        for (wk in witnessKeys) {
+            val wr = getWitnessReport(context, wk, approvedOnly = true)
+            if (wr != null && wr.reportKind.equals("FALSE_POSITIVE", ignoreCase = true)) {
+                return null
+            }
+            if (wr != null && wr.isSighting && wr.isApproved) {
+                canonicalConfirmedAgencyCode(wr.agencyCode)?.let { return it }
+            }
+        }
+
+        // 3. SightingsStore evidence_catalog agency_hint when backed by a CONFIRMED entity
+        val entityConfirmedInHub = normEntity != null &&
+            KokohoHubClient.epistemicStatusForEntity(normEntity).first.equals("CONFIRMED", ignoreCase = true)
+        if (entityConfirmedInHub) {
+            for (k in candidates) {
+                val cat = KokohoSightingsStore.evidenceEntry(context, k)
+                if (cat != null) {
+                    canonicalConfirmedAgencyCode(cat.agencyHint)?.let { return it }
+                }
+            }
+        }
+
+        // 4. SQLite cold fallback for confirmed evidence_catalog / entities rows
+        val dbKeys = expandConfirmedHardwareKeys(facets + listOfNotNull(mac), null)
+            .filterNot { it.startsWith("entity:", ignoreCase = true) }
+        return KokohoDatabaseV2.lookupConfirmedAgencyFromDb(
+            context = context,
+            facetKeys = dbKeys,
+            entityUuid = normEntity,
+            facetConfirmedInStore = entityConfirmedInHub
+        )
+    }
+
+    fun lookupConfirmedAgencyForThreat(context: Context, threat: EvaluatedThreat): KokohoAgency? {
+        val facets = threat.evidenceSources.map { it.facetKey }
+        if (isFacetExonerated(context, facets, threat.hardwareIdentifier, threat.uuid)) {
+            return null
+        }
+        lookupConfirmedAuthorityForFacets(context, facets, threat.hardwareIdentifier, threat.uuid)
+            ?.let { KokohoAgency.fromCode(it.agencyCode) }
+            ?.takeIf { it != KokohoAgency.UNKNOWN && it != KokohoAgency.SUSPICIOUS }
+            ?.let { return it }
+        lookupConfirmedAgencyForHardware(context, null, threat.hardwareIdentifier, threat.uuid)
+            ?.let { KokohoAgency.fromCode(it) }
+            ?.takeIf { it != KokohoAgency.UNKNOWN && it != KokohoAgency.SUSPICIOUS }
+            ?.let { return it }
+        for (ev in threat.evidenceSources) {
+            if (isAmbientTpmsKey(ev.facetKey)) continue
+            lookupConfirmedAgencyForHardware(context, ev.facetKey, null, threat.uuid)
+                ?.let { KokohoAgency.fromCode(it) }
+                ?.takeIf { it != KokohoAgency.UNKNOWN && it != KokohoAgency.SUSPICIOUS }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Extracts canonical unit-specific absolute-authority evidence keys (`hw:mac:*`, `hw:kit:bwc:*`,
+     * `hw:kit:radio:*`, `hw:kit:mdt:*`, `hw:kit:printer:*`, `uas:mac:*`, `uas:sn:*`, `adsb:icao:*`,
+     * `adsb:tail:*`, `rf:rid:*`, `plate:*`) via [KokohoFacetAuthority].
+     * Structurally excludes non-identity keys (`hw:oui:*`, `hw:kit:tpms:*`, LAA BLE MACs, `~` MLAT,
+     * trunked `rf:freq:*`) and `NEVER_MERGE` org channels (`rf:tg:*`).
+     */
+    fun canonicalConfirmableFacetKeys(facets: Collection<String>, hardwareIdentifier: String? = null): Set<String> {
+        val out = LinkedHashSet<String>()
+        val extracted = KokohoFacetAuthority.extractAbsoluteAuthorityFacets(facets, hardwareIdentifier)
+        for (res in extracted) {
+            if (!res.isSameEntity) continue
+            val norm = res.facetKeyNorm
+            val macLower = KokohoFacetAuthority.extractColonMacLower(norm)
+            when {
+                norm.startsWith("adsb:icao:") -> {
+                    val hexUpper = norm.substring(10).uppercase(java.util.Locale.US)
+                    out += "adsb:icao:$hexUpper"
+                }
+                macLower != null -> {
+                    val macUpper = macLower.uppercase(java.util.Locale.US)
+                    val prefix = norm.substringBeforeLast(macLower)
+                    out += "$prefix$macUpper"
+                    if (res.ruleId.equals("facet:fleet_router_mac", ignoreCase = true)) {
+                        out += "hw:mac:${routerRadioGroupKey(macUpper)}"
+                    } else if (norm.startsWith("hw:kit:")) {
+                        out += "kitmac:$macUpper"
+                    }
+                }
+                else -> out += norm
+            }
+        }
+        return out
+    }
+
+    /** Marks one or more exact unit facets/MACs/RIDs as having been confirmed before (legacy compat helper). */
     fun recordConfirmedEvidence(context: Context?, vararg rawFacetsOrMacs: String) {
-        val keys = canonicalConfirmableFacetKeys(rawFacetsOrMacs.toList(), null)
-        if (keys.isEmpty()) return
-        confirmedEvidenceFacets.addAll(keys)
-        if (context != null) persistConfirmedEvidence(context)
+        val resolved = resolveAuthorityRecordsForPersistence(rawFacetsOrMacs.toList())
+        if (resolved.isEmpty()) return
+        var changed = false
+        for (res in resolved) {
+            if (confirmedFacetAuthority.containsKey(res.facetKeyNorm)) continue
+            val rec = ConfirmedFacetAuthorityRecord(
+                facetKey = res.facetKeyNorm,
+                agencyCode = "",
+                verdict = "CONFIRMED",
+                ruleId = res.ruleId,
+                identityScope = res.identityScope,
+                entityContinuity = res.entityContinuity,
+                crossLinkMode = res.crossLinkMode,
+                entityUuid = "",
+                updatedAtMs = 1L
+            )
+            if (upsertAuthorityRecord(rec)) changed = true
+        }
+        if (changed && context != null) persistConfirmedEvidence(context)
     }
 
     private fun harvestConfirmedEvidenceFromReport(context: Context, report: WitnessReportRecord) {
         val normKey = normalizeEntityId(report.targetKey)
         val normUuid = report.entityUuid?.let { normalizeEntityId(it) }
+        val (facets, hwId) = KokohoPostureEngine.peekThreatFacets(context, normKey)
+        val (uuidFacets, uuidHwId) = if (normUuid != null && normUuid != normKey) {
+            KokohoPostureEngine.peekThreatFacets(context, normUuid)
+        } else {
+            emptyList<String>() to null
+        }
+        val dbFacets = KokohoDatabaseV2.findEntityFacetsInDb(context, listOfNotNull(normKey, normUuid))
+        val allRawFacets = (facets + uuidFacets + dbFacets + listOfNotNull(hwId, uuidHwId, report.targetKey, report.entityUuid))
+            .filter { it.isNotBlank() && !isAmbientTpmsKey(it) }
+            .distinct()
+        val entityId = normUuid ?: normKey
+        val reportTs = report.updatedAtMs.coerceAtLeast(1L)
+
         if (report.reportKind.equals("FALSE_POSITIVE", ignoreCase = true)) {
-            confirmedEvidenceFacets.remove("entity:$normKey")
-            normUuid?.let { confirmedEvidenceFacets.remove("entity:$it") }
+            recordExoneratedHardware(context, allRawFacets, entityId, reportTs)
             KokohoTpmsRegistry.revokeTpmsForEntity(context, normKey, normUuid)
-            persistConfirmedEvidence(context)
             return
         }
         if (!hasConfirmingReport(report)) return
-        confirmedEvidenceFacets.add("entity:$normKey")
-        normUuid?.let { confirmedEvidenceFacets.add("entity:$it") }
-        val (facets, hwId) = KokohoPostureEngine.peekThreatFacets(context, normKey)
-        confirmedEvidenceFacets.addAll(
-            canonicalConfirmableFacetKeys(facets + listOfNotNull(report.targetKey, report.entityUuid), hwId)
-        )
+
+        val canonAgency = canonicalConfirmedAgencyCode(report.agencyCode)
+        if (canonAgency != null) {
+            recordConfirmedHardwareAgency(context, allRawFacets, canonAgency, entityId, reportTs)
+            KokohoDatabaseV2.propagateConfirmedAgency(context, entityId, allRawFacets, canonAgency)
+        }
         val wrAgency = KokohoAgency.fromCode(report.agencyCode) ?: KokohoAgency.UNKNOWN
-        val entityId = normUuid ?: normKey
         KokohoTpmsRegistry.promoteWitnessTpmsForReport(context, entityId, wrAgency, report)
-        persistConfirmedEvidence(context)
     }
 
     internal fun persistWitnessCache(context: Context) {

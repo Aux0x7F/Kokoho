@@ -156,6 +156,34 @@ object KokohoGraphNative {
     @JvmStatic
     external fun nativeActiveC123PackVersion(): String
 
+    @JvmStatic
+    external fun nativeResolveFacetAuthorityJson(facetKey: String): String
+
+    @JvmStatic
+    external fun nativeResolveEntityDisplayJson(inputJson: String): String
+
+    /**
+     * Graceful wrapper around [nativeResolveFacetAuthorityJson] that catches [UnsatisfiedLinkError]
+     * and returns null only when the native library is unavailable.
+     */
+    fun resolveFacetAuthorityJsonSafe(facetKey: String): String? {
+        if (facetKey.isBlank() || !ensureLoaded()) return null
+        return runCatching {
+            nativeResolveFacetAuthorityJson(facetKey).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    /**
+     * Graceful wrapper around [nativeResolveEntityDisplayJson] that catches [UnsatisfiedLinkError]
+     * and returns null only when the native library is unavailable.
+     */
+    fun resolveEntityDisplayJsonSafe(inputJson: String): String? {
+        if (inputJson.isBlank() || !ensureLoaded()) return null
+        return runCatching {
+            nativeResolveEntityDisplayJson(inputJson).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
     /**
      * Graceful wrapper around [nativeEvaluateFlightPhaseJson] that returns null only when the
      * native library is unavailable.

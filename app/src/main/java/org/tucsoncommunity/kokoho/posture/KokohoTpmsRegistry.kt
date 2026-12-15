@@ -8,7 +8,6 @@ import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.sdr.FreqNames
 import org.tucsoncommunity.kokoho.sdr.RadioWatch
 import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
-import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore.confirmedEvidenceFacets
 import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore.witnessCache
 import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore.persistWitnessCache
 import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore.persistConfirmedEvidence
@@ -247,7 +246,6 @@ object KokohoTpmsRegistry {
             updatedAtMs = nowMs
         )
         learnedTpmsCache.remove(k)
-        confirmedEvidenceFacets.remove(k)
         persistTpmsIntel(context)
     }
 
@@ -282,7 +280,6 @@ object KokohoTpmsRegistry {
         )
         if (becameOwn) {
             learnedTpmsCache.remove(k)
-            confirmedEvidenceFacets.remove(k)
         }
         persistTpmsIntel(context)
     }
@@ -314,7 +311,6 @@ object KokohoTpmsRegistry {
                 updatedAtMs = nowMs
             )
             learnedTpmsCache.remove(k)
-            confirmedEvidenceFacets.remove(k)
             persistTpmsIntel(context)
             return null
         }
@@ -348,13 +344,10 @@ object KokohoTpmsRegistry {
             distinctGridCells = nextCells,
             encounterCount = nextEncounters,
             colocatedHits = (prev?.colocatedHits ?: 0) + 1,
-            witnessVerified = witnessVerified || prev?.witnessVerified == true || (k in confirmedEvidenceFacets),
+            witnessVerified = witnessVerified || prev?.witnessVerified == true,
             updatedAtMs = nowMs
         )
         learnedTpmsCache[k] = updated
-        if (witnessVerified) {
-            confirmedEvidenceFacets.add(k)
-        }
         persistTpmsIntel(context)
         return updated
     }
@@ -363,8 +356,7 @@ object KokohoTpmsRegistry {
         if (isOwnOrAmbientTpms(context, intel.facetKey)) return false
         return intel.witnessVerified ||
             intel.encounterCount >= 2 ||
-            intel.distinctGridCells.size >= 2 ||
-            (intel.facetKey in confirmedEvidenceFacets)
+            intel.distinctGridCells.size >= 2
     }
 
     fun lookupVerifiedAgentTpms(context: Context?, rawFacetKey: String): LearnedTpmsIntel? {
@@ -423,13 +415,6 @@ object KokohoTpmsRegistry {
             }
         }
         var purged = 0
-        val tpmsConfirmedToRemove = confirmedEvidenceFacets.filter {
-            it.startsWith("hw:kit:tpms:", ignoreCase = true) || it.startsWith("tpms:", ignoreCase = true)
-        }
-        if (tpmsConfirmedToRemove.isNotEmpty()) {
-            confirmedEvidenceFacets.removeAll(tpmsConfirmedToRemove.toSet())
-            persistConfirmedEvidence(context)
-        }
         val toPurge = learnedTpmsCache.entries
             .filter { (k, intel) ->
                 intel.witnessVerified ||
@@ -442,7 +427,7 @@ object KokohoTpmsRegistry {
                 purged++
             }
         }
-        if (purged > 0 || tpmsConfirmedToRemove.isNotEmpty()) {
+        if (purged > 0) {
             persistTpmsIntel(context)
         }
         return purged
@@ -505,7 +490,6 @@ object KokohoTpmsRegistry {
             .map { it.facetKey }
         for (k in toRemove) {
             learnedTpmsCache.remove(k)
-            confirmedEvidenceFacets.remove(k)
         }
         if (toRemove.isNotEmpty()) persistTpmsIntel(context)
     }

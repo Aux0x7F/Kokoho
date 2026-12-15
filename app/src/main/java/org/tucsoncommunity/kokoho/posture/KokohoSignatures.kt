@@ -462,6 +462,20 @@ object KokohoSignatures {
     internal fun parseWitnessReportsForV2Migration(context: Context, raw: String): List<WitnessReportRecord> = KokohoWitnessStore.parseWitnessReportsForV2Migration(context, raw)
     fun canonicalConfirmableFacetKeys(facets: Collection<String>, hardwareIdentifier: String? = null): Set<String> = KokohoWitnessStore.canonicalConfirmableFacetKeys(facets, hardwareIdentifier)
     fun recordConfirmedEvidence(context: Context?, vararg rawFacetsOrMacs: String) = KokohoWitnessStore.recordConfirmedEvidence(context, *rawFacetsOrMacs)
+    fun recordConfirmedHardwareAgency(
+        context: Context?,
+        facetKeys: Collection<String>,
+        agencyCode: String,
+        entityUuid: String? = null
+    ) = KokohoWitnessStore.recordConfirmedHardwareAgency(context, facetKeys, agencyCode, entityUuid)
+    fun lookupConfirmedAgencyForHardware(
+        context: Context,
+        emitterKey: String?,
+        mac: String?,
+        entityUuid: String? = null
+    ): String? = KokohoWitnessStore.lookupConfirmedAgencyForHardware(context, emitterKey, mac, entityUuid)
+    fun lookupConfirmedAgencyForThreat(context: Context, threat: EvaluatedThreat): KokohoAgency? =
+        KokohoWitnessStore.lookupConfirmedAgencyForThreat(context, threat)
     fun getWitnessReport(context: Context, keyOrUuid: String, approvedOnly: Boolean = false): WitnessReportRecord? = KokohoWitnessStore.getWitnessReport(context, keyOrUuid, approvedOnly)
     fun getAllWitnessReports(context: Context): List<WitnessReportRecord> = KokohoWitnessStore.getAllWitnessReports(context)
     fun saveWitnessReport(context: Context, report: WitnessReportRecord, syncRemote: Boolean = true) = KokohoWitnessStore.saveWitnessReport(context, report, syncRemote)

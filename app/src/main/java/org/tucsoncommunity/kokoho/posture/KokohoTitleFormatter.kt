@@ -8,7 +8,6 @@ import kotlinx.coroutines.launch
 import org.tucsoncommunity.kokoho.sdr.FreqNames
 import org.tucsoncommunity.kokoho.sdr.RadioWatch
 import org.tucsoncommunity.kokoho.storage.KokohoPrefsStore
-import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore.confirmedEvidenceFacets
 import org.tucsoncommunity.kokoho.posture.KokohoWitnessStore.witnessCache
 import org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.PEPLINK_OUIS
 import org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.INSEEGO_FWA_OR_MIFI_OUIS
@@ -63,19 +62,25 @@ object KokohoTitleFormatter {
     ): Boolean {
         if (hasConfirmingReport(witness)) return true
         if (witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true)) return false
+        val facetKeys = threat.evidenceSources.map { it.facetKey }
+        if (KokohoWitnessStore.isFacetExonerated(null, facetKeys, threat.hardwareIdentifier, threat.uuid)) {
+            return false
+        }
+        if (threat.epistemicStatus.equals("CONFIRMED", ignoreCase = true)) return true
         if (threat.evidenceSources.any { it.kind == "WITNESS_REPORT" }) return true
         val normUuid = normalizeEntityId(threat.uuid)
-        if ("entity:$normUuid" in confirmedEvidenceFacets) return true
         if (hasConfirmingReport(witnessCache[normUuid])) return true
-        val exactKeys = canonicalConfirmableFacetKeys(
-            threat.evidenceSources.map { it.facetKey },
-            threat.hardwareIdentifier
-        )
+        if (KokohoWitnessStore.lookupConfirmedAuthorityForFacets(null, facetKeys, threat.hardwareIdentifier, threat.uuid) != null) {
+            return true
+        }
+        val exactKeys = canonicalConfirmableFacetKeys(facetKeys, threat.hardwareIdentifier)
         for (key in exactKeys) {
-            if (key in confirmedEvidenceFacets) return true
             if (hasConfirmingReport(witnessCache[key])) return true
             val derivedUuid = KokohoPostureEngine.deterministicUuidV5(key)
-            if ("entity:$derivedUuid" in confirmedEvidenceFacets || hasConfirmingReport(witnessCache[derivedUuid])) {
+            if (hasConfirmingReport(witnessCache[derivedUuid])) {
+                return true
+            }
+            if (KokohoWitnessStore.lookupConfirmedAuthorityForFacets(null, emptyList(), null, derivedUuid) != null) {
                 return true
             }
         }
@@ -83,7 +88,7 @@ object KokohoTitleFormatter {
     }
 
     /**
-     * Epistemic prefix policy:
+     * Epistemic prefix policy delegated to single-source Rust `kokoho-graph::naming::resolve_entity_display`:
      *  - `"Confirmed"` is strictly reserved for sightings with a confirming report OR exact unit evidence confirmed before.
      *  - Unconfirmed high-confidence / explicit-SSID sightings cap at `"Likely"`.
      *  - Lower-confidence sightings render as `"Suspected"`.
@@ -96,6 +101,16 @@ object KokohoTitleFormatter {
     ): String {
         val isFalsePos = witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true)
         val confirmed = !isFalsePos && (hasConfirmingReport(witness) || evidenceConfirmedBefore)
+        val rustBadge = KokohoFacetAuthority.resolveDisplay(
+            EntityDisplayInput(
+                agencyCode = KokohoAgency.DHS_ICE.id,
+                epistemicStatus = if (confirmed) "CONFIRMED" else "SUSPECTED",
+                confidencePct = confidence,
+                hasExplicitAgencySsid = hasExplicitAgencySsid,
+                locale = "en"
+            )
+        )?.epistemicBadge?.takeIf { it.isNotBlank() }
+        if (rustBadge != null) return rustBadge
         return when {
             confirmed -> "Confirmed"
             hasExplicitAgencySsid || confidence >= 65 -> "Likely"
@@ -119,9 +134,9 @@ object KokohoTitleFormatter {
     }
 
     /**
-     * Resolves a regional/department short label ONLY when explicit evidence text or regional bounds
-     * reinforce a specific department; otherwise returns the generic ontology label (`State Police`,
-     * `Sheriff`, `Police`, `Fire`).
+     * Resolves a regional/department short label via single-source Rust `kokoho-graph::naming`
+     * (`regional_department_rules` in `kokoho_ontology.json`), with minimal fallback only if JNI
+     * is unavailable.
      */
     fun resolveRegionalAgencyShortLabel(
         agency: KokohoAgency,
@@ -129,48 +144,20 @@ object KokohoTitleFormatter {
         lat: Double? = null,
         lon: Double? = null
     ): String {
-        val up = evidenceText.uppercase(java.util.Locale.US)
-        return when (agency) {
-            KokohoAgency.STATE_POLICE -> when {
-                up.contains("AZDPS") || up.contains("ARIZONA DPS") || up.contains("ARIZONA DEPT") -> "AZDPS"
-                else -> "State Police"
-            }
-            KokohoAgency.COUNTY_SHERIFF -> when {
-                up.contains("PINAL") -> "Pinal Sheriff"
-                up.contains("MCSO") || up.contains("MARICOPA") -> "MCSO"
-                up.contains("COCHISE") -> "Cochise Sheriff"
-                up.contains("SANTA CRUZ") -> "Santa Cruz Sheriff"
-                up.contains("PCSD") || up.contains("PCSO") || up.contains("PIMA") ||
-                    ((up.contains("00:30:44:74") || up.contains("06:30:44:74")) && inPimaTucsonRegion(lat, lon)) -> "PCSD"
-                else -> "Sheriff"
-            }
-            KokohoAgency.CITY_POLICE -> when {
-                up.contains("PHOENIX") -> "Phoenix PD"
-                up.contains("MESA PD") || up.contains("MESA POLICE") -> "Mesa PD"
-                up.contains("TEMPE PD") || up.contains("TEMPE POLICE") -> "Tempe PD"
-                up.contains("SCOTTSDALE") -> "Scottsdale PD"
-                up.contains("FLORENCE") -> "Florence PD"
-                up.contains("CASA GRANDE") -> "Casa Grande PD"
-                up.contains("OVPD") || up.contains("ORO VALLEY") -> "OVPD"
-                up.contains("MARANA") -> "Marana PD"
-                up.contains("SAHUARITA") -> "Sahuarita PD"
-                up.contains("UAPD") || up.contains("UNIV OF AZ") -> "UAPD"
-                up.contains("TPD") || up.contains("TUCSON PD") || up.contains("TUCSON POLICE") -> "TPD"
-                else -> "Police"
-            }
-            KokohoAgency.CAMPUS_POLICE -> when {
-                up.contains("UAPD") || up.contains("UA PD") || up.contains("UNIV OF AZ") || up.contains("UNIVERSITY OF ARIZONA") -> "UAPD"
-                else -> "Campus Police"
-            }
-            KokohoAgency.FIRE -> when {
-                up.contains("TFD") || up.contains("TUCSON FIRE") -> "TFD"
-                up.contains("NWFD") -> "NWFD"
-                up.contains("GVFD") -> "GVFD"
-                up.contains("OVFD") -> "OVFD"
-                else -> "Fire"
-            }
-            else -> tacticalAgencyShortLabel(agency)
+        if (agency == KokohoAgency.UNKNOWN || agency == KokohoAgency.SUSPICIOUS || agency == KokohoAgency.DRONE) {
+            return tacticalAgencyShortLabel(agency)
         }
+        val rustShort = KokohoFacetAuthority.resolveDisplay(
+            EntityDisplayInput(
+                agencyCode = agency.id,
+                evidenceText = evidenceText,
+                lat = lat,
+                lon = lon,
+                locale = "en"
+            )
+        )?.displayAgencyShort?.takeIf { it.isNotBlank() }
+        if (rustShort != null) return rustShort
+        return tacticalAgencyShortLabel(agency)
     }
 
     private val VEHICLE_MAKE_PATTERNS: List<Pair<String, Regex>> = listOf(
@@ -216,169 +203,201 @@ object KokohoTitleFormatter {
         threat: EvaluatedThreat,
         witness: WitnessReportRecord? = null
     ): String {
-        if (hasConfirmingReport(witness) && witness != null) {
-            val witnessAg = KokohoAgency.fromCode(witness.agencyCode)
-            val isLegacyMisfiledDroneWitness = threat.isDrone && (
-                witnessAg == null ||
-                    witnessAg == KokohoAgency.UNKNOWN ||
-                    witnessAg == KokohoAgency.SUSPICIOUS ||
-                    witnessAg == KokohoAgency.DRONE ||
-                    witness.subjectKind.equals("ACCESSORY", ignoreCase = true) ||
-                    witness.subjectKind.equals("VEHICLE", ignoreCase = true)
-                )
+        val isFalsePosWitness = witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true)
+        val confirmWitness = witness?.takeIf { hasConfirmingReport(it) }
+        val witnessAg = witness?.let { KokohoAgency.fromCode(it.agencyCode) }
+        val isLegacyMisfiledDroneWitness = threat.isDrone && confirmWitness != null && (
+            witnessAg == null ||
+                witnessAg == KokohoAgency.UNKNOWN ||
+                witnessAg == KokohoAgency.SUSPICIOUS ||
+                witnessAg == KokohoAgency.DRONE ||
+                confirmWitness.subjectKind.equals("ACCESSORY", ignoreCase = true) ||
+                confirmWitness.subjectKind.equals("VEHICLE", ignoreCase = true)
+            )
+        val confirmedWitnessAgency = if (confirmWitness != null && !isLegacyMisfiledDroneWitness) {
+            witnessAg?.takeUnless { it == KokohoAgency.UNKNOWN || it == KokohoAgency.SUSPICIOUS }
+        } else {
+            null
+        }
+        val confirmedFacetAgency = if (!isFalsePosWitness &&
+            (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN)
+        ) {
+            KokohoWitnessStore.peekConfirmedAgencyForThreatInMemory(threat)
+        } else {
+            null
+        }
+        val effectiveAgency = confirmedWitnessAgency ?: confirmedFacetAgency ?: threat.agency
+        val confirmedEvidence = !isFalsePosWitness && !isLegacyMisfiledDroneWitness && isExactEvidenceConfirmed(threat, witness)
+
+        val witnessSubject: String? = if (confirmWitness != null) {
             if (threat.isDrone) {
-                val droneModelText = listOfNotNull(
-                    witness.vehicleMake.trim().takeIf { it.isNotEmpty() },
-                    witness.vehicleModel.trim().takeIf { it.isNotEmpty() }
-                ).joinToString(" ").ifBlank {
-                    listOfNotNull(
-                        threat.derivedCard?.derivedMake?.trim()?.takeIf { it.isNotEmpty() },
-                        threat.derivedCard?.derivedModel?.trim()?.takeIf { it.isNotEmpty() }
-                    ).joinToString(" ")
-                }
                 if (!isLegacyMisfiledDroneWitness && witnessAg != null) {
-                    val modelSuffix = droneModelText.ifBlank { threat.label.trim() }
-                    if (modelSuffix.isNotBlank()) {
-                        return "Confirmed ${witnessAg.friendlyLabel}: $modelSuffix"
-                    }
-                } else if (threat.label.isNotBlank()) {
-                    return threat.label.trim()
+                    val droneModelText = listOfNotNull(
+                        confirmWitness.vehicleMake.trim().takeIf { it.isNotEmpty() },
+                        confirmWitness.vehicleModel.trim().takeIf { it.isNotEmpty() }
+                    ).joinToString(" ").ifBlank {
+                        extractCleanDroneModel(threat).orEmpty()
+                    }.ifBlank { threat.label.trim() }
+                    droneModelText.takeIf { it.isNotBlank() }
+                } else {
+                    null
                 }
             } else {
-                val ag = (witnessAg ?: threat.agency).friendlyLabel
-                val treatAsAircraft = threat.isAircraft || KokohoEntityLedger.isAircraftWitnessRecord(witness)
-                val subjectText = when {
-                    witness.agentName.isNotBlank() && witness.badgeNumber.isNotBlank() -> "${witness.agentName} (#${witness.badgeNumber.removePrefix("#")})"
-                    witness.agentName.isNotBlank() -> witness.agentName
-                    witness.vehicleNumber.isNotBlank() -> if (treatAsAircraft) witness.vehicleNumber.removePrefix("#") else "Veh #${witness.vehicleNumber.removePrefix("#")}"
-                    witness.plateNumber.isNotBlank() -> if (treatAsAircraft) witness.plateNumber else "Plate ${witness.plateNumber}"
-                    witness.accessoryKind.isNotBlank() -> witness.accessoryKind
-                    witness.badgeNumber.isNotBlank() -> "Badge #${witness.badgeNumber.removePrefix("#")}"
-                    else -> ""
-                }
-                if (subjectText.isNotBlank()) {
-                    return "Confirmed $ag: $subjectText"
+                val treatAsAircraft = threat.isAircraft || KokohoEntityLedger.isAircraftWitnessRecord(confirmWitness)
+                when {
+                    confirmWitness.agentName.isNotBlank() && confirmWitness.badgeNumber.isNotBlank() ->
+                        "${confirmWitness.agentName} (#${confirmWitness.badgeNumber.removePrefix("#")})"
+                    confirmWitness.agentName.isNotBlank() -> confirmWitness.agentName
+                    confirmWitness.vehicleNumber.isNotBlank() ->
+                        if (treatAsAircraft) confirmWitness.vehicleNumber.removePrefix("#") else "Veh #${confirmWitness.vehicleNumber.removePrefix("#")}"
+                    confirmWitness.plateNumber.isNotBlank() ->
+                        if (treatAsAircraft) confirmWitness.plateNumber else "Plate ${confirmWitness.plateNumber}"
+                    confirmWitness.accessoryKind.isNotBlank() -> confirmWitness.accessoryKind
+                    confirmWitness.badgeNumber.isNotBlank() -> "Badge #${confirmWitness.badgeNumber.removePrefix("#")}"
+                    else -> null
                 }
             }
+        } else {
+            null
         }
+
         val evidenceBlob = buildString {
             append(threat.label).append(' ')
             append(threat.recurrenceSummary).append(' ')
+            threat.derivedCard?.whoResolution?.let { append(it).append(' ') }
             threat.hardwareIdentifier?.let { append(it).append(' ') }
             witness?.department?.let { append(it).append(' ') }
             for (b in threat.evidenceSources) {
                 append(b.facetKey).append(' ').append(b.detail).append(' ')
             }
         }
-        val regionalAgencyLabel = resolveRegionalAgencyShortLabel(threat.agency, evidenceBlob, threat.lat, threat.lon)
-        val plateSuffix = threat.activePlate?.trim()?.takeIf { it.isNotEmpty() }
-        if (threat.whatCode.equals("FACILITY", ignoreCase = true)) {
-            return if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
-                "Suspicious Facility"
-            } else {
-                "$regionalAgencyLabel Facility"
+        val facetKeys = threat.evidenceSources.map { it.facetKey }.filter { it.isNotBlank() }
+        val effectiveCaps = buildList {
+            addAll(threat.capabilities)
+            if (threat.evidenceSources.any { it.kind == "COMPANION_BODY_CAM" }) {
+                add("Bodycam")
             }
-        }
+        }.distinct()
+
         val isStandaloneBleRadio = isStandaloneBluetoothTacticalRadio(threat)
-        if (isStandaloneBleRadio) {
-            return if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
-                "Tactical Radio (Bluetooth)"
-            } else {
-                "$regionalAgencyLabel Tactical Radio (Bluetooth)"
-            }
-        }
-        val isAgentEntity = threat.whatCode.equals("AGENT", ignoreCase = true) ||
-            ("Bodycam" in threat.capabilities && !threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) && !threat.whatCode.equals("VEHICLE", ignoreCase = true) && threat.evidenceSources.none { it.facetKey.startsWith("hw:mac:", ignoreCase = true) })
+        val isBodycamSubject = threat.whatCode.equals("BODYCAM", ignoreCase = true) ||
+            (!threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) &&
+                !threat.whatCode.equals("VEHICLE", ignoreCase = true) &&
+                facetKeys.none { it.startsWith("hw:mac:", ignoreCase = true) } &&
+                ("Bodycam" in effectiveCaps ||
+                    facetKeys.any { it.startsWith("hw:kit:bwc:", ignoreCase = true) }))
+        val isAgentEntity = threat.whatCode.equals("AGENT", ignoreCase = true) || isBodycamSubject
+        val isRfOnly = threat.evidenceSources.isNotEmpty() &&
+            threat.evidenceSources.all { it.kind.startsWith("RF_") || it.kind == "P25_UNIT" }
         val isGroundVehicleCandidate = !threat.isAircraft &&
             !threat.isDrone &&
             !isAgentEntity &&
             !isStandaloneBleRadio &&
-            !threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true)
-        if (isGroundVehicleCandidate) {
-            val vehicleMake = extractVehicleMakeFromFacets(
-                facets = threat.evidenceSources.map { it.facetKey },
+            !isRfOnly &&
+            !threat.whatCode.equals("TACTICAL_RADIO", ignoreCase = true) &&
+            !threat.whatCode.equals("FACILITY", ignoreCase = true)
+
+        val tpmsMake = if (isGroundVehicleCandidate) {
+            extractVehicleMakeFromFacets(
+                facets = facetKeys,
                 details = threat.evidenceSources.map { it.detail },
                 derivedMake = witness?.vehicleMake?.takeIf { it.isNotBlank() } ?: threat.derivedCard?.derivedMake
             )
-            if (vehicleMake != null) {
-                val baseEquipped = if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
-                    "Equipped $vehicleMake Vehicle"
-                } else {
-                    "$regionalAgencyLabel: Equipped $vehicleMake Vehicle"
-                }
-                return if (plateSuffix != null && !baseEquipped.contains(plateSuffix, ignoreCase = true)) {
-                    "$baseEquipped · $plateSuffix"
-                } else {
-                    baseEquipped
-                }
-            }
+        } else {
+            null
         }
-        if (threat.agency == KokohoAgency.SUSPICIOUS || threat.agency == KokohoAgency.UNKNOWN) {
-            val curLbl = threat.label.trim()
-            val baseUnattributed = when {
-                isAgentEntity -> "Suspicious Unknown Agent"
-                curLbl.startsWith("Suspicious Unknown ", ignoreCase = true) ||
-                    curLbl.endsWith("Desconocido Sospechoso", ignoreCase = true) -> curLbl
-                threat.isAircraft && threat.isHelicopter ->
-                    threat.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { "Helicopter · $it" }
-                        ?: "Suspicious Unknown Helicopter"
-                threat.isAircraft ->
-                    threat.hardwareIdentifier?.takeIf { it.isNotBlank() }?.let { "Aircraft · $it" }
-                        ?: "Suspicious Unknown Aircraft"
-                else -> "Suspicious Unknown Vehicle"
-            }
-            return if (plateSuffix != null && !baseUnattributed.contains(plateSuffix, ignoreCase = true)) {
-                "Vehicle · $plateSuffix"
-            } else {
-                baseUnattributed
-            }
+
+        val makeModel = if (threat.isDrone) {
+            extractCleanDroneModel(threat)
+        } else {
+            listOfNotNull(
+                threat.derivedCard?.derivedMake?.trim()?.takeIf { it.isNotEmpty() },
+                threat.derivedCard?.derivedModel?.trim()?.takeIf { it.isNotEmpty() }
+            ).joinToString(" ").takeIf { it.isNotEmpty() }
         }
+
         val ssidCandidate = threat.evidenceSources.firstOrNull()?.detail
         val explicitSsid = isExplicitAgencyOrTacticalSsid(ssidCandidate, threat.hardwareIdentifier) ||
             isExplicitAgencyOrTacticalSsid(threat.recurrenceSummary, threat.hardwareIdentifier)
-        val confirmedEvidence = isExactEvidenceConfirmed(threat, witness)
-        val tier = epistemicPrefix(threat.combinedConfidence, witness, explicitSsid, confirmedEvidence)
-        val summary = threat.recurrenceSummary.trim()
-        val isPmcThreat = threat.agency == KokohoAgency.MILITARY && (
-            summary.contains("Private Military Contractor", ignoreCase = true) ||
-                threat.label.contains("Private Military Contractor", ignoreCase = true) ||
-                threat.derivedCard?.whoResolution?.contains("Private Military Contractor", ignoreCase = true) == true
+        val effectiveWhatCode = when {
+            !threat.whatCode.isNullOrBlank() -> threat.whatCode
+            isRfOnly -> "TACTICAL_RADIO"
+            else -> null
+        }
+        val locale = if (threat.label.trim().endsWith("Desconocido Sospechoso", ignoreCase = true)) {
+            "es"
+        } else {
+            "en"
+        }
+
+        val rustDisplay = KokohoFacetAuthority.resolveDisplay(
+            EntityDisplayInput(
+                agencyCode = effectiveAgency.id,
+                whatCode = effectiveWhatCode,
+                primaryFacet = facetKeys.firstOrNull(),
+                facets = facetKeys,
+                capabilities = effectiveCaps,
+                epistemicStatus = when {
+                    isFalsePosWitness -> "EXONERATED"
+                    confirmedEvidence -> "CONFIRMED"
+                    else -> "SUSPECTED"
+                },
+                authoritySource = if (confirmedEvidence) "HUMAN_CONFIRMED" else null,
+                confidencePct = threat.combinedConfidence,
+                hasExplicitAgencySsid = explicitSsid,
+                isAircraft = threat.isAircraft,
+                isHelicopter = threat.isHelicopter,
+                isDrone = threat.isDrone,
+                hardwareIdentifier = threat.hardwareIdentifier,
+                aircraftHex = threat.aircraftHex,
+                activePlate = threat.activePlate,
+                makeModel = makeModel,
+                tpmsMake = tpmsMake,
+                evidenceText = if (witnessSubject != null) null else evidenceBlob,
+                witnessSubject = witnessSubject,
+                lat = threat.lat,
+                lon = threat.lon,
+                locale = locale
             )
-        if (threat.isDrone) {
-            return formatDroneTitle(threat, regionalAgencyLabel)
+        )
+        if (rustDisplay != null && rustDisplay.mobileTitle.isNotBlank()) {
+            return rustDisplay.mobileTitle
         }
-        val subject = when {
-            threat.isAircraft && threat.agency == KokohoAgency.MILITARY && threat.whatCode.equals("UAS", ignoreCase = true) ->
-                "Military UAS${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            threat.isAircraft && isPmcThreat && threat.isHelicopter ->
-                "Private Military Contractor Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            threat.isAircraft && isPmcThreat ->
-                "Private Military Contractor Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            threat.isAircraft && threat.isHelicopter -> "$regionalAgencyLabel Helicopter${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            threat.isAircraft -> "$regionalAgencyLabel Aircraft${threat.aircraftHex?.let { " ($it)" } ?: ""}"
-            isAgentEntity -> "$regionalAgencyLabel Agent"
-            "Citation Printer" in threat.capabilities && threat.evidenceSources.size == 1 -> "$regionalAgencyLabel Agent (Citation Printer)"
-            ("Portable Radio" in threat.capabilities || "Tactical Radio (Bluetooth)" in threat.capabilities) && threat.evidenceSources.size == 1 ->
-                "$regionalAgencyLabel Tactical Radio (Bluetooth)"
-            "Patrol MDT" in threat.capabilities -> "$regionalAgencyLabel Equipped Vehicle"
-            summary.contains("Fleet Router", ignoreCase = true) || summary.contains("IBR", ignoreCase = true) || summary.contains("R920", ignoreCase = true) || summary.contains("R1900", ignoreCase = true) || summary.contains("Cradlepoint", ignoreCase = true) || summary.contains("Sierra", ignoreCase = true) || summary.contains("Peplink", ignoreCase = true) ->
-                "$regionalAgencyLabel Equipped Vehicle"
-            threat.whatCode.equals("EQUIPPED_VEHICLE", ignoreCase = true) -> "$regionalAgencyLabel Equipped Vehicle"
-            threat.whatCode.equals("VEHICLE", ignoreCase = true) -> "$regionalAgencyLabel Vehicle"
-            threat.evidenceSources.all { it.kind.startsWith("RF_") || it.kind == "P25_UNIT" } ->
-                "$regionalAgencyLabel Tactical RF"
-            else -> "$regionalAgencyLabel Vehicle"
+
+        // Minimal fallback ONLY when native JNI library is unavailable.
+        val plateSuffix = threat.activePlate?.trim()?.takeIf { it.isNotEmpty() }
+        val agShort = tacticalAgencyShortLabel(effectiveAgency)
+        if (confirmedEvidence && witnessSubject != null &&
+            effectiveAgency != KokohoAgency.SUSPICIOUS && effectiveAgency != KokohoAgency.UNKNOWN
+        ) {
+            return "Confirmed $agShort: $witnessSubject"
         }
-        val prefixed = if (subject.startsWith("Confirmed ") || subject.startsWith("Likely ") || subject.startsWith("Suspected ")) {
-            subject
-        } else {
-            "$tier $subject"
+        if (effectiveAgency == KokohoAgency.SUSPICIOUS || effectiveAgency == KokohoAgency.UNKNOWN) {
+            val base = when {
+                threat.whatCode.equals("FACILITY", ignoreCase = true) -> "Suspicious Facility"
+                isStandaloneBleRadio -> "Tactical Radio (Bluetooth)"
+                tpmsMake != null -> "Equipped $tpmsMake Vehicle"
+                isAgentEntity -> "Suspicious Unknown Agent"
+                threat.isAircraft && threat.isHelicopter -> "Suspicious Unknown Helicopter"
+                threat.isAircraft -> "Suspicious Unknown Aircraft"
+                else -> "Suspicious Unknown Vehicle"
+            }
+            return if (plateSuffix != null && !base.contains(plateSuffix, ignoreCase = true)) "$base · $plateSuffix" else base
         }
-        return if (plateSuffix != null && !prefixed.contains(plateSuffix, ignoreCase = true)) {
-            "$prefixed · $plateSuffix"
-        } else {
-            prefixed
+        val noun = when {
+            threat.whatCode.equals("FACILITY", ignoreCase = true) -> "Facility"
+            isStandaloneBleRadio -> "Tactical Radio (Bluetooth)"
+            threat.isDrone -> "Drone"
+            threat.isAircraft && threat.isHelicopter -> "Helicopter"
+            threat.isAircraft -> "Aircraft"
+            isBodycamSubject -> "Bodycam"
+            isAgentEntity -> "Agent"
+            tpmsMake != null -> return if (confirmedEvidence) "Confirmed $agShort: Equipped $tpmsMake Vehicle" else "$agShort: Equipped $tpmsMake Vehicle"
+            else -> "Equipped Vehicle"
         }
+        val tier = epistemicPrefix(threat.combinedConfidence, witness, explicitSsid, confirmedEvidence)
+        val core = "$tier $agShort $noun"
+        return if (plateSuffix != null && !core.contains(plateSuffix, ignoreCase = true)) "$core · $plateSuffix" else core
     }
 
     /**

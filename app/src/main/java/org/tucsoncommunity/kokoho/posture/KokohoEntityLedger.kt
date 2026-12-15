@@ -1218,6 +1218,60 @@ object KokohoEntityLedger {
     }
 
     /**
+     * Updates in-memory ledger entries matching [entityUuid] or any hardware key in [expandedFacets]
+     * to the confirmed [agency] with `classificationConfidence = 100` and `epistemicStatus = "CONFIRMED"`.
+     */
+    fun applyConfirmedAgencyInMemory(
+        context: Context?,
+        entityUuid: String?,
+        expandedFacets: Set<String>,
+        agency: KokohoAgency
+    ) {
+        if (context != null && db == null) {
+            ensureDb(context)
+        }
+        val normUuid = entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) }
+        val upperFacets = expandedFacets.map { it.trim().uppercase(java.util.Locale.US) }.filter { it.isNotEmpty() }.toSet()
+        if (normUuid == null && upperFacets.isEmpty()) return
+
+        for ((uid, existing) in memoryMirror.entries.toList()) {
+            val matchesUuid = normUuid != null && uid.equals(normUuid, ignoreCase = true)
+            val matchesHw = !matchesUuid && upperFacets.isNotEmpty() && run {
+                val hw = existing.hardwareIdentifier?.trim().orEmpty()
+                val hwHit = hw.isNotEmpty() && (
+                    hw.uppercase(java.util.Locale.US) in upperFacets ||
+                        KokohoWitnessStore.expandConfirmedHardwareKeys(listOf(hw), null)
+                            .any { it.uppercase(java.util.Locale.US) in upperFacets }
+                    )
+                if (hwHit) {
+                    true
+                } else {
+                    existing.evidenceSources.any { b ->
+                        val fk = b.facetKey.trim()
+                        fk.isNotEmpty() && (
+                            fk.uppercase(java.util.Locale.US) in upperFacets ||
+                                KokohoWitnessStore.expandConfirmedHardwareKeys(listOf(fk), null)
+                                    .any { it.uppercase(java.util.Locale.US) in upperFacets }
+                            )
+                    }
+                }
+            }
+            if (!matchesUuid && !matchesHw) continue
+            val witness = context?.let { KokohoSignatures.getWitnessReport(it, uid, approvedOnly = true) }
+            val updatedBase = existing.copy(
+                agency = agency,
+                classificationConfidence = 100,
+                overallConfidence = 100,
+                epistemicStatus = "CONFIRMED"
+            )
+            val confirmedTitle = KokohoTitleFormatter.formatHighestOrderTitle(updatedBase, witness)
+            val updated = updatedBase.copy(label = confirmedTitle)
+            memoryMirror[uid] = updated
+            persistedStampByUuid[uid] = stampOf(updated)
+        }
+    }
+
+    /**
      * One-shot hydration + read-only view of the in-memory ledger mirror so batch projectors
      * (like [MapTrackProjector]) pay the `ensureDb` check once instead of per-track.
      */

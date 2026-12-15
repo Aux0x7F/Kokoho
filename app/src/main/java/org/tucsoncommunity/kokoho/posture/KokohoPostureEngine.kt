@@ -366,6 +366,44 @@ object KokohoPostureEngine {
         return emptyList<String>() to null
     }
 
+    /** Immediately updates matching cached threats in RAM when a confirmation arrives. */
+    fun applyConfirmedAgencyInMemory(
+        entityUuid: String?,
+        expandedFacets: Set<String>,
+        agency: KokohoAgency
+    ) {
+        val normUuid = entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) }
+        val upperFacets = expandedFacets.map { it.trim().uppercase(Locale.US) }.filter { it.isNotEmpty() }.toSet()
+        if (normUuid == null && upperFacets.isEmpty()) return
+        for ((uid, existing) in localThreatCache.entries.toList()) {
+            val matchUuid = normUuid != null && uid.equals(normUuid, ignoreCase = true)
+            val matchHw = !matchUuid && upperFacets.isNotEmpty() && run {
+                val hw = existing.hardwareIdentifier?.trim().orEmpty()
+                val hwHit = hw.isNotEmpty() && (
+                    hw.uppercase(Locale.US) in upperFacets ||
+                        KokohoWitnessStore.expandConfirmedHardwareKeys(listOf(hw), null)
+                            .any { it.uppercase(Locale.US) in upperFacets }
+                    )
+                hwHit || existing.evidenceSources.any { b ->
+                    val fk = b.facetKey.trim()
+                    fk.isNotEmpty() && (
+                        fk.uppercase(Locale.US) in upperFacets ||
+                            KokohoWitnessStore.expandConfirmedHardwareKeys(listOf(fk), null)
+                                .any { it.uppercase(Locale.US) in upperFacets }
+                        )
+                }
+            }
+            if (!matchUuid && !matchHw) continue
+            val base = existing.copy(
+                agency = agency,
+                classificationConfidence = 100,
+                overallConfidence = 100,
+                epistemicStatus = "CONFIRMED"
+            )
+            localThreatCache[uid] = base.copy(label = KokohoTitleFormatter.formatHighestOrderTitle(base, null))
+        }
+    }
+
     fun clearRamOnlyForTest() {
         spatialHistory.clear()
         triangulationCache.clear()

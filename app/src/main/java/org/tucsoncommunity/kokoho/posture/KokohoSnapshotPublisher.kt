@@ -537,12 +537,39 @@ object KokohoSnapshotPublisher {
                             KokohoSignatures.getWitnessReport(context, b.facetKey.substringAfter(':'), approvedOnly = false)
                         } else null
                     }
+                val threatFacets = t.evidenceSources.map { it.facetKey }
+                val isExoneratedFacet = KokohoWitnessStore.isFacetExonerated(context, threatFacets, t.hardwareIdentifier, t.uuid)
+                val isFalsePositiveWitness = isExoneratedFacet ||
+                    (witness != null && witness.reportKind.equals("FALSE_POSITIVE", ignoreCase = true))
+                val confirmedAuthorityHit = if (isFalsePositiveWitness) {
+                    null
+                } else {
+                    KokohoWitnessStore.lookupConfirmedAuthorityForFacets(context, threatFacets, t.hardwareIdentifier, t.uuid)
+                }
+                val confirmedThreatAgency = if (isFalsePositiveWitness) {
+                    null
+                } else {
+                    confirmedAuthorityHit?.agencyCode?.let { KokohoAgency.fromCode(it) }
+                        ?.takeIf { it != KokohoAgency.UNKNOWN && it != KokohoAgency.SUSPICIOUS }
+                        ?: KokohoWitnessStore.lookupConfirmedAgencyForThreat(context, t)
+                }
                 val effectiveAgency = witness
-                    ?.takeIf { it.isSighting }
+                    ?.takeIf { it.isSighting && it.isApproved }
                     ?.agencyCode
                     ?.let { KokohoAgency.fromCode(it) }
                     ?.takeUnless { (t.isDrone || t.agency == KokohoAgency.DRONE) && (it == KokohoAgency.UNKNOWN || it == KokohoAgency.SUSPICIOUS) }
+                    ?: confirmedThreatAgency
+                    ?: witness
+                        ?.takeIf { it.isSighting }
+                        ?.agencyCode
+                        ?.let { KokohoAgency.fromCode(it) }
+                        ?.takeUnless { (t.isDrone || t.agency == KokohoAgency.DRONE) && (it == KokohoAgency.UNKNOWN || it == KokohoAgency.SUSPICIOUS) }
                     ?: t.agency
+                val isConfirmedEntity = !isFalsePositiveWitness && (
+                    (witness != null && KokohoSignatures.hasConfirmingReport(witness)) ||
+                        confirmedThreatAgency != null ||
+                        t.epistemicStatus.equals("CONFIRMED", ignoreCase = true)
+                    )
                 val isFac = isFacilityEvaluatedThreat(t)
                 val inferredCaps = (t.capabilities + KokohoSignatures.inferCapabilitiesFromEvidence(
                     t.evidenceSources.map { it.facetKey },
@@ -553,7 +580,13 @@ object KokohoSnapshotPublisher {
                 val witnessIsAir = KokohoEntityLedger.isAircraftWitnessRecord(witness)
                 val effectiveIsAircraft = t.isAircraft || witnessIsAir
                 val rawHighestTitle = KokohoSignatures.formatHighestOrderTitle(
-                    t.copy(agency = effectiveAgency, capabilities = inferredCaps, isAircraft = effectiveIsAircraft),
+                    t.copy(
+                        agency = effectiveAgency,
+                        capabilities = inferredCaps,
+                        isAircraft = effectiveIsAircraft,
+                        classificationConfidence = if (isConfirmedEntity) 100 else t.classificationConfidence,
+                        epistemicStatus = if (isConfirmedEntity) "CONFIRMED" else t.epistemicStatus
+                    ),
                     witness
                 )
                 val isStandaloneOp = !effectiveIsAircraft && isStandaloneDroneOperator(t.evidenceSources, t.hardwareIdentifier)
@@ -571,6 +604,9 @@ object KokohoSnapshotPublisher {
                     agency = effectiveAgency,
                     label = highestOrderTitle,
                     posture = cappedPosture,
+                    overallConfidence = if (isConfirmedEntity) 100 else t.overallConfidence,
+                    classificationConfidence = if (isConfirmedEntity) 100 else t.classificationConfidence,
+                    epistemicStatus = if (isConfirmedEntity) "CONFIRMED" else t.epistemicStatus,
                     recurrenceSummary = cleanedSummary,
                     uncertaintyRadiusM = if (isStandaloneOp) 15 else t.uncertaintyRadiusM,
                     isPinpointed = if (isStandaloneOp) true else t.isPinpointed,

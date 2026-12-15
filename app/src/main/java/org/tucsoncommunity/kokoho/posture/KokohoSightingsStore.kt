@@ -328,6 +328,14 @@ object KokohoSightingsStore {
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
+            val confirmedCatalogAgency = KokohoWitnessStore.peekConfirmedAgencyInMemory(canonKey, null, null)
+            val incomingHint = desc.agencyHint?.takeIf { it.isNotBlank() }
+            val resolvedHint = confirmedCatalogAgency
+                ?: incomingHint?.takeUnless {
+                    (it.equals("UNKNOWN", ignoreCase = true) || it.equals("SUSPICIOUS", ignoreCase = true)) &&
+                        KokohoWitnessStore.canonicalConfirmedAgencyCode(prev?.agencyHint) != null
+                }
+                ?: prev?.agencyHint
             val updated = EvidenceCatalogEntry(
                 facetKey = canonKey,
                 semanticTitle = desc.headline.ifBlank { prev?.semanticTitle ?: canonKey },
@@ -337,7 +345,7 @@ object KokohoSightingsStore {
                 vendor = desc.vendor?.takeIf { it.isNotBlank() } ?: prev?.vendor,
                 ssidOrAlpha = desc.ssidOrAlpha?.takeIf { it.isNotBlank() } ?: prev?.ssidOrAlpha,
                 makeModel = desc.makeModel?.takeIf { it.isNotBlank() } ?: prev?.makeModel,
-                agencyHint = desc.agencyHint?.takeIf { it.isNotBlank() } ?: prev?.agencyHint,
+                agencyHint = resolvedHint,
                 ontologyTags = mergedTags,
                 firstSeenMs = if (prev != null && prev.firstSeenMs > 0L) min(prev.firstSeenMs, ts) else ts,
                 lastSeenMs = max(prev?.lastSeenMs ?: 0L, ts),
@@ -384,6 +392,20 @@ object KokohoSightingsStore {
                 rec.peakSignalDb != null -> rec.peakSignalDb
                 else -> prev?.peakSignalDb
             }
+            val confirmedSightingAgency = KokohoWitnessStore.peekConfirmedAgencyInMemory(
+                emitterKey = normFacet ?: normSubj.takeUnless { it.startsWith("entity:") },
+                mac = null,
+                entityUuid = normEntity
+            )
+            val resolvedSightingAgency = confirmedSightingAgency
+                ?: rec.agencyCode.takeIf { it.isNotBlank() && it != "UNKNOWN" }
+                ?: prev?.agencyCode
+                ?: "UNKNOWN"
+            val resolvedSuppositionPct = if (confirmedSightingAgency != null) {
+                100
+            } else {
+                max(prev?.suppositionPct ?: 0, rec.suppositionPct).coerceIn(1, 100)
+            }
             val updated = KokohoGraphBridge.LocationSightingRecord(
                 sightingId = sid,
                 subjectKey = normSubj,
@@ -397,8 +419,8 @@ object KokohoSightingsStore {
                 seenEndMs = if (prev != null) max(prev.seenEndMs, endMs) else endMs,
                 peakSignalDb = mergedPeak,
                 whatCode = rec.whatCode.takeIf { it.isNotBlank() && it != "UNKNOWN" } ?: prev?.whatCode ?: "UNKNOWN",
-                agencyCode = rec.agencyCode.takeIf { it.isNotBlank() && it != "UNKNOWN" } ?: prev?.agencyCode ?: "UNKNOWN",
-                suppositionPct = max(prev?.suppositionPct ?: 0, rec.suppositionPct).coerceIn(1, 100),
+                agencyCode = resolvedSightingAgency,
+                suppositionPct = resolvedSuppositionPct,
                 semanticSummary = rec.semanticSummary.ifBlank { prev?.semanticSummary ?: "" },
                 coPresentFacets = mergedCoPresent,
                 ontologyTags = mergedTags
@@ -895,6 +917,56 @@ object KokohoSightingsStore {
                 compareByDescending<EvidenceCatalogEntry> { it.sightingCount }
                     .thenByDescending { it.lastSeenMs }
             )
+    }
+
+    fun applyConfirmedAgencyInMemory(
+        context: Context?,
+        entityUuid: String?,
+        expandedFacets: Set<String>,
+        agencyCode: String
+    ) {
+        if (context != null && needsDbRefresh()) ensureDb(context)
+        val normUuid = entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) }
+        val entitySubj = normUuid?.let { "entity:$it" }
+        val upperFacets = expandedFacets.map { it.trim().uppercase(Locale.US) }.filter { it.isNotEmpty() }.toSet()
+        if (normUuid == null && upperFacets.isEmpty()) return
+
+        for ((sid, s) in sightingsById.entries.toList()) {
+            val matchEntity = normUuid != null && (
+                s.entityUuid?.equals(normUuid, ignoreCase = true) == true ||
+                    s.subjectKey.equals(entitySubj, ignoreCase = true)
+                )
+            val matchFacet = !matchEntity && upperFacets.isNotEmpty() && (
+                s.facetKey?.trim()?.uppercase(Locale.US) in upperFacets ||
+                    s.subjectKey.trim().uppercase(Locale.US) in upperFacets ||
+                    s.facetKey?.let { canonicalFacetOrNodeKey(it).uppercase(Locale.US) in upperFacets } == true ||
+                    canonicalFacetOrNodeKey(s.subjectKey).uppercase(Locale.US) in upperFacets
+                )
+            if (matchEntity || matchFacet) {
+                val updated = s.copy(
+                    agencyCode = agencyCode,
+                    suppositionPct = 100
+                )
+                sightingsById[sid] = updated
+                persistedSightingStamps[sid] = stampOfSighting(updated)
+            }
+        }
+
+        if (upperFacets.isNotEmpty()) {
+            for ((fk, entry) in catalogByFacet.entries.toList()) {
+                val fkUp = fk.trim().uppercase(Locale.US)
+                val canonUp = canonicalFacetOrNodeKey(fk).uppercase(Locale.US)
+                val matchCat = fkUp in upperFacets ||
+                    canonUp in upperFacets ||
+                    KokohoWitnessStore.expandConfirmedHardwareKeys(listOf(fk), null)
+                        .any { it.uppercase(Locale.US) in upperFacets }
+                if (matchCat) {
+                    val updated = entry.copy(agencyHint = agencyCode)
+                    catalogByFacet[fk] = updated
+                    persistedCatalogStamps[fk] = stampOfCatalog(updated)
+                }
+            }
+        }
     }
 
     fun evictDisconfirmed(context: Context?, uuids: Collection<String>) {

@@ -1890,6 +1890,278 @@ object KokohoDatabaseV2 {
         return matches.sortedByDescending { it.second }.take(limit)
     }
 
+    // ---- Absolute Confirmation Lookup & Retroactive Propagation ----
+
+    fun findEntityFacetsInDb(context: Context, entityUuids: Collection<String>): List<String> {
+        val normIds = entityUuids
+            .map { KokohoSignatures.normalizeEntityId(it).lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normIds.isEmpty()) return emptyList()
+        val opened = getDatabase(context) ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        runCatching {
+            val ph = normIds.joinToString(",") { "?" }
+            val args = normIds.toTypedArray()
+            opened.rawQuery(
+                "SELECT hardware_id, evidence_json FROM entities WHERE LOWER(uuid) IN ($ph)",
+                args
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (!c.isNull(0)) {
+                        c.getString(0)?.trim()?.takeIf { it.isNotEmpty() && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                            ?.let { out += it }
+                    }
+                    val evRaw = if (c.isNull(1)) "" else c.getString(1).orEmpty()
+                    if (evRaw.isNotBlank()) {
+                        runCatching {
+                            val arr = JSONArray(evRaw)
+                            for (i in 0 until arr.length()) {
+                                val fk = arr.optJSONObject(i)?.optString("facetKey").orEmpty().trim()
+                                if (fk.isNotEmpty() && !KokohoWitnessStore.isAmbientTpmsKey(fk)) out += fk
+                            }
+                        }
+                    }
+                }
+            }
+            opened.rawQuery(
+                "SELECT facet_key, co_present_facets_json FROM location_sightings WHERE LOWER(entity_uuid) IN ($ph)",
+                args
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (!c.isNull(0)) {
+                        c.getString(0)?.trim()?.takeIf { it.isNotEmpty() && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                            ?.let { out += it }
+                    }
+                    val coRaw = if (c.isNull(1)) "" else c.getString(1).orEmpty()
+                    if (coRaw.isNotBlank()) {
+                        runCatching {
+                            val arr = JSONArray(coRaw)
+                            for (i in 0 until arr.length()) {
+                                val fk = arr.optString(i).trim()
+                                if (fk.isNotEmpty() && !KokohoWitnessStore.isAmbientTpmsKey(fk)) out += fk
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    fun lookupConfirmedAgencyFromDb(
+        context: Context,
+        facetKeys: Collection<String>,
+        entityUuid: String? = null,
+        facetConfirmedInStore: Boolean = false
+    ): String? {
+        if (KokohoWitnessStore.isFacetExonerated(null, facetKeys, null, entityUuid)) {
+            return null
+        }
+        val opened = getDatabase(context) ?: return null
+        val upperFacets = facetKeys
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+            .distinct()
+        return runCatching {
+            if (facetConfirmedInStore && upperFacets.isNotEmpty()) {
+                val ph = upperFacets.joinToString(",") { "?" }
+                opened.rawQuery(
+                    "SELECT agency_hint FROM evidence_catalog WHERE UPPER(facet_key) IN ($ph) AND agency_hint IS NOT NULL",
+                    upperFacets.toTypedArray()
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val ag = KokohoWitnessStore.canonicalConfirmedAgencyCode(c.getString(0))
+                        if (ag != null) return@runCatching ag
+                    }
+                }
+            }
+            if (!entityUuid.isNullOrBlank()) {
+                val normId = KokohoSignatures.normalizeEntityId(entityUuid)
+                opened.rawQuery(
+                    "SELECT agency_code FROM entities WHERE LOWER(uuid) = LOWER(?) AND class_conf >= 100 LIMIT 1",
+                    arrayOf(normId)
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val ag = KokohoWitnessStore.canonicalConfirmedAgencyCode(c.getString(0))
+                        if (ag != null) return@runCatching ag
+                    }
+                }
+            }
+            if (upperFacets.isNotEmpty()) {
+                val ph = upperFacets.joinToString(",") { "?" }
+                opened.rawQuery(
+                    "SELECT agency_code FROM entities WHERE UPPER(hardware_id) IN ($ph) AND class_conf >= 100 LIMIT 1",
+                    upperFacets.toTypedArray()
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val ag = KokohoWitnessStore.canonicalConfirmedAgencyCode(c.getString(0))
+                        if (ag != null) return@runCatching ag
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    /**
+     * Retroactively propagates a confirmed canonical agency attribution (`class_conf = 100`,
+     * `supposition_pct = 100`, `agency_hint = agencyCode`) across `entities`, `location_sightings`,
+     * and `evidence_catalog` in `kokoho_v2.db` AND their in-memory mirrors.
+     */
+    fun propagateConfirmedAgency(
+        context: Context,
+        entityUuid: String?,
+        facetKeys: Collection<String>,
+        agencyCode: String,
+        synchronous: Boolean = isSynchronousEnv()
+    ) {
+        val canonAgency = KokohoWitnessStore.canonicalConfirmedAgencyCode(agencyCode) ?: return
+        val agencyEnum = KokohoAgency.fromCode(canonAgency)
+        val app = context.applicationContext ?: context
+        val normUuid = entityUuid?.takeIf { it.isNotBlank() }?.let { KokohoSignatures.normalizeEntityId(it) }
+
+        val expandedSet = LinkedHashSet<String>()
+        for (k in KokohoWitnessStore.expandConfirmedHardwareKeys(facetKeys, null)) {
+            if (!k.startsWith("entity:", ignoreCase = true) && !KokohoWitnessStore.isAmbientTpmsKey(k)) {
+                expandedSet += k
+            }
+        }
+        for (raw in facetKeys) {
+            val t = raw.trim()
+            if (t.isEmpty() || t.startsWith("entity:", ignoreCase = true) || KokohoWitnessStore.isAmbientTpmsKey(t)) continue
+            val resolved = KokohoFacetAuthority.resolve(t)
+            if (!resolved.isAbsoluteAgency) continue
+            expandedSet += t
+            expandedSet += resolved.facetKeyNorm
+            KokohoSightingsStore.canonicalFacetOrNodeKey(t)
+                .takeIf { it.isNotEmpty() && !it.startsWith("entity:", ignoreCase = true) && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                ?.let { expandedSet += it }
+            KokohoSignatures.canonicalFacetKey(t)
+                .takeIf { it.isNotEmpty() && !it.startsWith("entity:", ignoreCase = true) && !KokohoWitnessStore.isAmbientTpmsKey(it) }
+                ?.let { expandedSet += it }
+        }
+        if (normUuid == null && expandedSet.isEmpty()) return
+
+        val expandedUpper = expandedSet.map { it.uppercase(Locale.US) }.distinct()
+
+        // 1. Immediately update in-memory mirrors so UI and synchronous reads converge right away.
+        if (agencyEnum != null) {
+            KokohoEntityLedger.applyConfirmedAgencyInMemory(app, normUuid, expandedSet, agencyEnum)
+            KokohoPostureEngine.applyConfirmedAgencyInMemory(normUuid, expandedSet, agencyEnum)
+        }
+        KokohoSightingsStore.applyConfirmedAgencyInMemory(app, normUuid, expandedSet, canonAgency)
+
+        // 2. Persist retroactively to SQLite kokoho_v2.db (`entities`, `location_sightings`, `evidence_catalog`).
+        runDbWrite(synchronous) {
+            if (synchronous) {
+                KokohoEntityLedger.flushForTest()
+                KokohoSightingsStore.flushForTest()
+            }
+            val opened = getDatabase(app) ?: return@runDbWrite
+            if (!opened.isOpen) return@runDbWrite
+            runCatching {
+                opened.beginTransaction()
+                try {
+                    // 2a. Update matching `entities` rows
+                    val matchedEntityUuids = LinkedHashSet<String>()
+                    if (normUuid != null) {
+                        matchedEntityUuids += normUuid
+                        opened.execSQL(
+                            "UPDATE entities SET agency_code = ?, class_conf = 100 WHERE LOWER(uuid) = LOWER(?)",
+                            arrayOf(canonAgency, normUuid)
+                        )
+                    }
+                    if (expandedUpper.isNotEmpty()) {
+                        for (chunk in expandedUpper.chunked(200)) {
+                            val ph = chunk.joinToString(",") { "?" }
+                            val args = (listOf<Any>(canonAgency) + chunk).toTypedArray()
+                            opened.execSQL(
+                                "UPDATE entities SET agency_code = ?, class_conf = 100 WHERE UPPER(hardware_id) IN ($ph)",
+                                args
+                            )
+                        }
+                        val upperSet = expandedUpper.toSet()
+                        opened.rawQuery("SELECT uuid, hardware_id, evidence_json FROM entities", null).use { c ->
+                            while (c.moveToNext()) {
+                                val rowUuid = c.getString(0)?.trim().orEmpty()
+                                if (rowUuid.isEmpty() || rowUuid in matchedEntityUuids) continue
+                                val hw = if (c.isNull(1)) "" else c.getString(1).orEmpty().trim()
+                                val evRaw = if (c.isNull(2)) "" else c.getString(2).orEmpty()
+                                var hit = hw.isNotEmpty() && hw.uppercase(Locale.US) in upperSet
+                                if (!hit && evRaw.isNotBlank()) {
+                                    runCatching {
+                                        val arr = JSONArray(evRaw)
+                                        for (i in 0 until arr.length()) {
+                                            val fk = arr.optJSONObject(i)?.optString("facetKey").orEmpty().trim()
+                                            if (fk.isEmpty()) continue
+                                            if (fk.uppercase(Locale.US) in upperSet) {
+                                                hit = true
+                                                break
+                                            }
+                                            val expandedFk = KokohoWitnessStore.expandConfirmedHardwareKeys(listOf(fk), null)
+                                            if (expandedFk.any { it.uppercase(Locale.US) in upperSet }) {
+                                                hit = true
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                if (hit) {
+                                    matchedEntityUuids += rowUuid
+                                }
+                            }
+                        }
+                        for (chunk in matchedEntityUuids.chunked(200)) {
+                            val ph = chunk.joinToString(",") { "?" }
+                            val args = (listOf<Any>(canonAgency) + chunk).toTypedArray()
+                            opened.execSQL(
+                                "UPDATE entities SET agency_code = ?, class_conf = 100 WHERE uuid IN ($ph)",
+                                args
+                            )
+                        }
+                    }
+
+                    // 2b. Update ALL matching `location_sightings` rows
+                    if (normUuid != null) {
+                        opened.execSQL(
+                            "UPDATE location_sightings SET agency_code = ?, supposition_pct = 100 WHERE LOWER(entity_uuid) = LOWER(?) OR LOWER(subject_key) = LOWER(?)",
+                            arrayOf(canonAgency, normUuid, "entity:$normUuid")
+                        )
+                    }
+                    if (expandedUpper.isNotEmpty()) {
+                        for (chunk in expandedUpper.chunked(200)) {
+                            val ph = chunk.joinToString(",") { "?" }
+                            val args = (listOf<Any>(canonAgency) + chunk + chunk).toTypedArray()
+                            opened.execSQL(
+                                "UPDATE location_sightings SET agency_code = ?, supposition_pct = 100 WHERE UPPER(facet_key) IN ($ph) OR UPPER(subject_key) IN ($ph)",
+                                args
+                            )
+                        }
+                    }
+
+                    // 2c. Update ALL matching `evidence_catalog` rows
+                    if (expandedUpper.isNotEmpty()) {
+                        for (chunk in expandedUpper.chunked(200)) {
+                            val ph = chunk.joinToString(",") { "?" }
+                            val args = (listOf<Any>(canonAgency) + chunk).toTypedArray()
+                            opened.execSQL(
+                                "UPDATE evidence_catalog SET agency_hint = ? WHERE UPPER(facet_key) IN ($ph)",
+                                args
+                            )
+                        }
+                    }
+
+                    opened.setTransactionSuccessful()
+                } finally {
+                    if (opened.isOpen && opened.inTransaction()) {
+                        opened.endTransaction()
+                    }
+                }
+            }
+        }
+    }
+
     fun clearIntentionalHistory(context: Context, synchronous: Boolean = isSynchronousEnv()) {
         val app = context.applicationContext ?: context
         KokohoEntityLedger.clearAll(app, synchronous = synchronous)
