@@ -56,6 +56,10 @@ class TravelModeTracker(
         const val STOPPED_DISPLACEMENT_M = 25.0
         const val STOPPED_SUSTAIN_MS = 300_000L
         const val MAX_UPGRADE_ACCURACY_M = 35f
+        /** Minimum speed, accuracy, and consecutive fix count required to cancel a STOPPED countdown without >= 25 m displacement. */
+        const val STOP_BREAK_SPEED_MPS = 1.5f
+        const val STOP_BREAK_MAX_ACCURACY_M = 20f
+        const val STOP_BREAK_CONSECUTIVE_FIXES = 3
 
         private const val EARTH_RADIUS_M = 6_371_000.0
 
@@ -85,6 +89,7 @@ class TravelModeTracker(
     private var stoppedSinceMs: Long? = null
     private var stopAnchorLat: Double? = null
     private var stopAnchorLon: Double? = null
+    private var stopBreakSpeedStreak: Int = 0
 
     @Synchronized
     fun currentMode(): TravelMode = mode
@@ -101,6 +106,7 @@ class TravelModeTracker(
         stoppedSinceMs = null
         stopAnchorLat = null
         stopAnchorLon = null
+        stopBreakSpeedStreak = 0
     }
 
     @Synchronized
@@ -154,6 +160,7 @@ class TravelModeTracker(
                 stoppedSinceMs = null
                 stopAnchorLat = null
                 stopAnchorLon = null
+                stopBreakSpeedStreak = 0
                 return mode
             }
         }
@@ -165,6 +172,7 @@ class TravelModeTracker(
                 stoppedSinceMs = null
                 stopAnchorLat = null
                 stopAnchorLon = null
+                stopBreakSpeedStreak = 0
                 return mode
             }
         }
@@ -179,6 +187,7 @@ class TravelModeTracker(
                 stoppedSinceMs = null
                 stopAnchorLat = null
                 stopAnchorLon = null
+                stopBreakSpeedStreak = 0
                 return mode
             }
             if (spd < pedestrianSpeedMps && distFromAnchorM >= pedestrianDisplacementM) {
@@ -188,36 +197,58 @@ class TravelModeTracker(
             return mode
         }
 
-        if (spd < pedestrianSpeedMps) {
-            val sSince = stoppedSinceMs
-            val sLat = stopAnchorLat
-            val sLon = stopAnchorLon
-            if (sSince == null || sLat == null || sLon == null) {
+        val isPreciseStopBreakSpeed = spd >= STOP_BREAK_SPEED_MPS &&
+            (accuracyM == null || (accuracyM.isFinite() && accuracyM <= STOP_BREAK_MAX_ACCURACY_M))
+        if (isPreciseStopBreakSpeed) {
+            stopBreakSpeedStreak++
+        } else {
+            stopBreakSpeedStreak = 0
+        }
+
+        val sSince = stoppedSinceMs
+        val sLat = stopAnchorLat
+        val sLon = stopAnchorLon
+        if (sSince == null || sLat == null || sLon == null) {
+            if (spd < pedestrianSpeedMps) {
                 stoppedSinceMs = nowMs
                 stopAnchorLat = lat
                 stopAnchorLon = lon
-            } else {
-                val stopDispM = haversineMeters(sLat, sLon, lat, lon)
-                if (stopDispM >= stoppedDisplacementM) {
-                    stoppedSinceMs = nowMs
-                    stopAnchorLat = lat
-                    stopAnchorLon = lon
-                } else if ((nowMs - sSince) >= stoppedSustainMs) {
+                stopBreakSpeedStreak = 0
+            }
+        } else {
+            val stopDispM = haversineMeters(sLat, sLon, lat, lon)
+            when {
+                stopDispM >= stoppedDisplacementM -> {
+                    if (spd < pedestrianSpeedMps) {
+                        stoppedSinceMs = nowMs
+                        stopAnchorLat = lat
+                        stopAnchorLon = lon
+                    } else {
+                        stoppedSinceMs = null
+                        stopAnchorLat = null
+                        stopAnchorLon = null
+                    }
+                    stopBreakSpeedStreak = 0
+                }
+                stopBreakSpeedStreak >= STOP_BREAK_CONSECUTIVE_FIXES -> {
+                    stoppedSinceMs = null
+                    stopAnchorLat = null
+                    stopAnchorLon = null
+                    stopBreakSpeedStreak = 0
+                }
+                (nowMs - sSince) >= stoppedSustainMs -> {
                     mode = TravelMode.STOPPED
                     anchorLat = lat
                     anchorLon = lon
                     stoppedSinceMs = null
                     stopAnchorLat = null
                     stopAnchorLon = null
+                    stopBreakSpeedStreak = 0
                     vehicleSinceMs = null
                     bicycleSinceMs = null
                     pedestrianSinceMs = null
                 }
             }
-        } else {
-            stoppedSinceMs = null
-            stopAnchorLat = null
-            stopAnchorLon = null
         }
 
         return mode
@@ -303,16 +334,19 @@ object ScanPowerBudgetPolicy {
         easedForAudio: Boolean = false
     ): ScanBudgetSpec {
         val base = when {
-            ctx.isCharging || ctx.activeThreatOrLocating -> FULL_SPEC
+            ctx.isCharging -> FULL_SPEC
             ctx.batteryPct < 25 -> {
-                if (ctx.travelMode == TravelMode.STOPPED && !ctx.screenInteractive) {
+                if (ctx.travelMode == TravelMode.STOPPED && !ctx.screenInteractive && !ctx.activeThreatOrLocating) {
                     LOW_BATTERY_STOPPED_SCREEN_OFF_SPEC
                 } else {
                     LOW_BATTERY_BALANCED_SPEC
                 }
             }
+            ctx.activeThreatOrLocating -> FULL_SPEC
             ctx.batteryPct < 50 -> {
-                if (ctx.travelMode == TravelMode.VEHICLE || ctx.screenInteractive) {
+                if (ctx.travelMode == TravelMode.STOPPED) {
+                    CONSERVE_SPEC
+                } else if (ctx.travelMode == TravelMode.VEHICLE || ctx.screenInteractive) {
                     FULL_SPEC
                 } else {
                     CONSERVE_SPEC

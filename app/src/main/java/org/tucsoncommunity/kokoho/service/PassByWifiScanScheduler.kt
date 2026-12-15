@@ -146,22 +146,29 @@ object PassByWifiScanScheduler {
         nowMs: Long,
         currentSpeedMps: Double,
         screenInteractive: Boolean = true,
+        minStationaryGapMs: Long? = null,
         startScan: () -> Boolean
     ): Boolean {
         val cruising = currentSpeedMps.isFinite() && currentSpeedMps >= PASS_BY_SPEED_MPS
         val throttled = isOsThrottled
+        val budgetStationaryGap = minStationaryGapMs?.coerceAtLeast(0L) ?: 0L
         synchronized(lock) {
             pruneLocked(nowMs)
             val lastScan = activeScanTimestamps.lastOrNull() ?: lastAcceptedScanAtMs.takeIf { it >= 0L }
             val gapSinceLast = if (lastScan != null) nowMs - lastScan else Long.MAX_VALUE
-            if (!screenInteractive && !cruising && lastScan != null && gapSinceLast < SCREEN_OFF_STATIONARY_MIN_GAP_MS) {
+            val effectiveScreenOffGap = maxOf(SCREEN_OFF_STATIONARY_MIN_GAP_MS, budgetStationaryGap)
+            if (!screenInteractive && !cruising && lastScan != null && gapSinceLast < effectiveScreenOffGap) {
                 return false
             }
             if (!throttled) {
                 val minGap = when {
                     cruising -> UNTHROTTLED_CRUISING_MIN_GAP_MS
-                    screenInteractive -> maxOf(UNTHROTTLED_STATIONARY_MIN_GAP_MS, STATIONARY_ROUTINE_MIN_GAP_MS)
-                    else -> SCREEN_OFF_STATIONARY_MIN_GAP_MS
+                    screenInteractive -> maxOf(
+                        UNTHROTTLED_STATIONARY_MIN_GAP_MS,
+                        STATIONARY_ROUTINE_MIN_GAP_MS,
+                        budgetStationaryGap
+                    )
+                    else -> effectiveScreenOffGap
                 }
                 if (lastScan != null && gapSinceLast < minGap) {
                     return false
@@ -188,9 +195,9 @@ object PassByWifiScanScheduler {
                         }
                     } else {
                         val stationaryMinGap = if (screenInteractive) {
-                            STATIONARY_ROUTINE_MIN_GAP_MS
+                            maxOf(STATIONARY_ROUTINE_MIN_GAP_MS, budgetStationaryGap)
                         } else {
-                            SCREEN_OFF_STATIONARY_MIN_GAP_MS
+                            effectiveScreenOffGap
                         }
                         if (gapSinceLast < stationaryMinGap) {
                             return false

@@ -75,8 +75,20 @@ object KokohoHardwareSignatures {
 
     /** Fixed indoor branch/failover router SSIDs (NEVER R920/R980/R1900/IBR900/IBR1700, which are ruggedized IN-VEHICLE patrol routers!). */
     private val FIXED_BRANCH_ROUTER_MODEL_SSID_REGEX = Regex(
-        "(?i)^\\s*(E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|S700-[0-9A-Za-z_-]*|G5-[0-9A-Za-z_-]*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon-M3100.*|Verizon-MiFi.*|Verizon Jetpack.*|AISMobile.*|MimoSeries.*)\\s*$"
+        "(?i)^\\s*(E10[0-9][A-Z]?-.*|E11[0-9][A-Z]?-.*|E30[0-9][A-Z]?-.*|E3000[A-Z]?-.*|IBR[236][05]0[A-Z]?-.*|S700-[0-9A-Za-z_-]*|G5-[0-9A-Za-z_-]*|CBA[78]50.*|W185[05].*|FX3100.*|FX4100.*|FX4200.*|Verizon[-_ ]?(?:M3100|MiFi|Jetpack).*|T-?Mobile[-_ ]?(?:Broadband|Home|5G|Hotspot|MiFi).*|Inseego.*|MiFi.*|AISMobile.*|MimoSeries.*)\\s*$"
     )
+
+    /** Civilian carrier broadband / MiFi / Jetpack consumer hotspots (e.g. Sierra Wireless CC:93:4A "T-Mobile Broadband*"). */
+    private val CONSUMER_CARRIER_BROADBAND_SSID_REGEX = Regex(
+        "(?i)^\\s*(T-?Mobile[-_ ]?(?:Broadband|Home|5G|Hotspot|MiFi).*|Verizon[-_ ]?(?:Jetpack|MiFi|M3100|M2100|8800L).*|Inseego[-_ ]?.*|MiFi[-_ ]?.*)\\s*$"
+    )
+
+    fun isConsumerCarrierBroadbandHotspot(ssidOrName: String?, mac: String? = null): Boolean {
+        val clean = ssidOrName?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        if (isExplicitAgencyOrTacticalSsid(clean, mac)) return false
+        return CONSUMER_CARRIER_BROADBAND_SSID_REGEX.matches(clean)
+    }
 
     /** Smart-furniture BLE/Wi-Fi names (e.g. Suzhou Pairlink motorized sofa controllers `SOFA3544654BDEN`). */
     private val SMART_FURNITURE_BLE_NAME_REGEX = Regex("(?i)\\bSOFA[0-9A-Z]{6,}\\b")
@@ -680,6 +692,7 @@ object KokohoHardwareSignatures {
         if (isAxonNetworksConsumerRouter(mac, effectiveName, vendor)) return true
         if (IGNORED_INFRA_MAC_PREFIXES.any { it != "24:B2:B9:" && normMac.startsWith(it) }) return true
         val ssid = effectiveName?.trim().orEmpty()
+        if (isConsumerCarrierBroadbandHotspot(ssid, normMac)) return true
         if (isAttestedAgencySubblock(normMac) && ssid.startsWith("PEPLINK_", ignoreCase = true)) {
             return false
         }
@@ -1409,6 +1422,7 @@ object KokohoHardwareSignatures {
     ): Boolean {
         if (hasRemoteId || isBleTrackerPayload) return true
         if (isRetailStoreBleOrWifiName(nameOrSsid)) return false
+        if (isConsumerCarrierBroadbandHotspot(nameOrSsid, mac)) return false
         if (isAxonNetworksConsumerRouter(mac, nameOrSsid, vendor)) return false
         if (matchesBleTacticalPayload(advert)) return true
         val normMac = normalizeMac(mac)

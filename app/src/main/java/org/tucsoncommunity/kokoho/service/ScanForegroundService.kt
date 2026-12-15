@@ -161,10 +161,8 @@ class ScanForegroundService : Service() {
         internal fun parseBatteryState(intent: Intent?): Pair<Boolean, Int>? {
             if (intent == null) return null
             val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
-            val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
             val isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
-                status == android.os.BatteryManager.BATTERY_STATUS_FULL ||
-                plugged != 0
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
             val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
             val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
             val pct = if (level >= 0 && scale > 0) {
@@ -173,6 +171,49 @@ class ScanForegroundService : Service() {
                 100
             }
             return isCharging to pct
+        }
+
+        internal const val POSTURE_SHARE_EVAL_ACTIVE_FLOOR_MS = 15_000L
+        internal const val POSTURE_IMMEDIATE_EVAL_MIN_GAP_MS = 250L
+
+        internal fun shouldBackOffWifiWatchdog(
+            travelMode: org.tucsoncommunity.kokoho.capture.TravelMode,
+            screenInteractive: Boolean,
+            wifiLastStatus: String,
+            elapsedSinceResultMs: Long,
+            effectiveSilenceMs: Long
+        ): Boolean {
+            if (travelMode != org.tucsoncommunity.kokoho.capture.TravelMode.STOPPED) return false
+            val deferredOrScreenOff = !screenInteractive || wifiLastStatus == WifiScanEngine.STATUS_DEFERRED
+            if (!deferredOrScreenOff) return false
+            val backedOffThresholdMs = maxOf(effectiveSilenceMs * 4L, MAX_SILENCE_MS)
+            return elapsedSinceResultMs <= backedOffThresholdMs
+        }
+
+        internal fun shouldTriggerImmediatePostureEval(
+            wallNowMs: Long,
+            lastImmediateEvalWallMs: Long,
+            isNewTierAEmitter: Boolean,
+            minGapMs: Long = POSTURE_IMMEDIATE_EVAL_MIN_GAP_MS
+        ): Boolean {
+            if (isNewTierAEmitter) return true
+            if (lastImmediateEvalWallMs <= 0L) return true
+            if (wallNowMs < lastImmediateEvalWallMs) return true
+            return (wallNowMs - lastImmediateEvalWallMs) >= minGapMs
+        }
+
+        internal fun computePostureShareEvalFloorMs(
+            travelMode: org.tucsoncommunity.kokoho.capture.TravelMode,
+            hasActiveThreats: Boolean,
+            isFlaggedOrTierA: Boolean
+        ): Long = if (
+            travelMode == org.tucsoncommunity.kokoho.capture.TravelMode.STOPPED &&
+            !hasActiveThreats &&
+            !isFlaggedOrTierA
+        ) {
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.STATIONARY_QUIET_EVAL_COALESCE_MS
+        } else {
+            POSTURE_SHARE_EVAL_ACTIVE_FLOOR_MS
         }
 
         private const val BLE_RESTART_WINDOW_MS = 30_000L
@@ -679,6 +720,7 @@ class ScanForegroundService : Service() {
     private val lastAlerted = ConcurrentHashMap<String, Long>()
     private val lastLogged = ConcurrentHashMap<String, Long>()
     private val lastDroneOverhead = ConcurrentHashMap<String, Long>()
+    private val lastUrgentEvalByMac = ConcurrentHashMap<String, Long>()
     private var wifiPollJob: Job? = null
     private var bleRestartJob: Job? = null
     private var housekeepingJob: Job? = null
@@ -925,10 +967,22 @@ class ScanForegroundService : Service() {
             val t = System.currentTimeMillis()
             lastWifiResultAt = t
             wifiWatchdogRestartAt?.let { onRecovered("WiFi", it, t); wifiWatchdogRestartAt = null; wifiSilenceMs = WIFI_SILENCE_MS }
+            val processBatch = {
+                var sawTierAInBatch = false
+                for (r in results) {
+                    val adv = AdvertFactory.fromWifi(r) ?: continue
+                    if (processPhone(adv)) {
+                        sawTierAInBatch = true
+                    }
+                }
+                if (sawTierAInBatch) {
+                    requestImmediatePostureEvaluation(System.currentTimeMillis(), isNewTierAEmitter = true)
+                }
+            }
             if (android.os.Looper.myLooper() == pipeline.looper) {
-                results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) }
+                processBatch()
             } else {
-                pipeline.post { results.forEach { r -> AdvertFactory.fromWifi(r)?.let(::processPhone) } }
+                pipeline.post { processBatch() }
             }
         }
 
@@ -944,7 +998,13 @@ class ScanForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            runCatching { org.tucsoncommunity.kokoho.posture.KokohoHubClient.cancelPeriodicCheckin(this) }
             requestFullAppStop(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (isExplicitlyStopped()) {
+            runCatching { org.tucsoncommunity.kokoho.posture.KokohoHubClient.cancelPeriodicCheckin(this) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -952,18 +1012,18 @@ class ScanForegroundService : Service() {
             // A settings refresh must never start a scan by itself.
             if (!isRunning) { stopSelf(); return START_NOT_STICKY }
             updateLocationUpdates()
-            return START_STICKY
+            return if (isExplicitlyStopped()) START_NOT_STICKY else START_STICKY
         }
         if (intent?.action == ACTION_SNAPSHOT) {
             if (!isRunning) { stopSelf(); return START_NOT_STICKY }
             snapshotNow(this) { android.widget.Toast.makeText(applicationContext, it, android.widget.Toast.LENGTH_SHORT).show() }
-            return START_STICKY
+            return if (isExplicitlyStopped()) START_NOT_STICKY else START_STICKY
         }
         if (intent?.action == ACTION_RESCAN) {
             if (!isRunning) { stopSelf(); return START_NOT_STICKY }
             // Bluetooth and the external boards report all the time; WiFi is polled.
             if (wifiPollJob?.isActive == true) wifiEngine.requestScan()
-            return START_STICKY
+            return if (isExplicitlyStopped()) START_NOT_STICKY else START_STICKY
         }
         if (!enterForeground()) {
             stopSelf()
@@ -1007,6 +1067,7 @@ class ScanForegroundService : Service() {
         if (!isRunning) {
             DeviceRegistry.startSession()
             classified.clear()
+            lastUrgentEvalByMac.clear()
             stationaryClutterRecordedThisSession.clear()
             travelModeTracker.reset()
             org.tucsoncommunity.kokoho.runtime.KokohoRuntime.publishTravelMode(travelModeTracker.currentMode())
@@ -1102,7 +1163,7 @@ class ScanForegroundService : Service() {
         isRunning = true
         org.tucsoncommunity.kokoho.ui.MapGps.onScanServiceStateChanged()
         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.onScanningStarted(this)
-        return START_STICKY
+        return if (isExplicitlyStopped()) START_NOT_STICKY else START_STICKY
     }
 
     /**
@@ -1376,7 +1437,14 @@ class ScanForegroundService : Service() {
                     )
                     org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanMs = nextDelay
                     org.tucsoncommunity.kokoho.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
-                    if (PassByWifiScanScheduler.tryRoutinePoll(now, curSpeedMps, screenInteractive = interactive) { wifiEngine.requestScan() }) {
+                    val stationaryBudgetGapMs = if (interactive) budget.wifiPollScreenOnMs else budget.wifiPollScreenOffMs
+                    if (PassByWifiScanScheduler.tryRoutinePoll(
+                            nowMs = now,
+                            currentSpeedMps = curSpeedMps,
+                            screenInteractive = interactive,
+                            minStationaryGapMs = stationaryBudgetGapMs
+                        ) { wifiEngine.requestScan() }
+                    ) {
                         org.tucsoncommunity.kokoho.ui.LiveWindow.wifiScanAt = now
                     }
                     nextDelay
@@ -1560,8 +1628,8 @@ class ScanForegroundService : Service() {
         }
     }
 
-    /** Something the phone's own Bluetooth or Wi-Fi chip heard. */
-    private fun processPhone(a: Advert) {
+    /** Something the phone's own Bluetooth or Wi-Fi chip heard. Returns true when a Tier-A emitter arrived. */
+    private fun processPhone(a: Advert): Boolean {
         HeardBy.phone.mark(a.mac)
         if (a.source == Advert.Source.WIFI) {
             if (a.rssiMeasured && a.rssi > -127) {
@@ -1586,7 +1654,7 @@ class ScanForegroundService : Service() {
             userLoc = arrivalLocationFor(a.timestamp),
             tsMs = a.timestamp
         )
-        process(a)
+        return process(a)
     }
 
     private fun isBleTrackerAdvert(a: Advert): Boolean {
@@ -1606,7 +1674,7 @@ class ScanForegroundService : Service() {
      * null for what this phone and its hardware heard. [quiet]: listed and logged, no alert (Sentinel Link screen).
      */
     private fun process(a: Advert, reportedRemoteId: RemoteId.Info? = null, broadcast: DeviceRegistry.GeoSample? = null,
-                        via: String? = null, peerAt: Location? = null, toMesh: Boolean = via == null, quiet: Boolean = false) {
+                        via: String? = null, peerAt: Location? = null, toMesh: Boolean = via == null, quiet: Boolean = false): Boolean {
         val now = a.timestamp
         val mac = a.mac
         if (OuiWatchlist.version != watchlistVersion) recheckWatchlist(now)
@@ -1669,7 +1737,7 @@ class ScanForegroundService : Service() {
         val isTierBCandidate = signalTier == org.tucsoncommunity.kokoho.posture.KokohoSignatures.WatchlistTier.TIER_B
         val keepInEvidenceRing = isRelevantCandidate || isTierBCandidate || a.isWifi || !a.randomBle || !a.name.isNullOrBlank() || a.serviceUuids.isNotEmpty()
         if (!keepInEvidenceRing) {
-            return
+            return false
         }
 
         if (a.isWifi) org.tucsoncommunity.kokoho.data.TrustedNetworks.onSeen(mac, a.name) // before anything asks whether it's whitelisted
@@ -1741,20 +1809,31 @@ class ScanForegroundService : Service() {
         }
 
         if (via == null) remoteId?.let { info -> if (loc != null) maybeAlertDroneOverhead(a, info, loc, now) }
-        if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
-            maybeEvaluatePostureForSharing(now)
+        val wallNow = System.currentTimeMillis()
+        val isTierAEmitter = via == null &&
+            signalTier == org.tucsoncommunity.kokoho.posture.KokohoSignatures.WatchlistTier.TIER_A &&
+            !isTrackerPayload &&
+            !WhitelistCache.contains(mac)
+        if (isTierAEmitter) {
+            val prevUrgentAt = lastUrgentEvalByMac[mac] ?: 0L
+            if (isFirst || (wallNow - prevUrgentAt) >= 2_000L) {
+                lastUrgentEvalByMac[mac] = wallNow
+                requestImmediatePostureEvaluation(wallNow, isNewTierAEmitter = isFirst)
+            }
+        } else if (via == null && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isSharingActive(this)) {
+            maybeEvaluatePostureForSharing(wallNow, isFlaggedOrTierA = isRelevantCandidate)
         }
-        if (!isRelevantCandidate) return
+        if (!isRelevantCandidate) return isTierAEmitter
 
-        val best = c.hits.firstOrNull() ?: return
+        val best = c.hits.firstOrNull() ?: return isTierAEmitter
         // Ignored trackers (their address changes, so they can't be whitelisted); this is
         // also where an ignored "it's mine" tag carries its mute over to a new address.
         // Any tracker match counts, not just the top one.
         val trackerHit = c.hits.firstOrNull { it.category == Category.TRACKER }
         if (trackerHit != null && org.tucsoncommunity.kokoho.data.TrackerMutes.onSeen(
                 this, mac, trackerHit.label, a.rssi, now, DeviceRegistry.linkedFrom(mac))
-        ) return
-        if (WhitelistCache.contains(mac)) return
+        ) return isTierAEmitter
+        if (WhitelistCache.contains(mac)) return isTierAEmitter
         if (via == null && placedLoc != null &&
             (org.tucsoncommunity.kokoho.detect.FixedRouter.routerOnly(c.hits) || c.hits.any { it.category == Category.MOBILE_PRINTER }) &&
             stationaryClutterRecordedThisSession.add(mac)
@@ -1775,7 +1854,7 @@ class ScanForegroundService : Service() {
         maybeLog(a, best, c.vendor, placedLoc, now, via)
         if (!quiet) maybeAlert(a, best, c.hits, now, via)
         // Following is about this phone: a device near another Sentinel isn't following it.
-        if (via != null) return
+        if (via != null) return isTierAEmitter
 
         val trackerPaused = best.category == Category.TRACKER && now < Prefs.trackerFollowPausedUntil(this)
         val followMs = Prefs.followMinMinutes(this) * 60_000L
@@ -1783,6 +1862,7 @@ class ScanForegroundService : Service() {
         // Followers that stay in range, and ones that keep turning up at places along your way.
         if (placedLoc != null && !best.listOnly) placeFollow.heard(mac, DeviceRegistry.linkedFrom(mac), now, placedLoc.latitude, placedLoc.longitude)
         // Legacy checkFollowing direct alerts are intentionally disabled under KokohoAlertDriver.
+        return isTierAEmitter
     }
 
     /** [DeviceRegistry.ownerPhone] per tracker, rechecked every [OWNER_CHECK_MS]. */
@@ -2029,7 +2109,7 @@ class ScanForegroundService : Service() {
         if (org.tucsoncommunity.kokoho.data.AlertMutes.isMuted(this, a.mac, now)) return
         lastAlerted[a.mac] = now
         if (via == null) {
-            requestImmediatePostureEvaluation(now)
+            requestImmediatePostureEvaluation(System.currentTimeMillis(), isNewTierAEmitter = false)
         }
     }
 
@@ -2121,6 +2201,7 @@ class ScanForegroundService : Service() {
         lastAlerted.entries.removeAll { now - it.value > alertKeep }
         lastLogged.entries.removeAll { now - it.value >= LOG_THROTTLE_MS }
         lastDroneOverhead.entries.removeAll { now - it.value >= DRONE_OVERHEAD_REPEAT_MS }
+        lastUrgentEvalByMac.entries.removeAll { now - it.value >= 60_000L }
         // These two belong to the pipeline thread.
         pipeline.post {
             espHits.entries.removeAll { now - it.value.first >= ESP_HIT_TTL_MS }
@@ -2232,8 +2313,17 @@ class ScanForegroundService : Service() {
             val scanAlways = wm.isScanAlwaysAvailable
             scanAlways || wm.isWifiEnabled
         }.getOrDefault(false)
+        val wifiElapsedMs = now - maxOf(lastWifiResultAt, wifiStartedAt)
+        val wifiEffectiveSilenceMs = maxOf(wifiSilenceMs, 4 * Prefs.scanIntervalMs(this))
         if (wifiOn && wifiWanted() &&
-            now - maxOf(lastWifiResultAt, wifiStartedAt) > maxOf(wifiSilenceMs, 4 * Prefs.scanIntervalMs(this))
+            wifiElapsedMs > wifiEffectiveSilenceMs &&
+            !shouldBackOffWifiWatchdog(
+                travelMode = travelModeTracker.currentMode(),
+                screenInteractive = interactive,
+                wifiLastStatus = wifiEngine.lastStatusMessage,
+                elapsedSinceResultMs = wifiElapsedMs,
+                effectiveSilenceMs = wifiEffectiveSilenceMs
+            )
         ) {
             Log.w(TAG, "Watchdog: no WiFi results - restarting the WiFi scan")
             org.tucsoncommunity.kokoho.util.HwLogs.phone.log("Watchdog: no WiFi results - restarting the WiFi scan")
@@ -2422,15 +2512,30 @@ class ScanForegroundService : Service() {
     @Volatile private var lastPostureShareEvalAt = 0L
     @Volatile private var lastImmediatePostureEvalAt = 0L
 
-    private fun requestImmediatePostureEvaluation(now: Long) {
-        if (now - lastImmediatePostureEvalAt < 250L) return
-        lastImmediatePostureEvalAt = now
+    private fun requestImmediatePostureEvaluation(
+        now: Long = System.currentTimeMillis(),
+        isNewTierAEmitter: Boolean = false
+    ) {
+        val wallNow = System.currentTimeMillis()
+        if (!shouldTriggerImmediatePostureEval(wallNow, lastImmediatePostureEvalAt, isNewTierAEmitter)) return
+        lastImmediatePostureEvalAt = wallNow
         org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = true)
     }
 
-    private fun maybeEvaluatePostureForSharing(now: Long) {
-        if (now - lastPostureShareEvalAt < 15_000L) return
-        lastPostureShareEvalAt = now
+    private fun maybeEvaluatePostureForSharing(
+        now: Long = System.currentTimeMillis(),
+        isFlaggedOrTierA: Boolean = false
+    ) {
+        val wallNow = System.currentTimeMillis()
+        val hasActiveThreats = !org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
+            .peekLatestSnapshot()?.activeThreats.isNullOrEmpty()
+        val floorMs = computePostureShareEvalFloorMs(
+            travelMode = travelModeTracker.currentMode(),
+            hasActiveThreats = hasActiveThreats,
+            isFlaggedOrTierA = isFlaggedOrTierA
+        )
+        if (lastPostureShareEvalAt > 0L && wallNow >= lastPostureShareEvalAt && (wallNow - lastPostureShareEvalAt) < floorMs) return
+        lastPostureShareEvalAt = wallNow
         org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.requestEvaluationAsync(this, urgent = false)
     }
 
@@ -2763,6 +2868,8 @@ class ScanForegroundService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         lastFix = null // only true while scanning: kept, it would pass for your position hours later
         isRunning = false
+        lastUrgentEvalByMac.clear()
+        runCatching { org.tucsoncommunity.kokoho.posture.KokohoHubClient.cancelPeriodicCheckin(this) }
         org.tucsoncommunity.kokoho.ui.MapGps.onScanServiceStateChanged()
         org.tucsoncommunity.kokoho.runtime.KokohoRuntime.detachFromService(this)
         super.onDestroy()

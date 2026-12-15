@@ -555,6 +555,35 @@ object SdrRadio {
     fun labelOf(d: UsbDevice) = if (HackRf.isHackRf(d.vendorId, d.productId)) "HackRF" else "RTL-SDR"
 
     private var attachGraceRunnable: Runnable? = null
+    private var staggeredConnectRunnable: Runnable? = null
+    @Volatile
+    private var lastStaggerCompletedAtMs: Long = 0L
+    private const val STAGGER_COOLDOWN_MS = 5_000L
+
+    internal fun computeUsbBringUpStaggerDelayMs(
+        nowMs: Long,
+        lastWifiBringUpAtMs: Long,
+        wifiAdapterPresentOnBus: Boolean,
+        wifiAlreadyStreaming: Boolean,
+        lastStaggerCompletedAtMs: Long
+    ): Long {
+        if (lastStaggerCompletedAtMs > 0L && (nowMs - lastStaggerCompletedAtMs) in 0L..STAGGER_COOLDOWN_MS) {
+            return 0L
+        }
+        val staggerMs = org.tucsoncommunity.kokoho.usb.UsbWifi.USB_HUB_BRINGUP_STAGGER_MS
+        if (lastWifiBringUpAtMs > 0L && (nowMs - lastWifiBringUpAtMs) in 0L until staggerMs) {
+            return staggerMs - (nowMs - lastWifiBringUpAtMs)
+        }
+        if (wifiAdapterPresentOnBus && !wifiAlreadyStreaming && lastWifiBringUpAtMs == 0L) {
+            return staggerMs
+        }
+        return 0L
+    }
+
+    private fun cancelPendingStaggeredConnect() {
+        staggeredConnectRunnable?.let { main.removeCallbacks(it) }
+        staggeredConnectRunnable = null
+    }
     private val promptedDeviceNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val stallReconnectByDevice =
         java.util.concurrent.ConcurrentHashMap<String, org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.UsbStallRepairTracker>()
@@ -708,6 +737,9 @@ object SdrRadio {
                     when (intent.action) {
                         // Just plugged in: Android's "Open Kokoho?" prompt comes first; ask ourselves only if it didn't help.
                         UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                            if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+                                org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                            ) return
                             deviceOf(intent)?.let { d ->
                                 if (resetBack(goneId, goneAt, "%04x:%04x".format(d.vendorId, d.productId), System.currentTimeMillis())) {
                                     resetAt = System.currentTimeMillis(); goneId = null
@@ -735,7 +767,12 @@ object SdrRadio {
                             attachGraceRunnable = graceTask
                             main.postDelayed(graceTask, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ATTACH_GRACE_MS)
                         }
-                        ACTION_PERMISSION, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ACTION_READY -> connect(app)
+                        ACTION_PERMISSION, org.tucsoncommunity.kokoho.usb.UsbAttachActivity.ACTION_READY -> {
+                            if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+                                org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                            ) return
+                            connect(app)
+                        }
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
                             if (d != null) {
@@ -784,6 +821,8 @@ object SdrRadio {
     @Synchronized
     fun stop(context: Context) {
         cancelPendingAttachGrace()
+        cancelPendingStaggeredConnect()
+        lastStaggerCompletedAtMs = 0L
         runCatching { main.removeCallbacksAndMessages(null) }
         promptedDeviceNames.clear()
         stallReconnectByDevice.clear()
@@ -899,6 +938,36 @@ object SdrRadio {
             return
         }
         promptedDeviceNames.remove(d.deviceName)
+        val nowMs = System.currentTimeMillis()
+        val wifiPresentOnBus = all.any { org.tucsoncommunity.kokoho.usb.UsbWifi.chipOf(it) != null }
+        val staggerDelayMs = computeUsbBringUpStaggerDelayMs(
+            nowMs = nowMs,
+            lastWifiBringUpAtMs = org.tucsoncommunity.kokoho.usb.UsbWifi.lastBringUpStartedAtMs,
+            wifiAdapterPresentOnBus = wifiPresentOnBus,
+            wifiAlreadyStreaming = org.tucsoncommunity.kokoho.usb.UsbWifi.hasStreamingAdapter(),
+            lastStaggerCompletedAtMs = lastStaggerCompletedAtMs
+        )
+        if (staggerDelayMs > 0L) {
+            val app = context.applicationContext
+            cancelPendingStaggeredConnect()
+            org.tucsoncommunity.kokoho.util.HwLogs.sdr.log(
+                "$deviceLabel: deferring USB bring-up by ${staggerDelayMs} ms while USB WiFi initializes"
+            )
+            status = "$deviceLabel · staggering USB hub bring-up..."
+            val task = Runnable {
+                staggeredConnectRunnable = null
+                lastStaggerCompletedAtMs = System.currentTimeMillis()
+                if (receiver != null &&
+                    org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning &&
+                    !org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                ) {
+                    connect(app, ask = ask)
+                }
+            }
+            staggeredConnectRunnable = task
+            main.postDelayed(task, staggerDelayMs)
+            return
+        }
         val conn = mgr.openDevice(d) ?: run { status = "$deviceLabel: couldn't open it"; return }
         deviceKey = "%04x:%04x/%s".format(d.vendorId, d.productId, runCatching { d.serialNumber }.getOrNull().orEmpty())
         launch(d.deviceName, "%04x:%04x".format(d.vendorId, d.productId), { conn.close() }) { device(conn, d) }

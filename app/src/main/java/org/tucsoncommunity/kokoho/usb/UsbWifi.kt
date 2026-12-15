@@ -66,6 +66,13 @@ object UsbWifi {
 
     private const val TAG = "UsbWifi"
     internal const val ACTION_PERMISSION = "org.tucsoncommunity.kokoho.USB_WIFI_PERMISSION"
+    /** Delay between USB Wi-Fi and RTL-SDR hub bring-up so peak USB inrush current never overlaps. */
+    const val USB_HUB_BRINGUP_STAGGER_MS = 1_500L
+
+    @Volatile
+    internal var lastBringUpStartedAtMs: Long = 0L
+
+    internal fun hasStreamingAdapter(): Boolean = sessions.any { !it.stopped && it.channels.isNotEmpty() }
 
     /** Driver families. */
     enum class Driver { RTL88XXAU, RTL8812AU, RTL88X2BU, RTL8187, RT3070, RTL8814AU, MT7612U, MT7610U, MT7921U, AR9271 }
@@ -695,6 +702,9 @@ object UsbWifi {
                     when (intent.action) {
                         // Just plugged in: Android's "Open Kokoho?" prompt comes first; ask ourselves only if it didn't help.
                         UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                            if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+                                org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                            ) return
                             connect(app, ask = false)
                             cancelPendingAttachGrace()
                             val graceTask = Runnable {
@@ -709,7 +719,12 @@ object UsbWifi {
                             attachGraceRunnable = graceTask
                             main.postDelayed(graceTask, UsbAttachActivity.ATTACH_GRACE_MS)
                         }
-                        ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> connect(app)
+                        ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> {
+                            if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+                                org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                            ) return
+                            connect(app)
+                        }
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
                             if (d != null) {
@@ -842,6 +857,7 @@ object UsbWifi {
     fun stop(context: Context) {
         cancelPendingAttachGrace()
         runCatching { main.removeCallbacksAndMessages(null) }
+        lastBringUpStartedAtMs = 0L
         promptedDeviceNames.clear()
         stallReconnectByDevice.clear()
         receiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
@@ -921,6 +937,7 @@ object UsbWifi {
     }
 
     private fun launch(context: Context, d: UsbDevice, chip: Chip) {
+        lastBringUpStartedAtMs = System.currentTimeMillis()
         val s = Session(d.deviceName, chip)
         s.status = "USB WiFi (${chip.name}) · starting…"
         sessions += s

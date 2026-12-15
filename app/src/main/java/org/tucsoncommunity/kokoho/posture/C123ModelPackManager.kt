@@ -58,7 +58,9 @@ object C123ModelPackManager {
         val c123Abi: Int,
         val sha256: String,
         val bytes: Long,
-        val url: String
+        val url: String,
+        val channel: String = "",
+        val createdAtMs: Long = 0L
     )
 
     data class PackLoadResult(
@@ -89,6 +91,9 @@ object C123ModelPackManager {
 
     @Volatile
     private var startupLoadAttempted: Boolean = false
+
+    @Volatile
+    private var lastAttemptedFileStamp: Long = -1L
 
     @Volatile
     private var lastKnownActiveVersion: String? = null
@@ -141,12 +146,16 @@ object C123ModelPackManager {
             if (!isValidSha256Hex(sha256)) return null
             val bytes = obj.optLong("bytes", 0L).coerceAtLeast(0L)
             val url = obj.optString("url", "").trim().ifEmpty { DEFAULT_PACK_PATH }
+            val channel = obj.optString("channel", "").trim()
+            val createdAtMs = obj.optLong("created_at_ms", 0L).coerceAtLeast(0L)
             C123Manifest(
                 packVersion = packVersion,
                 c123Abi = abi,
                 sha256 = sha256,
                 bytes = bytes,
-                url = url
+                url = url,
+                channel = channel,
+                createdAtMs = createdAtMs
             )
         }.getOrNull()
     }
@@ -199,11 +208,13 @@ object C123ModelPackManager {
     ): Boolean {
         val app = context.applicationContext ?: context
         synchronized(syncLock) {
-            if (!force && startupLoadAttempted) {
+            val file = activePackFile(app)
+            val fileStamp = if (file.isFile) (file.length() * 31L) xor file.lastModified() else 0L
+            if (!force && startupLoadAttempted && fileStamp == lastAttemptedFileStamp) {
                 return lastKnownActiveVersion != null
             }
             startupLoadAttempted = true
-            val file = activePackFile(app)
+            lastAttemptedFileStamp = fileStamp
             if (!file.isFile || file.length() !in 1L..MAX_PACK_BYTES) {
                 return false
             }
@@ -231,6 +242,11 @@ object C123ModelPackManager {
                 PackLoadResult(ok = false, error = err.message)
             }
             if (!res.ok) {
+                if (res.error.equals("native library unavailable", ignoreCase = true)) {
+                    // Retry automatically once KokohoGraphNative finishes loading.
+                    startupLoadAttempted = false
+                    lastAttemptedFileStamp = -1L
+                }
                 runCatching { Log.w(TAG, "Startup C123 pack load skipped: ${res.error}") }
                 return false
             }
@@ -442,6 +458,7 @@ object C123ModelPackManager {
 
             lastKnownActiveVersion = resolvedVersion
             startupLoadAttempted = true
+            lastAttemptedFileStamp = if (activeFile.isFile) (activeFile.length() * 31L) xor activeFile.lastModified() else 0L
             return SyncResult(
                 outcome = SyncOutcome.UPDATED,
                 activeVersion = activePackVersion(),
@@ -580,6 +597,7 @@ object C123ModelPackManager {
     internal fun resetForTest(context: Context? = null) {
         synchronized(syncLock) {
             startupLoadAttempted = false
+            lastAttemptedFileStamp = -1L
             lastKnownActiveVersion = null
             nativeVersionReaderForTest = null
             if (context != null) {

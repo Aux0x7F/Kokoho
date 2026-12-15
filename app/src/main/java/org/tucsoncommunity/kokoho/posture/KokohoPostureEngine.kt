@@ -208,9 +208,22 @@ object KokohoPostureEngine {
     fun peekLatestSnapshot(): PostureSnapshot? = latestSnapshot
 
     internal const val NON_URGENT_EVAL_COALESCE_MS = 1_500L
+    internal const val STATIONARY_QUIET_EVAL_COALESCE_MS = 45_000L
 
-    internal fun shouldCoalesceNonUrgentEval(elapsedMs: Long, hasSnapshot: Boolean): Boolean =
-        hasSnapshot && elapsedMs in 0L..NON_URGENT_EVAL_COALESCE_MS
+    internal fun shouldCoalesceNonUrgentEval(
+        elapsedMs: Long,
+        hasSnapshot: Boolean,
+        isStationary: Boolean = false,
+        hasActiveThreats: Boolean = true
+    ): Boolean {
+        if (!hasSnapshot) return false
+        val floorMs = if (isStationary && !hasActiveThreats) {
+            STATIONARY_QUIET_EVAL_COALESCE_MS
+        } else {
+            NON_URGENT_EVAL_COALESCE_MS
+        }
+        return elapsedMs in 0L..floorMs
+    }
 
     fun requestEvaluationAsync(context: Context, urgent: Boolean = false) {
         val appCtx = context.applicationContext ?: context
@@ -218,7 +231,10 @@ object KokohoPostureEngine {
         if (!urgent) {
             val snap = latestSnapshot
             val elapsed = System.currentTimeMillis() - lastEvaluateCompletedWallMs
-            if (shouldCoalesceNonUrgentEval(elapsed, snap != null)) return
+            val isStationary = org.tucsoncommunity.kokoho.runtime.KokohoRuntime.travelModeFlow.value ==
+                org.tucsoncommunity.kokoho.capture.TravelMode.STOPPED
+            val hasActiveThreats = snap != null && snap.activeThreats.isNotEmpty()
+            if (shouldCoalesceNonUrgentEval(elapsed, snap != null, isStationary, hasActiveThreats)) return
         }
         if (evalQueued.compareAndSet(false, true)) {
             postureWorker.execute {

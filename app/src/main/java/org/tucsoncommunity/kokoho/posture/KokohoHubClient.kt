@@ -1352,6 +1352,7 @@ object KokohoHubClient {
                     val capStandard = enrolled && DeviceTrustManager.shouldCapScopeToStandard(app)
                     val nowLoop = System.currentTimeMillis()
                     if (nowLoop - lastTrendsRefreshAt >= PERIODIC_TRENDS_INTERACTIVE_INTERVAL_MS) {
+                        C123ModelPackManager.syncAsync(app)
                         if (isScreenInteractive(app)) {
                             lastTrendsRefreshAt = nowLoop
                             syncHistoricalEntities(app)
@@ -1557,6 +1558,8 @@ object KokohoHubClient {
                     }
                 }
             }
+            // C123 model pack manifest check is tiny (~200 bytes) and self-throttled to 15 min: run even when screen is off.
+            C123ModelPackManager.syncAsync(app)
             val interactive = isScreenInteractive(app)
             if (enrolled) {
                 if (interactive) {
@@ -1565,7 +1568,6 @@ object KokohoHubClient {
                     syncAircraftDelta(app)
                     syncDroneRidCatalog(app)
                     syncClutter(app)
-                    C123ModelPackManager.syncAsync(app)
                     syncHistoricalEntities(app)
                     syncWitnessReports(app)
                 } else {
@@ -1579,7 +1581,6 @@ object KokohoHubClient {
                     syncAircraftDelta(app)
                     syncDroneRidCatalog(app)
                     syncClutter(app)
-                    C123ModelPackManager.syncAsync(app)
                     syncHistoricalEntities(app)
                 } else {
                     trendsDeferredWhileScreenOff = true

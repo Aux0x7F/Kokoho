@@ -153,7 +153,7 @@ class TravelModeAndPowerBudgetTest {
         assertEquals(25_000L, chargingLow.wifiPollScreenOnMs)
         assertEquals(45_000L, chargingLow.wifiPollScreenOffMs)
 
-        // Active threat / locating override at 15% battery -> FULL.
+        // Active threat / locating at 15% battery (not charging) stays in LOW_BATTERY_BALANCED_SPEC (never FULL_SPEC).
         val threatLow = ScanPowerBudgetPolicy.resolve(
             PowerAndMobilityContext(
                 isCharging = false,
@@ -163,9 +163,23 @@ class TravelModeAndPowerBudgetTest {
                 activeThreatOrLocating = true
             )
         )
-        assertEquals(ScanBudgetTier.FULL, threatLow.tier)
-        assertEquals(ScanSettings.SCAN_MODE_LOW_LATENCY, threatLow.bleScanMode)
-        assertEquals(0L, threatLow.bleReportDelayMs)
+        assertEquals(ScanBudgetTier.LOW_BATTERY, threatLow.tier)
+        assertEquals(ScanSettings.SCAN_MODE_BALANCED, threatLow.bleScanMode)
+        assertEquals(2_500L, threatLow.bleReportDelayMs)
+
+        // 40% stopped even with brief screen-on stays CONSERVE (unless charging or actively locating).
+        val midStoppedScreenOn = ScanPowerBudgetPolicy.resolve(
+            PowerAndMobilityContext(
+                isCharging = false,
+                batteryPct = 40,
+                travelMode = TravelMode.STOPPED,
+                screenInteractive = true,
+                activeThreatOrLocating = false
+            )
+        )
+        assertEquals(ScanBudgetTier.CONSERVE, midStoppedScreenOn.tier)
+        assertEquals(ScanSettings.SCAN_MODE_BALANCED, midStoppedScreenOn.bleScanMode)
+        assertEquals(1_500L, midStoppedScreenOn.bleReportDelayMs)
 
         // 70% stopped screen-off -> CONSERVE.
         val highStoppedOff = ScanPowerBudgetPolicy.resolve(
@@ -413,5 +427,280 @@ class TravelModeAndPowerBudgetTest {
     fun wifiScanEngineDefaultsToThrottleEnabledBelowApi30() {
         val engine = WifiScanEngine(ctx) {}
         assertTrue("API < 30 must default isOsScanThrottleEnabled() to true", engine.isOsScanThrottleEnabled())
+    }
+
+    // ---- 5. Indoor GPS Jitter Regression, OTG Battery Parsing, Budget Wi-Fi Gap, Stationary Churn & USB Stagger ----
+
+    @Test
+    fun indoorSpeedSpikesUnder25mDoNotBlockTransitionToStopped() {
+        val tracker = TravelModeTracker()
+        val t0 = 1_797_300_000_000L
+
+        // Upgrade cleanly to VEHICLE.
+        assertEquals(TravelMode.STOPPED, tracker.update(baseLat, baseLon, 8f, 10.0f, t0))
+        assertEquals(TravelMode.VEHICLE, tracker.update(latOffsetMeters(320.0), baseLon, 8f, 10.0f, t0 + 30_000L))
+
+        // Park indoors and feed 6 noisy speed spikes (1.25 m/s, < 4 m displacement) across 5 minutes.
+        val stopStart = t0 + 40_000L
+        val parkLat = latOffsetMeters(330.0)
+        assertEquals(TravelMode.VEHICLE, tracker.update(parkLat, baseLon, 14f, 0.1f, stopStart))
+        for (i in 1..6) {
+            val spikeT = stopStart + i * 45_000L
+            val jitterM = (i % 3) + 1.0 // 1..3 m (< 4 m displacement)
+            assertEquals(
+                "Indoor speed spike #$i must hold VEHICLE before 5m without resetting stop timer",
+                TravelMode.VEHICLE,
+                tracker.update(latOffsetMeters(330.0 + jitterM), baseLon, 18f, 1.25f, spikeT)
+            )
+        }
+        // Past 5 min (305 s) still within < 4 m -> must transition cleanly to STOPPED!
+        assertEquals(
+            TravelMode.STOPPED,
+            tracker.update(latOffsetMeters(332.0), baseLon, 15f, 0.2f, stopStart + 305_000L)
+        )
+
+        // Contrast: 3 consecutive precise (acc <= 20 m) fixes at >= 1.5 m/s DO cancel the stop countdown.
+        tracker.reset()
+        val t2 = t0 + 500_000L
+        tracker.update(baseLat, baseLon, 8f, 10.0f, t2)
+        assertEquals(TravelMode.VEHICLE, tracker.update(latOffsetMeters(320.0), baseLon, 8f, 10.0f, t2 + 30_000L))
+        val s2 = t2 + 40_000L
+        tracker.update(parkLat, baseLon, 10f, 0.0f, s2)
+        tracker.update(latOffsetMeters(332.0), baseLon, 12f, 1.8f, s2 + 200_000L)
+        tracker.update(latOffsetMeters(335.0), baseLon, 12f, 1.9f, s2 + 202_000L)
+        tracker.update(latOffsetMeters(338.0), baseLon, 12f, 2.0f, s2 + 204_000L)
+        // Because the 3 consecutive precise fixes cancelled the countdown, 305 s after s2 stays VEHICLE.
+        assertEquals(TravelMode.VEHICLE, tracker.update(latOffsetMeters(340.0), baseLon, 10f, 0.1f, s2 + 305_000L))
+    }
+
+    @Test
+    fun parseBatteryStateIgnoresUnpoweredUsbOtgPluggedWhenNotCharging() {
+        val otgDischarging = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_USB)
+            putExtra(BatteryManager.EXTRA_LEVEL, 22)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+        }
+        assertEquals(false to 22, ScanForegroundService.parseBatteryState(otgDischarging))
+
+        val otgNotCharging = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_NOT_CHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_USB)
+            putExtra(BatteryManager.EXTRA_LEVEL, 35)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+        }
+        assertEquals(false to 35, ScanForegroundService.parseBatteryState(otgNotCharging))
+
+        val fullBattery = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_FULL)
+            putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            putExtra(BatteryManager.EXTRA_LEVEL, 100)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+        }
+        assertEquals(true to 100, ScanForegroundService.parseBatteryState(fullBattery))
+    }
+
+    @Test
+    fun passByWifiSchedulerHonorsPowerBudgetStationaryGap() {
+        PassByWifiScanScheduler.reset()
+        PassByWifiScanScheduler.setOsThrottleSetting(false)
+        val t0 = 1_797_350_000_000L
+        var scans = 0
+
+        // Unthrottled stationary screen-on with CONSERVE 30 s budget must NOT fire every 12-15 s.
+        assertTrue(
+            PassByWifiScanScheduler.tryRoutinePoll(t0, 0.0, screenInteractive = true, minStationaryGapMs = 30_000L) {
+                scans++; true
+            }
+        )
+        assertFalse(
+            PassByWifiScanScheduler.tryRoutinePoll(t0 + 16_000L, 0.0, screenInteractive = true, minStationaryGapMs = 30_000L) {
+                scans++; true
+            }
+        )
+        assertFalse(
+            PassByWifiScanScheduler.tryRoutinePoll(t0 + 29_000L, 0.0, screenInteractive = true, minStationaryGapMs = 30_000L) {
+                scans++; true
+            }
+        )
+        assertTrue(
+            PassByWifiScanScheduler.tryRoutinePoll(t0 + 30_000L, 0.0, screenInteractive = true, minStationaryGapMs = 30_000L) {
+                scans++; true
+            }
+        )
+        assertEquals(2, scans)
+
+        // LOW_BATTERY screen-off 60 s budget blocks at 50 s and allows at 61 s.
+        assertFalse(
+            PassByWifiScanScheduler.tryRoutinePoll(t0 + 80_000L, 0.0, screenInteractive = false, minStationaryGapMs = 60_000L) {
+                scans++; true
+            }
+        )
+        assertTrue(
+            PassByWifiScanScheduler.tryRoutinePoll(t0 + 91_000L, 0.0, screenInteractive = false, minStationaryGapMs = 60_000L) {
+                scans++; true
+            }
+        )
+        assertEquals(3, scans)
+    }
+
+    @Test
+    fun stationaryChurnGateUrgentTierAEvalWatchdogBackoffUsbStaggerAndCarrierBroadbandParity() {
+        // Stationary quiet posture coalesce floor is 45 s when activeThreats == 0.
+        assertEquals(45_000L, org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.STATIONARY_QUIET_EVAL_COALESCE_MS)
+        assertTrue(
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.shouldCoalesceNonUrgentEval(
+                elapsedMs = 30_000L,
+                hasSnapshot = true,
+                isStationary = true,
+                hasActiveThreats = false
+            )
+        )
+        assertFalse(
+            org.tucsoncommunity.kokoho.posture.KokohoPostureEngine.shouldCoalesceNonUrgentEval(
+                elapsedMs = 46_000L,
+                hasSnapshot = true,
+                isStationary = true,
+                hasActiveThreats = false
+            )
+        )
+        assertEquals(
+            45_000L,
+            ScanForegroundService.computePostureShareEvalFloorMs(
+                travelMode = TravelMode.STOPPED,
+                hasActiveThreats = false,
+                isFlaggedOrTierA = false
+            )
+        )
+        assertEquals(
+            15_000L,
+            ScanForegroundService.computePostureShareEvalFloorMs(
+                travelMode = TravelMode.STOPPED,
+                hasActiveThreats = false,
+                isFlaggedOrTierA = true
+            )
+        )
+
+        // Newly heard Tier-A emitter must NEVER be dropped by the 250 ms immediate eval dedupe or clock skew.
+        assertTrue(
+            ScanForegroundService.shouldTriggerImmediatePostureEval(
+                wallNowMs = 1_000_100L,
+                lastImmediateEvalWallMs = 1_000_050L,
+                isNewTierAEmitter = true
+            )
+        )
+        assertFalse(
+            ScanForegroundService.shouldTriggerImmediatePostureEval(
+                wallNowMs = 1_000_100L,
+                lastImmediateEvalWallMs = 1_000_050L,
+                isNewTierAEmitter = false
+            )
+        )
+
+        // Stationary Wi-Fi watchdog backs off when screen off or STATUS_DEFERRED.
+        assertTrue(
+            ScanForegroundService.shouldBackOffWifiWatchdog(
+                travelMode = TravelMode.STOPPED,
+                screenInteractive = true,
+                wifiLastStatus = WifiScanEngine.STATUS_DEFERRED,
+                elapsedSinceResultMs = 240_000L,
+                effectiveSilenceMs = 180_000L
+            )
+        )
+        assertTrue(
+            ScanForegroundService.shouldBackOffWifiWatchdog(
+                travelMode = TravelMode.STOPPED,
+                screenInteractive = false,
+                wifiLastStatus = WifiScanEngine.STATUS_SCANNING,
+                elapsedSinceResultMs = 240_000L,
+                effectiveSilenceMs = 180_000L
+            )
+        )
+        assertFalse(
+            ScanForegroundService.shouldBackOffWifiWatchdog(
+                travelMode = TravelMode.VEHICLE,
+                screenInteractive = false,
+                wifiLastStatus = WifiScanEngine.STATUS_DEFERRED,
+                elapsedSinceResultMs = 240_000L,
+                effectiveSilenceMs = 180_000L
+            )
+        )
+
+        // Staggered USB hub bring-up: SdrRadio defers 1,500 ms while UsbWifi is bringing up, never loops after stagger.
+        val tHub = 1_797_400_000_000L
+        assertEquals(
+            1_500L,
+            org.tucsoncommunity.kokoho.sdr.SdrRadio.computeUsbBringUpStaggerDelayMs(
+                nowMs = tHub,
+                lastWifiBringUpAtMs = 0L,
+                wifiAdapterPresentOnBus = true,
+                wifiAlreadyStreaming = false,
+                lastStaggerCompletedAtMs = 0L
+            )
+        )
+        assertEquals(
+            1_100L,
+            org.tucsoncommunity.kokoho.sdr.SdrRadio.computeUsbBringUpStaggerDelayMs(
+                nowMs = tHub + 400L,
+                lastWifiBringUpAtMs = tHub,
+                wifiAdapterPresentOnBus = true,
+                wifiAlreadyStreaming = false,
+                lastStaggerCompletedAtMs = 0L
+            )
+        )
+        assertEquals(
+            0L,
+            org.tucsoncommunity.kokoho.sdr.SdrRadio.computeUsbBringUpStaggerDelayMs(
+                nowMs = tHub + 1_600L,
+                lastWifiBringUpAtMs = tHub,
+                wifiAdapterPresentOnBus = true,
+                wifiAlreadyStreaming = false,
+                lastStaggerCompletedAtMs = tHub + 1_500L
+            )
+        )
+        assertEquals(
+            0L,
+            org.tucsoncommunity.kokoho.sdr.SdrRadio.computeUsbBringUpStaggerDelayMs(
+                nowMs = tHub,
+                lastWifiBringUpAtMs = 0L,
+                wifiAdapterPresentOnBus = false,
+                wifiAlreadyStreaming = false,
+                lastStaggerCompletedAtMs = 0L
+            )
+        )
+
+        // Android pre-graph consumer carrier broadband hotspot parity (Sierra Wireless CC:93:4A T-Mobile Broadband*).
+        org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.invalidateSignatureMemoCaches()
+        for (civilianSsid in listOf("T-Mobile Broadband 42", "TMobile Broadband", "Verizon Jetpack 8800L", "Inseego M3000", "MiFi 8000")) {
+            assertTrue(
+                "Civilian carrier hotspot '$civilianSsid' must be suppressed on Sierra Wireless CC:93:4A",
+                org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.isIgnoredInfrastructureOrRetail(
+                    "CC:93:4A:11:22:33", civilianSsid, "Sierra Wireless"
+                )
+            )
+            assertFalse(
+                "Civilian carrier hotspot '$civilianSsid' must not pass isRelevantBleOrWifiCandidate",
+                org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.isRelevantBleOrWifiCandidate(
+                    "CC:93:4A:11:22:33", civilianSsid, "Sierra Wireless", hasRemoteId = false, isBleTrackerPayload = false
+                )
+            )
+            assertEquals(
+                org.tucsoncommunity.kokoho.posture.KokohoSignatures.WatchlistTier.AMBIENT,
+                org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.classifySignalTier(
+                    ctx, "CC:93:4A:11:22:33", civilianSsid, "Sierra Wireless"
+                )
+            )
+        }
+        // Genuine hidden-SSID or explicit agency Sierra Wireless fleet unit remains active.
+        assertFalse(
+            org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.isIgnoredInfrastructureOrRetail(
+                "CC:93:4A:11:22:33", null, "Sierra Wireless"
+            )
+        )
+        assertFalse(
+            org.tucsoncommunity.kokoho.posture.KokohoHardwareSignatures.isIgnoredInfrastructureOrRetail(
+                "CC:93:4A:11:22:33", "TPD_Unit14", "Sierra Wireless"
+            )
+        )
     }
 }

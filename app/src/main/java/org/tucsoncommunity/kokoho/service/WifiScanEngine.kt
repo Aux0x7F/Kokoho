@@ -33,6 +33,9 @@ class WifiScanEngine(
     /** Scan requests Android refused in a row (its limit of about 4 per 2 minutes, or WiFi scanning off). */
     @Volatile var refused = 0
         private set
+    /** Last formatted scan status string reported by [requestScan] (e.g. [STATUS_DEFERRED]). */
+    @Volatile var lastStatusMessage: String = STATUS_SCANNING
+        private set
 
     @androidx.annotation.VisibleForTesting
     internal var startScanHookForTest: (() -> Boolean)? = null
@@ -101,7 +104,7 @@ class WifiScanEngine(
 
     fun start() {
         if (registered) return
-        newestUs = 0L; refused = 0
+        newestUs = 0L; refused = 0; lastStatusMessage = STATUS_SCANNING
         val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
         // Protected system broadcasts still reach NOT_EXPORTED receivers; run off UI thread when callbackHandler is supplied.
         ContextCompat.registerReceiver(context, receiver, filter, null, callbackHandler, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -136,11 +139,13 @@ class WifiScanEngine(
                 osThrottleEnabled = osThrottleEnabled
             )
             val statusMessage = formatScanStatus(refused, osThrottleEnabled)
+            lastStatusMessage = statusMessage
             org.tucsoncommunity.kokoho.util.HwLogs.phone.logStatus("WiFi", statusMessage)
             started
         } catch (e: Exception) {
             refused++
             val osThrottleEnabled = isOsScanThrottleEnabled()
+            lastStatusMessage = formatScanStatus(refused, osThrottleEnabled)
             PassByWifiScanScheduler.onScanRequestResult(started = false, consecutiveRefusals = refused)
             org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.onWifiScanRequestResult(
                 started = false,

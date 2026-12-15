@@ -185,6 +185,9 @@ class KokohoApp : Application() {
             runCatching { org.tucsoncommunity.kokoho.posture.KokohoAviationRules.ensureLoaded(this@KokohoApp) }
             runCatching { org.tucsoncommunity.kokoho.posture.FaaRidCatalog.ensureLoaded(this@KokohoApp) }
             runCatching { org.tucsoncommunity.kokoho.posture.C123ModelPackManager.ensureCachedPackLoaded(this@KokohoApp) }
+            if (!isRobolectric && org.tucsoncommunity.kokoho.posture.KokohoSignatures.isAuxnetEnabled(this@KokohoApp)) {
+                runCatching { org.tucsoncommunity.kokoho.posture.C123ModelPackManager.syncAsync(this@KokohoApp) }
+            }
         }
     }
 }

@@ -12,9 +12,11 @@ import org.tucsoncommunity.kokoho.service.ScanForegroundService
  */
 class AuxnetCheckinReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (ScanForegroundService.isRunning) {
+        if (ScanForegroundService.isRunning && !ScanForegroundService.isExplicitlyStopped()) {
             KokohoHubClient.checkinNow(context)
             KokohoHubClient.schedulePeriodicCheckin(context)
+        } else {
+            KokohoHubClient.cancelPeriodicCheckin(context)
         }
     }
 }

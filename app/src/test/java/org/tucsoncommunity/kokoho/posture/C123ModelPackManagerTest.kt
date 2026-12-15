@@ -398,6 +398,51 @@ class C123ModelPackManagerTest {
         assertEquals("c123-20261214-eval", evalRecords[1].getString("c123_pack_version"))
     }
 
+    @Test
+    fun parsesLiveStagingManifestJsonAndRetriesStartupLoadAfterNativeUnavailable() {
+        // Exact JSON shape served by https://kokoho-next.tucsoncommunity.online/v1/models/c123/manifest
+        val liveStagingManifestJson =
+            """{"pack_version":"compiled-default","c123_abi":1,"channel":"compiled","created_at_ms":0,"sha256":"6b5d5a16fc8c89a2de6c05de1fb72a231b79131d989b13e9af0827c3b566a171","bytes":286015,"url":"/v1/models/c123/pack"}"""
+        val parsedLive = C123ModelPackManager.parseManifest(liveStagingManifestJson)
+        assertNotNull("Live staging manifest JSON must parse cleanly", parsedLive)
+        assertEquals("compiled-default", parsedLive!!.packVersion)
+        assertEquals(1, parsedLive.c123Abi)
+        assertEquals("compiled", parsedLive.channel)
+        assertEquals(0L, parsedLive.createdAtMs)
+        assertEquals("6b5d5a16fc8c89a2de6c05de1fb72a231b79131d989b13e9af0827c3b566a171", parsedLive.sha256)
+        assertEquals(286015L, parsedLive.bytes)
+        assertEquals("/v1/models/c123/pack", parsedLive.url)
+
+        // Seed valid cached pack, simulate native library unavailable during early KokohoApp.onCreate(),
+        // then verify a subsequent non-forced ensureCachedPackLoaded() retries and succeeds once JNI loads.
+        val packBytes = buildPackBytes("c123-20261215-promoted")
+        val sha = C123ModelPackManager.sha256Hex(packBytes)
+        val activeFile = C123ModelPackManager.activePackFile(ctx)
+        activeFile.parentFile?.mkdirs()
+        activeFile.writeBytes(packBytes)
+        KokohoPrefsStore.settings(ctx).edit()
+            .putString(C123ModelPackManager.KEY_PACK_VERSION, "c123-20261215-promoted")
+            .putString(C123ModelPackManager.KEY_PACK_SHA256, sha)
+            .putInt(C123ModelPackManager.KEY_PACK_ABI, C123ModelPackManager.EXPECTED_C123_ABI)
+            .commit()
+
+        assertFalse(
+            C123ModelPackManager.ensureCachedPackLoaded(ctx, force = false) {
+                C123ModelPackManager.PackLoadResult(ok = false, error = "native library unavailable")
+            }
+        )
+        var retryCalls = 0
+        assertTrue(
+            "ensureCachedPackLoaded must retry automatically once native library becomes available",
+            C123ModelPackManager.ensureCachedPackLoaded(ctx, force = false) {
+                retryCalls++
+                C123ModelPackManager.PackLoadResult(ok = true, packVersion = "c123-20261215-promoted", c123Abi = 1)
+            }
+        )
+        assertEquals(1, retryCalls)
+        assertEquals("c123-20261215-promoted", C123ModelPackManager.activePackVersion())
+    }
+
     private fun waitForEvalPassRecords(minCount: Int, timeoutMs: Long = 4_000L): List<JSONObject> {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

@@ -143,6 +143,9 @@ object UsbBluetooth {
                 override fun onReceive(c: Context, intent: Intent) {
                     when (intent.action) {
                         UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                            if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+                                org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                            ) return
                             retriesLeft = RETRIES
                             connect(app, ask = false)
                             cancelPendingAttachGrace()
@@ -159,7 +162,12 @@ object UsbBluetooth {
                             main.postDelayed(graceTask, UsbAttachActivity.ATTACH_GRACE_MS)
                         }
                         // A combo adapter's access is asked for by the WiFi side: its answer starts this side too.
-                        ACTION_PERMISSION, UsbWifi.ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> connect(app)
+                        ACTION_PERMISSION, UsbWifi.ACTION_PERMISSION, UsbAttachActivity.ACTION_READY -> {
+                            if (!org.tucsoncommunity.kokoho.service.ScanForegroundService.isRunning ||
+                                org.tucsoncommunity.kokoho.service.ScanForegroundService.isExplicitlyStopped()
+                            ) return
+                            connect(app)
+                        }
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val d = deviceOf(intent)
                             if (d != null && d.deviceName == runningDevice) stopAdapter("")
