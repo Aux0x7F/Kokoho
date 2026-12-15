@@ -2359,7 +2359,7 @@ class KokohoViews(
             onUpdated: (() -> Unit)? = null
         ) {
             if (activity.isFinishing || activity.isDestroyed) return
-            val isThrottled = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.refreshOsThrottleState(activity)
+            val isThrottled = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.refreshOsThrottleSettingEnabled(activity)
             val hasExternalWifi = org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.activeUsbWifiCount() > 0
 
             org.tucsoncommunity.kokoho.ui.KokohoJourneyUi.showModal(

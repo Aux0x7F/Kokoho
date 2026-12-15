@@ -754,14 +754,19 @@ object KokohoHubClient {
         ingestEpochCheckpoints(context, incoming)
     }
 
-    private fun ingestEpochCheckpoints(context: Context?, incoming: List<KokohoGraphBridge.EpochCheckpoint>) {
+    private fun ingestEpochCheckpoints(
+        context: Context?,
+        incoming: List<KokohoGraphBridge.EpochCheckpoint>,
+        referenceNowMs: Long? = null
+    ) {
         if (incoming.isEmpty()) return
         val merged = LinkedHashMap<String, KokohoGraphBridge.EpochCheckpoint>()
         for (cp in latestCheckpoints) {
             val k = cp.resolvedUuid.ifBlank { "${cp.epochId}:${cp.allFacetKeys().firstOrNull().orEmpty()}" }
             merged[k] = cp
         }
-        val nowMs = System.currentTimeMillis()
+        val latestIncomingTs = incoming.maxOfOrNull { it.resolvedTimestampMs }?.takeIf { it > 0L }
+        val nowMs = referenceNowMs?.takeIf { it > 0L } ?: latestIncomingTs ?: System.currentTimeMillis()
         for (cp in incoming) {
             val resolvedId = cp.resolvedUuid
             val allKeys = cp.allFacetKeys().map { KokohoSignatures.canonicalFacetKey(it) }.filter { it.isNotEmpty() }
@@ -826,7 +831,11 @@ object KokohoHubClient {
                 KokohoSignatures.isMilitaryOrPmcLabelOrCategory(cp.resolvedAgencyCode, cp.resolvedTitle)
             }
         }
-        ingestEpochCheckpoints(context, filteredCps)
+        ingestEpochCheckpoints(
+            context = context,
+            incoming = filteredCps,
+            referenceNowMs = snap.serverTimeMs.takeIf { it > 0L }
+        )
         latestActivePanics = snap.activePanics.orEmpty()
         latestActiveOperations = snap.activeOperations.orEmpty()
             .filter { milAllowed || it.agencyCodes.none { c -> KokohoAgency.fromCode(c) == KokohoAgency.MILITARY } }
@@ -1136,7 +1145,15 @@ object KokohoHubClient {
         }
     }
 
+    private fun isBlockedExternalHubInRobolectric(urlOrBase: String): Boolean {
+        if (android.os.Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) != true) return false
+        val host = runCatching { URL(urlOrBase).host.lowercase(java.util.Locale.US) }.getOrNull()
+        return host != "127.0.0.1" && host != "localhost"
+    }
+
     fun clearCachedObjects() {
+        streamJob?.cancel()
+        streamJob = null
         scope.coroutineContext.cancelChildren()
         objects.clear()
         entityPrimaryFacetByUuid.clear()
@@ -1387,6 +1404,11 @@ object KokohoHubClient {
     fun start(context: Context) {
         val app = context.applicationContext
         if (!KokohoSignatures.isAuxnetEnabled(app)) {
+            stop(app)
+            statusLabel = "offline-first"
+            return
+        }
+        if (isBlockedExternalHubInRobolectric(hubUrl(app))) {
             stop(app)
             statusLabel = "offline-first"
             return

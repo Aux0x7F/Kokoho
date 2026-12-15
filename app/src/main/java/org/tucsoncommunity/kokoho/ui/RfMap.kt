@@ -29,6 +29,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         const val CAMERAS_MIN_ZOOM = 8.0
         /** Manned aircraft flight tracks auto-hide at close street zoom (`z >= 15.0`); drone tracks remain visible at all zooms. */
         const val AIRCRAFT_TRACK_MAX_ZOOM = 15.0
+        /** Manned aircraft flight tracks render at 75% opacity (0.75f / alpha 191 / 0xBF) beneath ground sightings and routes. */
+        const val AIRCRAFT_TRACK_OPACITY = 0.75
+        const val AIRCRAFT_TRACK_OPACITY_F = 0.75f
+        const val AIRCRAFT_TRACK_ALPHA = 0xBF // 191
         private const val CCTV_MIN_ZOOM = 11.0
         private const val CCTV_CONE_ZOOM = 14.0
         /** Plate, speed and red-light cameras' facing cones show from here (a street's scale). */
@@ -642,12 +646,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val clippedPts = tr.clippedPointsForWindow(nowMs, trackWindowMs)
             if (clippedPts.size < 2) continue
             if (tr.entityUuid.isNotBlank()) coveredTrackEntities += tr.entityUuid
+            val isDrone = ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE
             trackFeatures += GeoJson.feature(
                 GeoJson.line(org.tucsoncommunity.kokoho.posture.MapTrackProjector.prepareDisplayPolyline(clippedPts, denseMode = denseReapply)),
                 "hex" to tr.entityUuid,
                 "color" to ag.mapColorHex,
-                "opacity" to 0.86,
-                "is_drone" to (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE)
+                "opacity" to if (isDrone) 0.86 else AIRCRAFT_TRACK_OPACITY,
+                "is_drone" to isDrone
             )
         }
         for (dt in localDroneTrailsByUuid.values) {
@@ -1015,7 +1020,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             layer(FLIGHT_TRACKS, "line", FLIGHT_TRACKS, maxzoom = AIRCRAFT_TRACK_MAX_ZOOM,
                 filter = a("!=", get("is_drone"), true),
                 layout = o("line-cap" to "round", "line-join" to "round"),
-                paint = o("line-color" to color, "line-width" to 2.5, "line-opacity" to a("coalesce", get("opacity"), 0.84))),
+                paint = o("line-color" to color, "line-width" to 2.5, "line-opacity" to a("coalesce", get("opacity"), AIRCRAFT_TRACK_OPACITY))),
             // Drone flight trails stay visible at all zoom levels (including close street zoom).
             layer(DRONE_TRACKS, "line", FLIGHT_TRACKS,
                 filter = a("==", get("is_drone"), true),
@@ -1029,12 +1034,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             layer(TRACE, "line", TRACE, maxzoom = AIRCRAFT_TRACK_MAX_ZOOM,
                 filter = a("==", get("is_aircraft"), true),
                 layout = o("line-cap" to "round", "line-join" to "round"),
-                paint = o("line-color" to color, "line-width" to 5.0)),
+                paint = o("line-color" to color, "line-width" to 5.0, "line-opacity" to a("coalesce", get("opacity"), AIRCRAFT_TRACK_OPACITY))),
             // Highlighted drone trail or recorded ground drive trace (visible at all zooms).
             layer(TRACE_CLOSE, "line", TRACE,
                 filter = a("!=", get("is_aircraft"), true),
                 layout = o("line-cap" to "round", "line-join" to "round"),
-                paint = o("line-color" to color, "line-width" to 5.0)),
+                paint = o("line-color" to color, "line-width" to 5.0, "line-opacity" to a("coalesce", get("opacity"), 1.0))),
             layer(DRONE_LINES, "line", layout = o("line-cap" to "round"),
                 paint = o("line-color" to "#38BDF8", "line-width" to 2.5, "line-dasharray" to a(3.5, 2.2), "line-opacity" to 0.90)),
             layer(CCTV, "symbol", minzoom = CCTV_MIN_ZOOM, layout = o("icon-image" to get("icon"), *overlap)),
@@ -1430,7 +1435,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         points: List<Pair<Double, Double>>,
         color: String,
         entityUuid: String? = null,
-        isAircraft: Boolean = false
+        isAircraft: Boolean = false,
+        opacity: Double? = if (isAircraft) AIRCRAFT_TRACK_OPACITY else null
     ) {
         if (!ready()) return
         set(
@@ -1438,12 +1444,18 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             if (points.size < 2) {
                 emptyList()
             } else {
+                val props = mutableListOf<Pair<String, Any?>>(
+                    "color" to color,
+                    "hex" to entityUuid,
+                    "is_aircraft" to isAircraft
+                )
+                if (opacity != null) {
+                    props += "opacity" to opacity
+                }
                 listOf(
                     GeoJson.feature(
                         GeoJson.line(points),
-                        "color" to color,
-                        "hex" to entityUuid,
-                        "is_aircraft" to isAircraft
+                        *props.toTypedArray()
                     )
                 )
             }
@@ -2521,12 +2533,13 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     activeTracksByEntity[effectiveEntityUuid] = tr
                 }
             }
+            val isDroneTrack = ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE
             trackFeatures += GeoJson.feature(
                 GeoJson.line(pt.renderedPoints),
                 "hex" to effectiveEntityUuid,
                 "color" to ag.mapColorHex,
-                "opacity" to if (isLive) 0.88 else 0.58,
-                "is_drone" to (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE)
+                "opacity" to if (isDroneTrack) (if (isLive) 0.88 else 0.58) else AIRCRAFT_TRACK_OPACITY,
+                "is_drone" to isDroneTrack
             )
             // Always emit a Drone badge at the latest clipped vertex for historical drone tracks so drone vs. pilot is clear
             if (ag == org.tucsoncommunity.kokoho.posture.KokohoAgency.DRONE &&
@@ -2693,7 +2706,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     GeoJson.line(smoothed),
                     "hex" to t.uuid,
                     "color" to t.agency.mapColorHex,
-                    "opacity" to 0.86,
+                    "opacity" to AIRCRAFT_TRACK_OPACITY,
                     "is_drone" to false
                 )
             }

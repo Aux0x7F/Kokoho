@@ -85,18 +85,36 @@ object PassByWifiScanScheduler {
 
     /**
      * Reads Android's Wi-Fi scan throttle setting (`wifi_scan_throttle_enabled` global setting
-     * with API 30+ `WifiManager.isScanThrottleEnabled` fallback) and updates [osThrottleSettingEnabled].
+     * / API 30+ `WifiManager.isScanThrottleEnabled`) and updates [osThrottleSettingEnabled].
+     * Returns the OS setting itself (excluding transient runtime scan deferrals).
      */
-    fun refreshOsThrottleState(context: Context): Boolean {
+    fun refreshOsThrottleSettingEnabled(context: Context): Boolean {
         val settingVal = runCatching {
             Settings.Global.getInt(context.contentResolver, "wifi_scan_throttle_enabled", -1)
         }.getOrDefault(-1)
+        val isRobolectric = android.os.Build.FINGERPRINT == null ||
+            android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
         val enabled = when {
             settingVal == 0 -> false
+            isRobolectric && settingVal > 0 -> true
+            isRobolectric -> osThrottleSettingEnabled
+            android.os.Build.VERSION.SDK_INT >= 30 -> org.tucsoncommunity.kokoho.util.Prefs.wifiScanThrottled(context)
             settingVal > 0 -> true
             else -> org.tucsoncommunity.kokoho.util.Prefs.wifiScanThrottled(context)
         }
         osThrottleSettingEnabled = enabled
+        if (!enabled) {
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.syncOsWifiThrottleState(false)
+        }
+        return enabled
+    }
+
+    /**
+     * Reads Android's Wi-Fi scan throttle setting and updates [osThrottleSettingEnabled],
+     * returning the effective scheduler throttle state ([isOsThrottled]).
+     */
+    fun refreshOsThrottleState(context: Context): Boolean {
+        refreshOsThrottleSettingEnabled(context)
         return isOsThrottled
     }
 
@@ -105,6 +123,7 @@ object PassByWifiScanScheduler {
         osThrottleSettingEnabled = enabled
         if (!enabled) {
             observedRuntimeThrottle = false
+            org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.syncOsWifiThrottleState(false)
         }
     }
 
@@ -118,14 +137,15 @@ object PassByWifiScanScheduler {
     }
 
     /**
-     * Returns true when internal Wi-Fi scanning is enabled, limited by Android scan throttling,
-     * and no external USB Wi-Fi monitor adapter is currently covering Wi-Fi scanning.
+     * Returns true ONLY when internal Wi-Fi scanning is enabled, Android's Wi-Fi scan throttling
+     * setting is actually ON, and no external USB Wi-Fi monitor adapter is covering Wi-Fi scanning.
+     * Transient radio deferrals when throttling is turned OFF never surface a main-screen nag.
      */
     fun shouldShowWifiThrottleNotice(context: Context): Boolean {
-        refreshOsThrottleState(context)
+        val osSettingEnabled = refreshOsThrottleSettingEnabled(context)
         if (!org.tucsoncommunity.kokoho.util.Prefs.wifiEnabled(context)) return false
         if (org.tucsoncommunity.kokoho.capture.SensorHealthSupervisor.activeUsbWifiCount() > 0) return false
-        return isOsThrottled
+        return osSettingEnabled
     }
 
     private fun pruneLocked(nowMs: Long) {

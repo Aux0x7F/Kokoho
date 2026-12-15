@@ -2,6 +2,7 @@ package org.tucsoncommunity.kokoho.capture
 
 import android.content.Context
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -20,8 +21,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
+import org.tucsoncommunity.kokoho.MainActivity
 import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.sdr.SdrRadio
+import org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler
 import org.tucsoncommunity.kokoho.settings.DetectionLogSheet
 import org.tucsoncommunity.kokoho.settings.SettingsActivity
 import org.tucsoncommunity.kokoho.usb.Rtl8814auMonitor
@@ -39,7 +42,9 @@ class UsbSelfHealAndWifiThrottleTest {
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
         KokohoLocale.setLocaleOverride(ctx, "en")
+        PassByWifiScanScheduler.reset()
         SensorHealthSupervisor.resetForTest()
+        Prefs.setWifiEnabled(ctx, true)
         SdrRadio.clearPriorityP25CacheForTest()
         UsbWifi.clearDroneBeaconPriorityForTest()
         UsbWifi.band = Prefs.WifiBand.ALL
@@ -47,6 +52,7 @@ class UsbSelfHealAndWifiThrottleTest {
 
     @After
     fun tearDown() {
+        PassByWifiScanScheduler.reset()
         SensorHealthSupervisor.resetForTest()
         SdrRadio.clearPriorityP25CacheForTest()
         UsbWifi.clearDroneBeaconPriorityForTest()
@@ -374,5 +380,112 @@ class UsbSelfHealAndWifiThrottleTest {
         SdrRadio.clearPriorityP25CacheForTest()
         assertFalse(SdrRadio.p25NegativeCache.isSuppressed(freqHz, afterBackoff + 103_000L))
         assertEquals(0, SdrRadio.p25NegativeCache.consecutiveMisses(freqHz))
+    }
+
+    @Test
+    fun wifiThrottleOffSuppressesMainNagAndSurfacesHonestUsbWifiGuidanceInSensorHealth() {
+        val t0 = 1_797_000_500_000L
+
+        // 1. OS Wi-Fi scan throttling is OFF, even after repeated runtime scan deferrals/refusals.
+        Settings.Global.putInt(ctx.contentResolver, "wifi_scan_throttle_enabled", 0)
+        PassByWifiScanScheduler.onScanRequestResult(started = false, consecutiveRefusals = 3)
+        SensorHealthSupervisor.onWifiScanRequestResult(
+            started = false,
+            consecutiveRefusals = 3,
+            nowMs = t0,
+            osThrottleEnabled = false
+        )
+        assertFalse(
+            "Main-screen Wi-Fi throttle nag must stay suppressed when OS throttling is OFF even after runtime deferrals",
+            PassByWifiScanScheduler.shouldShowWifiThrottleNotice(ctx)
+        )
+
+        val mainCtrl = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val mainAct = mainCtrl.get()
+            mainAct.kokohoViews.syncWifiThrottleNoticeVisibility()
+            val noticeWrapper = mainAct.kokohoViews.wifiThrottleNoticePill.parent as View
+            assertEquals(
+                "Main monitoring surface throttle pill must be GONE when OS throttling is OFF",
+                View.GONE,
+                noticeWrapper.visibility
+            )
+        } finally {
+            mainCtrl.pause().stop().destroy()
+        }
+
+        // English & Spanish copy check (no em-dashes, no en-dashes, candid ~7 s / ~2 s USB Wi-Fi note)
+        val guidanceEn = SensorHealthSupervisor.resolveWifiGuidance(ctx)
+        assertNotNull(guidanceEn)
+        assertEquals(SensorHealthSupervisor.WifiGuidanceKind.UNTHROTTLED_EXTERNAL_USB_NOTE, guidanceEn!!.kind)
+        assertTrue(guidanceEn.text.contains("~7 s"))
+        assertTrue(guidanceEn.text.contains("~2 s"))
+        assertTrue(guidanceEn.text.contains("external USB Wi-Fi adapter"))
+        assertFalse("English copy must not use em-dash or en-dash", guidanceEn.text.contains('\u2014') || guidanceEn.text.contains('\u2013'))
+
+        KokohoLocale.setLocaleOverride(ctx, "es")
+        val guidanceEs = SensorHealthSupervisor.resolveWifiGuidance(ctx)
+        assertNotNull(guidanceEs)
+        assertEquals(SensorHealthSupervisor.WifiGuidanceKind.UNTHROTTLED_EXTERNAL_USB_NOTE, guidanceEs!!.kind)
+        assertTrue(guidanceEs.text.contains("~7 s"))
+        assertTrue(guidanceEs.text.contains("~2 s"))
+        assertTrue(guidanceEs.text.contains("adaptador Wi-Fi USB externo"))
+        assertFalse("Spanish copy must not use em-dash or en-dash", guidanceEs.text.contains('\u2014') || guidanceEs.text.contains('\u2013'))
+        KokohoLocale.setLocaleOverride(ctx, "en")
+
+        // Interactive Sensor Health sheet: throttling OFF + no USB Wi-Fi -> warning card GONE, USB guidance card VISIBLE.
+        val settingsCtrl = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        try {
+            val settingsAct = settingsCtrl.get()
+            val dialogOff = DetectionLogSheet.showSensorHealthSheet(settingsAct)
+            val decorOff = dialogOff.window!!.decorView
+            val throttleCardOff = decorOff.findViewWithTag<View>("sensor_health_wifi_throttle_hint")
+            val usbGuidanceCardOff = decorOff.findViewWithTag<View>("sensor_health_wifi_usb_guidance")
+            assertNotNull(throttleCardOff)
+            assertNotNull(usbGuidanceCardOff)
+            assertEquals("Throttle warning card must be GONE when OS throttling is OFF", View.GONE, throttleCardOff.visibility)
+            assertEquals("Honest external USB Wi-Fi guidance must be VISIBLE when OS throttling is OFF and no USB Wi-Fi attached", View.VISIBLE, usbGuidanceCardOff.visibility)
+            val usbTexts = collectText(usbGuidanceCardOff)
+            assertTrue(usbTexts.any { it.contains("~7 s") && it.contains("~2 s") })
+
+            // Attaching an external USB Wi-Fi adapter hides the guidance note live.
+            SensorHealthSupervisor.onUsbWifiConnected("/dev/bus/usb/001/002", "RTL8814AU", nowMs = t0 + 1_000L)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.GONE, throttleCardOff.visibility)
+            assertEquals("External USB Wi-Fi guidance must hide once USB Wi-Fi is connected", View.GONE, usbGuidanceCardOff.visibility)
+            dialogOff.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            // 2. OS Wi-Fi scan throttling is ON + USB Wi-Fi disconnected -> main notice & Sensor Health warning active.
+            SensorHealthSupervisor.onUsbWifiDisconnected(settingsAct, "/dev/bus/usb/001/002", "unplugged", false, nowMs = t0 + 2_000L)
+            Settings.Global.putInt(ctx.contentResolver, "wifi_scan_throttle_enabled", 1)
+            SensorHealthSupervisor.onWifiScanRequestResult(
+                started = false,
+                consecutiveRefusals = 2,
+                nowMs = t0 + 3_000L,
+                osThrottleEnabled = true
+            )
+            assertTrue("Main notice must be active when OS throttling is ON and no USB Wi-Fi attached", PassByWifiScanScheduler.shouldShowWifiThrottleNotice(ctx))
+
+            val dialogOn = DetectionLogSheet.showSensorHealthSheet(settingsAct)
+            val decorOn = dialogOn.window!!.decorView
+            val throttleCardOn = decorOn.findViewWithTag<View>("sensor_health_wifi_throttle_hint")
+            val usbGuidanceCardOn = decorOn.findViewWithTag<View>("sensor_health_wifi_usb_guidance")
+            assertEquals("Throttle warning card must be VISIBLE when OS throttling is ON and no USB Wi-Fi attached", View.VISIBLE, throttleCardOn.visibility)
+            assertEquals("Unthrottled USB note must be GONE while throttling warning is shown", View.GONE, usbGuidanceCardOn.visibility)
+
+            // Re-attaching USB Wi-Fi while throttling is ON suppresses the warning completely.
+            SensorHealthSupervisor.onUsbWifiConnected("/dev/bus/usb/001/002", "RTL8814AU", nowMs = t0 + 4_000L)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(PassByWifiScanScheduler.shouldShowWifiThrottleNotice(ctx))
+            assertFalse(SensorHealthSupervisor.snapshot(t0 + 4_000L).isWifiThrottled)
+            assertNull(SensorHealthSupervisor.snapshot(t0 + 4_000L).wifiThrottleHint)
+            assertEquals(View.GONE, throttleCardOn.visibility)
+            assertEquals(View.GONE, usbGuidanceCardOn.visibility)
+            dialogOn.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            settingsCtrl.pause().stop().destroy()
+        }
     }
 }

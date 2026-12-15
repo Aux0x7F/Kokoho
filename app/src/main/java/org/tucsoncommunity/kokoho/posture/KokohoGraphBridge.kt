@@ -259,7 +259,44 @@ object KokohoGraphBridge {
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
+
+        internal fun toNativeCollapsedPayload(): NativeCollapsedCheckpointPayload =
+            NativeCollapsedCheckpointPayload(
+                entityUuid = resolvedUuid,
+                canonicalFacets = allFacetKeys(),
+                ackedEpoch = if (epochId > 0L) epochId else (resolvedTimestampMs / 10_000L),
+                whatCode = whatCode.ifBlank { "EQUIPPED_VEHICLE" },
+                whoCode = resolvedAgencyCode,
+                agencyCode = resolvedAgencyCode,
+                displayTitle = resolvedTitle,
+                bDU = listOf(0.85f, 0.0f, 0.15f),
+                immModeProbs = listOf(0.45f, 0.35f, 0.20f),
+                lat = lat,
+                lon = lon,
+                uncertaintyM = resolvedSigmaM,
+                externalObserverCount = resolvedExternalObserverCount.coerceAtLeast(0),
+                spatialResolution = resolvedSpatialResolution,
+                threatLevel = resolvedThreatLevel
+            )
     }
+
+    internal data class NativeCollapsedCheckpointPayload(
+        @SerializedName("entity_uuid") val entityUuid: String,
+        @SerializedName("canonical_facets") val canonicalFacets: List<String>,
+        @SerializedName("acked_epoch") val ackedEpoch: Long,
+        @SerializedName("what_code") val whatCode: String,
+        @SerializedName("who_code") val whoCode: String,
+        @SerializedName("agency_code") val agencyCode: String,
+        @SerializedName("display_title") val displayTitle: String,
+        @SerializedName("b_d_u") val bDU: List<Float>,
+        @SerializedName("imm_mode_probs") val immModeProbs: List<Float>,
+        @SerializedName("lat") val lat: Double?,
+        @SerializedName("lon") val lon: Double?,
+        @SerializedName("uncertainty_m") val uncertaintyM: Double,
+        @SerializedName("external_observer_count") val externalObserverCount: Int,
+        @SerializedName("spatial_resolution") val spatialResolution: SpatialResolution,
+        @SerializedName("threat_level") val threatLevel: Int
+    )
 
     data class EncounterSlice(
         @SerializedName("slice_start_ms") val sliceStartMs: Long = 0L,
@@ -697,9 +734,12 @@ object KokohoGraphBridge {
     @Volatile
     internal var lastIngestedBatchForTest: List<Observation> = emptyList()
 
+    private val reconciledCheckpointStamps = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     fun reset() {
         synchronized(lock) {
             ingestedStamps.clear()
+            reconciledCheckpointStamps.clear()
             clutterSeedAttempted = false
             lastIngestedBatchForTest = emptyList()
             val h = singletonHandle
@@ -712,6 +752,7 @@ object KokohoGraphBridge {
     fun destroySingleton() {
         synchronized(lock) {
             ingestedStamps.clear()
+            reconciledCheckpointStamps.clear()
             clutterSeedAttempted = false
             lastIngestedBatchForTest = emptyList()
             val h = singletonHandle
@@ -806,7 +847,24 @@ object KokohoGraphBridge {
         nowMs: Long = System.currentTimeMillis()
     ): GraphDelta? {
         if (checkpoints.isEmpty()) return null
-        return reconcileCheckpoints(gson.toJson(checkpoints), gson.toJson(unackedObs), nowMs)
+        val fresh = if (unackedObs.isNotEmpty()) {
+            checkpoints
+        } else {
+            checkpoints.filter { cp ->
+                val key = cp.resolvedUuid.ifBlank { "${cp.epochId}:${cp.allFacetKeys().firstOrNull().orEmpty()}" }
+                val stamp = "${cp.epochId}|${cp.resolvedExternalObserverCount}|${cp.lat}|${cp.lon}|${cp.resolvedSigmaM}|${cp.whatCode}|${cp.resolvedAgencyCode}|${cp.allFacetKeys().joinToString(",")}"
+                val prev = reconciledCheckpointStamps[key]
+                if (prev == stamp) {
+                    false
+                } else {
+                    reconciledCheckpointStamps[key] = stamp
+                    true
+                }
+            }
+        }
+        if (fresh.isEmpty()) return GraphDelta()
+        val nativePayloads = fresh.map { it.toNativeCollapsedPayload() }
+        return reconcileCheckpoints(gson.toJson(nativePayloads), gson.toJson(unackedObs), nowMs)
     }
 
     fun reconcileCheckpoints(

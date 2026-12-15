@@ -763,9 +763,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun formatSensorHealthSubtitle(): String {
+        val osThrottled = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.refreshOsThrottleSettingEnabled(this)
         val snap = SensorHealthSupervisor.snapshot()
         val base = snap.compactSummary(this)
-        val hint = SensorHealthSupervisor.wifiThrottleHintLocalized(this)
+        val hint = if (osThrottled && !snap.hasActiveUsbWifi) {
+            SensorHealthSupervisor.wifiThrottleHintLocalized(this)
+        } else {
+            null
+        }
         return if (hint != null) "$base\n$hint" else base
     }
 

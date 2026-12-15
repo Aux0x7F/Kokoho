@@ -69,8 +69,11 @@ object SensorHealthSupervisor {
         val wifiThrottleHint: String?,
         val evaluatedAtMs: Long
     ) {
+        val hasActiveUsbWifi: Boolean
+            get() = statuses[SensorKind.USB_WIFI]?.active == true
+
         val isWifiThrottled: Boolean
-            get() = statuses[SensorKind.ONBOARD_WIFI]?.health is SensorHealth.Throttled
+            get() = !hasActiveUsbWifi && statuses[SensorKind.ONBOARD_WIFI]?.health is SensorHealth.Throttled
 
         val hasAnyIssue: Boolean
             get() = statuses.values.any { it.health !is SensorHealth.Healthy }
@@ -113,6 +116,20 @@ object SensorHealthSupervisor {
         "Android is throttling onboard Wi-Fi scans (limit: 4 scans per 2 min). Disable 'Wi-Fi scan throttling' in Android Developer Options or attach an external USB Wi-Fi adapter."
     const val WIFI_THROTTLE_HINT_ES =
         "Android esta limitando los escaneos Wi-Fi integrados (limite: 4 cada 2 min). Desactiva la limitacion de escaneo Wi-Fi en Opciones de desarrollador o conecta un adaptador Wi-Fi USB."
+    const val WIFI_UNTHROTTLED_USB_GUIDANCE_EN =
+        "Wi-Fi scan throttling is off, but Android's internal Wi-Fi scan still caps around ~7 s per sweep. Plugging in an external USB Wi-Fi adapter unlocks ~2 s monitor-mode sweeps and real external-antenna range."
+    const val WIFI_UNTHROTTLED_USB_GUIDANCE_ES =
+        "La limitacion de escaneo Wi-Fi esta desactivada, pero el escaneo Wi-Fi interno de Android aun tiene un limite de unos ~7 s por barrido. Conectar un adaptador Wi-Fi USB externo desbloquea barridos en modo monitor cada ~2 s y alcance real con antena externa."
+
+    enum class WifiGuidanceKind {
+        THROTTLE_WARNING,
+        UNTHROTTLED_EXTERNAL_USB_NOTE
+    }
+
+    data class WifiGuidance(
+        val kind: WifiGuidanceKind,
+        val text: String
+    )
 
     /**
      * Graduated soft-reconnect backoff tracker shared by USB Wi-Fi and USB SDR drivers.
@@ -260,7 +277,8 @@ object SensorHealthSupervisor {
 
     private fun buildSnapshotLocked(nowMs: Long): HealthSnapshot {
         val wifiHealth = states[SensorKind.ONBOARD_WIFI]?.health
-        val hint = if (wifiHealth is SensorHealth.Throttled) WIFI_THROTTLE_HINT_EN else null
+        val hasUsbWifi = activeUsbWifiDevices.isNotEmpty()
+        val hint = if (!hasUsbWifi && wifiHealth is SensorHealth.Throttled) WIFI_THROTTLE_HINT_EN else null
         return HealthSnapshot(
             statuses = EnumMap(states),
             wifiThrottleHint = hint,
@@ -281,13 +299,61 @@ object SensorHealthSupervisor {
 
     fun wifiThrottleHintLocalized(context: Context): String? {
         val isThrottled = synchronized(lock) {
-            states[SensorKind.ONBOARD_WIFI]?.health is SensorHealth.Throttled
+            activeUsbWifiDevices.isEmpty() && states[SensorKind.ONBOARD_WIFI]?.health is SensorHealth.Throttled
         }
         return if (isThrottled) {
             KokohoLocale.t(context, WIFI_THROTTLE_HINT_EN, WIFI_THROTTLE_HINT_ES)
         } else {
             null
         }
+    }
+
+    /**
+     * Single-source Sensor Health Wi-Fi guidance resolver:
+     * - Returns `null` when Wi-Fi scanning is disabled or an external USB Wi-Fi adapter is active.
+     * - Returns [WifiGuidanceKind.THROTTLE_WARNING] ONLY when OS Wi-Fi scan throttling is ON.
+     * - Returns [WifiGuidanceKind.UNTHROTTLED_EXTERNAL_USB_NOTE] when OS throttling is OFF and
+     *   no USB Wi-Fi adapter is connected, candidly noting Android's ~7 s internal scan ceiling
+     *   and how USB Wi-Fi unlocks ~2 s monitor-mode sweeps and external-antenna range.
+     */
+    fun resolveWifiGuidance(
+        context: Context,
+        snap: HealthSnapshot = snapshot(),
+        osThrottleEnabled: Boolean = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.refreshOsThrottleSettingEnabled(context),
+        wifiScanningEnabled: Boolean = org.tucsoncommunity.kokoho.util.Prefs.wifiEnabled(context)
+    ): WifiGuidance? {
+        if (!wifiScanningEnabled || snap.hasActiveUsbWifi) return null
+        return if (osThrottleEnabled) {
+            WifiGuidance(
+                kind = WifiGuidanceKind.THROTTLE_WARNING,
+                text = KokohoLocale.t(context, WIFI_THROTTLE_HINT_EN, WIFI_THROTTLE_HINT_ES)
+            )
+        } else {
+            WifiGuidance(
+                kind = WifiGuidanceKind.UNTHROTTLED_EXTERNAL_USB_NOTE,
+                text = KokohoLocale.t(context, WIFI_UNTHROTTLED_USB_GUIDANCE_EN, WIFI_UNTHROTTLED_USB_GUIDANCE_ES)
+            )
+        }
+    }
+
+    /** Clears stale Onboard Wi-Fi Throttled state immediately when OS scan throttling is turned OFF. */
+    fun syncOsWifiThrottleState(osThrottleEnabled: Boolean, nowMs: Long = clockMs()) {
+        if (osThrottleEnabled) return
+        val snap = synchronized(lock) {
+            val cur = states[SensorKind.ONBOARD_WIFI]
+            if (cur?.health is SensorHealth.Throttled) {
+                updateLocked(
+                    kind = SensorKind.ONBOARD_WIFI,
+                    health = SensorHealth.Healthy,
+                    active = cur.active,
+                    detail = WIFI_DEFERRED_DETAIL,
+                    nowMs = nowMs
+                )
+            } else {
+                return
+            }
+        }
+        notifyListeners(snap)
     }
 
     fun isHealthy(kind: SensorKind): Boolean = synchronized(lock) {

@@ -1453,4 +1453,170 @@ class KokohoMapTerrainAndTracksTest {
         assertEquals(-110.8550, snappedCoord.getDouble(0), 1e-4)
         assertEquals(32.2450, snappedCoord.getDouble(1), 1e-4)
     }
+
+    @Test
+    fun aircraftTrackPolylinesResolveTo75PercentOpacityAcrossLayersAndEmitters() {
+        assertEquals(0.75, org.tucsoncommunity.kokoho.ui.RfMap.AIRCRAFT_TRACK_OPACITY, 1e-6)
+        assertEquals(0.75f, org.tucsoncommunity.kokoho.ui.RfMap.AIRCRAFT_TRACK_OPACITY_F, 1e-6f)
+        assertEquals(0xBF, org.tucsoncommunity.kokoho.ui.RfMap.AIRCRAFT_TRACK_ALPHA)
+        assertEquals(191, org.tucsoncommunity.kokoho.ui.RfMap.AIRCRAFT_TRACK_ALPHA)
+
+        val act = org.robolectric.Robolectric.buildActivity(androidx.appcompat.app.AppCompatActivity::class.java).setup().get()
+        val addedSources = mutableSetOf<String>()
+        val sourceData = mutableMapOf<String, String>()
+        val addedLayers = mutableMapOf<String, org.json.JSONObject>()
+        val fakeEngine = object : org.tucsoncommunity.kokoho.ui.MapEngine {
+            override val provider = org.tucsoncommunity.kokoho.ui.MapEngine.Provider.OPENFREEMAP
+            override val view = android.view.View(act)
+            override val credit = ""
+            override val labelFont = listOf("Noto Sans Regular")
+            override fun onCreate(state: android.os.Bundle?) {}
+            override fun onStart() {}
+            override fun onResume() {}
+            override fun onPause() {}
+            override fun onStop() {}
+            override fun onLowMemory() {}
+            override fun onSaveInstanceState(out: android.os.Bundle) {}
+            override fun onDestroy() {}
+            override fun whenReady(ready: () -> Unit) { ready() }
+            override fun setStyle(dark: Boolean, loaded: (Boolean) -> Unit) { loaded(true) }
+            override val styleLoaded = true
+            override fun hasSource(id: String) = id in addedSources
+            override fun addImage(id: String, bitmap: android.graphics.Bitmap) {}
+            override fun addSource(id: String) { addedSources += id }
+            override fun setData(source: String, geoJson: String) { sourceData[source] = geoJson }
+            override fun addLayer(json: org.json.JSONObject) { addedLayers[json.getString("id")] = json }
+            override fun setPaint(layer: String, name: String, value: String) {}
+            override val camera = org.tucsoncommunity.kokoho.ui.MapEngine.Camera(32.2226, -110.9747, 12.5, 0.0, 0.0)
+            override fun jumpTo(lat: Double, lon: Double, zoom: Double?) {}
+            override fun zoomTo(zoom: Double) {}
+            override fun easeTo(lat: Double?, lon: Double?, zoom: Double?, bearing: Double?, tilt: Double?, flat: Boolean, ms: Long) {}
+            override fun fit(points: List<Pair<Double, Double>>, paddingPx: Int, bottomPx: Int) {}
+            override fun visibleBox() = org.tucsoncommunity.kokoho.ui.MapEngine.Box(32.35, -110.75, 32.10, -111.05)
+            override fun toLatLon(x: Float, y: Float) = 32.2226 to -110.9747
+            override fun setMinZoom(zoom: Double) {}
+            override var onCameraMove: (() -> Unit)? = null
+            override var onIdle: (() -> Unit)? = null
+            override var onClick: ((Float, Float) -> Unit)? = null
+            override var onLongClick: ((Double, Double) -> Unit)? = null
+            override var onUserGesture: (() -> Unit)? = null
+            override fun query(box: android.graphics.RectF, layers: List<Pair<String, String>>, result: (List<List<String>>) -> Unit) {
+                result(layers.map { emptyList() })
+            }
+            override fun setMarker(bitmap: android.graphics.Bitmap?) {}
+            override val draws3dMarker = false
+            override fun setMarker3d(model: java.io.File?, size: Float) {}
+            override fun startPuck() = true
+            override val puckOn = true
+            override fun pushFix(fix: android.location.Location) {}
+            override fun follow(mode: org.tucsoncommunity.kokoho.ui.MapEngine.Follow, topPaddingPx: Double?, tilt: Double, zoom: Double?, ms: Long) {}
+            override var onFollowDismissed: (() -> Unit)? = null
+            override fun placeBranding(topPx: Int, atEnd: Boolean) {}
+        }
+
+        val rfMap = org.tucsoncommunity.kokoho.ui.RfMap(act, fakeEngine)
+        rfMap.loadStyle(dark = true) {}
+
+        // 1. Style layer default line-opacity for both rf-flight-tracks and highlighted aircraft rf-trace must be 0.75
+        val flightTracksLayer = addedLayers["rf-flight-tracks"]
+        val traceLayer = addedLayers["rf-trace"]
+        org.junit.Assert.assertNotNull("rf-flight-tracks layer must be registered", flightTracksLayer)
+        org.junit.Assert.assertNotNull("rf-trace layer must be registered", traceLayer)
+        val flightTracksOpacityExpr = flightTracksLayer!!.getJSONObject("paint").getJSONArray("line-opacity")
+        val traceOpacityExpr = traceLayer!!.getJSONObject("paint").getJSONArray("line-opacity")
+        assertEquals(0.75, flightTracksOpacityExpr.getDouble(flightTracksOpacityExpr.length() - 1), 1e-6)
+        assertEquals(0.75, traceOpacityExpr.getDouble(traceOpacityExpr.length() - 1), 1e-6)
+
+        // 2. Local ADS-B aircraft trail + Hub projected aircraft track both emit feature opacity = 0.75
+        val nowMs = System.currentTimeMillis()
+        PoliceAircraft.recordAirborneFix("AB1234", 32.2100, -110.9800, nowMs - 20_000L)
+        PoliceAircraft.recordAirborneFix("AB1234", 32.2300, -110.9600, nowMs - 5_000L)
+
+        val localAirThreat = org.tucsoncommunity.kokoho.posture.EvaluatedThreat(
+            uuid = "air-local-op75",
+            trackUuid = "air-local-op75",
+            agency = org.tucsoncommunity.kokoho.posture.KokohoAgency.DHS_AMO,
+            label = "CBP Air",
+            posture = org.tucsoncommunity.kokoho.posture.PostureColor.ORANGE,
+            overallConfidence = 95,
+            classificationConfidence = 96,
+            spatialConfidence = 94,
+            estimatedDistanceM = 1200,
+            uncertaintyRadiusM = 25,
+            bearingDeg = 45,
+            closingVelocityMps = null,
+            recurrenceSummary = "CBP Air AS350",
+            evidenceSources = emptyList(),
+            updatedAtMs = nowMs - 5_000L,
+            lat = 32.2300,
+            lon = -110.9600,
+            isApproximatedPosition = true,
+            isPinpointed = true,
+            isAircraft = true,
+            isHelicopter = true,
+            aircraftHex = "AB1234",
+            altitudeFtAgl = 3800
+        )
+        val hubTrack = KokohoHubClient.RemoteFlightTrack(
+            trackUuid = "trk-hub-op75",
+            entityUuid = "air-hub-op75",
+            category = "DHS_AMO",
+            label = "CBP Air (N999BP)",
+            startedAtMs = nowMs - 120_000L,
+            endedAtMs = nowMs - 10_000L,
+            avgVelocityMps = 45.0,
+            simplifiedPolyline = listOf(
+                listOf(32.2000, -110.9500, (nowMs - 120_000L).toDouble()),
+                listOf(32.2150, -110.9400, (nowMs - 60_000L).toDouble()),
+                listOf(32.2300, -110.9300, (nowMs - 10_000L).toDouble())
+            )
+        )
+        rfMap.seedCachedAirStateForTest(tracks = mapOf("air-hub-op75" to hubTrack))
+        org.tucsoncommunity.kokoho.posture.KokohoSignatures.setMapTimeWindow(act, MapTimeWindow.MIN_30)
+        org.tucsoncommunity.kokoho.util.Prefs.setFlightCautionLevel(
+            act,
+            org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.PARANOID
+        )
+        val snap = org.tucsoncommunity.kokoho.posture.PostureSnapshot(
+            color = org.tucsoncommunity.kokoho.posture.PostureColor.ORANGE,
+            headline = "Elevated",
+            subheadline = "",
+            distanceAndBearingText = "",
+            bottomConfidenceText = "",
+            primaryThreat = localAirThreat,
+            activeThreats = listOf(localAirThreat),
+            monitorGroups = emptyList(),
+            mapThreats = listOf(localAirThreat),
+            enabledScopeText = "",
+            evaluatedAtMs = nowMs
+        )
+        rfMap.drawLive(emptyList(), snap)
+
+        val tracksGeo = org.json.JSONObject(sourceData["rf-flight-tracks"].orEmpty()).getJSONArray("features")
+        assertTrue("Expected both local ADS-B and Hub aircraft tracks rendered", tracksGeo.length() >= 2)
+        for (i in 0 until tracksGeo.length()) {
+            val props = tracksGeo.getJSONObject(i).getJSONObject("properties")
+            if (!props.optBoolean("is_drone", false)) {
+                assertEquals(
+                    "Aircraft track feature ${props.optString("hex")} must have 0.75 opacity",
+                    0.75,
+                    props.getDouble("opacity"),
+                    1e-6
+                )
+            }
+        }
+
+        // 3. Highlighted selected aircraft trace on rf-trace also resolves to 0.75 opacity
+        rfMap.drawTrace(
+            points = listOf(32.2100 to -110.9800, 32.2300 to -110.9600),
+            color = "#38BDF8",
+            entityUuid = "air-local-op75",
+            isAircraft = true
+        )
+        val traceGeo = org.json.JSONObject(sourceData["rf-trace"].orEmpty()).getJSONArray("features")
+        assertEquals(1, traceGeo.length())
+        val traceProps = traceGeo.getJSONObject(0).getJSONObject("properties")
+        assertTrue(traceProps.getBoolean("is_aircraft"))
+        assertEquals(0.75, traceProps.getDouble("opacity"), 1e-6)
+    }
 }

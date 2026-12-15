@@ -239,6 +239,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private var mapTargetPinpointed: Boolean = false
     private var mapTargetShowDot: Boolean = true
     private var mapTargetIsFacility: Boolean = false
+    private var mapTargetIsAircraft: Boolean = false
     private var mapTargetIsDirectoryLocation: Boolean = false
     private var mapTargetLabel: String = ""
     private var mapTargetIconKind: MapIcons.BadgeIconKind = MapIcons.BadgeIconKind.CAR
@@ -1393,6 +1394,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                 cachedTrack != null
             }
             mapTargetIsFacility = threat?.whatCode.equals("FACILITY", ignoreCase = true)
+            mapTargetIsAircraft = isAirOrTrack && !isDroneEntity
             mapTargetIsDirectoryLocation = false
             mapTargetShowDot = mapTargetIsFacility || if (threat != null) {
                 threat.spatialResolution != org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING
@@ -2403,6 +2405,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             mapTargetAgencyId = ag.id
             mapTargetPinpointed = mapTargetRadiusM <= KokohoPostureEngine.PINPOINT_POINT_RADIUS_M
             mapTargetIsFacility = false
+            mapTargetIsAircraft = false
             mapTargetLabel = displayTitle
             mapTargetIconKind = if (rfHz != null) MapIcons.BadgeIconKind.RADIO else MapIcons.BadgeIconKind.CAR
             mapTargetTrackPoints = emptyList()
@@ -3717,7 +3720,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                 map.drawLocations()
             } else {
                 val hexCol = String.format("#%06X", mapTargetColorArgb and 0xFFFFFF)
-                map.drawTrace(mapTargetTrackPoints, hexCol)
+                map.drawTrace(
+                    mapTargetTrackPoints,
+                    hexCol,
+                    opacity = if (mapTargetIsAircraft) RfMap.AIRCRAFT_TRACK_OPACITY else null
+                )
                 val facCustomIconId = if (mapTargetIsFacility) {
                     if (mapTargetAgencyId == KokohoAgency.FIRE.id) "rf-facility-fire" else "rf-facility-$mapTargetAgencyId"
                 } else {

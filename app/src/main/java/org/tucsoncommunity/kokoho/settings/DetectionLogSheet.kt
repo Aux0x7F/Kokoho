@@ -403,10 +403,51 @@ object DetectionLogSheet {
         }
         root.addView(hintCard)
 
+        val usbGuidanceTextTv = TextView(context).apply {
+            textSize = 12.5f
+            setTextColor(secondaryInk)
+            setLineSpacing(0f, 1.2f)
+        }
+        val usbGuidanceCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "sensor_health_wifi_usb_guidance"
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(cardBg)
+                setStroke(dp(1), borderColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+            addView(usbGuidanceTextTv)
+            val hostActivity = context as? androidx.appcompat.app.AppCompatActivity
+            if (hostActivity != null) {
+                addView(MaterialButton(context).apply {
+                    text = KokohoLocale.t(context, "External Wi-Fi & Hardware Guide", "Guia de Wi-Fi externo y hardware")
+                    isAllCaps = false
+                    textSize = 12.5f
+                    setTextColor(primaryInk)
+                    backgroundTintList = android.content.res.ColorStateList.valueOf(surfaceBg)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnClickListener {
+                        org.tucsoncommunity.kokoho.posture.KokohoViews.showExternalWifiHardwareModal(hostActivity)
+                    }
+                })
+            }
+        }
+        root.addView(usbGuidanceCard)
+
         fun renderSnapshot(snap: SensorHealthSupervisor.HealthSnapshot) {
+            val osThrottled = org.tucsoncommunity.kokoho.service.PassByWifiScanScheduler.refreshOsThrottleSettingEnabled(context)
+            val effectiveSnap = if (!osThrottled && snap.isWifiThrottled) SensorHealthSupervisor.snapshot() else snap
             for (kind in SensorHealthSupervisor.SensorKind.entries) {
                 val views = rowViews[kind] ?: continue
-                val status = snap.statusOf(kind)
+                val status = effectiveSnap.statusOf(kind)
                 val badgeColor = when (status.health) {
                     is SensorHealthSupervisor.SensorHealth.Healthy -> if (status.active) 0xFF1B5E20.toInt() else 0xFF475569.toInt()
                     is SensorHealthSupervisor.SensorHealth.Degraded -> 0xFFB26A00.toInt()
@@ -429,20 +470,26 @@ object DetectionLogSheet {
                     }
                 }
             }
-            val throttleHint = if (snap.isWifiThrottled) {
-                KokohoLocale.t(
-                    context,
-                    SensorHealthSupervisor.WIFI_THROTTLE_HINT_EN,
-                    SensorHealthSupervisor.WIFI_THROTTLE_HINT_ES
-                )
-            } else {
-                null
-            }
-            if (throttleHint != null) {
-                hintTextTv.text = throttleHint
-                hintCard.visibility = View.VISIBLE
-            } else {
-                hintCard.visibility = View.GONE
+            val guidance = SensorHealthSupervisor.resolveWifiGuidance(
+                context = context,
+                snap = effectiveSnap,
+                osThrottleEnabled = osThrottled
+            )
+            when (guidance?.kind) {
+                SensorHealthSupervisor.WifiGuidanceKind.THROTTLE_WARNING -> {
+                    hintTextTv.text = guidance.text
+                    hintCard.visibility = View.VISIBLE
+                    usbGuidanceCard.visibility = View.GONE
+                }
+                SensorHealthSupervisor.WifiGuidanceKind.UNTHROTTLED_EXTERNAL_USB_NOTE -> {
+                    usbGuidanceTextTv.text = guidance.text
+                    hintCard.visibility = View.GONE
+                    usbGuidanceCard.visibility = View.VISIBLE
+                }
+                null -> {
+                    hintCard.visibility = View.GONE
+                    usbGuidanceCard.visibility = View.GONE
+                }
             }
         }
 
