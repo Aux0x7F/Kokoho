@@ -439,23 +439,25 @@ class Slice2FlightMapBackSyncTest {
             pillTextColor = { if (it) 0xFFFFFFFF.toInt() else 0xFF000000.toInt() }
         )
 
-        // Row must contain ONLY 1 pill: primary [Sat | Heat | Airplane | Wi-Fi | 3D] (zero Caution or Confirmed/Unconfirmed pill).
+        // Row must contain ONLY 1 pill: primary [Sat | Heat | Airplane | Wi-Fi | 3D | Boundaries] (zero Caution or Confirmed/Unconfirmed pill).
         assertEquals(1, bar.row.childCount)
         assertEquals(bar.primaryPill, bar.row.getChildAt(0))
         assertNull("map_opt_caution must NOT exist on the map bar", bar.row.findViewWithTag("map_opt_caution"))
         assertNull("map_caution_options_pill must NOT exist on the map bar", bar.row.findViewWithTag("map_caution_options_pill"))
 
-        // Primary pill order must be strictly [ Sat | Heat | Airplane | Wi-Fi | 3D ]
-        assertEquals(5, bar.primaryPill.childCount)
+        // Primary pill order must be strictly [ Sat | Heat | Airplane | Wi-Fi | 3D | Boundaries ]
+        assertEquals(6, bar.primaryPill.childCount)
         assertEquals("map_opt_sat", bar.primaryPill.getChildAt(0).tag)
         assertEquals("map_opt_heat", bar.primaryPill.getChildAt(1).tag)
         assertEquals("map_opt_aircraft", bar.primaryPill.getChildAt(2).tag)
         assertEquals("map_opt_detections", bar.primaryPill.getChildAt(3).tag)
         assertEquals("map_opt_3d", bar.primaryPill.getChildAt(4).tag)
+        assertEquals("map_opt_boundaries", bar.primaryPill.getChildAt(5).tag)
         assertEquals("Heat", (bar.primaryPill.getChildAt(1) as TextView).text.toString())
         assertTrue(bar.primaryPill.getChildAt(2) is ImageView)
         assertTrue(bar.primaryPill.getChildAt(3) is ImageView)
         assertEquals("3D", (bar.primaryPill.getChildAt(4) as TextView).text.toString())
+        assertTrue(bar.primaryPill.getChildAt(5) is ImageView)
 
         // Verify zero Confirmed, Unconfirmed, or Caution text views exist anywhere in the row.
         fun collectTexts(v: View, out: MutableList<String>) {

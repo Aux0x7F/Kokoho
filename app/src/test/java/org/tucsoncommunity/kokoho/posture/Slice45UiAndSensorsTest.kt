@@ -509,7 +509,7 @@ class Slice45UiAndSensorsTest {
             KokohoSignatures.setMapTimeWindow(act, KokohoSignatures.MapTimeWindow.HOURS_24)
             org.tucsoncommunity.kokoho.util.Prefs.setCautionLevel(act, org.tucsoncommunity.kokoho.util.Prefs.FlightCautionLevel.ATTENTIVE)
 
-            // 1. Map bar contains ONLY [ Sat | Heat | Airplane | Wi-Fi | 3D ] and ZERO map_opt_caution
+            // 1. Map bar contains ONLY [ Sat | Heat | Airplane | Wi-Fi | 3D | Boundaries ] and ZERO map_opt_caution
             val bar = org.tucsoncommunity.kokoho.ui.MapFragment.buildConsolidatedMapOptionsRow(
                 context = act,
                 capsuleBackground = { android.graphics.drawable.GradientDrawable() },
@@ -517,12 +517,13 @@ class Slice45UiAndSensorsTest {
                 pillTextColor = { if (it) 0xFFFFFFFF.toInt() else 0xFF000000.toInt() }
             )
             assertEquals(1, bar.row.childCount)
-            assertEquals(5, bar.primaryPill.childCount)
+            assertEquals(6, bar.primaryPill.childCount)
             assertEquals("map_opt_sat", bar.primaryPill.getChildAt(0).tag)
             assertEquals("map_opt_heat", bar.primaryPill.getChildAt(1).tag)
             assertEquals("map_opt_aircraft", bar.primaryPill.getChildAt(2).tag)
             assertEquals("map_opt_detections", bar.primaryPill.getChildAt(3).tag)
             assertEquals("map_opt_3d", bar.primaryPill.getChildAt(4).tag)
+            assertEquals("map_opt_boundaries", bar.primaryPill.getChildAt(5).tag)
             assertNull(bar.row.findViewWithTag("map_opt_caution"))
             assertNull(bar.row.findViewWithTag("map_caution_options_pill"))
 

@@ -11,21 +11,23 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- The map's scale, under the status card (moved there in code). -->
+    <!-- The map's scale, pinned at bottom-left directly above the map credit. -->
     <org.tucsoncommunity.kokoho.ui.ScaleBarView
         android:id="@+id/scaleBar"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="8dp" />
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="8dp"
+        android:layout_marginBottom="8dp" />
 
-    <!-- Map data credit (OpenFreeMap, OpenMapTiles, OpenStreetMap), under the scale. -->
+    <!-- Map data credit (OpenFreeMap, OpenMapTiles, OpenStreetMap, USGS), pinned at bottom-left above bottom controls. -->
     <TextView
         android:id="@+id/osmCredit"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
+        android:layout_gravity="bottom|start"
         android:layout_marginStart="10dp"
+        android:layout_marginBottom="8dp"
         android:background="#99FFFFFF"
         android:paddingStart="3dp"
         android:paddingEnd="3dp"

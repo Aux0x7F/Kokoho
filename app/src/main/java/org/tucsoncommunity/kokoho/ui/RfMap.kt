@@ -267,6 +267,35 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val NAV_ROUTES = "rf-nav-routes"; private const val NAV_PLACES = "rf-nav-places"
         private const val NAV_ROUTE_COLOR = "#1A73E8"; private const val NAV_ALT_COLOR = "#7C8DA6"
 
+        // Administrative boundary & parcel overlay sources and layers (rendered strictly beneath tactical layers).
+        internal const val ADMIN_BOUNDARIES_SRC = "kokoho-admin-boundaries"
+        internal const val ADMIN_LABELS_SRC = "kokoho-admin-label-points"
+        internal const val PARCELS_SRC = "kokoho-parcels"
+        internal const val PARCEL_HIGHLIGHT_SRC = "kokoho-parcel-highlight-src"
+        internal const val PARCEL_LABELS_SRC = "kokoho-parcel-labels-src"
+
+        internal const val ADMIN_COUNTY_FILL_LAYER = "kokoho-admin-county-fill"
+        internal const val ADMIN_CITY_FILL_LAYER = "kokoho-admin-city-fill"
+        internal const val ADMIN_BEAT_FILL_LAYER = "kokoho-admin-beat-fill"
+        internal const val ADMIN_LINES_LAYER = "kokoho-admin-lines"
+        internal const val ADMIN_LABELS_LAYER = "kokoho-admin-labels"
+        internal const val PARCEL_LINES_LAYER = "kokoho-parcel-lines"
+        internal const val PARCEL_HIGHLIGHT_LAYER = "kokoho-parcel-highlight"
+        internal const val PARCEL_HIGHLIGHT_LINE_LAYER = "kokoho-parcel-highlight-line"
+        internal const val PARCEL_LABELS_LAYER = "kokoho-parcel-labels"
+
+        internal val ADMIN_BOUNDARY_LAYER_IDS = listOf(
+            ADMIN_COUNTY_FILL_LAYER,
+            ADMIN_CITY_FILL_LAYER,
+            ADMIN_BEAT_FILL_LAYER,
+            ADMIN_LINES_LAYER,
+            ADMIN_LABELS_LAYER,
+            PARCEL_LINES_LAYER,
+            PARCEL_HIGHLIGHT_LAYER,
+            PARCEL_HIGHLIGHT_LINE_LAYER,
+            PARCEL_LABELS_LAYER
+        )
+
         /**
          * North, east, south, west of a box grown by [fraction] on every side, clamped to valid
          * latitudes and longitudes (a view of the whole world would otherwise pass the poles).
@@ -372,6 +401,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 map.setPaint(LABELS, "text-color", ink); map.setPaint(LABELS, "text-halo-color", halo)
                 map.setPaint("$WIGLE-labels", "text-color", ink); map.setPaint("$WIGLE-labels", "text-halo-color", halo)
                 map.setPaint("$ASKED-labels", "text-color", ink); map.setPaint("$ASKED-labels", "text-halo-color", halo)
+                map.setPaint(ADMIN_LABELS_LAYER, "text-color", ink); map.setPaint(ADMIN_LABELS_LAYER, "text-halo-color", halo)
+                map.setPaint(PARCEL_LABELS_LAYER, "text-color", ink); map.setPaint(PARCEL_LABELS_LAYER, "text-halo-color", halo)
+                map.setPaint(PARCEL_LINES_LAYER, "line-color", if (dark) "#94A3B8" else "#475569")
             }
             staticBox = null
             askedDrawn = null
@@ -697,6 +729,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (activeSelection != null) {
             drawSelection(activeSelection)
         }
+        if (Prefs.mapAdminBoundariesEnabled(activity)) {
+            setAdminBoundariesEnabled(true)
+        }
     }
 
     internal fun badgeBitmapCountForTest(): Int = badgeBitmapsById.size
@@ -728,6 +763,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val allSources = LinkedHashSet(sourceJsonCache.keys).apply {
                 addAll(
                     listOf(
+                        ADMIN_BOUNDARIES_SRC, ADMIN_LABELS_SRC, PARCELS_SRC, PARCEL_HIGHLIGHT_SRC, PARCEL_LABELS_SRC,
                         NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES,
                         FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES,
                         CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED,
@@ -929,8 +965,12 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
 
     /** Every layer, as map style JSON (the same on both engines). */
     private fun addLayers(dark: Boolean) {
-        listOf(NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, TRAVEL_CORRIDORS, CONES, CAM_CONES, FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN)
-            .forEach { map.addSource(it) }
+        listOf(
+            ADMIN_BOUNDARIES_SRC, ADMIN_LABELS_SRC, PARCELS_SRC, PARCEL_HIGHLIGHT_SRC, PARCEL_LABELS_SRC,
+            NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, TRAVEL_CORRIDORS, CONES, CAM_CONES, FLIGHT_TRACKS,
+            FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES,
+            WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN
+        ).forEach { map.addSource(it) }
         fun get(k: String) = a("get", k)
         val color = a("to-color", get("color"))
         val flagged = a("==", get("flagged"), true)
@@ -986,7 +1026,176 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     )
                 )
             }
-        (listOf(
+        val adminVis = if (Prefs.mapAdminBoundariesEnabled(activity)) "visible" else "none"
+        val adminColor = a("coalesce", get("color"), "#64748b")
+        val parcelStrokeColor = if (dark) "#94A3B8" else "#475569"
+        val adminAndParcelLayers = listOf(
+            // Administrative boundaries: mutually-exclusive zoom crossfade bands so the sum of
+            // overlapping fill opacities NEVER exceeds 0.50 at any zoom, draped on the map/terrain plane
+            // and inserted strictly BELOW all tactical Kokoho signal, ring, facility, and aircraft layers.
+            // Band 1: County fill (z 4.0..8.8 at 0.50, crossfading out 8.8..9.6 -> 0.0).
+            layer(
+                id = ADMIN_COUNTY_FILL_LAYER,
+                type = "fill",
+                source = ADMIN_BOUNDARIES_SRC,
+                minzoom = 4.0,
+                maxzoom = 9.7,
+                filter = a("==", get("tier"), "county"),
+                layout = o("visibility" to adminVis),
+                paint = o(
+                    "fill-color" to adminColor,
+                    "fill-translate-anchor" to "map",
+                    "fill-opacity" to a("interpolate", a("linear"), a("zoom"), 4.0, 0.50, 8.8, 0.50, 9.6, 0.0)
+                )
+            ),
+            // Band 2: Incorporated City + Tribal fill (crossfading in 8.8..9.6, holding 0.50 to 10.8, fading out 10.8..11.4).
+            layer(
+                id = ADMIN_CITY_FILL_LAYER,
+                type = "fill",
+                source = ADMIN_BOUNDARIES_SRC,
+                minzoom = 8.8,
+                maxzoom = 11.5,
+                filter = a(
+                    "any",
+                    a("all", a("==", get("tier"), "city"), a("==", get("incorporated"), true)),
+                    a("==", get("tier"), "tribal")
+                ),
+                layout = o("visibility" to adminVis),
+                paint = o(
+                    "fill-color" to adminColor,
+                    "fill-translate-anchor" to "map",
+                    "fill-opacity" to a("interpolate", a("linear"), a("zoom"), 8.8, 0.0, 9.6, 0.50, 10.8, 0.50, 11.4, 0.0)
+                )
+            ),
+            // Band 3: Patrol Beat fill (crossfading in 10.8..11.4, holding 0.50 to 12.6, fading out 12.6..14.0 -> 0.0).
+            // Supervisor Districts, Wards, and TPD Divisions use crisp outlines ONLY (never stacked fills).
+            layer(
+                id = ADMIN_BEAT_FILL_LAYER,
+                type = "fill",
+                source = ADMIN_BOUNDARIES_SRC,
+                minzoom = 10.8,
+                maxzoom = 14.1,
+                filter = a("==", get("tier"), "beat"),
+                layout = o("visibility" to adminVis),
+                paint = o(
+                    "fill-color" to adminColor,
+                    "fill-translate-anchor" to "map",
+                    "fill-opacity" to a("interpolate", a("linear"), a("zoom"), 10.8, 0.0, 11.4, 0.50, 12.6, 0.50, 14.0, 0.0)
+                )
+            ),
+            // Crisp colored borders across counties, cities, tribal nations, supervisor districts, wards, TPD divisions, and patrol beats.
+            layer(
+                id = ADMIN_LINES_LAYER,
+                type = "line",
+                source = ADMIN_BOUNDARIES_SRC,
+                minzoom = 4.0,
+                filter = a("!", a("all", a("==", get("tier"), "city"), a("==", get("incorporated"), false))),
+                layout = o("visibility" to adminVis, "line-cap" to "round", "line-join" to "round"),
+                paint = o(
+                    "line-color" to adminColor,
+                    "line-translate-anchor" to "map",
+                    "line-width" to a(
+                        "interpolate", a("linear"), a("zoom"),
+                        4.0, a("match", get("tier"), "county", 2.0, 0.0),
+                        8.8, a("match", get("tier"), "county", 2.2, a("city", "tribal"), 2.0, 0.0),
+                        10.8, a("match", get("tier"), "county", 2.4, a("city", "tribal", "division"), 2.2, a("supervisor", "ward"), 1.5, "beat", 1.4, 0.0),
+                        14.0, a("match", get("tier"), "county", 2.4, a("city", "tribal", "division"), 2.2, a("supervisor", "ward", "beat"), 1.8, 0.0)
+                    ),
+                    "line-opacity" to a(
+                        "interpolate", a("linear"), a("zoom"),
+                        4.0, a("match", get("tier"), "county", 0.88, 0.0),
+                        8.7, a("match", get("tier"), "county", 0.88, 0.0),
+                        8.9, a("match", get("tier"), a("county", "city", "tribal"), 0.90, 0.0),
+                        10.7, a("match", get("tier"), a("county", "city", "tribal"), 0.90, 0.0),
+                        10.9, 0.85,
+                        15.0, 0.72
+                    )
+                )
+            ),
+            // Centered single-point boundary labels (viewport pitch/rotation aligned for tilted orbit camera).
+            layer(
+                id = ADMIN_LABELS_LAYER,
+                type = "symbol",
+                source = ADMIN_LABELS_SRC,
+                minzoom = 5.0,
+                filter = a("!", a("all", a("==", get("tier"), "city"), a("==", get("incorporated"), false))),
+                layout = o(
+                    "visibility" to adminVis,
+                    "text-field" to a("coalesce", get("short_name"), get("name")),
+                    "text-font" to font,
+                    "text-size" to a("interpolate", a("linear"), a("zoom"), 5.0, 11.0, 10.0, 12.0, 13.0, 11.5),
+                    "text-max-width" to 12.0,
+                    "text-pitch-alignment" to "viewport",
+                    "text-rotation-alignment" to "viewport",
+                    "text-optional" to true
+                ),
+                paint = o(
+                    "text-color" to ink,
+                    "text-halo-color" to halo,
+                    "text-halo-width" to 2.0,
+                    "text-opacity" to a(
+                        "interpolate", a("linear"), a("zoom"),
+                        5.0, a("match", get("tier"), "county", 0.92, 0.0),
+                        9.2, a("match", get("tier"), "county", 0.92, a("city", "tribal"), 0.92, 0.0),
+                        10.9, a("match", get("tier"), a("city", "tribal", "division", "beat"), 0.90, a("supervisor", "ward"), 0.75, 0.0),
+                        14.0, a("match", get("tier"), a("beat", "division", "ward"), 0.85, 0.0)
+                    )
+                )
+            ),
+            // Parcel outlines, active center parcel highlight, and APN/address labels at street zoom (z >= 15.0 / 16.5).
+            layer(
+                id = PARCEL_LINES_LAYER,
+                type = "line",
+                source = PARCELS_SRC,
+                minzoom = 15.0,
+                layout = o("visibility" to adminVis),
+                paint = o(
+                    "line-color" to parcelStrokeColor,
+                    "line-translate-anchor" to "map",
+                    "line-width" to a("interpolate", a("linear"), a("zoom"), 15.0, 0.8, 17.0, 1.35),
+                    "line-opacity" to a("interpolate", a("linear"), a("zoom"), 15.0, 0.55, 16.0, 0.80)
+                )
+            ),
+            layer(
+                id = PARCEL_HIGHLIGHT_LAYER,
+                type = "fill",
+                source = PARCEL_HIGHLIGHT_SRC,
+                minzoom = 15.0,
+                layout = o("visibility" to adminVis),
+                paint = o("fill-color" to "#F59E0B", "fill-translate-anchor" to "map", "fill-opacity" to 0.24)
+            ),
+            layer(
+                id = PARCEL_HIGHLIGHT_LINE_LAYER,
+                type = "line",
+                source = PARCEL_HIGHLIGHT_SRC,
+                minzoom = 15.0,
+                layout = o("visibility" to adminVis),
+                paint = o("line-color" to "#F59E0B", "line-translate-anchor" to "map", "line-width" to 2.4, "line-opacity" to 0.95)
+            ),
+            layer(
+                id = PARCEL_LABELS_LAYER,
+                type = "symbol",
+                source = PARCEL_LABELS_SRC,
+                minzoom = 16.5,
+                layout = o(
+                    "visibility" to adminVis,
+                    "text-field" to get("label"),
+                    "text-font" to font,
+                    "text-size" to 10.5,
+                    "text-max-width" to 12.0,
+                    "text-pitch-alignment" to "viewport",
+                    "text-rotation-alignment" to "viewport",
+                    "text-optional" to true
+                ),
+                paint = o(
+                    "text-color" to ink,
+                    "text-halo-color" to halo,
+                    "text-halo-width" to 1.6,
+                    "text-opacity" to 0.88
+                )
+            )
+        )
+        (adminAndParcelLayers + listOf(
             // A route to follow: the other routes offered under it, in grey, then the chosen one with a white edge.
             layer("$NAV_ROUTES-alt", "line", NAV_ROUTES, filter = a("==", get("sel"), false), layout = routeLine,
                 paint = o("line-color" to NAV_ALT_COLOR, "line-width" to 6.0, "line-opacity" to 0.85)),
@@ -1168,6 +1377,63 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         if (sourceJsonCache[source] == json) return
         sourceJsonCache[source] = json
         map.setData(source, json)
+    }
+
+    private fun setRaw(source: String, geoJson: String) {
+        if (sourceJsonCache[source] == geoJson) return
+        sourceJsonCache[source] = geoJson
+        map.setData(source, geoJson)
+    }
+
+    /**
+     * Toggles visibility of all administrative boundary and parcel layers.
+     * Loads the offline `admin_boundaries_az.geojson` asset lazily on first enable.
+     */
+    fun setAdminBoundariesEnabled(enabled: Boolean) {
+        if (!ready()) return
+        if (enabled) {
+            setRaw(ADMIN_BOUNDARIES_SRC, org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.rawGeoJson(activity))
+            setRaw(ADMIN_LABELS_SRC, org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.labelPointsGeoJson(activity))
+        } else {
+            setRaw(PARCELS_SRC, GeoJson.EMPTY)
+            setRaw(PARCEL_HIGHLIGHT_SRC, GeoJson.EMPTY)
+            setRaw(PARCEL_LABELS_SRC, GeoJson.EMPTY)
+        }
+        for (layerId in ADMIN_BOUNDARY_LAYER_IDS) {
+            map.setLayerVisible(layerId, enabled)
+        }
+    }
+
+    /**
+     * Updates the parcel GeoJSON sources for the current viewport when Boundaries are enabled
+     * and camera zoom >= 15.0, highlighting [activeParcel] at the map center.
+     */
+    fun syncParcelLayers(activeParcel: org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.ParcelInfo?) {
+        if (!ready()) return
+        if (!Prefs.mapAdminBoundariesEnabled(activity)) {
+            setRaw(PARCELS_SRC, GeoJson.EMPTY)
+            setRaw(PARCEL_HIGHLIGHT_SRC, GeoJson.EMPTY)
+            setRaw(PARCEL_LABELS_SRC, GeoJson.EMPTY)
+            return
+        }
+        val cam = map.camera
+        if (cam.zoom < org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM) {
+            setRaw(PARCELS_SRC, GeoJson.EMPTY)
+            setRaw(PARCEL_HIGHLIGHT_SRC, GeoJson.EMPTY)
+            setRaw(PARCEL_LABELS_SRC, GeoJson.EMPTY)
+            return
+        }
+        val box = map.visibleBox() ?: return
+        val (polyJson, lblJson, hlJson) = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.buildViewportParcelGeoJson(
+            north = box.north,
+            east = box.east,
+            south = box.south,
+            west = box.west,
+            activeParcel = activeParcel
+        )
+        setRaw(PARCELS_SRC, polyJson)
+        setRaw(PARCEL_LABELS_SRC, lblJson)
+        setRaw(PARCEL_HIGHLIGHT_SRC, hlJson)
     }
 
     /** Devices (and their radius circles, plus any merged-agent honest centroid rings); returns what was drawn. */

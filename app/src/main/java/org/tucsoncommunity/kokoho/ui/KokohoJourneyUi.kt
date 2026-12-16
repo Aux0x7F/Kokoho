@@ -852,6 +852,7 @@ object KokohoJourneyUi {
         BACK_SYNC,
         MAP_VECTOR,
         MAP_SATELLITE,
+        MAP_BOUNDARIES,
         THUMB_UP,
         THUMB_DOWN
     }
@@ -1170,6 +1171,29 @@ object KokohoJourneyUi {
                     canvas.drawPath(outline, paint)
                     canvas.drawLine(x1, yTopHigh, x1, yBotHigh, paint)
                     canvas.drawLine(x2, yTopLow, x2, yBotLow, paint)
+                }
+                VectorIconKind.MAP_BOUNDARIES -> {
+                    val thin = Paint(paint).apply { strokeWidth = 1.85f * density }
+                    val topDiamond = Path().apply {
+                        moveTo(cx, t + h * 0.14f)
+                        lineTo(l + w * 0.88f, t + h * 0.36f)
+                        lineTo(cx, t + h * 0.58f)
+                        lineTo(l + w * 0.12f, t + h * 0.36f)
+                        close()
+                    }
+                    canvas.drawPath(topDiamond, thin)
+                    val midChevron = Path().apply {
+                        moveTo(l + w * 0.14f, t + h * 0.54f)
+                        lineTo(cx, t + h * 0.74f)
+                        lineTo(l + w * 0.86f, t + h * 0.54f)
+                    }
+                    canvas.drawPath(midChevron, thin)
+                    val botChevron = Path().apply {
+                        moveTo(l + w * 0.14f, t + h * 0.69f)
+                        lineTo(cx, t + h * 0.88f)
+                        lineTo(l + w * 0.86f, t + h * 0.69f)
+                    }
+                    canvas.drawPath(botChevron, thin)
                 }
                 VectorIconKind.THUMB_UP -> {
                     val thin = Paint(paint).apply { strokeWidth = 1.9f * density }

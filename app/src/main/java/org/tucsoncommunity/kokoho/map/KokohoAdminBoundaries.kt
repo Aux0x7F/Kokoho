@@ -1,0 +1,726 @@
+package org.tucsoncommunity.kokoho.map
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.tucsoncommunity.kokoho.posture.KokohoHubClient
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.tan
+
+/**
+ * Single-source offline administrative boundary resolver and zoom-15 parcel tile cache for Kokoho Android.
+ *
+ * Loads `assets/admin_boundaries_az.geojson` once (lazy cached in memory) for instant offline
+ * point-in-polygon lookups across Arizona counties, Pima County jurisdictions, tribal nations,
+ * supervisor districts, Tucson council wards, TPD divisions, TPD patrol sectors, and PCSD patrol beats.
+ *
+ * At zoom >= 15.0 when the Boundaries layer is enabled, fetches `z=15` parcel GeoJSON tiles from
+ * Hub `GET /v1/spatial/parcels/15/{x}/{y}` with an in-memory 24-tile LRU cache.
+ */
+object KokohoAdminBoundaries {
+
+    const val ASSET_FILENAME = "admin_boundaries_az.geojson"
+    const val PARCEL_TILE_ZOOM = 15
+    const val PARCEL_MIN_ZOOM = 15.0
+    const val OVERLAY_MIN_ZOOM = 10.5
+    const val MAX_CACHED_PARCEL_TILES = 24
+    private const val MAX_LAT_MERCATOR = 85.05112878
+
+    data class TileCoord(val z: Int, val x: Int, val y: Int)
+
+    data class AdminZone(
+        val tier: String,
+        val kind: String,
+        val code: String,
+        val name: String,
+        val shortName: String,
+        val parent: String,
+        val color: String,
+        val incorporated: Boolean?,
+        val agency: String?,
+        val official: String?,
+        val bbox: DoubleArray,
+        val labelLon: Double,
+        val labelLat: Double,
+        val polygons: List<List<DoubleArray>>
+    ) {
+        val displayName: String get() = shortName.ifBlank { name }
+    }
+
+    data class ParcelInfo(
+        val apn: String,
+        val address: String,
+        val zoning: String,
+        val acres: Double?,
+        val bbox: DoubleArray,
+        val polygons: List<List<DoubleArray>>,
+        val labelLon: Double,
+        val labelLat: Double,
+        val rawFeature: JSONObject
+    ) {
+        fun formatOverlayText(): String {
+            val parts = ArrayList<String>(3)
+            if (apn.isNotBlank()) parts += apn
+            if (address.isNotBlank()) parts += address
+            val base = parts.joinToString(" · ")
+            val zoneTag = zoning.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            return if (base.isNotBlank()) "$base$zoneTag" else zoning
+        }
+
+        fun formatMapLabel(): String {
+            return when {
+                address.isNotBlank() && apn.isNotBlank() -> "$address\n$apn"
+                apn.isNotBlank() -> apn
+                address.isNotBlank() -> address
+                else -> ""
+            }
+        }
+    }
+
+    data class AdminResolution(
+        val county: AdminZone? = null,
+        val city: AdminZone? = null,
+        val tribal: AdminZone? = null,
+        val supervisor: AdminZone? = null,
+        val ward: AdminZone? = null,
+        val division: AdminZone? = null,
+        val beat: AdminZone? = null,
+        val tpdBeat: AdminZone? = null,
+        val pcsdBeat: AdminZone? = null,
+        val parcel: ParcelInfo? = null
+    ) {
+        fun isEmpty(): Boolean =
+            county == null && city == null && tribal == null && supervisor == null &&
+                ward == null && division == null && beat == null && parcel == null
+    }
+
+    internal data class CachedParcelTile(
+        val coord: TileCoord,
+        val parcels: List<ParcelInfo>,
+        val normalizedFeatures: List<JSONObject>,
+        val labelFeatures: List<JSONObject>,
+        val fetchedAtMs: Long
+    )
+
+    private val loadLock = Any()
+    @Volatile
+    private var cachedRawGeoJson: String? = null
+    @Volatile
+    private var cachedLabelPointsGeoJson: String? = null
+    @Volatile
+    private var cachedZones: List<AdminZone>? = null
+
+    private val parcelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val parcelCacheLock = Any()
+    private val parcelTileLru = object : LinkedHashMap<TileCoord, CachedParcelTile>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileCoord, CachedParcelTile>?): Boolean =
+            size > MAX_CACHED_PARCEL_TILES
+    }
+    private val inFlightTiles = ConcurrentHashMap.newKeySet<TileCoord>()
+
+    /**
+     * Loads and caches the raw GeoJSON FeatureCollection from `assets/admin_boundaries_az.geojson`.
+     */
+    fun rawGeoJson(context: Context): String {
+        cachedRawGeoJson?.let { return it }
+        synchronized(loadLock) {
+            cachedRawGeoJson?.let { return it }
+            val raw = runCatching {
+                context.applicationContext.assets.open(ASSET_FILENAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrDefault("""{"type":"FeatureCollection","features":[]}""")
+            cachedRawGeoJson = raw
+            return raw
+        }
+    }
+
+    /**
+     * Loads and caches parsed [AdminZone] polygons from `assets/admin_boundaries_az.geojson`.
+     */
+    fun zones(context: Context): List<AdminZone> {
+        cachedZones?.let { return it }
+        synchronized(loadLock) {
+            cachedZones?.let { return it }
+            val parsed = parseGeoJson(rawGeoJson(context))
+            cachedZones = parsed
+            return parsed
+        }
+    }
+
+    /**
+     * Returns a cached Point FeatureCollection placed at each boundary's `label_lon`/`label_lat`
+     * so MapLibre renders one clean label per county, city, tribal nation, or patrol beat.
+     */
+    fun labelPointsGeoJson(context: Context): String {
+        cachedLabelPointsGeoJson?.let { return it }
+        synchronized(loadLock) {
+            cachedLabelPointsGeoJson?.let { return it }
+            val allZones = zones(context)
+            val features = JSONArray()
+            for (z in allZones) {
+                if (!z.labelLat.isFinite() || !z.labelLon.isFinite()) continue
+                val props = JSONObject()
+                    .put("tier", z.tier)
+                    .put("kind", z.kind)
+                    .put("code", z.code)
+                    .put("name", z.name)
+                    .put("short_name", z.displayName)
+                    .put("color", z.color)
+                if (z.incorporated != null) props.put("incorporated", z.incorporated)
+                if (!z.agency.isNullOrBlank()) props.put("agency", z.agency)
+                val geom = JSONObject()
+                    .put("type", "Point")
+                    .put("coordinates", JSONArray().put(z.labelLon).put(z.labelLat))
+                features.put(
+                    JSONObject()
+                        .put("type", "Feature")
+                        .put("geometry", geom)
+                        .put("properties", props)
+                )
+            }
+            val fc = JSONObject()
+                .put("type", "FeatureCollection")
+                .put("features", features)
+                .toString()
+            cachedLabelPointsGeoJson = fc
+            return fc
+        }
+    }
+
+    /**
+     * Parses a GeoJSON FeatureCollection string into typed [AdminZone] records.
+     */
+    fun parseGeoJson(rawJson: String): List<AdminZone> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val feats = root.optJSONArray("features") ?: return emptyList()
+        val out = ArrayList<AdminZone>(feats.length())
+        for (i in 0 until feats.length()) {
+            val f = feats.optJSONObject(i) ?: continue
+            val geom = f.optJSONObject("geometry") ?: continue
+            val props = f.optJSONObject("properties") ?: continue
+            val polygons = parseGeometryPolygons(geom)
+            if (polygons.isEmpty()) continue
+            val bbox = parseOrComputeBbox(props.optJSONArray("bbox"), polygons)
+            val labelLon = props.optDouble("label_lon", (bbox[0] + bbox[2]) * 0.5)
+            val labelLat = props.optDouble("label_lat", (bbox[1] + bbox[3]) * 0.5)
+            val inc = if (props.has("incorporated") && !props.isNull("incorporated")) {
+                props.optBoolean("incorporated")
+            } else {
+                null
+            }
+            out += AdminZone(
+                tier = props.optString("tier", "").trim().lowercase(),
+                kind = props.optString("kind", "").trim(),
+                code = props.optString("code", "").trim(),
+                name = props.optString("name", "").trim(),
+                shortName = props.optString("short_name", "").trim(),
+                parent = props.optString("parent", "").trim(),
+                color = props.optString("color", "#64748b").trim().ifBlank { "#64748b" },
+                incorporated = inc,
+                agency = props.optString("agency", "").trim().ifBlank { null },
+                official = props.optString("official", "").trim().ifBlank { null },
+                bbox = bbox,
+                labelLon = labelLon,
+                labelLat = labelLat,
+                polygons = polygons
+            )
+        }
+        return out
+    }
+
+    /**
+     * Resolves administrative zones (and cached parcel if loaded) at `(lat, lon)`.
+     */
+    fun resolveAt(
+        context: Context,
+        lat: Double,
+        lon: Double,
+        includeParcel: Boolean = true
+    ): AdminResolution {
+        val parcel = if (includeParcel) resolveCachedParcelAt(lat, lon) else null
+        return resolveAt(zones(context), lat, lon, parcel)
+    }
+
+    /**
+     * Pure deterministic point-in-polygon resolution across [zones] at `(lat, lon)`.
+     *
+     * Precedence rules:
+     *  - `city`: incorporated municipalities take priority over unincorporated county fallback.
+     *  - `beat`: city police (TPD) patrol sectors take priority over overlapping county sheriff (PCSD) beats,
+     *    while preserving both `tpdBeat` and `pcsdBeat`.
+     */
+    fun resolveAt(
+        zones: List<AdminZone>,
+        lat: Double,
+        lon: Double,
+        parcel: ParcelInfo? = null
+    ): AdminResolution {
+        if (!lat.isFinite() || !lon.isFinite()) return AdminResolution(parcel = parcel)
+        var county: AdminZone? = null
+        var incorporatedCity: AdminZone? = null
+        var unincorporatedCity: AdminZone? = null
+        var tribal: AdminZone? = null
+        var supervisor: AdminZone? = null
+        var ward: AdminZone? = null
+        var division: AdminZone? = null
+        var tpdBeat: AdminZone? = null
+        var pcsdBeat: AdminZone? = null
+        var otherBeat: AdminZone? = null
+
+        for (z in zones) {
+            if (!bboxContains(z.bbox, lon, lat)) continue
+            if (!pointInPolygons(lon, lat, z.polygons)) continue
+            when (z.tier) {
+                "county" -> if (county == null) county = z
+                "city" -> {
+                    if (z.incorporated == true) {
+                        if (incorporatedCity == null) incorporatedCity = z
+                    } else {
+                        if (unincorporatedCity == null) unincorporatedCity = z
+                    }
+                }
+                "tribal" -> if (tribal == null) tribal = z
+                "supervisor" -> if (supervisor == null) supervisor = z
+                "ward" -> if (ward == null) ward = z
+                "division" -> if (division == null) division = z
+                "beat" -> {
+                    when (z.agency?.uppercase()) {
+                        "CITY_POLICE" -> if (tpdBeat == null) tpdBeat = z
+                        "COUNTY_SHERIFF" -> if (pcsdBeat == null) pcsdBeat = z
+                        else -> if (otherBeat == null) otherBeat = z
+                    }
+                }
+            }
+        }
+        val effectiveCity = incorporatedCity ?: unincorporatedCity
+        val effectiveBeat = tpdBeat ?: pcsdBeat ?: otherBeat
+        return AdminResolution(
+            county = county,
+            city = effectiveCity,
+            tribal = tribal,
+            supervisor = supervisor,
+            ward = ward,
+            division = division,
+            beat = effectiveBeat,
+            tpdBeat = tpdBeat,
+            pcsdBeat = pcsdBeat,
+            parcel = parcel
+        )
+    }
+
+    // ---- Slippy Tile Math (z = 15) ---------------------------------------------------------------
+
+    /**
+     * Converts WGS84 `(lat, lon)` to Web Mercator slippy tile coordinates `(z, x, y)`.
+     */
+    fun latLonToTile(lat: Double, lon: Double, z: Int = PARCEL_TILE_ZOOM): TileCoord {
+        val clampedLat = lat.coerceIn(-MAX_LAT_MERCATOR, MAX_LAT_MERCATOR)
+        val clampedLon = lon.coerceIn(-180.0, 180.0)
+        val n = (1 shl z).toDouble()
+        val x = floor((clampedLon + 180.0) / 360.0 * n).toInt().coerceIn(0, (1 shl z) - 1)
+        val latRad = Math.toRadians(clampedLat)
+        val mercY = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) * 0.5 * n
+        val y = floor(mercY).toInt().coerceIn(0, (1 shl z) - 1)
+        return TileCoord(z, x, y)
+    }
+
+    /**
+     * Computes the `z=15` slippy tiles intersecting `[south..north, west..east]`, prioritized closest
+     * to the viewport center and capped at [maxTiles] so panning never floods the Hub.
+     */
+    fun tilesForBounds(
+        north: Double,
+        east: Double,
+        south: Double,
+        west: Double,
+        z: Int = PARCEL_TILE_ZOOM,
+        maxTiles: Int = 9
+    ): List<TileCoord> {
+        val nw = latLonToTile(north, west, z)
+        val se = latLonToTile(south, east, z)
+        val minX = minOf(nw.x, se.x)
+        val maxX = maxOf(nw.x, se.x)
+        val minY = minOf(nw.y, se.y)
+        val maxY = maxOf(nw.y, se.y)
+        val center = latLonToTile((north + south) * 0.5, (east + west) * 0.5, z)
+        val all = ArrayList<TileCoord>(((maxX - minX + 1) * (maxY - minY + 1)).coerceAtMost(64))
+        for (tx in minX..maxX) {
+            for (ty in minY..maxY) {
+                all += TileCoord(z, tx, ty)
+                if (all.size >= 64) break
+            }
+            if (all.size >= 64) break
+        }
+        return all
+            .sortedBy { t ->
+                val dx = t.x - center.x
+                val dy = t.y - center.y
+                dx * dx + dy * dy
+            }
+            .take(maxTiles.coerceAtLeast(1))
+    }
+
+    // ---- Parcel Tile Fetch & LRU Cache -----------------------------------------------------------
+
+    /**
+     * Ensures parcel tiles covering the visible viewport at `z=15` are fetched from Hub
+     * (`GET /v1/spatial/parcels/15/{x}/{y}`) and cached in memory (LRU up to 24 tiles).
+     * Invokes [onTilesReady] on the Main dispatcher whenever new tiles finish loading.
+     */
+    fun requestParcelTilesForViewport(
+        context: Context,
+        north: Double,
+        east: Double,
+        south: Double,
+        west: Double,
+        zoom: Double,
+        onTilesReady: () -> Unit
+    ) {
+        if (zoom < PARCEL_MIN_ZOOM) return
+        val app = context.applicationContext ?: context
+        val needed = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 9)
+        val missing = ArrayList<TileCoord>()
+        synchronized(parcelCacheLock) {
+            for (t in needed) {
+                val cached = parcelTileLru[t]
+                if (cached == null && inFlightTiles.add(t)) {
+                    missing += t
+                }
+            }
+        }
+        if (missing.isEmpty()) return
+
+        parcelScope.launch {
+            var anyLoaded = false
+            for (coord in missing) {
+                try {
+                    val path = "/v1/spatial/parcels/${coord.z}/${coord.x}/${coord.y}"
+                    val resp = KokohoHubClient.executePublicOrEnvelopedGet(app, path)
+                    if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+                        val tile = parseParcelTile(coord, resp.body)
+                        synchronized(parcelCacheLock) {
+                            parcelTileLru[coord] = tile
+                        }
+                        anyLoaded = true
+                    } else if (resp != null && resp.code == 404) {
+                        // Cache empty tile briefly so out-of-coverage areas do not hammer Hub on every pan.
+                        synchronized(parcelCacheLock) {
+                            parcelTileLru[coord] = CachedParcelTile(coord, emptyList(), emptyList(), emptyList(), System.currentTimeMillis())
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Best-effort network fetch; keep map responsive offline.
+                } finally {
+                    inFlightTiles.remove(coord)
+                }
+            }
+            if (anyLoaded) {
+                withContext(Dispatchers.Main) {
+                    onTilesReady()
+                }
+            }
+        }
+    }
+
+    /**
+     * Parses a parcel GeoJSON FeatureCollection returned by `/v1/spatial/parcels/15/{x}/{y}`.
+     */
+    internal fun parseParcelTile(coord: TileCoord, rawJson: String): CachedParcelTile {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull()
+        val feats = root?.optJSONArray("features")
+        if (feats == null || feats.length() == 0) {
+            return CachedParcelTile(coord, emptyList(), emptyList(), emptyList(), System.currentTimeMillis())
+        }
+        val parcels = ArrayList<ParcelInfo>(feats.length())
+        val normalizedFeatures = ArrayList<JSONObject>(feats.length())
+        val labelFeatures = ArrayList<JSONObject>(feats.length())
+
+        for (i in 0 until feats.length()) {
+            val f = feats.optJSONObject(i) ?: continue
+            val geom = f.optJSONObject("geometry") ?: continue
+            val props = f.optJSONObject("properties") ?: JSONObject()
+            val polygons = parseGeometryPolygons(geom)
+            if (polygons.isEmpty()) continue
+            val bbox = parseOrComputeBbox(props.optJSONArray("bbox"), polygons)
+            val labelLon = props.optDouble("label_lon", (bbox[0] + bbox[2]) * 0.5)
+            val labelLat = props.optDouble("label_lat", (bbox[1] + bbox[3]) * 0.5)
+
+            val apn = firstNonBlank(props, "apn", "APN", "parcel", "PARCEL", "parcel_id")
+            val address = firstNonBlank(props, "address", "ADDRESS", "addr", "ADDR", "site_address", "situs")
+            val zoning = firstNonBlank(props, "zoning", "ZONING", "zone", "ZONE", "zone_code")
+            val acres = firstFiniteDouble(props, "acres", "ACRES", "area_acres", "gis_acres")
+
+            val normProps = JSONObject()
+                .put("apn", apn)
+                .put("address", address)
+                .put("zoning", zoning)
+            if (acres != null) normProps.put("acres", acres)
+
+            val normFeat = JSONObject()
+                .put("type", "Feature")
+                .put("geometry", geom)
+                .put("properties", normProps)
+
+            val info = ParcelInfo(
+                apn = apn,
+                address = address,
+                zoning = zoning,
+                acres = acres,
+                bbox = bbox,
+                polygons = polygons,
+                labelLon = labelLon,
+                labelLat = labelLat,
+                rawFeature = normFeat
+            )
+            parcels += info
+            normalizedFeatures += normFeat
+
+            val mapLabel = info.formatMapLabel()
+            if (mapLabel.isNotBlank() && labelLat.isFinite() && labelLon.isFinite()) {
+                val lblProps = JSONObject()
+                    .put("apn", apn)
+                    .put("address", address)
+                    .put("label", mapLabel)
+                val lblGeom = JSONObject()
+                    .put("type", "Point")
+                    .put("coordinates", JSONArray().put(labelLon).put(labelLat))
+                labelFeatures += JSONObject()
+                    .put("type", "Feature")
+                    .put("geometry", lblGeom)
+                    .put("properties", lblProps)
+            }
+        }
+        return CachedParcelTile(coord, parcels, normalizedFeatures, labelFeatures, System.currentTimeMillis())
+    }
+
+    /**
+     * Resolves the cached parcel containing `(lat, lon)` from already-loaded `z=15` tiles.
+     */
+    fun resolveCachedParcelAt(lat: Double, lon: Double): ParcelInfo? {
+        if (!lat.isFinite() || !lon.isFinite()) return null
+        val coord = latLonToTile(lat, lon, PARCEL_TILE_ZOOM)
+        val candidates = synchronized(parcelCacheLock) {
+            val primary = parcelTileLru[coord]?.parcels
+            if (!primary.isNullOrEmpty()) {
+                ArrayList(primary)
+            } else {
+                // Check neighboring cached tiles in case a parcel crosses a tile boundary.
+                val out = ArrayList<ParcelInfo>()
+                for (dx in -1..1) {
+                    for (dy in -1..1) {
+                        val c = TileCoord(PARCEL_TILE_ZOOM, coord.x + dx, coord.y + dy)
+                        parcelTileLru[c]?.parcels?.let { out.addAll(it) }
+                    }
+                }
+                out
+            }
+        }
+        for (p in candidates) {
+            if (!bboxContains(p.bbox, lon, lat)) continue
+            if (pointInPolygons(lon, lat, p.polygons)) return p
+        }
+        return null
+    }
+
+    /**
+     * Builds the combined GeoJSON FeatureCollection strings `(polygonsJson, labelsJson, highlightJson)`
+     * for the cached `z=15` tiles covering the viewport plus optional highlighted center parcel.
+     */
+    fun buildViewportParcelGeoJson(
+        north: Double,
+        east: Double,
+        south: Double,
+        west: Double,
+        activeParcel: ParcelInfo?
+    ): Triple<String, String, String> {
+        val coords = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 9)
+        val polyArr = JSONArray()
+        val lblArr = JSONArray()
+        val seenKeys = HashSet<String>()
+        synchronized(parcelCacheLock) {
+            for (c in coords) {
+                val tile = parcelTileLru[c] ?: continue
+                for (i in tile.normalizedFeatures.indices) {
+                    val f = tile.normalizedFeatures[i]
+                    val apn = f.optJSONObject("properties")?.optString("apn", "").orEmpty()
+                    val dedupeKey = if (apn.isNotBlank()) apn else "${c.x}:${c.y}:$i"
+                    if (seenKeys.add(dedupeKey)) {
+                        polyArr.put(f)
+                    }
+                }
+                for (lf in tile.labelFeatures) {
+                    lblArr.put(lf)
+                }
+            }
+        }
+        val polyJson = JSONObject().put("type", "FeatureCollection").put("features", polyArr).toString()
+        val lblJson = JSONObject().put("type", "FeatureCollection").put("features", lblArr).toString()
+        val hlArr = JSONArray()
+        if (activeParcel != null) {
+            hlArr.put(activeParcel.rawFeature)
+        }
+        val hlJson = JSONObject().put("type", "FeatureCollection").put("features", hlArr).toString()
+        return Triple(polyJson, lblJson, hlJson)
+    }
+
+    internal fun putParcelTileForTest(coord: TileCoord, rawJson: String) {
+        val tile = parseParcelTile(coord, rawJson)
+        synchronized(parcelCacheLock) {
+            parcelTileLru[coord] = tile
+        }
+    }
+
+    internal fun cachedParcelTileCount(): Int = synchronized(parcelCacheLock) { parcelTileLru.size }
+
+    internal fun clearParcelCacheForTest() {
+        synchronized(parcelCacheLock) {
+            parcelTileLru.clear()
+        }
+        inFlightTiles.clear()
+    }
+
+    // ---- Geometry & Ray-Casting Helpers ----------------------------------------------------------
+
+    private fun parseGeometryPolygons(geom: JSONObject): List<List<DoubleArray>> {
+        val type = geom.optString("type", "")
+        val coords = geom.optJSONArray("coordinates") ?: return emptyList()
+        return when (type) {
+            "Polygon" -> {
+                val rings = parsePolygonRings(coords)
+                if (rings.isNotEmpty()) listOf(rings) else emptyList()
+            }
+            "MultiPolygon" -> {
+                val polys = ArrayList<List<DoubleArray>>(coords.length())
+                for (p in 0 until coords.length()) {
+                    val polyArr = coords.optJSONArray(p) ?: continue
+                    val rings = parsePolygonRings(polyArr)
+                    if (rings.isNotEmpty()) polys += rings
+                }
+                polys
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun parsePolygonRings(polyCoords: JSONArray): List<DoubleArray> {
+        val rings = ArrayList<DoubleArray>(polyCoords.length())
+        for (r in 0 until polyCoords.length()) {
+            val ringArr = polyCoords.optJSONArray(r) ?: continue
+            val n = ringArr.length()
+            if (n < 3) continue
+            val packed = DoubleArray(n * 2)
+            var count = 0
+            for (k in 0 until n) {
+                val pt = ringArr.optJSONArray(k) ?: continue
+                if (pt.length() < 2) continue
+                packed[count * 2] = pt.optDouble(0, Double.NaN)
+                packed[count * 2 + 1] = pt.optDouble(1, Double.NaN)
+                if (packed[count * 2].isFinite() && packed[count * 2 + 1].isFinite()) {
+                    count++
+                }
+            }
+            if (count >= 3) {
+                rings += if (count == n) packed else packed.copyOf(count * 2)
+            }
+        }
+        return rings
+    }
+
+    private fun parseOrComputeBbox(bboxArr: JSONArray?, polygons: List<List<DoubleArray>>): DoubleArray {
+        if (bboxArr != null && bboxArr.length() >= 4) {
+            val minLon = bboxArr.optDouble(0, Double.NaN)
+            val minLat = bboxArr.optDouble(1, Double.NaN)
+            val maxLon = bboxArr.optDouble(2, Double.NaN)
+            val maxLat = bboxArr.optDouble(3, Double.NaN)
+            if (minLon.isFinite() && minLat.isFinite() && maxLon.isFinite() && maxLat.isFinite()) {
+                return doubleArrayOf(minLon, minLat, maxLon, maxLat)
+            }
+        }
+        var minLon = Double.POSITIVE_INFINITY
+        var minLat = Double.POSITIVE_INFINITY
+        var maxLon = Double.NEGATIVE_INFINITY
+        var maxLat = Double.NEGATIVE_INFINITY
+        for (poly in polygons) {
+            val outer = poly.firstOrNull() ?: continue
+            var i = 0
+            while (i + 1 < outer.size) {
+                val lon = outer[i]
+                val lat = outer[i + 1]
+                if (lon < minLon) minLon = lon
+                if (lon > maxLon) maxLon = lon
+                if (lat < minLat) minLat = lat
+                if (lat > maxLat) maxLat = lat
+                i += 2
+            }
+        }
+        return doubleArrayOf(minLon, minLat, maxLon, maxLat)
+    }
+
+    private fun bboxContains(bbox: DoubleArray, lon: Double, lat: Double): Boolean =
+        lon >= bbox[0] && lon <= bbox[2] && lat >= bbox[1] && lat <= bbox[3]
+
+    private fun pointInPolygons(lon: Double, lat: Double, polygons: List<List<DoubleArray>>): Boolean {
+        for (poly in polygons) {
+            if (poly.isEmpty()) continue
+            if (!pointInRing(lon, lat, poly[0])) continue
+            var inHole = false
+            for (h in 1 until poly.size) {
+                if (pointInRing(lon, lat, poly[h])) {
+                    inHole = true
+                    break
+                }
+            }
+            if (!inHole) return true
+        }
+        return false
+    }
+
+    private fun pointInRing(lon: Double, lat: Double, ring: DoubleArray): Boolean {
+        val count = ring.size / 2
+        if (count < 3) return false
+        var inside = false
+        var j = count - 1
+        for (i in 0 until count) {
+            val xi = ring[i * 2]
+            val yi = ring[i * 2 + 1]
+            val xj = ring[j * 2]
+            val yj = ring[j * 2 + 1]
+            if ((yi > lat) != (yj > lat)) {
+                val intersectLon = (xj - xi) * (lat - yi) / (yj - yi) + xi
+                if (lon < intersectLon) {
+                    inside = !inside
+                }
+            }
+            j = i
+        }
+        return inside
+    }
+
+    private fun firstNonBlank(obj: JSONObject, vararg keys: String): String {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val s = obj.optString(k, "").trim()
+                if (s.isNotBlank() && !s.equals("null", ignoreCase = true)) return s
+            }
+        }
+        return ""
+    }
+
+    private fun firstFiniteDouble(obj: JSONObject, vararg keys: String): Double? {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val v = obj.optDouble(k, Double.NaN)
+                if (v.isFinite()) return v
+            }
+        }
+        return null
+    }
+}

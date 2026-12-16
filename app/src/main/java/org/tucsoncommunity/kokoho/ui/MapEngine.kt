@@ -118,8 +118,12 @@ internal interface MapEngine {
         follow(mode, topPaddingPx, tilt ?: 0.0, zoom, ms)
     /** You panned away: the map stopped following. */
     var onFollowDismissed: (() -> Unit)?
-    /** Where the provider's logo and info button go: their top edge, at the start or (with [atEnd]) the end. */
+    /** Where the provider's logo and info button go: their edge offset, at the start or (with [atEnd]) the end. */
     fun placeBranding(topPx: Int, atEnd: Boolean = false)
+    /** Places provider branding anchored to the bottom edge when [bottom] is true. */
+    fun placeBranding(edgePx: Int, atEnd: Boolean = false, bottom: Boolean) {
+        placeBranding(edgePx, atEnd)
+    }
     /** The room the logo and info button take, in dp (width from the edge, height); none for a provider without them. */
     val brandingDp: Pair<Float, Float> get() = 0f to 0f
 

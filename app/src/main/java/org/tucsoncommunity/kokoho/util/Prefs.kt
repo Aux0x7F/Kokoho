@@ -941,6 +941,10 @@ object Prefs {
     fun mapSatellite(context: Context): Boolean = bool(context, "map_satellite", false)
     fun setMapSatellite(context: Context, value: Boolean) = setBool(context, "map_satellite", value)
 
+    /** Administrative, district, patrol beat, and parcel boundary overlays on the map (default off). */
+    fun mapAdminBoundariesEnabled(context: Context): Boolean = bool(context, "map_admin_boundaries", false)
+    fun setMapAdminBoundariesEnabled(context: Context, value: Boolean) = setBool(context, "map_admin_boundaries", value)
+
     const val THEME_SYSTEM = "system"
     const val THEME_DAY_NIGHT = "day_night"
     const val THEME_LIGHT = "light"
