@@ -600,6 +600,17 @@ object KokohoSnapshotPublisher {
                     ageMs <= monitorWindowMs -> KokohoSignatures.capMonitorPostureByAge(t.posture, ageMs)
                     else -> PostureColor.YELLOW
                 }
+                val effUncertM = if (isStandaloneOp) 15 else t.uncertaintyRadiusM
+                val suppressLiveDrift = witness != null ||
+                    t.hasWitnessReportEvidence ||
+                    isFac ||
+                    isStandaloneOp ||
+                    effectiveIsAircraft ||
+                    t.isDrone ||
+                    t.isPinpointed ||
+                    t.spatialResolution == SpatialResolution.PINPOINT ||
+                    (isConfirmedEntity && t.isWitnessOrConfirmedPin) ||
+                    ageMs > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
                 val updatedBase = t.copy(
                     agency = effectiveAgency,
                     label = highestOrderTitle,
@@ -608,7 +619,7 @@ object KokohoSnapshotPublisher {
                     classificationConfidence = if (isConfirmedEntity) 100 else t.classificationConfidence,
                     epistemicStatus = if (isConfirmedEntity) "CONFIRMED" else t.epistemicStatus,
                     recurrenceSummary = cleanedSummary,
-                    uncertaintyRadiusM = if (isStandaloneOp) 15 else t.uncertaintyRadiusM,
+                    uncertaintyRadiusM = effUncertM,
                     isPinpointed = if (isStandaloneOp) true else t.isPinpointed,
                     isAircraft = effectiveIsAircraft,
                     shouldPersistLedger = if (effectiveIsAircraft) false else t.shouldPersistLedger,
@@ -617,7 +628,9 @@ object KokohoSnapshotPublisher {
                         isFac -> "FACILITY"
                         effectiveIsAircraft -> "AIRCRAFT"
                         else -> t.whatCode
-                    }
+                    },
+                    minUncertaintyRadiusM = if (isStandaloneOp) null else t.minUncertaintyRadiusM?.coerceIn(1, effUncertM),
+                    liveDriftRadiusM = if (suppressLiveDrift) null else t.liveDriftRadiusM
                 )
                 val fallbackCard = buildFallbackDerivedCard(context, updatedBase)
                 val existingCard = updatedBase.derivedCard
@@ -701,7 +714,10 @@ object KokohoSnapshotPublisher {
                     baseRadiusM = t.uncertaintyRadiusM,
                     isPinpointed = t.isPinpointed
                 )
-                t.copy(uncertaintyRadiusM = projectedRadiusM)
+                t.copy(
+                    uncertaintyRadiusM = projectedRadiusM,
+                    liveDriftRadiusM = if (t.isEligibleForLiveDriftRing(nowMs, projectedRadiusM)) t.liveDriftRadiusM else null
+                )
             }
             .sortedWith(
                 compareBy<EvaluatedThreat> { it.agency.priorityRank }

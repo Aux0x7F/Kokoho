@@ -399,10 +399,10 @@ class Slice45UiAndSensorsTest {
             threatLevel = 4
         )
 
-        // 1. Two co-located OBSERVER_RING threats at zoom 16.5: showDot MUST be false and NO 7m radial split!
+        // 1. Two co-located OBSERVER_RING threats at zoom 16.5: stack as one combined ring with showDot == false and NO radial split.
         val ring1 = threat("ring-1", SpatialResolution.OBSERVER_RING, lat = 32.2226, lon = -110.9747)
         val ring2 = threat("ring-2", SpatialResolution.OBSERVER_RING, what = "AGENT", lat = 32.2226, lon = -110.9747)
-        // 2. Co-located SHIFTED_AREA *Agent* and *Vehicle* at zoom 16.5: both showDot == true and split apart!
+        // 2. Co-located SHIFTED_AREA *Agent* and *Vehicle* at zoom 16.5: stack as one combined puck with showDot == true and NO radial split.
         val vehShifted = threat("veh-shifted", SpatialResolution.SHIFTED_AREA, what = "EQUIPPED_VEHICLE", lat = 32.2300, lon = -110.9747)
         val agtShifted = threat("agt-shifted", SpatialResolution.SHIFTED_AREA, what = "AGENT", lat = 32.2300, lon = -110.9747)
         // 3. PINPOINT threat: showDot == true and radiusM == null
@@ -426,20 +426,28 @@ class Slice45UiAndSensorsTest {
         )
 
         val pins = rfMap.drawLive(emptyList(), precomputedSnap = snap)
-        val ringPin1 = pins.first { it.mac == "kokoho:ring-1" }
-        val ringPin2 = pins.first { it.mac == "kokoho:ring-2" }
-        assertFalse("OBSERVER_RING must NEVER draw center dot even at zoom 16.5", ringPin1.showDot)
-        assertFalse("OBSERVER_RING agent must NEVER draw center dot even at zoom 16.5", ringPin2.showDot)
-        assertNotNull("OBSERVER_RING must keep translucent radius", ringPin1.radiusM)
-        assertEquals("OBSERVER_RING must NEVER be radially split", 32.2226, ringPin1.lat, 1e-6)
-        assertEquals("OBSERVER_RING must NEVER be radially split", 32.2226, ringPin2.lat, 1e-6)
+        val ringPin = pins.single { pinItem ->
+            pinItem.groupMembers.any { it.uuid == "ring-1" } || pinItem.mac == "kokoho:ring-1"
+        }
+        assertFalse("OBSERVER_RING must NEVER draw center dot even at zoom 16.5", ringPin.showDot)
+        assertNotNull("OBSERVER_RING must keep translucent radius", ringPin.radiusM)
+        assertEquals("OBSERVER_RING must NEVER be radially split", 32.2226, ringPin.lat, 1e-6)
+        assertEquals(
+            "Co-located OBSERVER_RING hits must stack into one puck with all members selectable",
+            setOf("ring-1", "ring-2"),
+            ringPin.groupMembers.map { it.uuid }.toSet()
+        )
 
-        val vehPin = pins.first { it.mac == "kokoho:veh-shifted" }
-        val agtPin = pins.first { it.mac == "kokoho:agt-shifted" }
-        assertTrue("SHIFTED_AREA vehicle must draw center puck", vehPin.showDot)
-        assertTrue("SHIFTED_AREA agent must draw center puck", agtPin.showDot)
-        val splitDistM = DeviceRegistry.metersBetween(vehPin.lat, vehPin.lon, agtPin.lat, agtPin.lon)
-        assertTrue("Co-located resolved Agent and Vehicle must radially split apart, got $splitDistM m", splitDistM >= 10.0)
+        val shiftedPin = pins.single { pinItem ->
+            pinItem.groupMembers.any { it.uuid == "veh-shifted" } || pinItem.mac == "kokoho:veh-shifted"
+        }
+        assertTrue("SHIFTED_AREA stacked puck must draw center puck", shiftedPin.showDot)
+        assertEquals("Co-located SHIFTED_AREA hits must stay stacked at exact spot (no radial split)", 32.2300, shiftedPin.lat, 1e-6)
+        assertEquals(
+            "Co-located SHIFTED_AREA Agent and Vehicle must stack into one puck with selection list",
+            setOf("veh-shifted", "agt-shifted"),
+            shiftedPin.groupMembers.map { it.uuid }.toSet()
+        )
 
         val pinpointPin = pins.first { it.mac == "kokoho:pin-1" }
         assertTrue("PINPOINT must draw crisp puck", pinpointPin.showDot)

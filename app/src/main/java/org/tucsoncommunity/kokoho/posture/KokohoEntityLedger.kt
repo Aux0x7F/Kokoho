@@ -738,7 +738,24 @@ object KokohoEntityLedger {
             if (threat.whatCode.equals("FACILITY", ignoreCase = true) && threat.isIntelligenceOnly) {
                 return threat
             }
-            return if (directPrev.updatedAtMs > threat.updatedAtMs) directPrev else threat
+            if (directPrev.updatedAtMs > threat.updatedAtMs) return directPrev
+            val mergedMinUncertM = KokohoEntityReconciler.reconcileMinUncertaintyRadiusM(
+                prevLat = directPrev.lat,
+                prevLon = directPrev.lon,
+                prevUpdatedAtMs = directPrev.updatedAtMs,
+                prevMinM = directPrev.minUncertaintyRadiusM,
+                prevUncertaintyM = directPrev.uncertaintyRadiusM,
+                newLat = threat.lat,
+                newLon = threat.lon,
+                newUpdatedAtMs = threat.updatedAtMs,
+                incomingMinM = threat.minUncertaintyRadiusM,
+                currentUncertaintyM = threat.uncertaintyRadiusM
+            )
+            return if (mergedMinUncertM != threat.minUncertaintyRadiusM) {
+                threat.copy(minUncertaintyRadiusM = mergedMinUncertM)
+            } else {
+                threat
+            }
         }
         val incomingWitness = extractCanonicalWitnessKeys(threat)
         val incomingDroneKeys = extractCanonicalDroneKeys(threat)

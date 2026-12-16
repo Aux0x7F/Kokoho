@@ -432,6 +432,8 @@ object KokohoHubClient {
         val lat: Double = 0.0,
         val lon: Double = 0.0,
         @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double = 500.0,
+        @SerializedName("min_uncertainty_radius_m") val minUncertaintyRadiusM: Double? = null,
+        @SerializedName("live_drift_radius_m") val liveDriftRadiusM: Double? = null,
         @SerializedName("altitude_m") val altitudeM: Double? = null,
         @SerializedName("h3_res8") val h3Res8: Long = 0L,
         @SerializedName("bearing_deg") val bearingDeg: Double? = null,
@@ -494,7 +496,9 @@ object KokohoHubClient {
         @SerializedName("role_noun") val roleNoun: String? = null,
         @SerializedName("epistemic_tier") val epistemicTier: String? = null,
         @SerializedName("epistemic_badge") val epistemicBadge: String? = null,
-        @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord> = emptyList()
+        @SerializedName("gallery_photos") val galleryPhotos: List<GalleryPhotoRecord> = emptyList(),
+        @SerializedName("min_uncertainty_radius_m") val minUncertaintyRadiusM: Double? = null,
+        @SerializedName("live_drift_radius_m") val liveDriftRadiusM: Double? = null
     )
 
     private data class RemoteTrendEntity(
@@ -508,6 +512,8 @@ object KokohoHubClient {
         @SerializedName("estimated_lat") val estimatedLat: Double = 32.2226,
         @SerializedName("estimated_lon") val estimatedLon: Double = -110.9747,
         @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double = 350.0,
+        @SerializedName("min_uncertainty_radius_m") val minUncertaintyRadiusM: Double? = null,
+        @SerializedName("live_drift_radius_m") val liveDriftRadiusM: Double? = null,
         @SerializedName("corroboration_count") val corroborationCount: Int = 1,
         @SerializedName("external_observer_count") val externalObserverCount: Int? = null,
         @SerializedName("observer_count") val observerCount: Int? = null,
@@ -624,7 +630,9 @@ object KokohoHubClient {
         val displayTitle: String? = null,
         val roleNoun: String? = null,
         val epistemicTier: String? = null,
-        val epistemicBadge: String? = null
+        val epistemicBadge: String? = null,
+        val minUncertaintyRadiusM: Double? = null,
+        val liveDriftRadiusM: Double? = null
     )
 
     @Volatile private var latestTrendsTracks: List<RemoteFlightTrack> = emptyList()
@@ -1084,9 +1092,34 @@ object KokohoHubClient {
             ?.filter { it.dedupKey().isNotEmpty() }
             ?: emptyList()
         val normEpistemic = EpistemicBadgeFormatter.normalizeStatus(raw.epistemicStatus)
+        val rawUncertM = raw.location.uncertaintyRadiusM.takeIf { it.isFinite() && it > 0.0 }
+        val resolvedMinUncert = (raw.minUncertaintyRadiusM ?: raw.location.minUncertaintyRadiusM)
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.let { m -> if (rawUncertM != null) minOf(m, rawUncertM) else m }
+        val isWitnessRemote = normSources.any {
+            it.kind.equals("WITNESS_REPORT", ignoreCase = true) ||
+                it.facetKey.startsWith("witness:", ignoreCase = true)
+        } || (normEpistemic.equals("CONFIRMED", ignoreCase = true) && (
+            normRes == SpatialResolution.PINPOINT ||
+                normSources.none { ev ->
+                    val fk = ev.facetKey.lowercase()
+                    fk.startsWith("hw:") || fk.startsWith("rf:") || fk.startsWith("ble:") || fk.startsWith("wifi:")
+                }
+            ))
+        val isFacilityRemote = raw.whatCode.equals("FACILITY", ignoreCase = true) ||
+            raw.derivedCard?.subjectKindHint.equals("FACILITY", ignoreCase = true)
+        val resolvedLiveDrift = if (isWitnessRemote || isFacilityRemote) {
+            null
+        } else {
+            (raw.liveDriftRadiusM ?: raw.location.liveDriftRadiusM)?.takeIf { it.isFinite() && it > 0.0 }
+        }
         return raw.copy(
             uuid = normUuid,
             trackUuid = normTrack,
+            location = raw.location.copy(
+                minUncertaintyRadiusM = resolvedMinUncert,
+                liveDriftRadiusM = resolvedLiveDrift
+            ),
             classification = raw.classification.copy(evidenceSources = normSources),
             spatialResolution = normRes,
             threatLevel = normThreat,
@@ -1095,7 +1128,9 @@ object KokohoHubClient {
             speedMps = resolvedSpeed,
             isCombGrid = resolvedCombGrid,
             epistemicStatus = normEpistemic,
-            galleryPhotos = normGallery
+            galleryPhotos = normGallery,
+            minUncertaintyRadiusM = resolvedMinUncert,
+            liveDriftRadiusM = resolvedLiveDrift
         )
     }
 
@@ -2147,6 +2182,22 @@ object KokohoHubClient {
                         confirmedHubPropagations += Triple(targetId, hubFacets, confirmedHubAgency)
                     }
                 }
+                val normMinUncert = e.minUncertaintyRadiusM
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { m -> if (e.uncertaintyRadiusM.isFinite() && e.uncertaintyRadiusM > 0.0) minOf(m, e.uncertaintyRadiusM) else m }
+                val isSummaryWitness = allNormFacets.any { it.startsWith("witness:", ignoreCase = true) } ||
+                    (normEpistemic.equals("CONFIRMED", ignoreCase = true) && allNormFacets.none { fk ->
+                        val low = fk.lowercase()
+                        low.startsWith("hw:") || low.startsWith("rf:") || low.startsWith("ble:") || low.startsWith("wifi:")
+                    })
+                val isSummaryFacility = e.whatCode.equals("FACILITY", ignoreCase = true) ||
+                    e.derivedCard?.subjectKindHint.equals("FACILITY", ignoreCase = true)
+                val summaryAgeMs = (nowMs - e.lastSeenMs).coerceAtLeast(0L)
+                val normLiveDrift = if (isAir || isDroneEntity || isSummaryWitness || isSummaryFacility || summaryAgeMs > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS) {
+                    null
+                } else {
+                    e.liveDriftRadiusM?.takeIf { it.isFinite() && it > 0.0 }
+                }
                 val summary = CachedTrendSummary(
                     entityUuid = normUuid.ifBlank { e.entityUuid },
                     primaryFacetKey = normPrimaryFacet,
@@ -2166,7 +2217,9 @@ object KokohoHubClient {
                     displayTitle = e.displayTitle?.takeIf { it.isNotBlank() },
                     roleNoun = e.roleNoun?.takeIf { it.isNotBlank() },
                     epistemicTier = e.epistemicTier?.takeIf { it.isNotBlank() },
-                    epistemicBadge = e.epistemicBadge?.takeIf { it.isNotBlank() }
+                    epistemicBadge = e.epistemicBadge?.takeIf { it.isNotBlank() },
+                    minUncertaintyRadiusM = normMinUncert,
+                    liveDriftRadiusM = normLiveDrift
                 )
                 entityTrendSummaryByUuid[e.entityUuid] = summary
                 if (normUuid.isNotBlank()) entityTrendSummaryByUuid[normUuid] = summary
@@ -2339,6 +2392,23 @@ object KokohoHubClient {
                 e.corroborationCount == 2 || e.sightingCount == 2 -> 0.78
                 else -> 0.62
             }
+            val trendMinUncertM = e.minUncertaintyRadiusM
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.let { m -> if (e.uncertaintyRadiusM.isFinite() && e.uncertaintyRadiusM > 0.0) minOf(m, e.uncertaintyRadiusM) else m }
+            val trendNormEpistemic = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus)
+            val isTrendWitness = allNormFacets.any { it.startsWith("witness:", ignoreCase = true) } ||
+                (trendNormEpistemic.equals("CONFIRMED", ignoreCase = true) && allNormFacets.none { fk ->
+                    val low = fk.lowercase()
+                    low.startsWith("hw:") || low.startsWith("rf:") || low.startsWith("ble:") || low.startsWith("wifi:")
+                })
+            val isTrendFacility = e.whatCode.equals("FACILITY", ignoreCase = true) ||
+                e.derivedCard?.subjectKindHint.equals("FACILITY", ignoreCase = true)
+            val trendAgeMs = (nowMs - e.lastSeenMs).coerceAtLeast(0L)
+            val trendLiveDriftM = if (isDroneEntity || isTrendWitness || isTrendFacility || trendAgeMs > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS) {
+                null
+            } else {
+                e.liveDriftRadiusM?.takeIf { it.isFinite() && it > 0.0 }
+            }
             if (!isStaleDroneTrend && (existing == null || existing.updatedAtMs <= e.lastSeenMs)) {
                 objects[e.entityUuid] = RemoteThreatObject(
                     uuid = e.entityUuid,
@@ -2354,6 +2424,8 @@ object KokohoHubClient {
                         lat = e.estimatedLat,
                         lon = e.estimatedLon,
                         uncertaintyRadiusM = e.uncertaintyRadiusM,
+                        minUncertaintyRadiusM = trendMinUncertM,
+                        liveDriftRadiusM = trendLiveDriftM,
                         bearingDeg = facetHdg,
                         altitudeFt = facetAltFt,
                         propagationClass = propClass
@@ -2374,9 +2446,11 @@ object KokohoHubClient {
                     whatCode = e.whatCode,
                     spatialResolution = trendSpatialRes,
                     threatLevel = trendThreatLevel,
-                    epistemicStatus = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus),
+                    epistemicStatus = trendNormEpistemic,
                     suspicionWeight = e.suspicionWeight,
-                    galleryPhotos = e.galleryPhotos?.filter { it.dedupKey().isNotEmpty() }.orEmpty()
+                    galleryPhotos = e.galleryPhotos?.filter { it.dedupKey().isNotEmpty() }.orEmpty(),
+                    minUncertaintyRadiusM = trendMinUncertM,
+                    liveDriftRadiusM = trendLiveDriftM
                 )
             } else if (isStaleDroneTrend) {
                 objects.remove(e.entityUuid)
@@ -2445,7 +2519,9 @@ object KokohoHubClient {
                         threatLevel = trendThreatLevel,
                         isIntelligenceOnly = isIntelOnly,
                         epistemicStatus = EpistemicBadgeFormatter.normalizeStatus(e.epistemicStatus),
-                        suspicionWeight = e.suspicionWeight
+                        suspicionWeight = e.suspicionWeight,
+                        minUncertaintyRadiusM = if (isStandaloneOp) null else trendMinUncertM?.let { kotlin.math.round(it).toInt().coerceIn(1, uncertM) },
+                        liveDriftRadiusM = if (isStandaloneOp) null else trendLiveDriftM?.let { kotlin.math.round(it).toInt().coerceAtLeast(1) }
                     )
                 }
             }

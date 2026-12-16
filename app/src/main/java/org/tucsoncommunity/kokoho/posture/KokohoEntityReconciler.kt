@@ -437,6 +437,35 @@ object KokohoEntityReconciler {
                     isBleBodycamAnchor -> ge.uncertaintyRadiusM.roundToInt().coerceIn(15, 60)
                     else -> ge.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
                 }
+                val geAnchorMinUncertM = ge.minUncertaintyRadiusM
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.roundToInt()
+                    ?.coerceIn(1, anchorUncertM)
+                val mergedAnchorMinUncertM = reconcileMinUncertaintyRadiusM(
+                    prevLat = primaryAnchor.lat,
+                    prevLon = primaryAnchor.lon,
+                    prevUpdatedAtMs = primaryAnchor.updatedAtMs,
+                    prevMinM = primaryAnchor.minUncertaintyRadiusM,
+                    prevUncertaintyM = primaryAnchor.uncertaintyRadiusM,
+                    newLat = anchorLat,
+                    newLon = anchorLon,
+                    newUpdatedAtMs = max(primaryAnchor.updatedAtMs, ge.lastSeenMs),
+                    incomingMinM = geAnchorMinUncertM,
+                    currentUncertaintyM = anchorUncertM
+                )
+                val isAnchorWitnessOrNonLiveRf = isFacilityEntity || effectiveIsAir || isDroneEntity ||
+                    exactHardwareGpsRadiusM != null ||
+                    primaryAnchor.isWitnessOrConfirmedPin ||
+                    mergedBadges.any {
+                        it.kind.equals("WITNESS_REPORT", ignoreCase = true) ||
+                            it.facetKey.startsWith("witness:", ignoreCase = true)
+                    } ||
+                    (nowMs - ge.lastSeenMs) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+                val anchorLiveDriftM = if (isAnchorWitnessOrNonLiveRf) {
+                    null
+                } else {
+                    ge.liveDriftRadiusM?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()
+                }
                 val updated = primaryAnchor.copy(
                     agency = upgradedAgency,
                     label = when {
@@ -469,7 +498,9 @@ object KokohoEntityReconciler {
                     spatialResolution = mergedRes,
                     threatLevel = mergedThreatLvl,
                     isIntelligenceOnly = ge.isIntelligenceOnly,
-                    motionCorridor = ge.motionCorridor
+                    motionCorridor = ge.motionCorridor,
+                    minUncertaintyRadiusM = mergedAnchorMinUncertM,
+                    liveDriftRadiusM = anchorLiveDriftM
                 )
                 evaluated[primaryAnchor.uuid] = updated
                 if (!effectiveIsAir) {
@@ -702,6 +733,36 @@ object KokohoEntityReconciler {
                     val threatLvl = if (ge.threatLevel in 1..5) ge.threatLevel else 1
                     val isPinpointedFlag = res == SpatialResolution.PINPOINT
                     val isApproximatedFlag = res != SpatialResolution.OBSERVER_RING
+                    val prevCachedSpawn = localThreatCache[ge.entityUuid]
+                    val geSpawnMinUncertM = ge.minUncertaintyRadiusM
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                        ?.roundToInt()
+                        ?.coerceIn(1, uncertM)
+                    val mergedSpawnMinUncertM = reconcileMinUncertaintyRadiusM(
+                        prevLat = prevCachedSpawn?.lat,
+                        prevLon = prevCachedSpawn?.lon,
+                        prevUpdatedAtMs = prevCachedSpawn?.updatedAtMs ?: 0L,
+                        prevMinM = prevCachedSpawn?.minUncertaintyRadiusM,
+                        prevUncertaintyM = prevCachedSpawn?.uncertaintyRadiusM,
+                        newLat = effGeLat,
+                        newLon = effGeLon,
+                        newUpdatedAtMs = ge.lastSeenMs,
+                        incomingMinM = geSpawnMinUncertM,
+                        currentUncertaintyM = uncertM
+                    )
+                    val isSpawnWitnessOrNonLiveRf = isFacilityEntity || isAirEntity || isDroneEntity ||
+                        isPinpointedFlag ||
+                        exactHardwareGpsRadiusM != null ||
+                        dedupedRichBadges.any {
+                            it.kind.equals("WITNESS_REPORT", ignoreCase = true) ||
+                                it.facetKey.startsWith("witness:", ignoreCase = true)
+                        } ||
+                        (nowMs - ge.lastSeenMs) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+                    val spawnLiveDriftM = if (isSpawnWitnessOrNonLiveRf) {
+                        null
+                    } else {
+                        ge.liveDriftRadiusM?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()
+                    }
                     val spawned = EvaluatedThreat(
                         uuid = ge.entityUuid,
                         trackUuid = ge.entityUuid,
@@ -743,7 +804,9 @@ object KokohoEntityReconciler {
                         spatialResolution = res,
                         threatLevel = threatLvl,
                         isIntelligenceOnly = ge.isIntelligenceOnly,
-                        motionCorridor = ge.motionCorridor
+                        motionCorridor = ge.motionCorridor,
+                        minUncertaintyRadiusM = mergedSpawnMinUncertM,
+                        liveDriftRadiusM = spawnLiveDriftM
                     )
                     val isExpiredSuspiciousTransient = spawned.agency == KokohoAgency.SUSPICIOUS &&
                         isTransientGroundPassBy(spawned, context, requireLocalOrigin = false) &&
@@ -1246,7 +1309,8 @@ object KokohoEntityReconciler {
             peerLon: Double,
             peerSigmaM: Double,
             mergedPlate: String?,
-            mergedPrior: List<String>
+            mergedPrior: List<String>,
+            peerMinUncertM: Int? = null
         ): EvaluatedThreat {
             val lLat = local.lat ?: return local.copy(activePlate = mergedPlate, priorPlates = mergedPrior)
             val lLon = local.lon ?: return local.copy(activePlate = mergedPlate, priorPlates = mergedPrior)
@@ -1271,6 +1335,23 @@ object KokohoEntityReconciler {
             } else {
                 SpatialResolution.SHIFTED_AREA
             }
+            val fusedMinUncertM = reconcileMinUncertaintyRadiusM(
+                prevLat = lLat,
+                prevLon = lLon,
+                prevUpdatedAtMs = local.updatedAtMs,
+                prevMinM = local.minUncertaintyRadiusM,
+                prevUncertaintyM = local.uncertaintyRadiusM,
+                newLat = fusedLat,
+                newLon = fusedLon,
+                newUpdatedAtMs = local.updatedAtMs,
+                incomingMinM = peerMinUncertM,
+                currentUncertaintyM = fusedSigmaM
+            )
+            val fusedLiveDriftM = if (fusedSpatialRes == SpatialResolution.PINPOINT || local.isWitnessOrConfirmedPin) {
+                null
+            } else {
+                local.liveDriftRadiusM
+            }
             return local.copy(
                 lat = fusedLat,
                 lon = fusedLon,
@@ -1282,7 +1363,9 @@ object KokohoEntityReconciler {
                 isPinpointed = fusedSpatialRes == SpatialResolution.PINPOINT,
                 spatialResolution = fusedSpatialRes,
                 activePlate = mergedPlate,
-                priorPlates = mergedPrior
+                priorPlates = mergedPrior,
+                minUncertaintyRadiusM = fusedMinUncertM,
+                liveDriftRadiusM = fusedLiveDriftM
             )
         }
 
@@ -1529,13 +1612,40 @@ object KokohoEntityReconciler {
             val mergedOpLat = localMatch.operatorLat ?: remoteThreat.operatorLat
             val mergedOpLon = localMatch.operatorLon ?: remoteThreat.operatorLon
             val mergedAltFt = localMatch.altitudeFtAgl ?: remoteThreat.altitudeFtAgl
+            val cpMinUncertM = cpMatch?.minUncertaintyRadiusM?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()
+            val incomingPeerMinM = listOfNotNull(remoteThreat.minUncertaintyRadiusM, cpMinUncertM).minOrNull()
+            val mergedMinUncertM = reconcileMinUncertaintyRadiusM(
+                prevLat = localMatch.lat,
+                prevLon = localMatch.lon,
+                prevUpdatedAtMs = localMatch.updatedAtMs,
+                prevMinM = localMatch.minUncertaintyRadiusM,
+                prevUncertaintyM = localMatch.uncertaintyRadiusM,
+                newLat = localMatch.lat ?: remoteThreat.lat,
+                newLon = localMatch.lon ?: remoteThreat.lon,
+                newUpdatedAtMs = max(localMatch.updatedAtMs, remoteThreat.updatedAtMs),
+                incomingMinM = incomingPeerMinM,
+                currentUncertaintyM = localMatch.uncertaintyRadiusM
+            )
+            val suppressReconciledDrift = localMatch.isWitnessOrConfirmedPin ||
+                remoteThreat.isWitnessOrConfirmedPin ||
+                localMatch.isFacilityEntity ||
+                remoteThreat.isFacilityEntity ||
+                isDronePair ||
+                (nowMs - max(localMatch.updatedAtMs, remoteThreat.updatedAtMs)) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+            val mergedLiveDriftM = if (suppressReconciledDrift) {
+                null
+            } else {
+                localMatch.liveDriftRadiusM ?: remoteThreat.liveDriftRadiusM
+            }
             val baseLocal = if (mergedBadges.size != localMatch.evidenceSources.size ||
                 mergedCaps.size != localMatch.capabilities.size ||
                 mergedLabel != localMatch.label ||
                 mergedDerivedCard != localMatch.derivedCard ||
                 mergedOpLat != localMatch.operatorLat ||
                 mergedOpLon != localMatch.operatorLon ||
-                mergedAltFt != localMatch.altitudeFtAgl
+                mergedAltFt != localMatch.altitudeFtAgl ||
+                mergedMinUncertM != localMatch.minUncertaintyRadiusM ||
+                mergedLiveDriftM != localMatch.liveDriftRadiusM
             ) {
                 localMatch.copy(
                     label = mergedLabel,
@@ -1544,7 +1654,9 @@ object KokohoEntityReconciler {
                     derivedCard = mergedDerivedCard,
                     operatorLat = mergedOpLat,
                     operatorLon = mergedOpLon,
-                    altitudeFtAgl = mergedAltFt
+                    altitudeFtAgl = mergedAltFt,
+                    minUncertaintyRadiusM = mergedMinUncertM,
+                    liveDriftRadiusM = mergedLiveDriftM
                 )
             } else {
                 localMatch
@@ -1555,7 +1667,15 @@ object KokohoEntityReconciler {
                 val peerLon = cpMatch?.lon ?: remoteMeta?.lon ?: remoteThreat.lon
                 val peerSigma = cpMatch?.resolvedSigmaM ?: remoteMeta?.sigmaM ?: remoteThreat.uncertaintyRadiusM.toDouble()
                 if (peerLat != null && peerLon != null) {
-                    val anchored = applyCovarianceIntersection(baseLocal, peerLat, peerLon, peerSigma, mergedPlate, mergedPrior)
+                    val anchored = applyCovarianceIntersection(
+                        baseLocal,
+                        peerLat,
+                        peerLon,
+                        peerSigma,
+                        mergedPlate,
+                        mergedPrior,
+                        peerMinUncertM = incomingPeerMinM
+                    )
                     evaluated[baseLocal.uuid] = anchored
                     if (!anchored.isAircraft) {
                         localThreatCache[baseLocal.uuid] = anchored
@@ -1580,12 +1700,56 @@ object KokohoEntityReconciler {
             if (localMatch.uuid in reconciledLocalUuids) continue
             reconciledLocalUuids += localMatch.uuid
             val mergedPlate = localMatch.activePlate ?: cp.activePlate
-            val anchored = applyCovarianceIntersection(localMatch, cp.lat, cp.lon, cp.resolvedSigmaM, mergedPlate, localMatch.priorPlates)
+            val cpMinUncertM = cp.minUncertaintyRadiusM?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()
+            val anchored = applyCovarianceIntersection(
+                localMatch,
+                cp.lat,
+                cp.lon,
+                cp.resolvedSigmaM,
+                mergedPlate,
+                localMatch.priorPlates,
+                peerMinUncertM = cpMinUncertM
+            )
             evaluated[localMatch.uuid] = anchored
             if (!anchored.isAircraft) {
                 localThreatCache[localMatch.uuid] = anchored
             }
         }
+    }
+
+    internal const val MIN_UNCERTAINTY_RELOCATION_RESET_M: Double = 250.0
+    internal const val MIN_UNCERTAINTY_SESSION_GAP_MS: Long = 30 * 60_000L
+
+    /**
+     * Preserves the tightest observed precision ring (`minUncertaintyRadiusM`) across updates
+     * within the same session and location (`<= 250 m` displacement and `<= 30 min` gap).
+     * Resets cleanly to `incomingMinM` when the entity relocates significantly or starts a new
+     * session, and always clamps to `<= currentUncertaintyM`.
+     */
+    internal fun reconcileMinUncertaintyRadiusM(
+        prevLat: Double?,
+        prevLon: Double?,
+        prevUpdatedAtMs: Long,
+        prevMinM: Int?,
+        prevUncertaintyM: Int?,
+        newLat: Double?,
+        newLon: Double?,
+        newUpdatedAtMs: Long,
+        incomingMinM: Int?,
+        currentUncertaintyM: Int
+    ): Int? {
+        val relocated = prevLat != null && prevLon != null && newLat != null && newLon != null &&
+            haversineMeters(prevLat, prevLon, newLat, newLon) > MIN_UNCERTAINTY_RELOCATION_RESET_M
+        val newSession = prevUpdatedAtMs > 0L && newUpdatedAtMs > 0L &&
+            abs(newUpdatedAtMs - prevUpdatedAtMs) > MIN_UNCERTAINTY_SESSION_GAP_MS
+        val preservedPrevMin = if (relocated || newSession) {
+            null
+        } else {
+            listOfNotNull(prevMinM?.takeIf { it > 0 }, prevUncertaintyM?.takeIf { it > 0 }).minOrNull()
+        }
+        val cleanIncomingMin = incomingMinM?.takeIf { it > 0 }
+        val best = listOfNotNull(preservedPrevMin, cleanIncomingMin).minOrNull() ?: return null
+        return min(best, currentUncertaintyM.coerceAtLeast(1))
     }
 
 }

@@ -219,8 +219,21 @@ data class EvaluatedThreat(
     val isIntelligenceOnly: Boolean = false,
     val motionCorridor: KokohoGraphBridge.MotionCorridorDto? = null,
     val epistemicStatus: String? = null,
-    val suspicionWeight: Double? = null
+    val suspicionWeight: Double? = null,
+    /** Smallest / tightest max-precision observation ring (m) ever achieved during this sighting/session (`<= uncertaintyRadiusM`). */
+    val minUncertaintyRadiusM: Int? = null,
+    /** Ephemeral live-only motion-drift radius (m) for fresh moving/sparse RF-only tracks; null for witness, facility, stationary, or historical sightings. */
+    val liveDriftRadiusM: Int? = null
 ) {
+    companion object {
+        /** Ephemeral live-drift rings are strictly bounded to fresh detections (`<= 5 min`). */
+        const val LIVE_DRIFT_MAX_AGE_MS: Long = 300_000L
+        /** Minimum margin (m) below primary `uncertaintyRadiusM` required to draw the innermost max-precision ring. */
+        const val MIN_PRECISION_RING_MARGIN_M: Int = 6
+        /** Minimum margin (m) above primary `uncertaintyRadiusM` required to draw the outer dashed live-drift ring. */
+        const val LIVE_DRIFT_RING_MARGIN_M: Int = 15
+    }
+
     val friendlyLabel: String get() = label.ifBlank { agency.friendlyLabel }
     val lastSeenMs: Long get() = updatedAtMs
     val title: String get() = recurrenceSummary.ifBlank { friendlyLabel }
@@ -229,6 +242,55 @@ data class EvaluatedThreat(
         get() = ((classificationConfidence + spatialConfidence) / 2.0).roundToInt().coerceIn(1, 99)
     val evidenceCount: Int
         get() = evidenceSources.size.coerceAtLeast(1)
+
+    /** True when backed by a witness report badge or facet key. */
+    val hasWitnessReportEvidence: Boolean
+        get() = evidenceSources.any {
+            it.kind.equals("WITNESS_REPORT", ignoreCase = true) ||
+                it.facetKey.startsWith("witness:", ignoreCase = true)
+        }
+
+    /** True when this threat represents a static facility rather than a mobile emitter. */
+    val isFacilityEntity: Boolean
+        get() = whatCode.equals("FACILITY", ignoreCase = true) ||
+            derivedCard?.subjectKindHint.equals("FACILITY", ignoreCase = true)
+
+    /** True when this entity is a manual/witness report or a CONFIRMED witness pin (never eligible for RF live-drift ring). */
+    val isWitnessOrConfirmedPin: Boolean
+        get() = hasWitnessReportEvidence ||
+            (epistemicStatus.equals("CONFIRMED", ignoreCase = true) && (
+                isPinpointed ||
+                    spatialResolution == SpatialResolution.PINPOINT ||
+                    evidenceSources.none { b ->
+                        val fk = b.facetKey.lowercase(Locale.US)
+                        fk.startsWith("hw:") || fk.startsWith("rf:") || fk.startsWith("ble:") || fk.startsWith("wifi:")
+                    }
+                ))
+
+    /**
+     * Returns the innermost max-precision ring radius (m) when strictly smaller than
+     * `renderedRadiusM - MIN_PRECISION_RING_MARGIN_M`, else null.
+     */
+    fun effectiveMinPrecisionRadiusM(renderedRadiusM: Int = uncertaintyRadiusM): Int? {
+        val minR = minUncertaintyRadiusM ?: return null
+        if (minR <= 0 || minR >= renderedRadiusM - MIN_PRECISION_RING_MARGIN_M) return null
+        return minR
+    }
+
+    /**
+     * True only when this entity is a fresh (`<= 5 min`) unpinpointed RF-only ground detection
+     * (never a witness report, CONFIRMED witness pin, facility, aircraft, drone, or historical sighting)
+     * with an ephemeral `liveDriftRadiusM` exceeding `renderedRadiusM + LIVE_DRIFT_RING_MARGIN_M`.
+     */
+    fun isEligibleForLiveDriftRing(nowMs: Long, renderedRadiusM: Int = uncertaintyRadiusM): Boolean {
+        val drift = liveDriftRadiusM ?: return false
+        if (drift <= renderedRadiusM + LIVE_DRIFT_RING_MARGIN_M) return false
+        if (isAircraft || isDrone || isFacilityEntity || isPinpointed) return false
+        if (spatialResolution == SpatialResolution.PINPOINT) return false
+        if (isWitnessOrConfirmedPin) return false
+        val ageMs = (nowMs - updatedAtMs).coerceAtLeast(0L)
+        return ageMs <= LIVE_DRIFT_MAX_AGE_MS
+    }
 
     /**
      * Distance (in meters) from the user to the NEAREST edge of the confidence circle.

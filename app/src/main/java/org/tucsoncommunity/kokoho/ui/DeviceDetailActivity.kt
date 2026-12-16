@@ -234,6 +234,8 @@ class DeviceDetailActivity : AppCompatActivity() {
     private var mapTargetLat: Double = 32.2226
     private var mapTargetLon: Double = -110.9747
     private var mapTargetRadiusM: Int = 250
+    private var mapTargetMinPrecisionRadiusM: Int? = null
+    private var mapTargetLiveDriftRadiusM: Int? = null
     private var mapTargetColorArgb: Int = KokohoAgency.DHS_CBP.mapColorArgb
     private var mapTargetAgencyId: String = KokohoAgency.DHS_CBP.id
     private var mapTargetPinpointed: Boolean = false
@@ -1386,6 +1388,12 @@ class DeviceDetailActivity : AppCompatActivity() {
             mapTargetLat = lat
             mapTargetLon = lon
             mapTargetRadiusM = threat?.uncertaintyRadiusM ?: if (cachedTrack != null) 25 else 40
+            mapTargetMinPrecisionRadiusM = threat?.effectiveMinPrecisionRadiusM(mapTargetRadiusM)
+            mapTargetLiveDriftRadiusM = if (threat != null && witness == null && threat.isEligibleForLiveDriftRing(nowMs, mapTargetRadiusM)) {
+                threat.liveDriftRadiusM
+            } else {
+                null
+            }
             mapTargetColorArgb = agency.mapColorArgb
             mapTargetAgencyId = agency.id
             mapTargetPinpointed = if (threat != null) {
@@ -2237,6 +2245,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                         mapTargetLat = s.lat
                         mapTargetLon = s.lon
                         mapTargetRadiusM = kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
+                        mapTargetMinPrecisionRadiusM = null
+                        mapTargetLiveDriftRadiusM = null
                         redrawMiniMap()
                         selectHeroSlide(0, smooth = true)
                         bodyScroll.smoothScrollTo(0, 0)
@@ -2401,6 +2411,8 @@ class DeviceDetailActivity : AppCompatActivity() {
             mapTargetRadiusM = latestSighting?.uncertaintyM?.let { kotlin.math.round(it).toInt() }?.coerceAtLeast(15)
                 ?: snap?.located?.radiusM?.toInt()?.coerceAtLeast(15)
                 ?: 60
+            mapTargetMinPrecisionRadiusM = null
+            mapTargetLiveDriftRadiusM = null
             mapTargetColorArgb = ag.mapColorArgb
             mapTargetAgencyId = ag.id
             mapTargetPinpointed = mapTargetRadiusM <= KokohoPostureEngine.PINPOINT_POINT_RADIUS_M
@@ -2524,6 +2536,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                         mapTargetLat = s.lat
                         mapTargetLon = s.lon
                         mapTargetRadiusM = kotlin.math.round(s.uncertaintyM).toInt().coerceAtLeast(15)
+                        mapTargetMinPrecisionRadiusM = null
+                        mapTargetLiveDriftRadiusM = null
                         redrawMiniMap()
                         selectHeroSlide(0, smooth = true)
                         bodyScroll.smoothScrollTo(0, 0)
@@ -2679,6 +2693,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         mapTargetLat = loc.lat
         mapTargetLon = loc.lon
         mapTargetRadiusM = 45
+        mapTargetMinPrecisionRadiusM = null
+        mapTargetLiveDriftRadiusM = null
         mapTargetColorArgb = loc.agency.mapColorArgb
         mapTargetAgencyId = loc.agency.id
         mapTargetPinpointed = true
@@ -3744,7 +3760,9 @@ class DeviceDetailActivity : AppCompatActivity() {
                     opacity = 1.0,
                     iconKind = mapTargetIconKind,
                     agencyId = mapTargetAgencyId,
-                    customIconId = facCustomIconId
+                    customIconId = facCustomIconId,
+                    minPrecisionRadiusM = if (mapTargetPinpointed) null else mapTargetMinPrecisionRadiusM?.toDouble(),
+                    liveDriftRadiusM = if (mapTargetPinpointed) null else mapTargetLiveDriftRadiusM?.toDouble()
                 )
                 map.drawPins(listOf(pin))
             }

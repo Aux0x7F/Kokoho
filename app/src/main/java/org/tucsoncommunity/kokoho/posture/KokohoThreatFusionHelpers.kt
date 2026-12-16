@@ -358,6 +358,32 @@ object KokohoThreatFusionHelpers {
             .filter { it.isNotEmpty() }
             .distinct()
         val chosenActivePlate = incoming.activePlate?.takeIf { it.isNotBlank() } ?: existing.activePlate?.takeIf { it.isNotBlank() }
+        val fusedLat = if (preferIncomingPos) (incoming.lat ?: existing.lat) else (existing.lat ?: incoming.lat)
+        val fusedLon = if (preferIncomingPos) (incoming.lon ?: existing.lon) else (existing.lon ?: incoming.lon)
+        val fusedUncertM = min(existing.uncertaintyRadiusM, incoming.uncertaintyRadiusM)
+        val fusedUpdatedMs = max(existing.updatedAtMs, incoming.updatedAtMs)
+        val fusedMinUncertM = KokohoEntityReconciler.reconcileMinUncertaintyRadiusM(
+            prevLat = existing.lat,
+            prevLon = existing.lon,
+            prevUpdatedAtMs = existing.updatedAtMs,
+            prevMinM = existing.minUncertaintyRadiusM,
+            prevUncertaintyM = existing.uncertaintyRadiusM,
+            newLat = fusedLat,
+            newLon = fusedLon,
+            newUpdatedAtMs = fusedUpdatedMs,
+            incomingMinM = incoming.minUncertaintyRadiusM,
+            currentUncertaintyM = fusedUncertM
+        )
+        val suppressFusedDrift = existing.isWitnessOrConfirmedPin || incoming.isWitnessOrConfirmedPin ||
+            existing.isFacilityEntity || incoming.isFacilityEntity ||
+            existing.isAircraft || incoming.isAircraft ||
+            existing.isDrone || incoming.isDrone ||
+            existing.isPinpointed || incoming.isPinpointed
+        val fusedLiveDriftM = if (suppressFusedDrift) {
+            null
+        } else {
+            incoming.liveDriftRadiusM ?: existing.liveDriftRadiusM
+        }
         val fused = incoming.copy(
             agency = chosenAgency,
             label = when {
@@ -375,14 +401,14 @@ object KokohoThreatFusionHelpers {
             classificationConfidence = classConf,
             spatialConfidence = spatConf,
             estimatedDistanceM = if (preferIncomingPos) incoming.estimatedDistanceM else existing.estimatedDistanceM,
-            uncertaintyRadiusM = min(existing.uncertaintyRadiusM, incoming.uncertaintyRadiusM),
+            uncertaintyRadiusM = fusedUncertM,
             bearingDeg = incoming.bearingDeg ?: existing.bearingDeg,
             closingVelocityMps = incoming.closingVelocityMps ?: existing.closingVelocityMps,
             recurrenceSummary = if (existing.recurrenceSummary.length >= incoming.recurrenceSummary.length) existing.recurrenceSummary else incoming.recurrenceSummary,
             evidenceSources = mergedBadges,
-            updatedAtMs = max(existing.updatedAtMs, incoming.updatedAtMs),
-            lat = if (preferIncomingPos) (incoming.lat ?: existing.lat) else (existing.lat ?: incoming.lat),
-            lon = if (preferIncomingPos) (incoming.lon ?: existing.lon) else (existing.lon ?: incoming.lon),
+            updatedAtMs = fusedUpdatedMs,
+            lat = fusedLat,
+            lon = fusedLon,
             isApproximatedPosition = existing.isApproximatedPosition || incoming.isApproximatedPosition,
             isPinpointed = existing.isPinpointed || incoming.isPinpointed,
             isAircraft = existing.isAircraft || incoming.isAircraft,
@@ -406,7 +432,9 @@ object KokohoThreatFusionHelpers {
                 existing.shouldPersistLedger || incoming.shouldPersistLedger
             },
             whatCode = incoming.whatCode ?: existing.whatCode,
-            operationId = incoming.operationId ?: existing.operationId
+            operationId = incoming.operationId ?: existing.operationId,
+            minUncertaintyRadiusM = fusedMinUncertM,
+            liveDriftRadiusM = fusedLiveDriftM
         )
         evaluated[incoming.uuid] = fused
         localThreatCache[incoming.uuid] = fused

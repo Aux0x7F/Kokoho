@@ -5,9 +5,9 @@ plugins {
 }
 
 // Bump both for every release or staged next build. versionName ends up in the APK file name.
-val baseVersionCode = 1498
+val baseVersionCode = 1499
 val baseVersionName = "1.6.1"
-val nextIteration = 5
+val nextIteration = 6
 val releaseChannel = "public"
 val appVersionCode = baseVersionCode
 val appVersionName = baseVersionName

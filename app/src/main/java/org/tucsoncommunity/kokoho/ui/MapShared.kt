@@ -28,7 +28,11 @@ internal data class MapPin(
     val groupFacilities: List<org.tucsoncommunity.kokoho.posture.KokohoDirectory.FacilityLocation> = emptyList(),
     val groupMembers: List<org.tucsoncommunity.kokoho.posture.EvaluatedThreat> = emptyList(),
     val isDroneDome: Boolean = false,
-    val isTrackConstrained: Boolean = false
+    val isTrackConstrained: Boolean = false,
+    /** Innermost max-precision ring (m) anchored inside [radiusM] when tighter precision was achieved. */
+    val minPrecisionRadiusM: Double? = null,
+    /** Ephemeral faint dashed outer live-drift ring (m) for fresh moving/sparse RF-only ground tracks. */
+    val liveDriftRadiusM: Double? = null
 )
 
 internal object MapPins {

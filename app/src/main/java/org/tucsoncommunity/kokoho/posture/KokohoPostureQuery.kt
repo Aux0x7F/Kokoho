@@ -112,6 +112,20 @@ object KokohoPostureQuery {
                     it.facetKey.startsWith("adsb:icao:", true) || it.facetKey.startsWith("ICAO:", true)
                 }?.facetKey?.substringAfterLast(':')?.uppercase(Locale.US)
                 val remoteThreatLevel = if (remote.threatLevel in 1..5) remote.threatLevel else 1
+                val remoteMinUncertM = (remote.minUncertaintyRadiusM ?: remote.location.minUncertaintyRadiusM)
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.roundToInt()
+                    ?.coerceIn(1, uncertM)
+                val remoteLiveDriftM = if (isAir || isDroneObj || remoteWhat == "FACILITY" ||
+                    badges.any { it.kind.equals("WITNESS_REPORT", true) || it.facetKey.startsWith("witness:", true) } ||
+                    (nowMs - remote.updatedAtMs) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+                ) {
+                    null
+                } else {
+                    (remote.liveDriftRadiusM ?: remote.location.liveDriftRadiusM)
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                        ?.roundToInt()
+                }
                 byUuid[remote.uuid] = EvaluatedThreat(
                     uuid = remote.uuid,
                     trackUuid = remote.trackUuid,
@@ -161,7 +175,11 @@ object KokohoPostureQuery {
                     isCombGrid = remote.isCombGrid == true || badges.any {
                         it.facetKey.equals("ALERT:COMB_GRID_SURVEY", ignoreCase = true) ||
                             it.facetKey.equals("air:comb_grid", ignoreCase = true)
-                    }
+                    },
+                    epistemicStatus = remote.epistemicStatus,
+                    suspicionWeight = remote.suspicionWeight,
+                    minUncertaintyRadiusM = remoteMinUncertM,
+                    liveDriftRadiusM = remoteLiveDriftM
                 )
                 existingCanonKeys.addAll(remoteCanon)
             }
@@ -207,7 +225,10 @@ object KokohoPostureQuery {
                     baseRadiusM = t.uncertaintyRadiusM,
                     isPinpointed = t.isPinpointed
                 )
-                t.copy(uncertaintyRadiusM = projectedRadiusM)
+                t.copy(
+                    uncertaintyRadiusM = projectedRadiusM,
+                    liveDriftRadiusM = if (t.isEligibleForLiveDriftRing(nowMs, projectedRadiusM)) t.liveDriftRadiusM else null
+                )
             }
 
         val enabledScopeText = if (alarmEnabled.isEmpty()) {
@@ -419,6 +440,26 @@ object KokohoPostureQuery {
                     isDrone = isDroneObj,
                     facetKeys = badges.map { it.facetKey }
                 )
+                val effUncertM = if (isStandaloneOp) 15 else uncertM
+                val rawMinUncertM = if (isStandaloneOp) {
+                    null
+                } else {
+                    (remote.minUncertaintyRadiusM ?: remote.location.minUncertaintyRadiusM)
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                        ?.roundToInt()
+                        ?.coerceIn(1, effUncertM)
+                }
+                val rawLiveDriftM = if (isAirObj || isDroneObj || isStandaloneOp ||
+                    remote.whatCode.equals("FACILITY", ignoreCase = true) ||
+                    badges.any { it.kind.equals("WITNESS_REPORT", true) || it.facetKey.startsWith("witness:", true) } ||
+                    (effNow - remote.updatedAtMs) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+                ) {
+                    null
+                } else {
+                    (remote.liveDriftRadiusM ?: remote.location.liveDriftRadiusM)
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                        ?.roundToInt()
+                }
                 val rawThreat = EvaluatedThreat(
                     uuid = remote.uuid,
                     trackUuid = remote.trackUuid,
@@ -429,7 +470,7 @@ object KokohoPostureQuery {
                     classificationConfidence = classConf,
                     spatialConfidence = spatConf,
                     estimatedDistanceM = centerDistM,
-                    uncertaintyRadiusM = if (isStandaloneOp) 15 else uncertM,
+                    uncertaintyRadiusM = effUncertM,
                     bearingDeg = remote.location.bearingDeg?.roundToInt(),
                     closingVelocityMps = remote.location.velocityMps,
                     recurrenceSummary = if (isDroneObj || isStandaloneOp) {
@@ -460,7 +501,11 @@ object KokohoPostureQuery {
                     operationId = remote.operationId,
                     flightPhase = remote.flightPhase,
                     altAglFt = remote.altAglFt ?: remote.location.altitudeFtAgl?.toDouble(),
-                    behaviorSummary = remote.behaviorSummary
+                    behaviorSummary = remote.behaviorSummary,
+                    epistemicStatus = remote.epistemicStatus,
+                    suspicionWeight = remote.suspicionWeight,
+                    minUncertaintyRadiusM = rawMinUncertM,
+                    liveDriftRadiusM = rawLiveDriftM
                 )
                 val witness = KokohoSignatures.getWitnessReport(context, rawThreat.uuid, approvedOnly = false)
                 val effectiveAgency = witness?.takeIf { it.isSighting }?.agencyCode?.let { KokohoAgency.fromCode(it) } ?: rawThreat.agency
@@ -571,6 +616,21 @@ object KokohoPostureQuery {
             if (remote != null) {
                 val ag = KokohoAgency.fromCode(remote.classification.category) ?: KokohoAgency.UNKNOWN
                 val badges = remote.classification.evidenceSources.map { EvidenceBadge(it.kind, it.facetKey, it.detail, it.weight, it.lastSeenMs) }
+                val rtUncertM = remote.location.uncertaintyRadiusM.roundToInt().coerceAtLeast(15)
+                val rtMinUncertM = (remote.minUncertaintyRadiusM ?: remote.location.minUncertaintyRadiusM)
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.roundToInt()
+                    ?.coerceIn(1, rtUncertM)
+                val rtLiveDriftM = if (remote.whatCode.equals("FACILITY", ignoreCase = true) ||
+                    badges.any { it.kind.equals("WITNESS_REPORT", true) || it.facetKey.startsWith("witness:", true) } ||
+                    (effNow - remote.updatedAtMs) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+                ) {
+                    null
+                } else {
+                    (remote.liveDriftRadiusM ?: remote.location.liveDriftRadiusM)
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                        ?.roundToInt()
+                }
                 val rt = EvaluatedThreat(
                     uuid = remote.uuid,
                     trackUuid = remote.trackUuid,
@@ -581,7 +641,7 @@ object KokohoPostureQuery {
                     classificationConfidence = (remote.confidence.classification * 100).roundToInt().coerceIn(1, 99),
                     spatialConfidence = (remote.confidence.spatial * 100).roundToInt().coerceIn(1, 99),
                     estimatedDistanceM = 9_999,
-                    uncertaintyRadiusM = remote.location.uncertaintyRadiusM.roundToInt().coerceAtLeast(15),
+                    uncertaintyRadiusM = rtUncertM,
                     bearingDeg = remote.location.bearingDeg?.roundToInt(),
                     closingVelocityMps = remote.location.velocityMps,
                     recurrenceSummary = remote.classification.recurrenceSummary,
@@ -596,7 +656,11 @@ object KokohoPostureQuery {
                     priorPlates = remote.priorPlates.orEmpty(),
                     shouldPersistLedger = remote.shouldPersistLedger,
                     whatCode = remote.whatCode,
-                    operationId = remote.operationId
+                    operationId = remote.operationId,
+                    epistemicStatus = remote.epistemicStatus,
+                    suspicionWeight = remote.suspicionWeight,
+                    minUncertaintyRadiusM = rtMinUncertM,
+                    liveDriftRadiusM = rtLiveDriftM
                 )
                 return if (rt.derivedCard == null) rt.copy(derivedCard = buildFallbackDerivedCard(context, rt)) else rt
             }

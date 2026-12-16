@@ -42,6 +42,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val CAMERA_CONE_DEG = 40.0
 
         private const val PRECISION = "rf-precision"; private const val CONES = "rf-cctv-cones"
+        internal const val RING_KIND_PRIMARY = "primary"
+        internal const val RING_KIND_MAX_PRECISION = "max_precision"
+        internal const val RING_KIND_LIVE_DRIFT = "live_drift"
         private const val DRONE_DOME_2D = "rf-drone-dome-2d"
         private const val CAM_CONES = "rf-camera-cones"
         private const val HEAT = "rf-kokoho-heat"
@@ -992,14 +995,30 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             layer("$NAV_ROUTES-line", "line", NAV_ROUTES, filter = a("==", get("sel"), true), layout = routeLine,
                 paint = o("line-color" to NAV_ROUTE_COLOR, "line-width" to 7.0))
         ) + agencyHeatLayers + listOf(
-            // Flagged signal radius / centroid bubbles (cumulative overlap capped at <= 80% opacity;
-            // agency-ranked via fill-sort-key / line-sort-key so higher-priority agencies like ICE render above TPD).
-            layer("$PRECISION-fill", "fill", PRECISION, filter = a("!=", get("droneDome"), true),
+            // Ephemeral faint dashed outer live-drift ring for fresh moving/sparse RF-only tracks
+            // (strictly secondary beneath solid precision rings; agency-ranked via sortKey).
+            layer("$PRECISION-drift-fill", "fill", PRECISION,
+                filter = a("all", a("!=", get("droneDome"), true), a("==", get("ringKind"), RING_KIND_LIVE_DRIFT)),
                 layout = o("fill-sort-key" to a("coalesce", get("sortKey"), 0)),
                 paint = o("fill-color" to color, "fill-opacity" to get("fillOpacity"))),
-            layer("$PRECISION-line", "line", PRECISION, filter = a("!=", get("droneDome"), true),
+            layer("$PRECISION-drift-line", "line", PRECISION,
+                filter = a("all", a("!=", get("droneDome"), true), a("==", get("ringKind"), RING_KIND_LIVE_DRIFT)),
+                layout = o("line-sort-key" to a("coalesce", get("sortKey"), 0), "line-cap" to "round", "line-join" to "round"),
+                paint = o("line-color" to color, "line-width" to 1.6, "line-dasharray" to a(3.0, 3.0), "line-opacity" to get("lineOpacity"))),
+            // Flagged signal radius / centroid bubbles + crisp solid innermost max-precision rings
+            // (cumulative overlap capped; agency-ranked via fill-sort-key / line-sort-key so ICE renders above TPD).
+            layer("$PRECISION-fill", "fill", PRECISION,
+                filter = a("all", a("!=", get("droneDome"), true), a("!=", get("ringKind"), RING_KIND_LIVE_DRIFT)),
+                layout = o("fill-sort-key" to a("coalesce", get("sortKey"), 0)),
+                paint = o("fill-color" to color, "fill-opacity" to get("fillOpacity"))),
+            layer("$PRECISION-line", "line", PRECISION,
+                filter = a("all", a("!=", get("droneDome"), true), a("!=", get("ringKind"), RING_KIND_LIVE_DRIFT)),
                 layout = o("line-sort-key" to a("coalesce", get("sortKey"), 0)),
-                paint = o("line-color" to color, "line-width" to 2.4, "line-opacity" to get("lineOpacity"))),
+                paint = o(
+                    "line-color" to color,
+                    "line-width" to a("case", a("==", get("ringKind"), RING_KIND_MAX_PRECISION), 2.8, 2.4),
+                    "line-opacity" to get("lineOpacity")
+                )),
             // Sliding distance-accuracy travel ribbons (3-lane roadway width max + terminal heading chevron).
             layer("$TRAVEL_CORRIDORS-fill", "fill", TRAVEL_CORRIDORS,
                 paint = o("fill-color" to color, "fill-opacity" to a("coalesce", get("fillOpacity"), 0.24))),
@@ -1182,9 +1201,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             extraCircles.filter { it.radiusM != null && it.radiusM > 0.0 })
             .sortedBy { p -> circlePinSortKey(p) }
         val streetZoom = map.camera.zoom >= 15.0
-        set(PRECISION, circlePins.map { p ->
+        val precisionFeatures = ArrayList<JSONObject>(circlePins.size * 2)
+        for (p in circlePins) {
             val pRad = p.radiusM!!
-            val pSortKey = circlePinSortKey(p)
+            val pSortKey = circlePinSortKey(p, pRad)
             var overlapCount = 0
             for (q in circlePins) {
                 val qRad = q.radiusM ?: continue
@@ -1209,20 +1229,68 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }) * baseOp
             val fillOpacity = kotlin.math.min(baseFill, perCircleFillCap).coerceIn(0.025, maxCumFill)
             val lineOpacity = ((if (streetZoom) 0.65 else 0.72) * baseOp / kotlin.math.sqrt(k.toDouble())).coerceIn(0.18, 0.76)
-            GeoJson.feature(
+
+            // 1. Ephemeral faint dashed outer live-drift ring (strictly secondary to solid precision rings).
+            val driftRad = p.liveDriftRadiusM
+            if (!p.isDroneDome && driftRad != null && driftRad > pRad + org.tucsoncommunity.kokoho.posture.EvaluatedThreat.LIVE_DRIFT_RING_MARGIN_M) {
+                val driftSortKey = circlePinSortKey(p, driftRad)
+                val driftFillOpacity = (0.03 * baseOp).coerceIn(0.015, 0.035)
+                val driftLineOpacity = (0.42 * baseOp).coerceIn(0.16, 0.44)
+                precisionFeatures += GeoJson.feature(
+                    GeoJson.polygon(MapGeo.circle(p.lat, p.lon, driftRad, n = 36)),
+                    "color" to hex(p.color),
+                    "mac" to p.mac,
+                    "ringKind" to RING_KIND_LIVE_DRIFT,
+                    "radiusM" to driftRad,
+                    "opacity" to p.opacity,
+                    "fillOpacity" to driftFillOpacity,
+                    "lineOpacity" to driftLineOpacity,
+                    "sortKey" to driftSortKey,
+                    "droneDome" to false
+                )
+            }
+
+            // 2. Primary observation precision circle at uncertaintyRadiusM.
+            precisionFeatures += GeoJson.feature(
                 GeoJson.polygon(MapGeo.circle(p.lat, p.lon, pRad, n = 32)),
                 "color" to hex(p.color),
                 "mac" to p.mac,
+                "ringKind" to RING_KIND_PRIMARY,
+                "radiusM" to pRad,
                 "opacity" to p.opacity,
                 "fillOpacity" to fillOpacity,
                 "lineOpacity" to lineOpacity,
                 "sortKey" to pSortKey,
                 "droneDome" to p.isDroneDome
             )
-        })
+
+            // 3. Crisp solid innermost max-precision ring anchored at minUncertaintyRadiusM.
+            val minPrecRad = p.minPrecisionRadiusM
+            if (!p.isDroneDome && minPrecRad != null && minPrecRad > 0.0 && minPrecRad < pRad - org.tucsoncommunity.kokoho.posture.EvaluatedThreat.MIN_PRECISION_RING_MARGIN_M) {
+                val innerSortKey = circlePinSortKey(p, minPrecRad)
+                val innerFillOpacity = kotlin.math.min(
+                    (if (streetZoom) 0.14 else 0.18) * baseOp,
+                    perCircleFillCap
+                ).coerceIn(0.04, maxCumFill)
+                val innerLineOpacity = ((if (streetZoom) 0.88 else 0.92) * baseOp / kotlin.math.sqrt(k.toDouble())).coerceIn(0.32, 0.95)
+                precisionFeatures += GeoJson.feature(
+                    GeoJson.polygon(MapGeo.circle(p.lat, p.lon, minPrecRad, n = 32)),
+                    "color" to hex(p.color),
+                    "mac" to p.mac,
+                    "ringKind" to RING_KIND_MAX_PRECISION,
+                    "radiusM" to minPrecRad,
+                    "opacity" to p.opacity,
+                    "fillOpacity" to innerFillOpacity,
+                    "lineOpacity" to innerLineOpacity,
+                    "sortKey" to innerSortKey,
+                    "droneDome" to false
+                )
+            }
+        }
+        set(PRECISION, precisionFeatures)
     }
 
-    private fun circlePinSortKey(p: MapPin): Int {
+    private fun circlePinSortKey(p: MapPin, radiusOverrideM: Double? = p.radiusM): Int {
         val memberRank = p.groupMembers.minOfOrNull { it.agency.priorityRank }
         val agencyRank = memberRank
             ?: org.tucsoncommunity.kokoho.posture.KokohoAgency.entries
@@ -1230,7 +1298,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 ?.priorityRank
             ?: 10
         val clampedRank = agencyRank.coerceIn(1, 99)
-        val clampedRad = (p.radiusM?.toInt() ?: 0).coerceIn(0, 9999)
+        val clampedRad = (radiusOverrideM?.toInt() ?: 0).coerceIn(0, 9999)
         return (100 - clampedRank) * 10000 - clampedRad
     }
 
@@ -1651,6 +1719,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         }
         val zoom = map.camera.zoom
         val zoomMergeM = org.tucsoncommunity.kokoho.posture.KokohoSignatures.zoomGravityMergeRadiusM(zoom)
+        val clusterMergeM = kotlin.math.max(zoomMergeM, 12.0)
         val visibleFacilitiesForAgents = if (org.tucsoncommunity.kokoho.posture.KokohoSignatures.isMapLocationsVisible(activity)) {
             org.tucsoncommunity.kokoho.posture.KokohoDirectory.visibleLocations(activity)
         } else {
@@ -1692,27 +1761,11 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val r = if (isPinpoint) 0.0 else t.mapCircleRadiusM.toDouble()
             val mass = (t.sightingCount.coerceAtLeast(1) * t.evidenceCount.coerceAtLeast(1)).toDouble()
             val node = ThreatNode(t, lat, lon, r, mass)
-            val isAgentNode = t.whatCode.equals("AGENT", ignoreCase = true) ||
-                (t.evidenceSources.isNotEmpty() && t.evidenceSources.all { b ->
-                    b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
-                })
-            val match = if (zoomMergeM <= 0.0) {
-                null
-            } else {
-                clusters.firstOrNull { c ->
-                    val cIsObserverRing = c.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
-                    if (isObserverRingNode != cIsObserverRing) return@firstOrNull false
-                    val d = DeviceRegistry.metersBetween(lat, lon, c.lat, c.lon)
-                    val cAllAgents = c.nodes.all { n ->
-                        n.threat.whatCode.equals("AGENT", ignoreCase = true) ||
-                            (n.threat.evidenceSources.isNotEmpty() && n.threat.evidenceSources.all { b ->
-                                b.kind == "COMPANION_BODY_CAM" || b.facetKey.startsWith("hw:kit:bwc:", ignoreCase = true)
-                            })
-                    }
-                    // At neighborhood/street zoom (>= 14.0), keep resolved *Agent* and *Vehicle* as separate visible pucks.
-                    val preserveSeparateAgentAndVehicle = zoom >= 14.0 && !isObserverRingNode && (isAgentNode != cAllAgents)
-                    !preserveSeparateAgentAndVehicle && d <= zoomMergeM
-                }
+            val match = clusters.firstOrNull { c ->
+                val cIsObserverRing = c.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
+                if (isObserverRingNode != cIsObserverRing) return@firstOrNull false
+                val d = DeviceRegistry.metersBetween(lat, lon, c.lat, c.lon)
+                d <= clusterMergeM
             }
             if (match != null) {
                 val nextMass = match.totalMass + mass
@@ -1728,9 +1781,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
         }
 
-        // Second-pass gravity convergence: merge any compatible clusters whose gravity centers shifted within zoom proximity.
+        // Second-pass gravity convergence: always stack colocated hits into one combined puck
+        // (never fan colocated hits into an artificial radial ring; tap opens the selection sheet).
         // Never merge OBSERVER_RING threats into resolved (SHIFTED_AREA / PINPOINT) puck clusters.
-        if (zoomMergeM > 0.0) {
+        run {
             var i = 0
             while (i < clusters.size) {
                 var j = i + 1
@@ -1740,10 +1794,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     val c1ObsRing = c1.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
                     val c2ObsRing = c2.nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }
                     val d = DeviceRegistry.metersBetween(c1.lat, c1.lon, c2.lat, c2.lon)
-                    val c1AllAgents = c1.nodes.all { it.threat.whatCode.equals("AGENT", ignoreCase = true) }
-                    val c2AllAgents = c2.nodes.all { it.threat.whatCode.equals("AGENT", ignoreCase = true) }
-                    val preserveSeparate = zoom >= 14.0 && !c1ObsRing && (c1AllAgents != c2AllAgents)
-                    if (c1ObsRing == c2ObsRing && !preserveSeparate && d <= zoomMergeM) {
+                    if (c1ObsRing == c2ObsRing && d <= clusterMergeM) {
                         val nextMass = c1.totalMass + c2.totalMass
                         c1.lat = ((c1.lat * c1.totalMass) + (c2.lat * c2.totalMass)) / nextMass
                         c1.lon = ((c1.lon * c1.totalMass) + (c2.lon * c2.totalMass)) / nextMass
@@ -1758,46 +1809,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     }
                 }
                 i++
-            }
-        }
-        // At neighborhood/street zoom (zoom >= 14.0), split co-located resolved pucks (< 10.0m apart, such as *Agent* near *Vehicle*)
-        // onto a small 7.0m radial ring so both *Agent* and *Vehicle* pucks are simultaneously visible and individually tappable.
-        // Skip OBSERVER_RING clusters: unshifted rings are never radially split.
-        if (zoom >= 14.0) {
-            val visited = BooleanArray(clusters.size)
-            for (idx in clusters.indices) {
-                if (visited[idx]) continue
-                if (clusters[idx].nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }) {
-                    visited[idx] = true
-                    continue
-                }
-                val coloc = mutableListOf(idx)
-                visited[idx] = true
-                for (jdx in idx + 1 until clusters.size) {
-                    if (visited[jdx]) continue
-                    if (clusters[jdx].nodes.all { it.threat.spatialResolution == org.tucsoncommunity.kokoho.posture.SpatialResolution.OBSERVER_RING }) {
-                        continue
-                    }
-                    val d = DeviceRegistry.metersBetween(
-                        clusters[idx].lat, clusters[idx].lon,
-                        clusters[jdx].lat, clusters[jdx].lon
-                    )
-                    if (d < 10.0) {
-                        coloc += jdx
-                        visited[jdx] = true
-                    }
-                }
-                if (coloc.size > 1) {
-                    val baseLat = coloc.sumOf { clusters[it].lat } / coloc.size
-                    val baseLon = coloc.sumOf { clusters[it].lon } / coloc.size
-                    val ringR = 7.0
-                    for ((k, cIdx) in coloc.withIndex()) {
-                        val bearing = 90.0 + (360.0 * k / coloc.size)
-                        val (offLat, offLon) = MapGeo.offset(baseLat, baseLon, ringR, bearing)
-                        clusters[cIdx].lat = offLat
-                        clusters[cIdx].lon = offLon
-                    }
-                }
             }
         }
 
@@ -2031,6 +2042,21 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             } else {
                 ""
             }
+            val minPrecisionRadiusM = if (radius == null) {
+                null
+            } else {
+                sorted.mapNotNull { it.effectiveMinPrecisionRadiusM(radius.toInt()) }
+                    .minOrNull()
+                    ?.toDouble()
+            }
+            val liveDriftRadiusM = if (radius == null || sortedStations.isNotEmpty()) {
+                null
+            } else {
+                sorted.filter { it.isEligibleForLiveDriftRing(nowMs, radius.toInt()) }
+                    .mapNotNull { it.liveDriftRadiusM }
+                    .maxOrNull()
+                    ?.toDouble()
+            }
             MapPin(
                 mac = "kokoho:${lead.uuid}",
                 lat = c.lat,
@@ -2048,7 +2074,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 customIconId = stationIconId,
                 groupFacilities = sortedStations,
                 groupMembers = sorted,
-                isTrackConstrained = isTrackConstrainedPin
+                isTrackConstrained = isTrackConstrainedPin,
+                minPrecisionRadiusM = minPrecisionRadiusM,
+                liveDriftRadiusM = liveDriftRadiusM
             )
         }
         val dp = activity.resources.displayMetrics.density
@@ -2214,7 +2242,9 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 showDot = false,
                 opacity = ringOpacity,
                 iconKind = MapIcons.BadgeIconKind.AGENT,
-                agencyId = t.agency.id
+                agencyId = t.agency.id,
+                minPrecisionRadiusM = t.effectiveMinPrecisionRadiusM(baseR)?.toDouble(),
+                liveDriftRadiusM = if (t.isEligibleForLiveDriftRing(nowMs, baseR)) t.liveDriftRadiusM?.toDouble() else null
             )
         }
         val allShownPins = shown + droneDomePins + aircraftDomePins + panicPins

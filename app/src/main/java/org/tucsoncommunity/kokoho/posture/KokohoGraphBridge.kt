@@ -222,6 +222,8 @@ object KokohoGraphBridge {
         @SerializedName("lon") val lon: Double? = null,
         @SerializedName("sigma_m") val sigmaM: Double? = null,
         @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double? = null,
+        @SerializedName("min_uncertainty_radius_m") val minUncertaintyRadiusM: Double? = null,
+        @SerializedName("live_drift_radius_m") val liveDriftRadiusM: Double? = null,
         @SerializedName("observer_count") val observerCount: Int = 1,
         @SerializedName("external_observer_count") val externalObserverCount: Int? = null,
         @SerializedName("primary_facet_key") val primaryFacetKey: String = "",
@@ -407,6 +409,8 @@ object KokohoGraphBridge {
         @SerializedName("lon") val lon: Double? = null,
         @SerializedName("alt_m") val altM: Double? = null,
         @SerializedName("uncertainty_radius_m") val uncertaintyRadiusM: Double = 60.0,
+        @SerializedName("min_uncertainty_radius_m") val minUncertaintyRadiusM: Double? = null,
+        @SerializedName("live_drift_radius_m") val liveDriftRadiusM: Double? = null,
         @SerializedName("speed_mps") val speedMps: Double? = null,
         @SerializedName("heading_deg") val headingDeg: Double? = null,
         @SerializedName("is_circling") val isCircling: Boolean = false,
@@ -427,6 +431,8 @@ object KokohoGraphBridge {
             contextualAffinities = contextualAffinities ?: emptyList(),
             derivedCard = (derivedCard ?: DerivedEntityCardInfo()).normalized(),
             priorPlates = priorPlates ?: emptyList(),
+            minUncertaintyRadiusM = minUncertaintyRadiusM?.takeIf { it.isFinite() && it > 0.0 },
+            liveDriftRadiusM = liveDriftRadiusM?.takeIf { it.isFinite() && it > 0.0 },
             constellationVec32 = constellationVec32 ?: emptyList(),
             recentSlices = recentSlices ?: emptyList(),
             spatialResolution = (spatialResolution as SpatialResolution?) ?: SpatialResolution.OBSERVER_RING,
@@ -1017,6 +1023,9 @@ object KokohoGraphBridge {
 
     private fun parseDelta(raw: String): GraphDelta =
         runCatching { gson.fromJson(raw, GraphDelta::class.java)?.normalized() }.getOrNull() ?: GraphDelta()
+
+    internal fun parseSnapshotJsonForTest(raw: String, nowMs: Long = 0L, locale: String = "en"): GraphSnapshot =
+        parseSnapshot(raw, nowMs, locale)
 
     private fun parseSnapshot(raw: String, nowMs: Long, locale: String): GraphSnapshot =
         runCatching { gson.fromJson(raw, GraphSnapshot::class.java)?.normalized() }.getOrNull()

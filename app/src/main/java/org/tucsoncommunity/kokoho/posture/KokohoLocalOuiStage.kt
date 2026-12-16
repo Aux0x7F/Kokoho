@@ -1332,6 +1332,28 @@ object KokohoLocalOuiStage {
             ).let { caps ->
                 if (isRemoteFacility) caps.filterNot { it.contains("TPMS", ignoreCase = true) } else caps
             }
+            val remoteMinUncertM = (remote.minUncertaintyRadiusM ?: remote.location.minUncertaintyRadiusM)
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.roundToInt()
+                ?.coerceIn(1, effectiveUncertM)
+            val isRemoteWitnessOrNonLive = isAir || remoteIsDrone || isRemoteFacility || isStandaloneOp ||
+                effectiveIsPinpointed ||
+                badges.any {
+                    it.kind.equals("WITNESS_REPORT", ignoreCase = true) ||
+                        it.facetKey.startsWith("witness:", ignoreCase = true)
+                } ||
+                (remote.epistemicStatus.equals("CONFIRMED", ignoreCase = true) && badges.none { b ->
+                    val fk = b.facetKey.lowercase(Locale.US)
+                    fk.startsWith("hw:") || fk.startsWith("rf:") || fk.startsWith("ble:") || fk.startsWith("wifi:")
+                }) ||
+                (nowMs - remote.updatedAtMs) > EvaluatedThreat.LIVE_DRIFT_MAX_AGE_MS
+            val remoteLiveDriftM = if (isRemoteWitnessOrNonLive) {
+                null
+            } else {
+                (remote.liveDriftRadiusM ?: remote.location.liveDriftRadiusM)
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.roundToInt()
+            }
             val evaluatedRemote = EvaluatedThreat(
                 uuid = remote.uuid,
                 trackUuid = remote.trackUuid,
@@ -1376,7 +1398,11 @@ object KokohoLocalOuiStage {
                 orbitCenterLat = remote.orbitCenterLat,
                 orbitCenterLon = remote.orbitCenterLon,
                 aircraftSpeedMps = remote.speedMps ?: remote.location.velocityMps,
-                isCombGrid = remoteIsCombGrid
+                isCombGrid = remoteIsCombGrid,
+                epistemicStatus = remote.epistemicStatus,
+                suspicionWeight = remote.suspicionWeight,
+                minUncertaintyRadiusM = if (isStandaloneOp) null else remoteMinUncertM,
+                liveDriftRadiusM = remoteLiveDriftM
             )
             if (!KokohoEntityLedger.isSuppressedFalsePositiveThreat(evaluatedRemote, forLedgerPersistence = false)) {
                 evaluated[remote.uuid] = evaluatedRemote
