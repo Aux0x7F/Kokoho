@@ -17,22 +17,31 @@ import kotlin.math.ln
 import kotlin.math.tan
 
 /**
- * Single-source offline administrative boundary resolver and zoom-15 parcel tile cache for Kokoho Android.
+ * Single-source offline administrative boundary resolver and zoom-16 parcel tile cache for Kokoho Android.
  *
  * Loads `assets/admin_boundaries_az.geojson` once (lazy cached in memory) for instant offline
  * point-in-polygon lookups across Arizona counties, Pima County jurisdictions, tribal nations,
  * supervisor districts, Tucson council wards, TPD divisions, TPD patrol sectors, and PCSD patrol beats.
  *
- * At zoom >= 15.0 when the Boundaries layer is enabled, fetches `z=15` parcel GeoJSON tiles from
- * Hub `GET /v1/spatial/parcels/15/{x}/{y}` with an in-memory 24-tile LRU cache.
+ * At zoom >= 16.0 when the Boundaries layer is enabled (and on press-and-hold point inspection),
+ * fetches `z=16` parcel GeoJSON tiles from Hub `GET /v1/spatial/parcels/16/{x}/{y}` with an
+ * in-memory 48-tile LRU cache.
  */
 object KokohoAdminBoundaries {
 
     const val ASSET_FILENAME = "admin_boundaries_az.geojson"
-    const val PARCEL_TILE_ZOOM = 15
-    const val PARCEL_MIN_ZOOM = 15.0
+    const val PARCEL_TILE_ZOOM = 16
+    const val PARCEL_MIN_ZOOM = 16.0
+    const val PARCEL_CARD_MIN_ZOOM = 14.5
     const val OVERLAY_MIN_ZOOM = 10.5
-    const val MAX_CACHED_PARCEL_TILES = 24
+    const val MAX_CACHED_PARCEL_TILES = 48
+
+    // Declarative zoom-progressive tier visibility thresholds for press-and-hold DroppedPoint card (1:1 with Hub).
+    const val MIN_ZOOM_COUNTY = 0.0
+    const val MIN_ZOOM_CITY = 8.5
+    const val MIN_ZOOM_DISTRICT = 10.5
+    const val MIN_ZOOM_BEAT = 12.0
+    const val MIN_ZOOM_PARCEL = 14.5
     private const val MAX_LAT_MERCATOR = 85.05112878
 
     data class TileCoord(val z: Int, val x: Int, val y: Int)
@@ -60,6 +69,9 @@ object KokohoAdminBoundaries {
         val apn: String,
         val address: String,
         val zoning: String,
+        val parcelType: String = "",
+        val useCode: String = "",
+        val owner: String = "",
         val acres: Double?,
         val bbox: DoubleArray,
         val polygons: List<List<DoubleArray>>,
@@ -76,14 +88,27 @@ object KokohoAdminBoundaries {
             return if (base.isNotBlank()) "$base$zoneTag" else zoning
         }
 
-        fun formatMapLabel(): String {
-            return when {
-                address.isNotBlank() && apn.isNotBlank() -> "$address\n$apn"
-                apn.isNotBlank() -> apn
-                address.isNotBlank() -> address
-                else -> ""
+        fun formatCardPrimaryLine(): String =
+            address.ifBlank {
+                if (apn.isNotBlank()) "APN $apn" else parcelType.ifBlank { zoning }
             }
+
+        fun formatCardMetaLine(): String? {
+            val parts = ArrayList<String>(4)
+            val typeLabel = parcelType.ifBlank { useCode.takeIf { it.isNotBlank() }?.let { "DOR $it" }.orEmpty() }
+            if (typeLabel.isNotBlank()) parts += typeLabel
+            if (zoning.isNotBlank()) parts += "Zone $zoning"
+            if (acres != null && acres.isFinite() && acres > 0.0) {
+                parts += String.format(java.util.Locale.US, "%.2f ac", acres)
+            }
+            if (apn.isNotBlank()) parts += "APN $apn"
+            return parts.joinToString(" · ").ifBlank { null }
         }
+
+        fun formatCardOwnerLine(): String? =
+            owner.takeIf { it.isNotBlank() }?.let { "Owner: $it" }
+
+        fun formatDetailSubtext(): String? = formatCardMetaLine()
     }
 
     data class AdminResolution(
@@ -107,7 +132,6 @@ object KokohoAdminBoundaries {
         val coord: TileCoord,
         val parcels: List<ParcelInfo>,
         val normalizedFeatures: List<JSONObject>,
-        val labelFeatures: List<JSONObject>,
         val fetchedAtMs: Long
     )
 
@@ -121,7 +145,7 @@ object KokohoAdminBoundaries {
 
     private val parcelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val parcelCacheLock = Any()
-    private val parcelTileLru = object : LinkedHashMap<TileCoord, CachedParcelTile>(32, 0.75f, true) {
+    private val parcelTileLru = object : LinkedHashMap<TileCoord, CachedParcelTile>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileCoord, CachedParcelTile>?): Boolean =
             size > MAX_CACHED_PARCEL_TILES
     }
@@ -316,7 +340,29 @@ object KokohoAdminBoundaries {
         )
     }
 
-    // ---- Slippy Tile Math (z = 15) ---------------------------------------------------------------
+    /**
+     * Applies the declarative zoom-progressive tier visibility table to [res] for the press-and-hold
+     * `DroppedPoint` card (1:1 with Hub `ZONE_MENU_MIN_ZOOM`):
+     *  - `z < 8.5`: County only
+     *  - `z >= 8.5`: + City / Jurisdiction & Tribal Nation
+     *  - `z >= 10.5`: + Supervisor District, Council Ward, Police Division
+     *  - `z >= 12.0`: + Patrol Beat (TPD Sector / PCSD Beat)
+     *  - `z >= 14.5`: + Parcel summary block
+     */
+    fun filterResolutionForZoom(res: AdminResolution, zoom: Double): AdminResolution = AdminResolution(
+        county = if (zoom >= MIN_ZOOM_COUNTY) res.county else null,
+        city = if (zoom >= MIN_ZOOM_CITY) res.city else null,
+        tribal = if (zoom >= MIN_ZOOM_CITY) res.tribal else null,
+        supervisor = if (zoom >= MIN_ZOOM_DISTRICT) res.supervisor else null,
+        ward = if (zoom >= MIN_ZOOM_DISTRICT) res.ward else null,
+        division = if (zoom >= MIN_ZOOM_DISTRICT) res.division else null,
+        beat = if (zoom >= MIN_ZOOM_BEAT) res.beat else null,
+        tpdBeat = if (zoom >= MIN_ZOOM_BEAT) res.tpdBeat else null,
+        pcsdBeat = if (zoom >= MIN_ZOOM_BEAT) res.pcsdBeat else null,
+        parcel = if (zoom >= MIN_ZOOM_PARCEL) res.parcel else null
+    )
+
+    // ---- Slippy Tile Math (z = 16) ---------------------------------------------------------------
 
     /**
      * Converts WGS84 `(lat, lon)` to Web Mercator slippy tile coordinates `(z, x, y)`.
@@ -371,9 +417,10 @@ object KokohoAdminBoundaries {
     // ---- Parcel Tile Fetch & LRU Cache -----------------------------------------------------------
 
     /**
-     * Ensures parcel tiles covering the visible viewport at `z=15` are fetched from Hub
-     * (`GET /v1/spatial/parcels/15/{x}/{y}`) and cached in memory (LRU up to 24 tiles).
-     * Invokes [onTilesReady] on the Main dispatcher whenever new tiles finish loading.
+     * Ensures parcel tiles covering the visible viewport at `z=16` are fetched from Hub
+     * (`GET /v1/spatial/parcels/16/{x}/{y}`) and cached in memory (LRU up to 48 tiles).
+     * Invokes [onTilesReady] on the Main dispatcher once after the batch completes whenever
+     * any new tiles finish loading.
      */
     fun requestParcelTilesForViewport(
         context: Context,
@@ -386,7 +433,7 @@ object KokohoAdminBoundaries {
     ) {
         if (zoom < PARCEL_MIN_ZOOM) return
         val app = context.applicationContext ?: context
-        val needed = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 9)
+        val needed = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 12)
         val missing = ArrayList<TileCoord>()
         synchronized(parcelCacheLock) {
             for (t in needed) {
@@ -413,7 +460,7 @@ object KokohoAdminBoundaries {
                     } else if (resp != null && resp.code == 404) {
                         // Cache empty tile briefly so out-of-coverage areas do not hammer Hub on every pan.
                         synchronized(parcelCacheLock) {
-                            parcelTileLru[coord] = CachedParcelTile(coord, emptyList(), emptyList(), emptyList(), System.currentTimeMillis())
+                            parcelTileLru[coord] = CachedParcelTile(coord, emptyList(), emptyList(), System.currentTimeMillis())
                         }
                     }
                 } catch (_: Throwable) {
@@ -431,17 +478,66 @@ object KokohoAdminBoundaries {
     }
 
     /**
-     * Parses a parcel GeoJSON FeatureCollection returned by `/v1/spatial/parcels/15/{x}/{y}`.
+     * Resolves a single `z=16` parcel tile for `(lat, lon)` (e.g. on press-and-hold `DroppedPoint`),
+     * returning immediately from the in-memory LRU cache when present or fetching `/v1/spatial/parcels/16/{x}/{y}`
+     * asynchronously and delivering the resolved [ParcelInfo] on the Main dispatcher.
+     */
+    fun requestParcelForPoint(
+        context: Context,
+        lat: Double,
+        lon: Double,
+        onResolved: (ParcelInfo?) -> Unit
+    ) {
+        if (!lat.isFinite() || !lon.isFinite()) {
+            onResolved(null)
+            return
+        }
+        val coord = latLonToTile(lat, lon, PARCEL_TILE_ZOOM)
+        val alreadyCached = synchronized(parcelCacheLock) { parcelTileLru.containsKey(coord) }
+        if (alreadyCached) {
+            onResolved(resolveCachedParcelAt(lat, lon))
+            return
+        }
+        val app = context.applicationContext ?: context
+        if (!inFlightTiles.add(coord)) return
+
+        parcelScope.launch {
+            try {
+                val path = "/v1/spatial/parcels/${coord.z}/${coord.x}/${coord.y}"
+                val resp = KokohoHubClient.executePublicOrEnvelopedGet(app, path)
+                if (resp != null && resp.code in 200..299 && !resp.body.isNullOrBlank()) {
+                    val tile = parseParcelTile(coord, resp.body)
+                    synchronized(parcelCacheLock) {
+                        parcelTileLru[coord] = tile
+                    }
+                } else if (resp != null && resp.code == 404) {
+                    synchronized(parcelCacheLock) {
+                        parcelTileLru[coord] = CachedParcelTile(coord, emptyList(), emptyList(), System.currentTimeMillis())
+                    }
+                }
+            } catch (_: Throwable) {
+                // Best-effort network lookup; offline admin zones already display immediately.
+            } finally {
+                inFlightTiles.remove(coord)
+            }
+            val hit = resolveCachedParcelAt(lat, lon)
+            withContext(Dispatchers.Main) {
+                onResolved(hit)
+            }
+        }
+    }
+
+    /**
+     * Parses a parcel GeoJSON FeatureCollection returned by `/v1/spatial/parcels/16/{x}/{y}`.
      */
     internal fun parseParcelTile(coord: TileCoord, rawJson: String): CachedParcelTile {
         val root = runCatching { JSONObject(rawJson) }.getOrNull()
         val feats = root?.optJSONArray("features")
         if (feats == null || feats.length() == 0) {
-            return CachedParcelTile(coord, emptyList(), emptyList(), emptyList(), System.currentTimeMillis())
+            return CachedParcelTile(coord, emptyList(), emptyList(), System.currentTimeMillis())
         }
         val parcels = ArrayList<ParcelInfo>(feats.length())
         val normalizedFeatures = ArrayList<JSONObject>(feats.length())
-        val labelFeatures = ArrayList<JSONObject>(feats.length())
 
         for (i in 0 until feats.length()) {
             val f = feats.optJSONObject(i) ?: continue
@@ -456,23 +552,24 @@ object KokohoAdminBoundaries {
             val apn = firstNonBlank(props, "apn", "APN", "parcel", "PARCEL", "parcel_id")
             val address = firstNonBlank(props, "address", "ADDRESS", "addr", "ADDR", "site_address", "situs")
             val zoning = firstNonBlank(props, "zoning", "ZONING", "zone", "ZONE", "zone_code")
+            val parcelType = firstNonBlank(props, "parcel_type", "PARCEL_TYPE", "use_desc", "land_use")
+            val useCode = firstNonBlank(props, "use_code", "USE_CODE", "dor_code")
+            val owner = firstNonBlank(props, "owner", "OWNER", "mail1", "MAIL1")
             val acres = firstFiniteDouble(props, "acres", "ACRES", "area_acres", "gis_acres")
 
-            val normProps = JSONObject()
-                .put("apn", apn)
-                .put("address", address)
-                .put("zoning", zoning)
-            if (acres != null) normProps.put("acres", acres)
-
+            val normProps = JSONObject().put("apn", apn)
             val normFeat = JSONObject()
                 .put("type", "Feature")
                 .put("geometry", geom)
                 .put("properties", normProps)
 
-            val info = ParcelInfo(
+            parcels += ParcelInfo(
                 apn = apn,
                 address = address,
                 zoning = zoning,
+                parcelType = parcelType,
+                useCode = useCode,
+                owner = owner,
                 acres = acres,
                 bbox = bbox,
                 polygons = polygons,
@@ -480,25 +577,9 @@ object KokohoAdminBoundaries {
                 labelLat = labelLat,
                 rawFeature = normFeat
             )
-            parcels += info
             normalizedFeatures += normFeat
-
-            val mapLabel = info.formatMapLabel()
-            if (mapLabel.isNotBlank() && labelLat.isFinite() && labelLon.isFinite()) {
-                val lblProps = JSONObject()
-                    .put("apn", apn)
-                    .put("address", address)
-                    .put("label", mapLabel)
-                val lblGeom = JSONObject()
-                    .put("type", "Point")
-                    .put("coordinates", JSONArray().put(labelLon).put(labelLat))
-                labelFeatures += JSONObject()
-                    .put("type", "Feature")
-                    .put("geometry", lblGeom)
-                    .put("properties", lblProps)
-            }
         }
-        return CachedParcelTile(coord, parcels, normalizedFeatures, labelFeatures, System.currentTimeMillis())
+        return CachedParcelTile(coord, parcels, normalizedFeatures, System.currentTimeMillis())
     }
 
     /**
@@ -531,19 +612,41 @@ object KokohoAdminBoundaries {
     }
 
     /**
-     * Builds the combined GeoJSON FeatureCollection strings `(polygonsJson, labelsJson, highlightJson)`
-     * for the cached `z=15` tiles covering the viewport plus optional highlighted center parcel.
+     * Computes a deterministic tile-key signature for the currently cached `z=16` tiles covering
+     * the visible viewport so [org.tucsoncommunity.kokoho.ui.RfMap] can skip redundant GeoJSON
+     * serialization and uploads while panning inside the same loaded tile set.
      */
-    fun buildViewportParcelGeoJson(
+    fun viewportParcelTileSignature(
         north: Double,
         east: Double,
         south: Double,
-        west: Double,
-        activeParcel: ParcelInfo?
-    ): Triple<String, String, String> {
-        val coords = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 9)
+        west: Double
+    ): String {
+        val coords = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 12)
+        val sb = StringBuilder(coords.size * 18)
+        synchronized(parcelCacheLock) {
+            for (c in coords) {
+                val tile = parcelTileLru[c] ?: continue
+                if (tile.normalizedFeatures.isEmpty()) continue
+                if (sb.isNotEmpty()) sb.append('|')
+                sb.append(c.x).append(',').append(c.y).append(':').append(tile.fetchedAtMs)
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Builds the combined parcel outline GeoJSON FeatureCollection string for the cached `z=16`
+     * tiles covering the viewport (outlines only; zero parcel fills or map labels).
+     */
+    fun buildViewportParcelLinesGeoJson(
+        north: Double,
+        east: Double,
+        south: Double,
+        west: Double
+    ): String {
+        val coords = tilesForBounds(north, east, south, west, PARCEL_TILE_ZOOM, maxTiles = 12)
         val polyArr = JSONArray()
-        val lblArr = JSONArray()
         val seenKeys = HashSet<String>()
         synchronized(parcelCacheLock) {
             for (c in coords) {
@@ -556,19 +659,9 @@ object KokohoAdminBoundaries {
                         polyArr.put(f)
                     }
                 }
-                for (lf in tile.labelFeatures) {
-                    lblArr.put(lf)
-                }
             }
         }
-        val polyJson = JSONObject().put("type", "FeatureCollection").put("features", polyArr).toString()
-        val lblJson = JSONObject().put("type", "FeatureCollection").put("features", lblArr).toString()
-        val hlArr = JSONArray()
-        if (activeParcel != null) {
-            hlArr.put(activeParcel.rawFeature)
-        }
-        val hlJson = JSONObject().put("type", "FeatureCollection").put("features", hlArr).toString()
-        return Triple(polyJson, lblJson, hlJson)
+        return JSONObject().put("type", "FeatureCollection").put("features", polyArr).toString()
     }
 
     internal fun putParcelTileForTest(coord: TileCoord, rawJson: String) {
@@ -585,6 +678,15 @@ object KokohoAdminBoundaries {
             parcelTileLru.clear()
         }
         inFlightTiles.clear()
+    }
+
+    internal fun clearAllCachesForTest() {
+        clearParcelCacheForTest()
+        synchronized(loadLock) {
+            cachedRawGeoJson = null
+            cachedLabelPointsGeoJson = null
+            cachedZones = null
+        }
     }
 
     // ---- Geometry & Ray-Casting Helpers ----------------------------------------------------------

@@ -427,6 +427,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun focusPropertyOnMap(lat: Double, lon: Double) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        if (::kokohoViews.isInitialized) {
+            kokohoViews.selectTab(org.tucsoncommunity.kokoho.posture.KokohoViews.Tab.MAP)
+        }
+        if (::panes.isInitialized) {
+            panes.focusPropertyOnMap(lat, lon)
+        }
+    }
+
     private fun consumeFocusMapIntent(src: Intent?) {
         val focusUuid = src?.getStringExtra(EXTRA_FOCUS_ENTITY_UUID)?.takeIf { it.isNotBlank() } ?: return
         val lat = if (src.hasExtra(EXTRA_FOCUS_LAT)) src.getDoubleExtra(EXTRA_FOCUS_LAT, Double.NaN).takeIf { !it.isNaN() } else null

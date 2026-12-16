@@ -10,7 +10,9 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
@@ -33,8 +35,16 @@ import org.tucsoncommunity.kokoho.ui.RfMap
 import org.tucsoncommunity.kokoho.util.Prefs
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34])
 class KokohoAdminBoundariesAndMapOverlayTest {
+
+    companion object {
+        @JvmStatic
+        @org.junit.AfterClass
+        fun releaseStaticCaches() {
+            KokohoAdminBoundaries.clearAllCachesForTest()
+        }
+    }
 
     private lateinit var ctx: Context
 
@@ -77,14 +87,19 @@ class KokohoAdminBoundariesAndMapOverlayTest {
         assertEquals("TPD Midtown", res.division?.shortName)
         assertEquals("TPD Midtown 5 (T305)", res.beat?.name)
         assertEquals("CITY_POLICE", res.beat?.agency)
+        assertNull("Clipped non-overlapping PCSD beat must not match inside Tucson", res.pcsdBeat)
 
-        val rows = MapFragment.buildAdminSideRailRows(res, zoom = 14.0)
-        assertEquals(listOf("COUNTY", "CITY", "DISTRICT", "DIVISION", "BEAT"), rows.map { it.tag })
-        assertEquals("Pima County", rows[0].value)
-        assertEquals("City of Tucson", rows[1].value)
-        assertEquals("Sup. Dist. 5 · Ward 6", rows[2].value)
-        assertEquals("TPD Midtown", rows[3].value)
-        assertEquals("TPD Midtown 5 (T305)", rows[4].value)
+        val cells = MapFragment.buildDroppedPointAdminCells(res)
+        assertEquals(
+            listOf("COUNTY", "CITY", "SUPERVISOR DIST.", "COUNCIL WARD", "POLICE DIVISION", "PATROL BEAT"),
+            cells.map { it.tierLabel }
+        )
+        assertEquals("Pima County", cells[0].value)
+        assertEquals("City of Tucson", cells[1].value)
+        assertEquals("Sup. Dist. 5", cells[2].value)
+        assertEquals("Ward 6", cells[3].value)
+        assertEquals("TPD Midtown", cells[4].value)
+        assertEquals("TPD Midtown 5 (T305)", cells[5].value)
     }
 
     @Test
@@ -128,12 +143,12 @@ class KokohoAdminBoundariesAndMapOverlayTest {
     }
 
     @Test
-    fun slippyTileMathAtZoom15AndParcelResolutionAndLruCap() {
-        // 5151 E Broadway, Tucson AZ: exact z=15 Web Mercator slippy tile coordinates
-        val tile = KokohoAdminBoundaries.latLonToTile(32.2216, -110.8824, 15)
-        assertEquals(15, tile.z)
-        assertEquals(6291, tile.x)
-        assertEquals(13283, tile.y)
+    fun slippyTileMathAtZoom16AndParcelResolutionAndLruCap() {
+        // 5151 E Broadway, Tucson AZ: exact z=16 Web Mercator slippy tile coordinates
+        val tile = KokohoAdminBoundaries.latLonToTile(32.2216, -110.8824, 16)
+        assertEquals(16, tile.z)
+        assertEquals(12582, tile.x)
+        assertEquals(26566, tile.y)
 
         // Bounded tile fanout for a tight street viewport around 5151 E Broadway
         val tiles = KokohoAdminBoundaries.tilesForBounds(
@@ -141,14 +156,14 @@ class KokohoAdminBoundariesAndMapOverlayTest {
             east = -110.878,
             south = 32.217,
             west = -110.887,
-            z = 15,
-            maxTiles = 9
+            z = 16,
+            maxTiles = 12
         )
         assertTrue(tiles.isNotEmpty())
-        assertTrue(tiles.size <= 9)
+        assertTrue(tiles.size <= 12)
         assertEquals(tile, tiles.first())
 
-        // Insert a synthetic parcel tile and verify point-in-polygon parcel resolution & overlay formatting
+        // Insert a synthetic z=16 parcel tile with owner + parcel_type + use_code
         val parcelGeoJson = """
             {
               "type": "FeatureCollection",
@@ -169,6 +184,9 @@ class KokohoAdminBoundariesAndMapOverlayTest {
                     "apn": "127-01-005D",
                     "address": "5151 E Broadway Bl",
                     "zoning": "OCR-2",
+                    "parcel_type": "Office Building",
+                    "use_code": "1310",
+                    "owner": "BROADWAY OFFICE PLAZA LLC",
                     "acres": 1.85
                   }
                 }
@@ -182,23 +200,37 @@ class KokohoAdminBoundariesAndMapOverlayTest {
         assertEquals("127-01-005D", resolved.parcel?.apn)
         assertEquals("5151 E Broadway Bl", resolved.parcel?.address)
         assertEquals("OCR-2", resolved.parcel?.zoning)
+        assertEquals("Office Building", resolved.parcel?.parcelType)
+        assertEquals("1310", resolved.parcel?.useCode)
+        assertEquals("BROADWAY OFFICE PLAZA LLC", resolved.parcel?.owner)
         assertEquals(1.85, resolved.parcel?.acres ?: 0.0, 1e-6)
         assertEquals("127-01-005D · 5151 E Broadway Bl (OCR-2)", resolved.parcel?.formatOverlayText())
+        assertEquals("5151 E Broadway Bl", resolved.parcel?.formatCardPrimaryLine())
+        assertEquals("Office Building · Zone OCR-2 · 1.85 ac · APN 127-01-005D", resolved.parcel?.formatCardMetaLine())
+        assertEquals("Owner: BROADWAY OFFICE PLAZA LLC", resolved.parcel?.formatCardOwnerLine())
 
-        // Side-rail includes PARCEL row strictly at zoom >= 15.0
-        val rowsZ14 = MapFragment.buildAdminSideRailRows(resolved, zoom = 14.9)
-        assertFalse(rowsZ14.any { it.tag == "PARCEL" })
-        val rowsZ15 = MapFragment.buildAdminSideRailRows(resolved, zoom = 15.0)
-        assertEquals("127-01-005D · 5151 E Broadway Bl (OCR-2)", rowsZ15.last().value)
-        assertEquals("PARCEL", rowsZ15.last().tag)
+        // 2-column Admin Zones table contains ONLY the 6 admin tiers (parcel renders in its own summary block above)
+        val cells = MapFragment.buildDroppedPointAdminCells(resolved)
+        assertEquals(
+            listOf("COUNTY", "CITY", "SUPERVISOR DIST.", "COUNCIL WARD", "POLICE DIVISION", "PATROL BEAT"),
+            cells.map { it.tierLabel }
+        )
 
-        // LRU cache caps cleanly at MAX_CACHED_PARCEL_TILES (24)
-        for (i in 0 until 30) {
+        // Single-tile point lookup returns cached parcel immediately on Main
+        var pointParcel: KokohoAdminBoundaries.ParcelInfo? = null
+        KokohoAdminBoundaries.requestParcelForPoint(ctx, 32.2216, -110.8824) { pointParcel = it }
+        assertNotNull(pointParcel)
+        assertEquals("127-01-005D", pointParcel?.apn)
+        assertEquals("BROADWAY OFFICE PLAZA LLC", pointParcel?.owner)
+
+        // LRU cache caps cleanly at MAX_CACHED_PARCEL_TILES (48)
+        for (i in 0 until 60) {
             KokohoAdminBoundaries.putParcelTileForTest(
-                KokohoAdminBoundaries.TileCoord(15, 6200 + i, 13350),
+                KokohoAdminBoundaries.TileCoord(16, 12500 + i, 26566),
                 """{"type":"FeatureCollection","features":[]}"""
             )
         }
+        assertEquals(48, KokohoAdminBoundaries.MAX_CACHED_PARCEL_TILES)
         assertEquals(KokohoAdminBoundaries.MAX_CACHED_PARCEL_TILES, KokohoAdminBoundaries.cachedParcelTileCount())
     }
 
@@ -286,12 +318,162 @@ class KokohoAdminBoundariesAndMapOverlayTest {
     }
 
     @Test
+    fun pressAndHoldDroppedPointShowsAdminZonesSectionWithNoFloatingSideRail() {
+        // Ensure Boundaries overlay layer toggle is OFF to prove DroppedPoint still resolves offline.
+        Prefs.setMapAdminBoundariesEnabled(ctx, false)
+        val tile = KokohoAdminBoundaries.latLonToTile(32.2216, -110.8824, 16)
+        KokohoAdminBoundaries.putParcelTileForTest(
+            tile,
+            """
+            {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[
+                      [-110.8832, 32.2210],
+                      [-110.8816, 32.2210],
+                      [-110.8816, 32.2222],
+                      [-110.8832, 32.2222],
+                      [-110.8832, 32.2210]
+                    ]]
+                  },
+                  "properties": {
+                    "apn": "127-01-005D",
+                    "address": "5151 E Broadway Bl",
+                    "zoning": "OCR-2",
+                    "parcel_type": "Office Building",
+                    "use_code": "1310",
+                    "owner": "BROADWAY OFFICE PLAZA LLC",
+                    "acres": 1.85
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
+        try {
+            val act = controller.get()
+            act.setTheme(R.style.Theme_Kokoho)
+            val container = FrameLayout(act).apply { id = View.generateViewId() }
+            act.setContentView(container)
+            val mapFrag = MapFragment()
+            act.supportFragmentManager.beginTransaction()
+                .add(container.id, mapFrag)
+                .commitNow()
+
+            val root = mapFrag.requireView()
+            assertNull("Floating side-rail card must NOT exist on MapFragment", root.findViewWithTag("map_admin_side_rail"))
+            assertNull(root.findViewWithTag("map_admin_side_rail_header"))
+
+            fun collectTexts(v: View, out: MutableList<String>) {
+                if (v is TextView) out += v.text.toString()
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) collectTexts(v.getChildAt(i), out)
+                }
+            }
+
+            // 1. At neighborhood zoom (z >= 14.5): Parcel summary renders ABOVE the 2-column admin zones table, with NO section header.
+            mapFrag.droppedPointZoomOverrideForTest = 15.0
+            mapFrag.selectOnMap(RfMap.MapSelection.DroppedPoint(32.2216, -110.8824), openSubmenu = false)
+            val adminSection = root.findViewWithTag<ViewGroup>("dropped_point_admin_zones")
+            assertNotNull("DroppedPoint selectionCard must contain dropped_point_admin_zones", adminSection)
+            val parcelSummary = adminSection.findViewWithTag<View>("dropped_point_parcel_summary")
+            assertNotNull("Parcel summary block must appear at zoom >= 14.5", parcelSummary)
+            assertEquals("Parcel summary must be child 0 (above the 2-col table)", parcelSummary, adminSection.getChildAt(0))
+
+            val texts = mutableListOf<String>()
+            collectTexts(adminSection, texts)
+            assertFalse("Must NOT render ADMIN ZONES & PARCEL section header", texts.any { it.contains("ADMIN ZONES", ignoreCase = true) })
+            assertFalse("Must NOT render Tap to outline hint", texts.any { it.contains("Tap to outline", ignoreCase = true) })
+            assertTrue(texts.contains("5151 E Broadway Bl"))
+            assertTrue(texts.contains("Office Building · Zone OCR-2 · 1.85 ac · APN 127-01-005D"))
+            assertTrue(texts.contains("Owner: BROADWAY OFFICE PLAZA LLC"))
+            assertTrue(texts.contains("COUNTY"))
+            assertTrue(texts.contains("Pima County"))
+            assertTrue(texts.contains("CITY"))
+            assertTrue(texts.contains("City of Tucson"))
+            assertTrue(texts.contains("SUPERVISOR DIST."))
+            assertTrue(texts.contains("Sup. Dist. 5"))
+            assertTrue(texts.contains("COUNCIL WARD"))
+            assertTrue(texts.contains("Ward 6"))
+            assertTrue(texts.contains("POLICE DIVISION"))
+            assertTrue(texts.contains("TPD Midtown"))
+            assertTrue(texts.contains("PATROL BEAT"))
+            assertTrue(texts.contains("TPD Midtown 5 (T305)"))
+
+            // 2. Zoom-progressive tier visibility table across all 5 bands (z < 8.5, >= 8.5, >= 10.5, >= 12.0, >= 14.5).
+            // z = 7.0 (multi-county): County ONLY
+            mapFrag.droppedPointZoomOverrideForTest = 7.0
+            mapFrag.selectOnMap(RfMap.MapSelection.DroppedPoint(32.2216, -110.8824), openSubmenu = false)
+            val z7Section = root.findViewWithTag<ViewGroup>("dropped_point_admin_zones")
+            assertNotNull(z7Section)
+            assertNull(z7Section.findViewWithTag("dropped_point_parcel_summary"))
+            val z7Texts = mutableListOf<String>()
+            collectTexts(z7Section, z7Texts)
+            assertTrue(z7Texts.contains("COUNTY"))
+            assertFalse(z7Texts.contains("CITY"))
+            assertFalse(z7Texts.contains("SUPERVISOR DIST."))
+            assertFalse(z7Texts.contains("PATROL BEAT"))
+
+            // z = 9.0 (city visible): County + City
+            mapFrag.droppedPointZoomOverrideForTest = 9.0
+            mapFrag.selectOnMap(RfMap.MapSelection.DroppedPoint(32.2216, -110.8824), openSubmenu = false)
+            val z9Texts = mutableListOf<String>()
+            collectTexts(root.findViewWithTag("dropped_point_admin_zones"), z9Texts)
+            assertTrue(z9Texts.contains("COUNTY"))
+            assertTrue(z9Texts.contains("CITY"))
+            assertFalse(z9Texts.contains("SUPERVISOR DIST."))
+            assertFalse(z9Texts.contains("PATROL BEAT"))
+
+            // z = 11.0 (city prominent): + Supervisor Dist., Council Ward, Police Division (no Beat yet)
+            mapFrag.droppedPointZoomOverrideForTest = 11.0
+            mapFrag.selectOnMap(RfMap.MapSelection.DroppedPoint(32.2216, -110.8824), openSubmenu = false)
+            val z11Texts = mutableListOf<String>()
+            collectTexts(root.findViewWithTag("dropped_point_admin_zones"), z11Texts)
+            assertTrue(z11Texts.contains("COUNTY"))
+            assertTrue(z11Texts.contains("CITY"))
+            assertTrue(z11Texts.contains("SUPERVISOR DIST."))
+            assertTrue(z11Texts.contains("COUNCIL WARD"))
+            assertTrue(z11Texts.contains("POLICE DIVISION"))
+            assertFalse(z11Texts.contains("PATROL BEAT"))
+
+            // z = 12.5 (sector/neighborhood): + Patrol Beat, still NO parcel summary (< 14.5)
+            mapFrag.droppedPointZoomOverrideForTest = 12.5
+            mapFrag.selectOnMap(RfMap.MapSelection.DroppedPoint(32.2216, -110.8824), openSubmenu = false)
+            val z12Section = root.findViewWithTag<ViewGroup>("dropped_point_admin_zones")
+            assertNotNull(z12Section)
+            assertNull("Parcel summary block must be omitted when zoom < 14.5", z12Section.findViewWithTag("dropped_point_parcel_summary"))
+            val z12Texts = mutableListOf<String>()
+            collectTexts(z12Section, z12Texts)
+            assertFalse(z12Texts.any { it.contains("Owner:", ignoreCase = true) })
+            assertTrue(z12Texts.contains("Pima County"))
+            assertTrue(z12Texts.contains("PATROL BEAT"))
+            assertTrue(z12Texts.contains("TPD Midtown 5 (T305)"))
+
+            // 3. Opening Submit Report submenu hides admin section; dismissing clears card.
+            mapFrag.selectOnMap(RfMap.MapSelection.DroppedPoint(32.2216, -110.8824), openSubmenu = true)
+            assertNull(root.findViewWithTag("dropped_point_admin_zones"))
+            mapFrag.selectOnMap(null)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun rfMapInsertsAdminAndParcelLayersStrictlyBelowTacticalLayers() {
-        val act = Robolectric.buildActivity(AppCompatActivity::class.java).setup().get()
-        val addedLayers = mutableListOf<String>()
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java).setup()
+        try {
+            val act = controller.get()
+            val addedLayers = mutableListOf<String>()
         val addedLayerJsonById = LinkedHashMap<String, JSONObject>()
         val visibilityByLayer = LinkedHashMap<String, Boolean>()
         val sourceData = LinkedHashMap<String, String>()
+        var parcelSetDataCalls = 0
         var styleReady = false
         val fakeEngine = object : MapEngine {
             override val provider = MapEngine.Provider.OPENFREEMAP
@@ -315,7 +497,10 @@ class KokohoAdminBoundariesAndMapOverlayTest {
             override fun hasSource(id: String): Boolean = sourceData.containsKey(id)
             override fun addImage(id: String, bitmap: Bitmap) {}
             override fun addSource(id: String) { sourceData[id] = "" }
-            override fun setData(source: String, geoJson: String) { sourceData[source] = geoJson }
+            override fun setData(source: String, geoJson: String) {
+                sourceData[source] = geoJson
+                if (source == RfMap.PARCELS_SRC) parcelSetDataCalls++
+            }
             override fun addLayer(json: JSONObject) {
                 val id = json.getString("id")
                 addedLayers += id
@@ -323,7 +508,7 @@ class KokohoAdminBoundariesAndMapOverlayTest {
             }
             override fun setPaint(layer: String, name: String, value: String) {}
             override fun setLayerVisible(layer: String, visible: Boolean) { visibilityByLayer[layer] = visible }
-            override val camera = MapEngine.Camera(32.2216, -110.8824, 15.5, 0.0, 0.0)
+            override val camera = MapEngine.Camera(32.2216, -110.8824, 16.4, 0.0, 0.0)
             override fun jumpTo(lat: Double, lon: Double, zoom: Double?) {}
             override fun zoomTo(zoom: Double) {}
             override fun easeTo(lat: Double?, lon: Double?, zoom: Double?, bearing: Double?, tilt: Double?, flat: Boolean, ms: Long) {}
@@ -362,18 +547,22 @@ class KokohoAdminBoundariesAndMapOverlayTest {
             assertTrue("Layer $layerId ($idx) must sit below tactical layers ($firstTacticalIdx)", idx < firstTacticalIdx)
         }
 
+        // No on-map parcel labels or parcel fill/highlight layers exist; parcel outlines start at z=16.0.
+        assertFalse(addedLayerJsonById.containsKey("kokoho-parcel-labels"))
+        assertFalse(addedLayerJsonById.containsKey("kokoho-parcel-highlight"))
+        assertFalse(addedLayerJsonById.containsKey("kokoho-parcel-highlight-line"))
+        assertEquals(16.0, addedLayerJsonById[RfMap.PARCEL_LINES_LAYER]?.optDouble("minzoom", -1.0) ?: -1.0, 1e-6)
+
         // Verify terrain/orbit alignment on fills, lines, and viewport-aligned labels.
-        for (id in listOf(RfMap.ADMIN_COUNTY_FILL_LAYER, RfMap.ADMIN_CITY_FILL_LAYER, RfMap.ADMIN_BEAT_FILL_LAYER, RfMap.PARCEL_HIGHLIGHT_LAYER)) {
+        for (id in listOf(RfMap.ADMIN_COUNTY_FILL_LAYER, RfMap.ADMIN_CITY_FILL_LAYER, RfMap.ADMIN_BEAT_FILL_LAYER)) {
             assertEquals("map", addedLayerJsonById[id]?.optJSONObject("paint")?.optString("fill-translate-anchor"))
         }
-        for (id in listOf(RfMap.ADMIN_LINES_LAYER, RfMap.PARCEL_LINES_LAYER, RfMap.PARCEL_HIGHLIGHT_LINE_LAYER)) {
+        for (id in listOf(RfMap.ADMIN_LINES_LAYER, RfMap.PARCEL_LINES_LAYER)) {
             assertEquals("map", addedLayerJsonById[id]?.optJSONObject("paint")?.optString("line-translate-anchor"))
         }
-        for (id in listOf(RfMap.ADMIN_LABELS_LAYER, RfMap.PARCEL_LABELS_LAYER)) {
-            val layout = addedLayerJsonById[id]?.optJSONObject("layout")
-            assertEquals("viewport", layout?.optString("text-pitch-alignment"))
-            assertEquals("viewport", layout?.optString("text-rotation-alignment"))
-        }
+        val adminLabelLayout = addedLayerJsonById[RfMap.ADMIN_LABELS_LAYER]?.optJSONObject("layout")
+        assertEquals("viewport", adminLabelLayout?.optString("text-pitch-alignment"))
+        assertEquals("viewport", adminLabelLayout?.optString("text-rotation-alignment"))
 
         // Verify mutually-exclusive zoom crossfade bands: sum of overlapping fill opacities NEVER exceeds 0.50
         // at any zoom, and all fills fade to 0.0 by z >= 14.0.
@@ -416,7 +605,8 @@ class KokohoAdminBoundariesAndMapOverlayTest {
             step++
         }
 
-        // Enabling boundaries loads offline GeoJSON and flips all 9 layers visible.
+        // Enabling boundaries loads offline GeoJSON and flips all 6 layers visible.
+        Prefs.setMapAdminBoundariesEnabled(act, true)
         rf.setAdminBoundariesEnabled(true)
         assertTrue(sourceData[RfMap.ADMIN_BOUNDARIES_SRC]?.contains("Pima County") == true)
         assertTrue(sourceData[RfMap.ADMIN_LABELS_SRC]?.contains("Pima County") == true)
@@ -424,10 +614,26 @@ class KokohoAdminBoundariesAndMapOverlayTest {
             assertEquals(true, visibilityByLayer[layerId])
         }
 
+        // Verify tile-key diff guard skips redundant parcel GeoJSON uploads across repeated syncs
+        val tile = KokohoAdminBoundaries.latLonToTile(32.2216, -110.8824, 16)
+        KokohoAdminBoundaries.putParcelTileForTest(
+            tile,
+            """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[-110.883,32.221],[-110.882,32.221],[-110.882,32.222],[-110.883,32.222],[-110.883,32.221]]]},"properties":{"apn":"127-01-005D"}}]}"""
+        )
+        parcelSetDataCalls = 0
+        rf.syncParcelLayers()
+        assertEquals(1, parcelSetDataCalls)
+        rf.syncParcelLayers()
+        assertEquals("Tile-key diff guard must prevent redundant setData upload", 1, parcelSetDataCalls)
+
+        Prefs.setMapAdminBoundariesEnabled(act, false)
         rf.setAdminBoundariesEnabled(false)
         for (layerId in RfMap.ADMIN_BOUNDARY_LAYER_IDS) {
             assertEquals(false, visibilityByLayer[layerId])
         }
         rf.destroy()
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 }

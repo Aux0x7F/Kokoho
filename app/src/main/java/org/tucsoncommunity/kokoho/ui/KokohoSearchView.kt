@@ -58,12 +58,48 @@ import java.util.concurrent.atomic.AtomicLong
  * where tapping anywhere on a row opens its unified [DeviceDetailActivity] detail journey.
  */
 class KokohoSearchView(
-    private val activity: AppCompatActivity
+    private val activity: AppCompatActivity,
+    private val onZoomToProperty: ((org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty) -> Unit)? = null
 ) {
+
+    companion object {
+        private val AGENCY_FILTER_TOKENS = setOf(
+            "ice", "cbp", "hsi", "dhs", "dhs air", "fps", "police", "tpd",
+            "pcsd", "sheriff", "fire", "tactical drone", "confirmed", "likely", "suspected"
+        )
+
+        /**
+         * Formats ordered `(label, value)` detail rows for the Property detail modal card.
+         */
+        internal fun formatPropertyDetailFields(
+            prop: org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty
+        ): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>(7)
+            val typeStr = when {
+                prop.parcelType.isNotBlank() && prop.useCode.isNotBlank() -> "${prop.parcelType} (DOR ${prop.useCode})"
+                prop.parcelType.isNotBlank() -> prop.parcelType
+                prop.useCode.isNotBlank() -> "DOR ${prop.useCode}"
+                else -> ""
+            }
+            if (typeStr.isNotBlank()) out += "Property Type" to typeStr
+            if (prop.owner.isNotBlank()) out += "Owner" to prop.owner
+            if (prop.zoning.isNotBlank()) out += "Zoning" to prop.zoning
+            prop.acres?.takeIf { it.isFinite() && it > 0.0 }?.let { ac ->
+                out += "Size" to String.format(Locale.US, "%.2f ac", ac)
+            }
+            if (prop.apn.isNotBlank()) out += "APN" to prop.apn
+            if (prop.jurisdiction.isNotBlank()) out += "Jurisdiction" to prop.jurisdiction
+            if (prop.hasValidCoordinates()) {
+                out += "Coordinates" to String.format(Locale.US, "%.5f, %.5f", prop.lat, prop.lon)
+            }
+            return out
+        }
+    }
 
     enum class SchemaKind(val badgeLabel: String) {
         DETECTION("Detection"),
         LOCATION("Location"),
+        PROPERTY("Property"),
         PERSON("Person"),
         PLATE("Plate"),
         DEVICE("Device")
@@ -79,7 +115,8 @@ class KokohoSearchView(
         val agency: KokohoAgency?,
         val isFireLocation: Boolean = false,
         val detectionIconKind: MapIcons.BadgeIconKind = MapIcons.BadgeIconKind.CAR,
-        val personAvatarSeed: String? = null
+        val personAvatarSeed: String? = null,
+        val property: org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty? = null
     )
 
     private val density = activity.resources.displayMetrics.density
@@ -412,9 +449,9 @@ class KokohoSearchView(
 
     private fun updateSearchHint() {
         searchInput.hint = if (DeviceTrustManager.hasIntelligenceAccess(activity)) {
-            "Search detections, stations, personnel, devices..."
+            "Search detections, properties, owners, stations, personnel..."
         } else {
-            "Search detections, stations, plates, devices..."
+            "Search detections, properties, owners, stations, plates..."
         }
     }
 
@@ -729,6 +766,7 @@ class KokohoSearchView(
 
         val includeDetections = requestedSchemas.isEmpty() || SchemaKind.DETECTION in requestedSchemas
         val includeLocations = requestedSchemas.isEmpty() || SchemaKind.LOCATION in requestedSchemas
+        val includeProperties = requestedSchemas.isEmpty() || SchemaKind.PROPERTY in requestedSchemas
         val includePersons = hasIntel && (requestedSchemas.isEmpty() || SchemaKind.PERSON in requestedSchemas)
         val includePlates = requestedSchemas.isEmpty() || SchemaKind.PLATE in requestedSchemas
         val includeDevices = requestedSchemas.isEmpty() || SchemaKind.DEVICE in requestedSchemas
@@ -811,6 +849,50 @@ class KokohoSearchView(
             }
             for (loc in matchedLocations) {
                 rows += toLocationRow(loc)
+            }
+        }
+
+        // 2b. Properties / Parcels (`GET /v1/search?q=...&kinds=PROPERTY` by address, owner, or APN)
+        val hasBlockingAgencyPill = SchemaKind.PROPERTY !in requestedSchemas &&
+            pills.any { it.trim().lowercase(Locale.US) in AGENCY_FILTER_TOKENS }
+        if (includeProperties && !hasBlockingAgencyPill) {
+            val propTokens = contentTokens.filterNot { parseSchemaPill(it) == SchemaKind.PROPERTY }
+            val propQuery = propTokens.joinToString(" ").trim()
+            if (propQuery.length >= 2) {
+                val propItems = org.tucsoncommunity.kokoho.posture.KokohoHubClient.searchHubProperties(
+                    context = activity,
+                    query = propQuery,
+                    limit = if (requestedSchemas.size == 1) 40 else 15
+                )
+                for (item in propItems) {
+                    val prop = item.resolvedProperty() ?: continue
+                    val title = item.title.ifBlank { prop.address.ifBlank { "Parcel ${prop.apn}" } }
+                    val meta = item.subtitle.ifBlank {
+                        listOfNotNull(
+                            "Property",
+                            prop.parcelType.takeIf { it.isNotBlank() },
+                            prop.owner.takeIf { it.isNotBlank() }?.let { "Owner: $it" }
+                        ).joinToString(" · ")
+                    }
+                    val detail = item.meta.ifBlank {
+                        listOfNotNull(
+                            prop.zoning.takeIf { it.isNotBlank() }?.let { "Zone $it" },
+                            prop.acres?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.2f ac", it) },
+                            prop.apn.takeIf { it.isNotBlank() }?.let { "APN $it" },
+                            prop.jurisdiction.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                    }
+                    rows += SearchResultRow(
+                        stableId = item.id.ifBlank { "parcel:${prop.apn}" },
+                        schema = SchemaKind.PROPERTY,
+                        title = title,
+                        metaLine = if (meta.startsWith("Property", ignoreCase = true)) meta else "Property · $meta",
+                        detailLine = detail,
+                        targetDetailKey = item.id.ifBlank { "parcel:${prop.apn}" },
+                        agency = null,
+                        property = prop
+                    )
+                }
             }
         }
 
@@ -972,6 +1054,7 @@ class KokohoSearchView(
     ): SchemaKind? = when (token.trim().lowercase(Locale.US)) {
         "detection", "detections", "entity", "entities" -> SchemaKind.DETECTION
         "location", "locations", "station", "stations", "facility", "facilities" -> SchemaKind.LOCATION
+        "property", "properties", "parcel", "parcels", "owner", "owners", "address", "addresses" -> SchemaKind.PROPERTY
         "person", "persons", "personnel", "people" -> if (allowPerson) SchemaKind.PERSON else null
         "plate", "plates" -> SchemaKind.PLATE
         "device", "devices", "hardware" -> SchemaKind.DEVICE
@@ -1016,6 +1099,7 @@ class KokohoSearchView(
         val baseFilters = buildList {
             add("Detection")
             add("Location")
+            add("Property")
             if (hasPersons) add("Person")
             if (hasPlates) add("Plate")
             add("Device")
@@ -1332,6 +1416,13 @@ class KokohoSearchView(
                     MapIcons.facilityBadgeIcon(density * 1.35f, bg, row.isFireLocation)
                 }
             }
+            SchemaKind.PROPERTY -> {
+                val bg = 0xFFD97706.toInt()
+                val key = "prop:$bg:${density}"
+                iconBitmapCache.getOrPut(key) {
+                    MapIcons.facilityBadgeIcon(density * 1.35f, bg, false)
+                }
+            }
             SchemaKind.DETECTION -> {
                 val bg = row.agency?.mapColorArgb ?: 0xFF455A64.toInt()
                 val key = "det:${row.detectionIconKind.id}:$bg:${density}"
@@ -1349,8 +1440,12 @@ class KokohoSearchView(
         }
     }
 
-    private fun openRowDetails(row: SearchResultRow) {
+    @VisibleForTesting
+    internal fun openRowDetails(row: SearchResultRow) {
         when {
+            row.schema == SchemaKind.PROPERTY && row.property != null -> {
+                showPropertyDetailModal(row.property, row.title)
+            }
             row.targetDetailKey.startsWith("plate:", ignoreCase = true) -> {
                 val pid = row.targetDetailKey.removePrefix("plate:")
                 val plate = org.tucsoncommunity.kokoho.posture.KokohoHubClient.syncedPlates(activity)
@@ -1406,6 +1501,49 @@ class KokohoSearchView(
                     Intent(activity, DeviceDetailActivity::class.java)
                         .putExtra(DeviceDetailActivity.EXTRA_MAC, row.targetDetailKey)
                 )
+        }
+    }
+
+    private fun showPropertyDetailModal(
+        prop: org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty,
+        fallbackTitle: String
+    ) {
+        val displayTitle = prop.address.ifBlank { fallbackTitle.ifBlank { "Parcel ${prop.apn}" } }
+        val subtitle = listOfNotNull(
+            prop.parcelType.takeIf { it.isNotBlank() },
+            prop.jurisdiction.takeIf { it.isNotBlank() }
+        ).joinToString(" · ").ifBlank { null }
+
+        KokohoJourneyUi.showModal(
+            activity = activity,
+            title = displayTitle,
+            subtitle = subtitle
+        ) { body, dismiss ->
+            val fields = formatPropertyDetailFields(prop)
+            for ((label, value) in fields) {
+                body.addView(KokohoJourneyUi.buildActionRow(activity, label, value) {})
+            }
+            if (prop.hasValidCoordinates()) {
+                val zoomBtn = KokohoJourneyUi.primaryActionButton(activity, "Zoom to Property") {
+                    dismiss()
+                    onTabUnselected()
+                    val handler = onZoomToProperty
+                    if (handler != null) {
+                        handler.invoke(prop)
+                    } else {
+                        (activity as? org.tucsoncommunity.kokoho.MainActivity)?.focusPropertyOnMap(prop.lat, prop.lon)
+                    }
+                }.apply {
+                    tag = "property_zoom_button"
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = dp(10)
+                    }
+                }
+                body.addView(zoomBtn)
+            }
         }
     }
 

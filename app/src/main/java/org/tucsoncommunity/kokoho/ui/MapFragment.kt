@@ -167,57 +167,285 @@ class MapFragment : Fragment() {
             val refreshStyles: () -> Unit
         )
 
-        internal data class AdminRailRow(
-            val tag: String,
+        /** Default street-level zoom when focusing a searched Property on the map (shows z=16 parcel outlines immediately). */
+        internal const val PROPERTY_ZOOM_LEVEL = 17.2
+
+        internal data class AdminZoneCell(
+            val tierLabel: String,
             val value: String,
+            val subtext: String?,
             val colorHex: String
         )
 
         /**
-         * Builds the ordered granular jurisdiction rows shown in the zoomed-in left side-rail card
-         * at the current map center.
+         * Builds the ordered granular administrative zone cells shown in the strictly 2-column
+         * compact table inside the Press-and-Hold (`DroppedPoint`) bottom card.
+         * Parcel details render separately in a summary block above this table when `zoom >= 14.5`.
          */
-        internal fun buildAdminSideRailRows(
+        internal fun buildDroppedPointAdminCells(
+            res: org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.AdminResolution,
+            zoom: Double = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.MIN_ZOOM_PARCEL
+        ): List<AdminZoneCell> {
+            val filtered = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.filterResolutionForZoom(res, zoom)
+            val cells = ArrayList<AdminZoneCell>(6)
+            filtered.county?.let {
+                cells += AdminZoneCell(
+                    tierLabel = "COUNTY",
+                    value = it.name,
+                    subtext = null,
+                    colorHex = it.color
+                )
+            }
+            filtered.tribal?.let {
+                cells += AdminZoneCell(
+                    tierLabel = "TRIBAL",
+                    value = it.name,
+                    subtext = null,
+                    colorHex = it.color
+                )
+            }
+            filtered.city?.let { c ->
+                if (filtered.tribal == null || c.incorporated == true) {
+                    cells += AdminZoneCell(
+                        tierLabel = "CITY",
+                        value = c.name,
+                        subtext = null,
+                        colorHex = c.color
+                    )
+                }
+            }
+            filtered.supervisor?.let {
+                cells += AdminZoneCell(
+                    tierLabel = "SUPERVISOR DIST.",
+                    value = it.displayName,
+                    subtext = it.official,
+                    colorHex = it.color
+                )
+            }
+            filtered.ward?.let {
+                cells += AdminZoneCell(
+                    tierLabel = "COUNCIL WARD",
+                    value = it.displayName,
+                    subtext = it.official,
+                    colorHex = it.color
+                )
+            }
+            filtered.division?.let {
+                cells += AdminZoneCell(
+                    tierLabel = "POLICE DIVISION",
+                    value = it.displayName,
+                    subtext = null,
+                    colorHex = it.color
+                )
+            }
+            filtered.beat?.let {
+                cells += AdminZoneCell(
+                    tierLabel = "PATROL BEAT",
+                    value = it.name,
+                    subtext = null,
+                    colorHex = it.color
+                )
+            }
+            return cells
+        }
+
+        /**
+         * Builds the compact Press-and-Hold (`DroppedPoint`) admin & parcel content block:
+         * - Zero section header.
+         * - Zoom-progressive tier visibility via [org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.filterResolutionForZoom].
+         * - When `zoom >= 14.5` and a parcel is resolved: clean Parcel summary block ABOVE the table
+         *   (bold address, property type / zone / acres / APN metadata, and `Owner:` line).
+         * - Below that: strictly 2-column compact Admin Zones table (non-interactive clean rows).
+         * Returns null when neither parcel nor admin zones match.
+         */
+        internal fun buildDroppedPointAdminZonesSection(
+            context: android.content.Context,
             res: org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.AdminResolution,
             zoom: Double
-        ): List<AdminRailRow> {
-            val rows = ArrayList<AdminRailRow>(7)
-            res.county?.let {
-                rows += AdminRailRow("COUNTY", it.name, it.color)
+        ): android.widget.LinearLayout? {
+            val filtered = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.filterResolutionForZoom(res, zoom)
+            val showParcel = filtered.parcel != null
+            val cells = buildDroppedPointAdminCells(filtered, zoom)
+            if (!showParcel && cells.isEmpty()) return null
+            val density = context.resources.displayMetrics.density
+            val section = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                tag = "dropped_point_admin_zones"
             }
-            res.tribal?.let {
-                rows += AdminRailRow("TRIBAL", it.name, it.color)
-            }
-            res.city?.let { c ->
-                if (res.tribal == null || c.incorporated == true) {
-                    rows += AdminRailRow("CITY", c.name, c.color)
+
+            if (showParcel) {
+                val p = filtered.parcel!!
+                val primaryLine = p.formatCardPrimaryLine()
+                val metaLine = p.formatCardMetaLine()
+                val ownerLine = p.formatCardOwnerLine()
+                if (primaryLine.isNotBlank() || !metaLine.isNullOrBlank() || !ownerLine.isNullOrBlank()) {
+                    val parcelBox = android.widget.LinearLayout(context).apply {
+                        orientation = android.widget.LinearLayout.VERTICAL
+                        tag = "dropped_point_parcel_summary"
+                        val hp = (8 * density).toInt()
+                        val vp = (6 * density).toInt()
+                        setPadding(hp, vp, hp, vp)
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                            cornerRadius = 8f * density
+                            setColor(KokohoJourneyUi.surfaceElevated(context))
+                            setStroke((1 * density).toInt().coerceAtLeast(1), KokohoJourneyUi.borderSubtle(context))
+                        }
+                    }
+                    if (primaryLine.isNotBlank()) {
+                        parcelBox.addView(android.widget.TextView(context).apply {
+                            text = primaryLine
+                            textSize = 12.5f
+                            maxLines = 2
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                            setTextColor(KokohoJourneyUi.inkPrimary(context))
+                        })
+                    }
+                    if (!metaLine.isNullOrBlank()) {
+                        parcelBox.addView(android.widget.TextView(context).apply {
+                            text = metaLine
+                            textSize = 11f
+                            maxLines = 2
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setTextColor(KokohoJourneyUi.inkSecondary(context))
+                        }, android.widget.LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = (2 * density).toInt() })
+                    }
+                    if (!ownerLine.isNullOrBlank()) {
+                        parcelBox.addView(android.widget.TextView(context).apply {
+                            text = ownerLine
+                            textSize = 11f
+                            maxLines = 2
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setTextColor(KokohoJourneyUi.inkSecondary(context))
+                        }, android.widget.LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = (1 * density).toInt() })
+                    }
+                    section.addView(parcelBox, android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (cells.isNotEmpty()) bottomMargin = (6 * density).toInt()
+                    })
                 }
             }
-            val sup = res.supervisor
-            val ward = res.ward
-            when {
-                sup != null && ward != null ->
-                    rows += AdminRailRow("DISTRICT", "${sup.displayName} · ${ward.displayName}", sup.color)
-                sup != null ->
-                    rows += AdminRailRow("DISTRICT", sup.displayName, sup.color)
-                ward != null ->
-                    rows += AdminRailRow("DISTRICT", ward.displayName, ward.color)
-            }
-            res.division?.let {
-                rows += AdminRailRow("DIVISION", it.displayName, it.color)
-            }
-            res.beat?.let {
-                rows += AdminRailRow("BEAT", it.name, it.color)
-            }
-            if (zoom >= org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM) {
-                res.parcel?.let { p ->
-                    val line = p.formatOverlayText()
-                    if (line.isNotBlank()) {
-                        rows += AdminRailRow("PARCEL", line, "#F59E0B")
+
+            fun buildCellView(cell: AdminZoneCell): android.widget.LinearLayout {
+                val box = android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    tag = "admin_zone_cell_${cell.tierLabel}"
+                    val hp = (6 * density).toInt()
+                    val vp = (4 * density).toInt()
+                    setPadding(hp, vp, hp, vp)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                        cornerRadius = 7f * density
+                        setColor(KokohoJourneyUi.surfaceElevated(context))
+                        setStroke((1 * density).toInt().coerceAtLeast(1), KokohoJourneyUi.borderSubtle(context))
                     }
                 }
+                val swatchColor = runCatching { android.graphics.Color.parseColor(cell.colorHex) }.getOrDefault(0xFF64748B.toInt())
+                val swatch = View(context).apply {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                        cornerRadius = 2.5f * density
+                        setColor(swatchColor)
+                    }
+                }
+                val textCol = android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                }
+                textCol.addView(android.widget.TextView(context).apply {
+                    text = cell.tierLabel
+                    textSize = 8f
+                    isSingleLine = true
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    letterSpacing = 0.05f
+                    setTextColor(KokohoJourneyUi.inkSecondary(context))
+                })
+                textCol.addView(android.widget.TextView(context).apply {
+                    text = cell.value
+                    textSize = 11.5f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    setTextColor(KokohoJourneyUi.inkPrimary(context))
+                })
+                val sub = cell.subtext?.takeIf { it.isNotBlank() }
+                if (sub != null) {
+                    textCol.addView(android.widget.TextView(context).apply {
+                        text = sub
+                        textSize = 10f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        setTextColor(KokohoJourneyUi.inkSecondary(context))
+                    })
+                }
+                box.addView(swatch, android.widget.LinearLayout.LayoutParams(
+                    (3.5f * density).toInt().coerceAtLeast(3),
+                    (20 * density).toInt()
+                ))
+                box.addView(textCol, android.widget.LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginStart = (5 * density).toInt() })
+                return box
             }
-            return rows
+
+            val gapPx = (5 * density).toInt()
+            var idx = 0
+            var rowCount = 0
+            while (idx < cells.size) {
+                val first = cells[idx]
+                val row = android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    isBaselineAligned = false
+                }
+                row.addView(
+                    buildCellView(first),
+                    android.widget.LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        1f
+                    )
+                )
+                if (idx + 1 < cells.size) {
+                    val second = cells[idx + 1]
+                    row.addView(
+                        buildCellView(second),
+                        android.widget.LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            1f
+                        ).apply { marginStart = gapPx }
+                    )
+                } else {
+                    row.addView(
+                        View(context),
+                        android.widget.LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            1f
+                        ).apply { marginStart = gapPx }
+                    )
+                }
+                idx += 2
+                section.addView(row, android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rowCount > 0) topMargin = gapPx
+                })
+                rowCount++
+            }
+            return section
         }
 
         /**
@@ -635,17 +863,9 @@ class MapFragment : Fragment() {
     private var selectionCard: android.widget.LinearLayout? = null
     private var selectionBackCallback: androidx.activity.OnBackPressedCallback? = null
     private var pendingWizardPhotoCb: ((String) -> Unit)? = null
-
-    // Zoomed-in left side-rail administrative jurisdiction overlay state
-    private var adminSideRailCard: android.widget.LinearLayout? = null
-    private var adminSideRailHeader: android.widget.LinearLayout? = null
-    private var adminSideRailHeaderIcon: android.widget.ImageView? = null
-    private var adminSideRailHeaderLabel: android.widget.TextView? = null
-    private var adminSideRailChevron: android.widget.TextView? = null
-    private var adminSideRailRowsBox: android.widget.LinearLayout? = null
-    private var adminSideRailCollapsed: Boolean = false
-    private var lastAdminRailSig: String = ""
-    private var lastAdminMoveEvalMs: Long = 0L
+    private var lastDroppedParcelLookupKey: String = ""
+    private var pendingParcelSyncRunnable: Runnable? = null
+    internal var droppedPointZoomOverrideForTest: Double? = null
 
     private fun syncSelectionBackCallback() {
         selectionBackCallback?.isEnabled = currentSelection != null || selectionSubmenuOpen
@@ -730,7 +950,6 @@ class MapFragment : Fragment() {
         setupBuildings3dButton()
         setupMenu()
         setupMapTimeWindowPills()
-        setupAdminSideRail()
         setupSelectionFooter()
         hideLegacyMapChrome()
         val placeBottomCreditListener = View.OnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob ->
@@ -963,13 +1182,6 @@ class MapFragment : Fragment() {
             }
             updateCompassButton()
             r.syncAirbornePitchState(lastFollowPad ?: 0.0)
-            if (Prefs.mapAdminBoundariesEnabled(act)) {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastAdminMoveEvalMs >= 90L) {
-                    lastAdminMoveEvalMs = now
-                    updateAdminSideRail(fetchParcels = false)
-                }
-            }
         }
         var lastIdleZoom = m.camera.zoom
         var lastIdleLat = m.camera.lat
@@ -981,7 +1193,7 @@ class MapFragment : Fragment() {
                 updateScale()
                 updateCompassButton()
                 r.syncAirbornePitchState(lastFollowPad ?: 0.0)
-                updateAdminSideRail(fetchParcels = true)
+                syncViewportParcels(fetchParcels = true)
                 val curZoom = m.camera.zoom
                 val curLat = m.camera.lat
                 val curLon = m.camera.lon
@@ -1051,13 +1263,12 @@ class MapFragment : Fragment() {
         val darkCredit = dark || sat
         binding.osmCredit.setBackgroundColor(if (darkCredit) 0x40000000 else 0x99FFFFFF.toInt())
         binding.osmCredit.setTextColor(if (darkCredit) 0xFFDDDDDD.toInt() else 0xFF333333.toInt())
-        styleAdminSideRailChrome()
         r.loadStyle(dark) {
             if (!alive) return@loadStyle
             updateCompassButton()
             styleBuildings3dButton()
             r.setAdminBoundariesEnabled(Prefs.mapAdminBoundariesEnabled(act))
-            updateAdminSideRail(fetchParcels = true)
+            syncViewportParcels(fetchParcels = true)
             r.safe("location") { startLocation() }
             needsImmediateCachedRender = true
             renderLive()
@@ -1065,6 +1276,10 @@ class MapFragment : Fragment() {
             pendingFocusTarget?.let { (uuid, hLat, hLon) ->
                 pendingFocusTarget = null
                 focusDetectionOnMap(uuid, hLat, hLon)
+            }
+            pendingPropertyFocus?.let { (pLat, pLon) ->
+                pendingPropertyFocus = null
+                focusPropertyOnMap(pLat, pLon)
             }
             val trendsWindowMs = org.tucsoncommunity.kokoho.posture.KokohoHubClient.activeMapTrendsWindowMs(act)
             org.tucsoncommunity.kokoho.posture.KokohoHubClient.fetchFlightTracks(act, target = null, windowMs = trendsWindowMs) {
@@ -1290,10 +1505,7 @@ class MapFragment : Fragment() {
             },
             onToggleBoundaries = { enabled ->
                 rf?.setAdminBoundariesEnabled(enabled)
-                if (!enabled) {
-                    lastAdminRailSig = ""
-                }
-                updateAdminSideRail(fetchParcels = enabled)
+                syncViewportParcels(fetchParcels = enabled)
             }
         )
         syncModeCapsuleUi = optionsBar.refreshStyles
@@ -1316,7 +1528,6 @@ class MapFragment : Fragment() {
                 styleOrientationButton()
                 styleFollowButton()
                 renderSelectionFooter()
-                styleAdminSideRailChrome()
                 if (rf != null && appliedStyleSig != currentStyleSig()) {
                     loadStyle()
                 }
@@ -1361,149 +1572,34 @@ class MapFragment : Fragment() {
         binding.root.addView(topStack, lp)
     }
 
-    // ---- Zoomed-in Left Side-Rail Jurisdiction Overlay -------------------------------------------
+    // ---- Viewport Parcel Tile Sync (strictly when Boundaries layer is ON and zoom >= 16.0) -------
 
-    private fun setupAdminSideRail() {
-        val density = resources.displayMetrics.density
-        val card = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            tag = "map_admin_side_rail"
-            elevation = 8f * density
-            visibility = View.GONE
-            isClickable = true
-            isFocusable = true
-            val hp = (9 * density).toInt()
-            val vp = (7 * density).toInt()
-            setPadding(hp, vp, hp, vp)
-        }
-        val header = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            tag = "map_admin_side_rail_header"
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Collapse or expand area boundaries overlay"
-        }
-        val icon = android.widget.ImageView(act).apply {
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-        }
-        val label = android.widget.TextView(act).apply {
-            text = "AREA"
-            textSize = 9.5f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-        }
-        val chevron = android.widget.TextView(act).apply {
-            text = "▾"
-            textSize = 11f
-            isSingleLine = true
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        header.addView(icon, android.widget.LinearLayout.LayoutParams((14 * density).toInt(), (14 * density).toInt()))
-        header.addView(label, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (5 * density).toInt() })
-        header.addView(chevron, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (6 * density).toInt() })
-
-        val rowsBox = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            tag = "map_admin_side_rail_rows"
-        }
-
-        header.setOnClickListener {
-            adminSideRailCollapsed = !adminSideRailCollapsed
-            chevron.text = if (adminSideRailCollapsed) "▸" else "▾"
-            rowsBox.visibility = if (adminSideRailCollapsed) View.GONE else View.VISIBLE
-        }
-
-        card.addView(header, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        card.addView(rowsBox, android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = (5 * density).toInt() })
-
-        adminSideRailCard = card
-        adminSideRailHeader = header
-        adminSideRailHeaderIcon = icon
-        adminSideRailHeaderLabel = label
-        adminSideRailChevron = chevron
-        adminSideRailRowsBox = rowsBox
-
-        styleAdminSideRailChrome()
-
-        val lp = android.widget.FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-        ).apply {
-            marginStart = (8 * density).toInt()
-        }
-        binding.root.addView(card, lp)
-    }
-
-    private fun styleAdminSideRailChrome() {
-        val card = adminSideRailCard ?: return
-        val density = resources.displayMetrics.density
-        val darkSurface = darkTiles() || Prefs.mapSatellite(act)
-        // High-opacity crisp backing so side-rail text stays legible over dark, light, satellite, and colored zones.
-        card.background = android.graphics.drawable.GradientDrawable().apply {
-            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-            cornerRadius = 12f * density
-            setColor(if (darkSurface) 0xEA090E18.toInt() else 0xF0FFFFFF.toInt())
-            setStroke((1.2f * density).toInt().coerceAtLeast(1), if (darkSurface) 0x8894A3B8.toInt() else 0x550F172A)
-        }
-        val headerColor = if (darkSurface) 0xFFE2E8F0.toInt() else 0xFF1E293B.toInt()
-        adminSideRailHeaderIcon?.setImageDrawable(
-            KokohoJourneyUi.VectorIconDrawable(
-                act,
-                KokohoJourneyUi.VectorIconKind.MAP_BOUNDARIES,
-                strokeColor = headerColor
-            )
-        )
-        adminSideRailHeaderLabel?.setTextColor(headerColor)
-        adminSideRailChevron?.setTextColor(headerColor)
-        // Force row text color refresh on next update.
-        lastAdminRailSig = ""
-        if (card.visibility == View.VISIBLE) {
-            updateAdminSideRail(fetchParcels = false)
-        }
-    }
-
-    private fun updateAdminSideRail(fetchParcels: Boolean) {
-        val card = adminSideRailCard ?: return
-        val rowsBox = adminSideRailRowsBox ?: return
-        val m = map
-        if (!alive || m == null || !Prefs.mapAdminBoundariesEnabled(act)) {
-            if (card.visibility != View.GONE) card.visibility = View.GONE
-            lastAdminRailSig = ""
+    private fun syncViewportParcels(fetchParcels: Boolean) {
+        val b = _binding ?: return
+        pendingParcelSyncRunnable?.let { b.root.removeCallbacks(it) }
+        pendingParcelSyncRunnable = null
+        if (!alive || !Prefs.mapAdminBoundariesEnabled(act)) {
+            rf?.syncParcelLayers()
             return
         }
+        val m = map ?: return
         val cam = m.camera
-        if (cam.zoom < org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.OVERLAY_MIN_ZOOM) {
-            if (card.visibility != View.GONE) card.visibility = View.GONE
-            lastAdminRailSig = ""
-            rf?.syncParcelLayers(null)
+        if (cam.zoom < org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM) {
+            rf?.syncParcelLayers()
             return
         }
-        val includeParcel = cam.zoom >= org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM
-        val res = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.resolveAt(
-            context = act,
-            lat = cam.lat,
-            lon = cam.lon,
-            includeParcel = includeParcel
-        )
-        if (includeParcel) {
-            rf?.syncParcelLayers(res.parcel)
+        val task = Runnable {
+            pendingParcelSyncRunnable = null
+            val activeMap = map ?: return@Runnable
+            if (!alive || !Prefs.mapAdminBoundariesEnabled(act)) return@Runnable
+            val activeCam = activeMap.camera
+            if (activeCam.zoom < org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM) {
+                rf?.syncParcelLayers()
+                return@Runnable
+            }
+            rf?.syncParcelLayers()
             if (fetchParcels) {
-                val box = m.visibleBox()
+                val box = activeMap.visibleBox()
                 if (box != null) {
                     org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.requestParcelTilesForViewport(
                         context = act,
@@ -1511,86 +1607,15 @@ class MapFragment : Fragment() {
                         east = box.east,
                         south = box.south,
                         west = box.west,
-                        zoom = cam.zoom
+                        zoom = activeCam.zoom
                     ) {
-                        if (alive) updateAdminSideRail(fetchParcels = false)
+                        if (alive) rf?.syncParcelLayers()
                     }
                 }
             }
-        } else {
-            rf?.syncParcelLayers(null)
         }
-
-        val rows = buildAdminSideRailRows(res, cam.zoom)
-        if (rows.isEmpty()) {
-            if (card.visibility != View.GONE) card.visibility = View.GONE
-            lastAdminRailSig = ""
-            return
-        }
-        if (card.visibility != View.VISIBLE) card.visibility = View.VISIBLE
-        rowsBox.visibility = if (adminSideRailCollapsed) View.GONE else View.VISIBLE
-
-        val darkSurface = darkTiles() || Prefs.mapSatellite(act)
-        val sig = "$darkSurface|" + rows.joinToString("|") { "${it.tag}:${it.value}:${it.colorHex}" }
-        if (sig == lastAdminRailSig) return
-        lastAdminRailSig = sig
-
-        val density = resources.displayMetrics.density
-        val maxValWidthPx = (184 * density).toInt()
-        val tagColor = if (darkSurface) 0xFFCBD5E1.toInt() else 0xFF475569.toInt()
-        val valColor = if (darkSurface) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt()
-
-        rowsBox.removeAllViews()
-        rows.forEachIndexed { idx, row ->
-            val itemRow = android.widget.LinearLayout(act).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-            }
-            val swatchColor = runCatching { android.graphics.Color.parseColor(row.colorHex) }.getOrDefault(0xFF64748B.toInt())
-            val swatch = View(act).apply {
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = 3f * density
-                    setColor(swatchColor)
-                }
-            }
-            val textCol = android.widget.LinearLayout(act).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-            }
-            val tagTv = android.widget.TextView(act).apply {
-                text = row.tag
-                textSize = 8.5f
-                isSingleLine = true
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                letterSpacing = 0.06f
-                setTextColor(tagColor)
-            }
-            val valTv = android.widget.TextView(act).apply {
-                text = row.value
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                maxWidth = maxValWidthPx
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                setTextColor(valColor)
-            }
-            textCol.addView(tagTv)
-            textCol.addView(valTv)
-            itemRow.addView(swatch, android.widget.LinearLayout.LayoutParams(
-                (5 * density).toInt().coerceAtLeast(4),
-                (22 * density).toInt()
-            ))
-            itemRow.addView(textCol, android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = (6 * density).toInt() })
-            rowsBox.addView(itemRow, android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (idx > 0) topMargin = (4 * density).toInt()
-            })
-        }
+        pendingParcelSyncRunnable = task
+        b.root.postDelayed(task, if (fetchParcels) 120L else 40L)
     }
 
     private fun hideLegacyMapChrome() {
@@ -1643,6 +1668,36 @@ class MapFragment : Fragment() {
     }
 
     private var pendingFocusTarget: Triple<String, Double?, Double?>? = null
+    private var pendingPropertyFocus: Pair<Double, Double>? = null
+
+    /**
+     * Switches the map to a searched Property at `(lat, lon)`:
+     * enables the Boundaries/Parcels layer, zooms to [PROPERTY_ZOOM_LEVEL] (`17.2`) so `z=16`
+     * parcel outlines render immediately, and opens the `DroppedPoint` inspection card.
+     */
+    fun focusPropertyOnMap(lat: Double, lon: Double) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        if (alive) {
+            Prefs.setMapAdminBoundariesEnabled(act, true)
+            syncModeCapsuleUi?.invoke()
+        }
+        val m = map
+        val r = rf
+        if (!alive || m == null || r == null) {
+            pendingPropertyFocus = lat to lon
+            return
+        }
+        if (following) {
+            following = false
+            styleFollowButton()
+        }
+        r.setAdminBoundariesEnabled(true)
+        m.jumpTo(lat, lon, PROPERTY_ZOOM_LEVEL)
+        centeredOnce = true
+        lastDroppedParcelLookupKey = ""
+        selectOnMap(RfMap.MapSelection.DroppedPoint(lat, lon), openSubmenu = false)
+        syncViewportParcels(fetchParcels = true)
+    }
 
     fun focusDetectionOnMap(entityUuid: String, hintLat: Double? = null, hintLon: Double? = null) {
         val normUuid = org.tucsoncommunity.kokoho.posture.KokohoSignatures.normalizeEntityId(entityUuid)
@@ -1955,6 +2010,40 @@ class MapFragment : Fragment() {
         headerRow.addView(closeBtn)
         card.addView(headerRow)
 
+        if (sel is RfMap.MapSelection.DroppedPoint && !selectionSubmenuOpen) {
+            val curZoom = droppedPointZoomOverrideForTest ?: map?.camera?.zoom ?: 0.0
+            val allowParcel = curZoom >= org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_CARD_MIN_ZOOM
+            val adminRes = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.resolveAt(
+                context = act,
+                lat = sel.lat,
+                lon = sel.lon,
+                includeParcel = allowParcel
+            )
+            buildDroppedPointAdminZonesSection(act, adminRes, curZoom)?.let { section ->
+                card.addView(
+                    section,
+                    android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = (8 * density).toInt()
+                    }
+                )
+            }
+            val lookupKey = String.format(Locale.US, "%.5f,%.5f", sel.lat, sel.lon)
+            if (allowParcel && adminRes.parcel == null && lastDroppedParcelLookupKey != lookupKey) {
+                lastDroppedParcelLookupKey = lookupKey
+                org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.requestParcelForPoint(act, sel.lat, sel.lon) { parcel ->
+                    if (alive && parcel != null && currentSelection == sel && !selectionSubmenuOpen) {
+                        renderSelectionFooter()
+                        fitSideButtonsSoon()
+                    }
+                }
+            }
+        } else if (sel !is RfMap.MapSelection.DroppedPoint) {
+            lastDroppedParcelLookupKey = ""
+        }
+
         val btnRow = android.widget.LinearLayout(act).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -2150,9 +2239,6 @@ class MapFragment : Fragment() {
         val creditH = if (b.osmCredit.visibility == View.GONE) 0 else b.osmCredit.height
         val scaleH = if (b.scaleBar.visibility == View.GONE) 0 else b.scaleBar.height
         b.scaleBar.translationY = -(bottomClearPx + creditH + stackGap).toFloat()
-        adminSideRailCard?.let { rail ->
-            rail.translationY = if (bottomClearPx > 0) -(bottomClearPx * 0.45f) else 0f
-        }
         engine?.placeBranding(bottomClearPx + creditH + scaleH + gap, atEnd = false, bottom = true)
     }
 
@@ -2872,16 +2958,12 @@ class MapFragment : Fragment() {
         alertCards?.hide(); alertCards = null
         stopTrustStateListener?.invoke(); stopTrustStateListener = null
         stopThemeListener?.invoke(); stopThemeListener = null
+        pendingParcelSyncRunnable?.let { _binding?.root?.removeCallbacks(it) }
+        pendingParcelSyncRunnable = null
         syncMilPillState = null
         syncModeCapsuleUi = null
         selectionBackCallback = null
-        adminSideRailCard = null
-        adminSideRailHeader = null
-        adminSideRailHeaderIcon = null
-        adminSideRailHeaderLabel = null
-        adminSideRailChevron = null
-        adminSideRailRowsBox = null
-        lastAdminRailSig = ""
+        lastDroppedParcelLookupKey = ""
         stopGps()
         if (mapShownNotified) {
             mapShownNotified = false

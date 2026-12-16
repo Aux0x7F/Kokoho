@@ -267,12 +267,10 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         private const val NAV_ROUTES = "rf-nav-routes"; private const val NAV_PLACES = "rf-nav-places"
         private const val NAV_ROUTE_COLOR = "#1A73E8"; private const val NAV_ALT_COLOR = "#7C8DA6"
 
-        // Administrative boundary & parcel overlay sources and layers (rendered strictly beneath tactical layers).
+        // Administrative boundary & parcel outline sources and layers (rendered strictly beneath tactical layers).
         internal const val ADMIN_BOUNDARIES_SRC = "kokoho-admin-boundaries"
         internal const val ADMIN_LABELS_SRC = "kokoho-admin-label-points"
         internal const val PARCELS_SRC = "kokoho-parcels"
-        internal const val PARCEL_HIGHLIGHT_SRC = "kokoho-parcel-highlight-src"
-        internal const val PARCEL_LABELS_SRC = "kokoho-parcel-labels-src"
 
         internal const val ADMIN_COUNTY_FILL_LAYER = "kokoho-admin-county-fill"
         internal const val ADMIN_CITY_FILL_LAYER = "kokoho-admin-city-fill"
@@ -280,9 +278,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
         internal const val ADMIN_LINES_LAYER = "kokoho-admin-lines"
         internal const val ADMIN_LABELS_LAYER = "kokoho-admin-labels"
         internal const val PARCEL_LINES_LAYER = "kokoho-parcel-lines"
-        internal const val PARCEL_HIGHLIGHT_LAYER = "kokoho-parcel-highlight"
-        internal const val PARCEL_HIGHLIGHT_LINE_LAYER = "kokoho-parcel-highlight-line"
-        internal const val PARCEL_LABELS_LAYER = "kokoho-parcel-labels"
 
         internal val ADMIN_BOUNDARY_LAYER_IDS = listOf(
             ADMIN_COUNTY_FILL_LAYER,
@@ -290,10 +285,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             ADMIN_BEAT_FILL_LAYER,
             ADMIN_LINES_LAYER,
             ADMIN_LABELS_LAYER,
-            PARCEL_LINES_LAYER,
-            PARCEL_HIGHLIGHT_LAYER,
-            PARCEL_HIGHLIGHT_LINE_LAYER,
-            PARCEL_LABELS_LAYER
+            PARCEL_LINES_LAYER
         )
 
         /**
@@ -377,6 +369,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     private var askedDrawn: String? = null
     private var staticBox: MapEngine.Box? = null
     private val sourceJsonCache = HashMap<String, String>()
+    private var lastParcelTileSig: String = ""
     private var projectedLedgerByUuid: Map<String, org.tucsoncommunity.kokoho.posture.EvaluatedThreat> = emptyMap()
     private var locationsDrawnKey: String? = null
     private var staticCleared = false
@@ -391,6 +384,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 recycleCachedBitmaps()
                 registeredBadgeIcons.clear()
                 sourceJsonCache.clear()
+                lastParcelTileSig = ""
                 locationsDrawnKey = null
                 staticCleared = false
                 addImages()
@@ -402,7 +396,6 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                 map.setPaint("$WIGLE-labels", "text-color", ink); map.setPaint("$WIGLE-labels", "text-halo-color", halo)
                 map.setPaint("$ASKED-labels", "text-color", ink); map.setPaint("$ASKED-labels", "text-halo-color", halo)
                 map.setPaint(ADMIN_LABELS_LAYER, "text-color", ink); map.setPaint(ADMIN_LABELS_LAYER, "text-halo-color", halo)
-                map.setPaint(PARCEL_LABELS_LAYER, "text-color", ink); map.setPaint(PARCEL_LABELS_LAYER, "text-halo-color", halo)
                 map.setPaint(PARCEL_LINES_LAYER, "line-color", if (dark) "#94A3B8" else "#475569")
             }
             staticBox = null
@@ -763,7 +756,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             val allSources = LinkedHashSet(sourceJsonCache.keys).apply {
                 addAll(
                     listOf(
-                        ADMIN_BOUNDARIES_SRC, ADMIN_LABELS_SRC, PARCELS_SRC, PARCEL_HIGHLIGHT_SRC, PARCEL_LABELS_SRC,
+                        ADMIN_BOUNDARIES_SRC, ADMIN_LABELS_SRC, PARCELS_SRC,
                         NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, CONES, CAM_CONES,
                         FLIGHT_TRACKS, FLIGHT_TRENDS, TRACE, DRONE_LINES,
                         CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES, WIGLE, ASKED,
@@ -776,6 +769,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             }
         }
         sourceJsonCache.clear()
+        lastParcelTileSig = ""
         registeredBadgeIcons.clear()
         recycleCachedBitmaps()
         pins = emptyMap()
@@ -966,7 +960,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     /** Every layer, as map style JSON (the same on both engines). */
     private fun addLayers(dark: Boolean) {
         listOf(
-            ADMIN_BOUNDARIES_SRC, ADMIN_LABELS_SRC, PARCELS_SRC, PARCEL_HIGHLIGHT_SRC, PARCEL_LABELS_SRC,
+            ADMIN_BOUNDARIES_SRC, ADMIN_LABELS_SRC, PARCELS_SRC,
             NAV_ROUTES, NAV_PLACES, HEAT, PRECISION, TRAVEL_CORRIDORS, CONES, CAM_CONES, FLIGHT_TRACKS,
             FLIGHT_TRENDS, TRACE, DRONE_LINES, CCTV, CAMERAS, LOCATIONS_UNC, LOCATIONS, PINGS, DEVICES,
             WIGLE, ASKED, WAZE, DRONE_OPS, DRONES, AIRCRAFT, DROPPED_POINT, SELECTED_PIN
@@ -1142,56 +1136,18 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
                     )
                 )
             ),
-            // Parcel outlines, active center parcel highlight, and APN/address labels at street zoom (z >= 15.0 / 16.5).
+            // Crisp thin parcel outlines ONLY at close street zoom (z >= 16.0); zero parcel fills or map labels.
             layer(
                 id = PARCEL_LINES_LAYER,
                 type = "line",
                 source = PARCELS_SRC,
-                minzoom = 15.0,
+                minzoom = 16.0,
                 layout = o("visibility" to adminVis),
                 paint = o(
                     "line-color" to parcelStrokeColor,
                     "line-translate-anchor" to "map",
-                    "line-width" to a("interpolate", a("linear"), a("zoom"), 15.0, 0.8, 17.0, 1.35),
-                    "line-opacity" to a("interpolate", a("linear"), a("zoom"), 15.0, 0.55, 16.0, 0.80)
-                )
-            ),
-            layer(
-                id = PARCEL_HIGHLIGHT_LAYER,
-                type = "fill",
-                source = PARCEL_HIGHLIGHT_SRC,
-                minzoom = 15.0,
-                layout = o("visibility" to adminVis),
-                paint = o("fill-color" to "#F59E0B", "fill-translate-anchor" to "map", "fill-opacity" to 0.24)
-            ),
-            layer(
-                id = PARCEL_HIGHLIGHT_LINE_LAYER,
-                type = "line",
-                source = PARCEL_HIGHLIGHT_SRC,
-                minzoom = 15.0,
-                layout = o("visibility" to adminVis),
-                paint = o("line-color" to "#F59E0B", "line-translate-anchor" to "map", "line-width" to 2.4, "line-opacity" to 0.95)
-            ),
-            layer(
-                id = PARCEL_LABELS_LAYER,
-                type = "symbol",
-                source = PARCEL_LABELS_SRC,
-                minzoom = 16.5,
-                layout = o(
-                    "visibility" to adminVis,
-                    "text-field" to get("label"),
-                    "text-font" to font,
-                    "text-size" to 10.5,
-                    "text-max-width" to 12.0,
-                    "text-pitch-alignment" to "viewport",
-                    "text-rotation-alignment" to "viewport",
-                    "text-optional" to true
-                ),
-                paint = o(
-                    "text-color" to ink,
-                    "text-halo-color" to halo,
-                    "text-halo-width" to 1.6,
-                    "text-opacity" to 0.88
+                    "line-width" to a("interpolate", a("linear"), a("zoom"), 16.0, 0.8, 17.5, 1.3),
+                    "line-opacity" to a("interpolate", a("linear"), a("zoom"), 16.0, 0.55, 16.8, 0.80)
                 )
             )
         )
@@ -1386,7 +1342,7 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     /**
-     * Toggles visibility of all administrative boundary and parcel layers.
+     * Toggles visibility of all administrative boundary and parcel outline layers.
      * Loads the offline `admin_boundaries_az.geojson` asset lazily on first enable.
      */
     fun setAdminBoundariesEnabled(enabled: Boolean) {
@@ -1395,9 +1351,8 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
             setRaw(ADMIN_BOUNDARIES_SRC, org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.rawGeoJson(activity))
             setRaw(ADMIN_LABELS_SRC, org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.labelPointsGeoJson(activity))
         } else {
+            lastParcelTileSig = ""
             setRaw(PARCELS_SRC, GeoJson.EMPTY)
-            setRaw(PARCEL_HIGHLIGHT_SRC, GeoJson.EMPTY)
-            setRaw(PARCEL_LABELS_SRC, GeoJson.EMPTY)
         }
         for (layerId in ADMIN_BOUNDARY_LAYER_IDS) {
             map.setLayerVisible(layerId, enabled)
@@ -1405,35 +1360,41 @@ internal class RfMap(private val activity: AppCompatActivity, val map: MapEngine
     }
 
     /**
-     * Updates the parcel GeoJSON sources for the current viewport when Boundaries are enabled
-     * and camera zoom >= 15.0, highlighting [activeParcel] at the map center.
+     * Updates the `kokoho-parcels` outline GeoJSON source for the current viewport when Boundaries
+     * are enabled and camera zoom >= 16.0. Uses a tile-key diff guard so panning inside the same
+     * loaded `z=16` tiles performs zero redundant GeoJSON serialization or MapLibre uploads.
      */
-    fun syncParcelLayers(activeParcel: org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.ParcelInfo?) {
+    fun syncParcelLayers() {
         if (!ready()) return
-        if (!Prefs.mapAdminBoundariesEnabled(activity)) {
-            setRaw(PARCELS_SRC, GeoJson.EMPTY)
-            setRaw(PARCEL_HIGHLIGHT_SRC, GeoJson.EMPTY)
-            setRaw(PARCEL_LABELS_SRC, GeoJson.EMPTY)
-            return
-        }
-        val cam = map.camera
-        if (cam.zoom < org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM) {
-            setRaw(PARCELS_SRC, GeoJson.EMPTY)
-            setRaw(PARCEL_HIGHLIGHT_SRC, GeoJson.EMPTY)
-            setRaw(PARCEL_LABELS_SRC, GeoJson.EMPTY)
+        if (!Prefs.mapAdminBoundariesEnabled(activity) ||
+            map.camera.zoom < org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.PARCEL_MIN_ZOOM
+        ) {
+            if (lastParcelTileSig.isNotEmpty() || sourceJsonCache[PARCELS_SRC] != GeoJson.EMPTY) {
+                lastParcelTileSig = ""
+                setRaw(PARCELS_SRC, GeoJson.EMPTY)
+            }
             return
         }
         val box = map.visibleBox() ?: return
-        val (polyJson, lblJson, hlJson) = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.buildViewportParcelGeoJson(
+        val tileSig = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.viewportParcelTileSignature(
             north = box.north,
             east = box.east,
             south = box.south,
-            west = box.west,
-            activeParcel = activeParcel
+            west = box.west
+        )
+        if (tileSig == lastParcelTileSig) return
+        lastParcelTileSig = tileSig
+        if (tileSig.isEmpty()) {
+            setRaw(PARCELS_SRC, GeoJson.EMPTY)
+            return
+        }
+        val polyJson = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.buildViewportParcelLinesGeoJson(
+            north = box.north,
+            east = box.east,
+            south = box.south,
+            west = box.west
         )
         setRaw(PARCELS_SRC, polyJson)
-        setRaw(PARCEL_LABELS_SRC, lblJson)
-        setRaw(PARCEL_HIGHLIGHT_SRC, hlJson)
     }
 
     /** Devices (and their radius circles, plus any merged-agent honest centroid rings); returns what was drawn. */

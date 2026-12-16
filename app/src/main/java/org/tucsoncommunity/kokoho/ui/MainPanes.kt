@@ -161,6 +161,10 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
                         pendingFocus = null
                         frag?.focusDetectionOnMap(uuid, lat, lon)
                     }
+                    pendingPropertyFocus?.let { (lat, lon) ->
+                        pendingPropertyFocus = null
+                        frag?.focusPropertyOnMap(lat, lon)
+                    }
                 }
                 .commitAllowingStateLoss()
         } else if (mapShown && current != null) {
@@ -169,6 +173,10 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
                 pendingFocus?.let { (uuid, lat, lon) ->
                     pendingFocus = null
                     current.focusDetectionOnMap(uuid, lat, lon)
+                }
+                pendingPropertyFocus?.let { (lat, lon) ->
+                    pendingPropertyFocus = null
+                    current.focusPropertyOnMap(lat, lon)
                 }
             }
         } else if (!mapShown && current != null) {
@@ -181,8 +189,10 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
 
     private var filter = DeviceFilter.ALL
     private var pendingFocus: Triple<String, Double?, Double?>? = null
+    private var pendingPropertyFocus: Pair<Double, Double>? = null
 
     fun focusEntityOnMap(entityUuid: String, lat: Double?, lon: Double?) {
+        pendingPropertyFocus = null
         pendingFocus = Triple(entityUuid, lat, lon)
         mapHostVisible = true
         if (!mapShown) {
@@ -192,6 +202,24 @@ class MainPanes(private val activity: AppCompatActivity, private val b: Activity
             if (current != null) {
                 pendingFocus = null
                 current.focusDetectionOnMap(entityUuid, lat, lon)
+            } else {
+                applyMap()
+            }
+        }
+    }
+
+    fun focusPropertyOnMap(lat: Double, lon: Double) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        pendingFocus = null
+        pendingPropertyFocus = lat to lon
+        mapHostVisible = true
+        if (!mapShown) {
+            setPanes(setOf("map"))
+        } else {
+            val current = mapFragment()
+            if (current != null) {
+                pendingPropertyFocus = null
+                current.focusPropertyOnMap(lat, lon)
             } else {
                 applyMap()
             }

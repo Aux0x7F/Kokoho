@@ -4465,4 +4465,186 @@ object KokohoHubClient {
             }
         }
     }
+
+    // ---- Unified Hub Search (`GET /v1/search` and `/v1/hub/search`) ------------------------------
+
+    data class HubSearchProperty(
+        val apn: String = "",
+        val address: String = "",
+        val owner: String = "",
+        @SerializedName("parcel_type") val parcelType: String = "",
+        @SerializedName("use_code") val useCode: String = "",
+        val jurisdiction: String = "",
+        val zoning: String = "",
+        val acres: Double? = null,
+        val lat: Double = Double.NaN,
+        val lon: Double = Double.NaN
+    ) {
+        fun hasValidCoordinates(): Boolean = lat.isFinite() && lon.isFinite()
+    }
+
+    data class HubSearchItem(
+        @SerializedName("item_kind") val itemKind: String = "",
+        val id: String = "",
+        val title: String = "",
+        val subtitle: String = "",
+        val meta: String = "",
+        @SerializedName("agency_code") val agencyCode: String = "",
+        val lat: Double? = null,
+        val lon: Double? = null,
+        val property: HubSearchProperty? = null
+    ) {
+        val isProperty: Boolean get() = itemKind.equals("PROPERTY", ignoreCase = true)
+
+        fun resolvedProperty(): HubSearchProperty? {
+            if (!isProperty) return property
+            val p = property
+            val apn = p?.apn?.takeIf { it.isNotBlank() }
+                ?: id.removePrefix("parcel:").trim()
+            val pLat = p?.lat?.takeIf { it.isFinite() } ?: lat ?: Double.NaN
+            val pLon = p?.lon?.takeIf { it.isFinite() } ?: lon ?: Double.NaN
+            return HubSearchProperty(
+                apn = apn,
+                address = p?.address?.takeIf { it.isNotBlank() } ?: title,
+                owner = p?.owner.orEmpty(),
+                parcelType = p?.parcelType.orEmpty(),
+                useCode = p?.useCode.orEmpty(),
+                jurisdiction = p?.jurisdiction.orEmpty(),
+                zoning = p?.zoning.orEmpty(),
+                acres = p?.acres?.takeIf { it.isFinite() && it > 0.0 },
+                lat = pLat,
+                lon = pLon
+            )
+        }
+    }
+
+    private data class CachedPropertySearch(
+        val items: List<HubSearchItem>,
+        val fetchedAtMs: Long
+    )
+
+    private const val PROPERTY_SEARCH_CACHE_TTL_MS = 30_000L
+    private val propertySearchCacheLock = Any()
+    private val propertySearchCache = object : LinkedHashMap<String, CachedPropertySearch>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPropertySearch>?): Boolean =
+            size > 32
+    }
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var hubSearchOverrideForTest: ((String) -> List<HubSearchItem>)? = null
+
+    internal fun clearPropertySearchCacheForTest() {
+        synchronized(propertySearchCacheLock) { propertySearchCache.clear() }
+    }
+
+    /**
+     * Parses a JSON response from `GET /v1/search` or `GET /v1/hub/search` (top-level JSON array
+     * or object wrapper containing `items` / `results`) into typed [HubSearchItem] records.
+     */
+    fun parseHubSearchResponse(rawJson: String): List<HubSearchItem> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val arr = runCatching {
+            if (trimmed.startsWith("[")) {
+                org.json.JSONArray(trimmed)
+            } else {
+                val obj = org.json.JSONObject(trimmed)
+                obj.optJSONArray("items") ?: obj.optJSONArray("results") ?: org.json.JSONArray()
+            }
+        }.getOrNull() ?: return emptyList()
+
+        fun optCleanStr(obj: org.json.JSONObject, key: String): String {
+            if (!obj.has(key) || obj.isNull(key)) return ""
+            val v = obj.optString(key, "").trim()
+            return if (v.equals("null", ignoreCase = true)) "" else v
+        }
+
+        fun optFiniteDouble(obj: org.json.JSONObject, key: String): Double? {
+            if (!obj.has(key) || obj.isNull(key)) return null
+            val v = obj.optDouble(key, Double.NaN)
+            return if (v.isFinite()) v else null
+        }
+
+        val out = ArrayList<HubSearchItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val itemObj = arr.optJSONObject(i) ?: continue
+            val itemKind = optCleanStr(itemObj, "item_kind")
+            val id = optCleanStr(itemObj, "id")
+            val title = optCleanStr(itemObj, "title")
+            val subtitle = optCleanStr(itemObj, "subtitle")
+            val meta = optCleanStr(itemObj, "meta")
+            val agencyCode = optCleanStr(itemObj, "agency_code")
+            val lat = optFiniteDouble(itemObj, "lat")
+            val lon = optFiniteDouble(itemObj, "lon")
+            val propObj = itemObj.optJSONObject("property")
+            val prop = propObj?.let { p ->
+                HubSearchProperty(
+                    apn = optCleanStr(p, "apn"),
+                    address = optCleanStr(p, "address"),
+                    owner = optCleanStr(p, "owner"),
+                    parcelType = optCleanStr(p, "parcel_type"),
+                    useCode = optCleanStr(p, "use_code"),
+                    jurisdiction = optCleanStr(p, "jurisdiction"),
+                    zoning = optCleanStr(p, "zoning"),
+                    acres = optFiniteDouble(p, "acres")?.takeIf { it > 0.0 },
+                    lat = optFiniteDouble(p, "lat") ?: lat ?: Double.NaN,
+                    lon = optFiniteDouble(p, "lon") ?: lon ?: Double.NaN
+                )
+            }
+            out += HubSearchItem(
+                itemKind = itemKind,
+                id = id,
+                title = title,
+                subtitle = subtitle,
+                meta = meta,
+                agencyCode = agencyCode,
+                lat = lat,
+                lon = lon,
+                property = prop
+            )
+        }
+        return out
+    }
+
+    /**
+     * Queries Hub `GET /v1/search?q=...&kinds=PROPERTY` (falling back to `/v1/hub/search` on 404)
+     * synchronously on the caller's background thread, returning `PROPERTY` items (address, owner,
+     * APN, zoning, acres, property type, coordinates) with a short 30-second in-memory LRU cache.
+     */
+    fun searchHubProperties(
+        context: Context,
+        query: String,
+        limit: Int = 25
+    ): List<HubSearchItem> {
+        val clean = query.trim()
+        if (clean.length < 2) return emptyList()
+        hubSearchOverrideForTest?.let { hook ->
+            return hook(clean).filter { it.isProperty }.take(limit)
+        }
+        val cacheKey = clean.lowercase(java.util.Locale.US)
+        val nowMs = System.currentTimeMillis()
+        synchronized(propertySearchCacheLock) {
+            val cached = propertySearchCache[cacheKey]
+            if (cached != null && nowMs - cached.fetchedAtMs <= PROPERTY_SEARCH_CACHE_TTL_MS) {
+                return cached.items.take(limit)
+            }
+        }
+        val app = context.applicationContext ?: context
+        val encoded = runCatching { java.net.URLEncoder.encode(clean, "UTF-8") }.getOrDefault(clean)
+        val primaryResp = executePublicOrEnvelopedGet(app, "/v1/search?q=$encoded&kinds=PROPERTY&limit=$limit")
+        val resp = if (primaryResp != null && primaryResp.code == 404) {
+            executePublicOrEnvelopedGet(app, "/v1/hub/search?q=$encoded&kinds=PROPERTY&limit=$limit")
+        } else {
+            primaryResp
+        }
+        if (resp == null || resp.code !in 200..299 || resp.body.isNullOrBlank()) {
+            return emptyList()
+        }
+        val items = parseHubSearchResponse(resp.body).filter { it.isProperty }
+        synchronized(propertySearchCacheLock) {
+            propertySearchCache[cacheKey] = CachedPropertySearch(items, nowMs)
+        }
+        return items.take(limit)
+    }
 }
