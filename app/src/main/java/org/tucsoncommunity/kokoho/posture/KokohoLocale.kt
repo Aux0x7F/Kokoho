@@ -1,6 +1,8 @@
 package org.tucsoncommunity.kokoho.posture
 
 import android.content.Context
+import android.content.res.Configuration
+import androidx.annotation.StringRes
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +67,28 @@ object KokohoLocale {
 
     fun t(context: Context, en: String, es: String): String =
         if (isSpanish(context)) es else en
+
+    /**
+     * Returns a [Context] configured with Kokoho's active effective locale (`"es"` or `"en"`),
+     * ensuring Android `values` / `values-es` string resources honor the in-app language toggle
+     * immediately without recreating the process.
+     */
+    fun localizedContext(context: Context): Context {
+        val code = getLocaleCode(context)
+        val cfg = Configuration(context.resources.configuration).apply {
+            setLocale(Locale.forLanguageTag(code))
+        }
+        return runCatching { context.createConfigurationContext(cfg) }.getOrDefault(context)
+    }
+
+    /**
+     * Resolves a string resource (`values/strings.xml` / `values-es/strings.xml`) using Kokoho's
+     * active effective locale (`en` or `es`).
+     */
+    fun resString(context: Context, @StringRes resId: Int, vararg formatArgs: Any): String {
+        val res = localizedContext(context).resources
+        return if (formatArgs.isEmpty()) res.getString(resId) else res.getString(resId, *formatArgs)
+    }
 
     fun formatDistance(context: Context, meters: Double): String {
         val safeM = meters.coerceAtLeast(0.0)
@@ -218,7 +242,12 @@ object KokohoLocale {
         "Civilian" to "Civil",
         "Commercial" to "Comercial",
         "Reset Filters" to "Restablecer Filtros",
-        "Show Military" to "Mostrar Militar"
+        "Show Military" to "Mostrar Militar",
+        "Heat" to "Calor",
+        "Dropped Point" to "Punto marcado",
+        "Confirm/Adjust" to "Confirmar / Ajustar",
+        "New Sighting" to "Nuevo Avistamiento",
+        "Pending Review" to "Pendiente de revisión"
     )
 
     private val ES_REPLACEMENTS: List<Pair<String, String>> = listOf(

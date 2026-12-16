@@ -34,7 +34,9 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import org.tucsoncommunity.kokoho.R
 import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.PriorityVault
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +48,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 object WebAuthQrDialog {
 
     const val CAMERA_PERMISSION_REQ_CODE = 49102
+
+    private fun rs(context: Context, resId: Int, vararg args: Any): String =
+        KokohoLocale.resString(context, resId, *args)
 
     fun openScannerOrRequestPermission(activity: AppCompatActivity) {
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -152,12 +157,12 @@ object WebAuthQrDialog {
             val seatDesc = if (curLabel.isNotEmpty()) "\"$curLabel\" ($curRole)" else curRole
             KokohoJourneyUi.showModal(
                 activity = activity,
-                title = "Switch Seat in $appLabel?",
-                subtitle = "$appLabel is already enrolled on $seatDesc."
+                title = rs(activity, R.string.qr_switch_seat_title, appLabel),
+                subtitle = rs(activity, R.string.qr_switch_seat_subtitle, appLabel, seatDesc)
             ) { body, dismiss ->
                 val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
                 val msgTv = TextView(activity).apply {
-                    text = "Claiming this invitation will switch $appLabel from its current seat ($seatDesc) to the new invitation seat."
+                    text = rs(activity, R.string.qr_switch_seat_body, appLabel, seatDesc)
                     textSize = 14.5f
                     setTextColor(KokohoJourneyUi.inkPrimary(activity))
                     setLineSpacing(0f, 1.28f)
@@ -168,7 +173,7 @@ object WebAuthQrDialog {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.END
                 }
-                val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, "Cancel") {
+                val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, rs(activity, R.string.action_cancel)) {
                     dismiss()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(
@@ -176,7 +181,7 @@ object WebAuthQrDialog {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { marginEnd = dp(8) }
                 }
-                val switchBtn = KokohoJourneyUi.primaryActionButton(activity, "Switch & Claim") {
+                val switchBtn = KokohoJourneyUi.primaryActionButton(activity, rs(activity, R.string.qr_switch_claim_button)) {
                     dismiss()
                     executeInviteClaim(activity, cleanKey, fromDeepLink)
                 }
@@ -224,24 +229,25 @@ object WebAuthQrDialog {
         if (activity.isFinishing || activity.isDestroyed) return
         val appLabel = resolveAppLabel(activity)
         val title = when {
-            ok && isSeatClaim -> "Device Enrolled"
-            isSeatClaim -> "Enrollment Not Completed"
-            ok -> "Browser Session Authorized"
-            else -> "Authorization Not Completed"
+            ok && isSeatClaim -> rs(activity, R.string.qr_result_enrolled_title)
+            isSeatClaim -> rs(activity, R.string.qr_result_enroll_failed_title)
+            ok -> rs(activity, R.string.qr_result_auth_ok_title)
+            else -> rs(activity, R.string.qr_result_auth_failed_title)
         }
         val subtitle = if (ok) {
-            "Confirmed in $appLabel"
+            rs(activity, R.string.qr_result_confirmed_in, appLabel)
         } else {
-            "Handled by $appLabel"
+            rs(activity, R.string.qr_result_handled_by, appLabel)
         }
         val bodyCopy = buildString {
             append(message.trim())
             if (ok && fromDeepLink && !message.contains("Switch back to your browser", ignoreCase = true)) {
-                append("\n\nSwitch back to your browser. Your Hub session is now unlocked.")
+                append("\n\n")
+                append(rs(activity, R.string.qr_result_switch_back_browser))
             }
             if (!ok) {
-                append("\n\nHandled by app: ")
-                append(appLabel)
+                append("\n\n")
+                append(rs(activity, R.string.qr_result_handled_by_app, appLabel))
             }
         }
         KokohoJourneyUi.showModal(
@@ -267,19 +273,19 @@ object WebAuthQrDialog {
                 message.contains("metro", ignoreCase = true) ||
                 message.contains("current city", ignoreCase = true)
             if (!ok && isVpnGateMessage) {
-                val recheckBtn = KokohoJourneyUi.secondaryActionButton(activity, "Re-Check VPN") {
+                val recheckBtn = KokohoJourneyUi.secondaryActionButton(activity, rs(activity, R.string.qr_recheck_vpn_button)) {
                     org.tucsoncommunity.kokoho.posture.VpnGeoGate.recheckAsync(activity, forceSeatedCheck = true) { verdict ->
                         if (verdict == org.tucsoncommunity.kokoho.posture.VpnGeoGate.Verdict.ALLOWED) {
                             dismiss()
                             android.widget.Toast.makeText(
                                 activity,
-                                "VPN verified outside your current city. Tap or scan again to continue.",
+                                rs(activity, R.string.qr_vpn_verified_toast),
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         } else {
                             android.widget.Toast.makeText(
                                 activity,
-                                "Local metro IP still detected. Connect your VPN to an exit outside your current city first.",
+                                rs(activity, R.string.qr_vpn_still_local_toast),
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         }
@@ -292,7 +298,10 @@ object WebAuthQrDialog {
                 }
                 btnRow.addView(recheckBtn)
             }
-            val doneBtn = KokohoJourneyUi.primaryActionButton(activity, if (ok) "Done" else "OK") {
+            val doneBtn = KokohoJourneyUi.primaryActionButton(
+                activity,
+                rs(activity, if (ok) R.string.action_done else R.string.action_ok)
+            ) {
                 dismiss()
             }
             btnRow.addView(doneBtn)
@@ -311,8 +320,8 @@ object WebAuthQrDialog {
         val appLabel = resolveAppLabel(activity)
         KokohoJourneyUi.showModal(
             activity = activity,
-            title = "Authorize Web Session?",
-            subtitle = "$appLabel · Grants a single-session Hub token that expires when the browser closes."
+            title = rs(activity, R.string.qr_confirm_web_title),
+            subtitle = rs(activity, R.string.qr_confirm_web_subtitle, appLabel)
         ) { body, dismiss ->
             val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
             val btnRow = LinearLayout(activity).apply {
@@ -320,7 +329,7 @@ object WebAuthQrDialog {
                 gravity = Gravity.END
                 setPadding(0, dp(10), 0, 0)
             }
-            val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, "Cancel") {
+            val cancelBtn = KokohoJourneyUi.secondaryActionButton(activity, rs(activity, R.string.action_cancel)) {
                 dismiss()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -328,7 +337,7 @@ object WebAuthQrDialog {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = dp(8) }
             }
-            val authBtn = KokohoJourneyUi.primaryActionButton(activity, "Authorize Session") {
+            val authBtn = KokohoJourneyUi.primaryActionButton(activity, rs(activity, R.string.qr_authorize_session_button)) {
                 dismiss()
                 DeviceTrustManager.grantWebSession(activity, challengeId, secret, slugHint) { ok, msg ->
                     showAuthResultModal(
@@ -366,14 +375,14 @@ object WebAuthQrDialog {
             setPadding(0, 0, 0, dp(8))
         }
         val titleTv = TextView(activity).apply {
-            text = "Scan Hub QR Code"
+            text = rs(activity, R.string.qr_scanner_title)
             textSize = 17f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(KokohoJourneyUi.inkPrimary(activity))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = ImageButton(activity).apply {
-            contentDescription = "Close scanner"
+            contentDescription = rs(activity, R.string.qr_scanner_close_cd)
             background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
             setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
@@ -386,9 +395,9 @@ object WebAuthQrDialog {
         val statusHint = TextView(activity).apply {
             val status = DeviceTrustManager.enrollmentStatus(activity)
             text = if (status == "ENROLLED") {
-                "Point camera at the Hub browser QR code to grant a single-session login."
+                rs(activity, R.string.qr_scanner_hint_enrolled)
             } else {
-                "Point camera at your Hub invitation QR code to enroll this phone."
+                rs(activity, R.string.qr_scanner_hint_unenrolled)
             }
             textSize = 13f
             setTextColor(KokohoJourneyUi.inkSecondary(activity))
@@ -514,7 +523,7 @@ object WebAuthQrDialog {
                                 showAuthResultModal(
                                     activity = activity,
                                     ok = false,
-                                    message = "That QR code is not a Kokoho Hub invitation or web session code.",
+                                    message = rs(activity, R.string.qr_invalid_code_error),
                                     isSeatClaim = false,
                                     fromDeepLink = false
                                 )

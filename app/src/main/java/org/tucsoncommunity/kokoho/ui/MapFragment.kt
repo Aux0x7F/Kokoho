@@ -174,7 +174,8 @@ class MapFragment : Fragment() {
             val tierLabel: String,
             val value: String,
             val subtext: String?,
-            val colorHex: String
+            val colorHex: String,
+            val tierKey: String = tierLabel
         )
 
         /**
@@ -184,66 +185,74 @@ class MapFragment : Fragment() {
          */
         internal fun buildDroppedPointAdminCells(
             res: org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.AdminResolution,
-            zoom: Double = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.MIN_ZOOM_PARCEL
+            zoom: Double = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.MIN_ZOOM_PARCEL,
+            context: android.content.Context? = null
         ): List<AdminZoneCell> {
             val filtered = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.filterResolutionForZoom(res, zoom)
             val cells = ArrayList<AdminZoneCell>(6)
             filtered.county?.let {
                 cells += AdminZoneCell(
-                    tierLabel = "COUNTY",
+                    tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "county"),
                     value = it.name,
                     subtext = null,
-                    colorHex = it.color
+                    colorHex = it.color,
+                    tierKey = "COUNTY"
                 )
             }
             filtered.tribal?.let {
                 cells += AdminZoneCell(
-                    tierLabel = "TRIBAL",
+                    tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "tribal"),
                     value = it.name,
                     subtext = null,
-                    colorHex = it.color
+                    colorHex = it.color,
+                    tierKey = "TRIBAL"
                 )
             }
             filtered.city?.let { c ->
                 if (filtered.tribal == null || c.incorporated == true) {
                     cells += AdminZoneCell(
-                        tierLabel = "CITY",
+                        tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "city"),
                         value = c.name,
                         subtext = null,
-                        colorHex = c.color
+                        colorHex = c.color,
+                        tierKey = "CITY"
                     )
                 }
             }
             filtered.supervisor?.let {
                 cells += AdminZoneCell(
-                    tierLabel = "SUPERVISOR DIST.",
+                    tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "supervisor"),
                     value = it.displayName,
                     subtext = it.official,
-                    colorHex = it.color
+                    colorHex = it.color,
+                    tierKey = "SUPERVISOR DIST."
                 )
             }
             filtered.ward?.let {
                 cells += AdminZoneCell(
-                    tierLabel = "COUNCIL WARD",
+                    tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "ward"),
                     value = it.displayName,
                     subtext = it.official,
-                    colorHex = it.color
+                    colorHex = it.color,
+                    tierKey = "COUNCIL WARD"
                 )
             }
             filtered.division?.let {
                 cells += AdminZoneCell(
-                    tierLabel = "POLICE DIVISION",
+                    tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "division"),
                     value = it.displayName,
                     subtext = null,
-                    colorHex = it.color
+                    colorHex = it.color,
+                    tierKey = "POLICE DIVISION"
                 )
             }
             filtered.beat?.let {
                 cells += AdminZoneCell(
-                    tierLabel = "PATROL BEAT",
+                    tierLabel = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.localizeAdminTierLabel(context, "beat"),
                     value = it.name,
                     subtext = null,
-                    colorHex = it.color
+                    colorHex = it.color,
+                    tierKey = "PATROL BEAT"
                 )
             }
             return cells
@@ -265,7 +274,7 @@ class MapFragment : Fragment() {
         ): android.widget.LinearLayout? {
             val filtered = org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries.filterResolutionForZoom(res, zoom)
             val showParcel = filtered.parcel != null
-            val cells = buildDroppedPointAdminCells(filtered, zoom)
+            val cells = buildDroppedPointAdminCells(filtered, zoom, context)
             if (!showParcel && cells.isEmpty()) return null
             val density = context.resources.displayMetrics.density
             val section = android.widget.LinearLayout(context).apply {
@@ -275,9 +284,9 @@ class MapFragment : Fragment() {
 
             if (showParcel) {
                 val p = filtered.parcel!!
-                val primaryLine = p.formatCardPrimaryLine()
-                val metaLine = p.formatCardMetaLine()
-                val ownerLine = p.formatCardOwnerLine()
+                val primaryLine = p.formatCardPrimaryLine(context)
+                val metaLine = p.formatCardMetaLine(context)
+                val ownerLine = p.formatCardOwnerLine(context)
                 if (primaryLine.isNotBlank() || !metaLine.isNullOrBlank() || !ownerLine.isNullOrBlank()) {
                     val parcelBox = android.widget.LinearLayout(context).apply {
                         orientation = android.widget.LinearLayout.VERTICAL
@@ -339,7 +348,7 @@ class MapFragment : Fragment() {
                 val box = android.widget.LinearLayout(context).apply {
                     orientation = android.widget.LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
-                    tag = "admin_zone_cell_${cell.tierLabel}"
+                    tag = "admin_zone_cell_${cell.tierKey}"
                     val hp = (6 * density).toInt()
                     val vp = (4 * density).toInt()
                     setPadding(hp, vp, hp, vp)
@@ -479,7 +488,7 @@ class MapFragment : Fragment() {
 
         /**
          * Builds the consolidated secondary map options row:
-         * `[ Sat | Heat | Airplane | Wi-Fi | 3D | Boundaries ]` (zero Caution or Confirmed/Unconfirmed second pill).
+         * `[ Heat | Airplane | Wi-Fi | 3D | Boundaries | Sat ]` (zero Caution or Confirmed/Unconfirmed second pill).
          */
         internal fun buildConsolidatedMapOptionsRow(
             context: android.content.Context,
@@ -495,6 +504,7 @@ class MapFragment : Fragment() {
             onToggleBoundaries: (Boolean) -> Unit = {}
         ): ConsolidatedOptionsBar {
             val density = context.resources.displayMetrics.density
+            fun rs(resId: Int): String = org.tucsoncommunity.kokoho.posture.KokohoLocale.resString(context, resId)
             val secondaryRow = android.widget.LinearLayout(context).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
@@ -514,8 +524,9 @@ class MapFragment : Fragment() {
 
             val satToggleBtn = android.widget.ImageView(context).apply {
                 tag = "map_opt_sat"
-                contentDescription = "Toggle vector or satellite map"
-                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle vector or satellite map")
+                val desc = rs(org.tucsoncommunity.kokoho.R.string.map_opt_sat_cd)
+                contentDescription = desc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, desc)
                 scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                 val ph = (8 * density).toInt()
                 val pv = (4 * density).toInt()
@@ -524,11 +535,12 @@ class MapFragment : Fragment() {
 
             val heatToggleTv = android.widget.TextView(context).apply {
                 tag = "map_opt_heat"
-                text = "Heat"
+                org.tucsoncommunity.kokoho.posture.KokohoLocale.tagCanonicalText(this, "Heat")
+                text = rs(org.tucsoncommunity.kokoho.R.string.map_opt_heat)
                 textSize = 11.5f
                 isSingleLine = true
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
-                contentDescription = "Toggle heatmap overlay"
+                contentDescription = rs(org.tucsoncommunity.kokoho.R.string.map_opt_heat_cd)
                 val ph = (10 * density).toInt()
                 val pv = (4 * density).toInt()
                 setPadding(ph, pv, ph, pv)
@@ -536,8 +548,9 @@ class MapFragment : Fragment() {
 
             val aircraftBtn = android.widget.ImageView(context).apply {
                 tag = "map_opt_aircraft"
-                contentDescription = "Toggle aircraft visibility on map"
-                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle aircraft visibility on map")
+                val desc = rs(org.tucsoncommunity.kokoho.R.string.map_opt_aircraft_cd)
+                contentDescription = desc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, desc)
                 scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                 val ph = (9 * density).toInt()
                 val pv = (4 * density).toInt()
@@ -546,8 +559,9 @@ class MapFragment : Fragment() {
 
             val detBtn = android.widget.ImageView(context).apply {
                 tag = "map_opt_detections"
-                contentDescription = "Wireless RF / Wi-Fi / BLE / ADS-B detections"
-                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Wireless RF / Wi-Fi / BLE / ADS-B detections")
+                val desc = rs(org.tucsoncommunity.kokoho.R.string.map_opt_detections_cd)
+                contentDescription = desc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, desc)
                 scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                 val ph = (9 * density).toInt()
                 val pv = (4 * density).toInt()
@@ -560,7 +574,7 @@ class MapFragment : Fragment() {
                 textSize = 11.5f
                 isSingleLine = true
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
-                contentDescription = "Toggle 3D buildings"
+                contentDescription = rs(org.tucsoncommunity.kokoho.R.string.map_opt_3d_cd)
                 val ph = (9 * density).toInt()
                 val pv = (4 * density).toInt()
                 setPadding(ph, pv, ph, pv)
@@ -568,8 +582,9 @@ class MapFragment : Fragment() {
 
             val boundariesBtn = android.widget.ImageView(context).apply {
                 tag = "map_opt_boundaries"
-                contentDescription = "Toggle administrative and parcel boundaries"
-                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, "Toggle administrative and parcel boundaries")
+                val desc = rs(org.tucsoncommunity.kokoho.R.string.map_opt_boundaries_cd)
+                contentDescription = desc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, desc)
                 scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                 val ph = (8 * density).toInt()
                 val pv = (4 * density).toInt()
@@ -602,11 +617,19 @@ class MapFragment : Fragment() {
                         strokeColor = satIconStroke
                     )
                 )
-                val satDesc = if (satOn) "Satellite imagery active (tap for vector map)" else "Switch to satellite imagery"
+                val satDesc = if (satOn) {
+                    rs(org.tucsoncommunity.kokoho.R.string.map_opt_sat_active_cd)
+                } else {
+                    rs(org.tucsoncommunity.kokoho.R.string.map_opt_sat_inactive_cd)
+                }
                 satToggleBtn.contentDescription = satDesc
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(satToggleBtn, satDesc)
 
                 heatToggleTv.isSelected = heatOn
+                heatToggleTv.text = rs(org.tucsoncommunity.kokoho.R.string.map_opt_heat)
+                val heatDesc = rs(org.tucsoncommunity.kokoho.R.string.map_opt_heat_cd)
+                heatToggleTv.contentDescription = heatDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(heatToggleTv, heatDesc)
                 heatToggleTv.setTextColor(pillTextColor(heatOn))
                 heatToggleTv.background = pillHighlightDrawable(heatOn)
 
@@ -629,17 +652,20 @@ class MapFragment : Fragment() {
                 )
                 val airDesc = when (airMode) {
                     org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.OFF ->
-                        "Aircraft hidden on map (tap for matched aircraft)"
+                        rs(org.tucsoncommunity.kokoho.R.string.map_opt_aircraft_off_cd)
                     org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.MATCHES ->
-                        "Matched aircraft only (tap for all nearby aircraft)"
+                        rs(org.tucsoncommunity.kokoho.R.string.map_opt_aircraft_matches_cd)
                     org.tucsoncommunity.kokoho.posture.KokohoOntologyCatalog.MapAircraftMode.ALL ->
-                        "All nearby aircraft visible (tap to hide)"
+                        rs(org.tucsoncommunity.kokoho.R.string.map_opt_aircraft_all_cd)
                 }
                 aircraftBtn.contentDescription = airDesc
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(aircraftBtn, airDesc)
 
                 detBtn.isSelected = detOn
                 detBtn.background = pillHighlightDrawable(detOn)
+                val detDesc = rs(org.tucsoncommunity.kokoho.R.string.map_opt_detections_cd)
+                detBtn.contentDescription = detDesc
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(detBtn, detDesc)
                 detBtn.setImageDrawable(
                     KokohoJourneyUi.VectorIconDrawable(
                         context,
@@ -658,9 +684,9 @@ class MapFragment : Fragment() {
                 bldg3dToggleTv.setTextColor(pillTextColor(b3dOn))
                 bldg3dToggleTv.background = pillHighlightDrawable(b3dOn)
                 val b3dDesc = when {
-                    heatOn -> "3D buildings disabled while Heat overlay is on"
-                    b3dOn -> "3D buildings enabled (tap to hide)"
-                    else -> "Toggle 3D buildings"
+                    heatOn -> rs(org.tucsoncommunity.kokoho.R.string.map_opt_3d_disabled_heat_cd)
+                    b3dOn -> rs(org.tucsoncommunity.kokoho.R.string.map_opt_3d_enabled_cd)
+                    else -> rs(org.tucsoncommunity.kokoho.R.string.map_opt_3d_cd)
                 }
                 bldg3dToggleTv.contentDescription = b3dDesc
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(bldg3dToggleTv, b3dDesc)
@@ -679,9 +705,9 @@ class MapFragment : Fragment() {
                     )
                 )
                 val bndDesc = if (boundariesOn) {
-                    "Administrative and parcel boundaries active (tap to hide)"
+                    rs(org.tucsoncommunity.kokoho.R.string.map_opt_boundaries_active_cd)
                 } else {
-                    "Show administrative and parcel boundaries"
+                    rs(org.tucsoncommunity.kokoho.R.string.map_opt_boundaries_inactive_cd)
                 }
                 boundariesBtn.contentDescription = bndDesc
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(boundariesBtn, bndDesc)
@@ -725,14 +751,10 @@ class MapFragment : Fragment() {
                 onToggleBoundaries(next)
             }
 
-            primaryPill.addView(satToggleBtn, android.widget.LinearLayout.LayoutParams(
-                (33 * density).toInt(),
-                (26 * density).toInt()
-            ))
             primaryPill.addView(heatToggleTv, android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = (2 * density).toInt() })
+            ))
             primaryPill.addView(aircraftBtn, android.widget.LinearLayout.LayoutParams(
                 (34 * density).toInt(),
                 (26 * density).toInt()
@@ -746,6 +768,10 @@ class MapFragment : Fragment() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = (2 * density).toInt() })
             primaryPill.addView(boundariesBtn, android.widget.LinearLayout.LayoutParams(
+                (33 * density).toInt(),
+                (26 * density).toInt()
+            ).apply { marginStart = (2 * density).toInt() })
+            primaryPill.addView(satToggleBtn, android.widget.LinearLayout.LayoutParams(
                 (33 * density).toInt(),
                 (26 * density).toInt()
             ).apply { marginStart = (2 * density).toInt() })
@@ -906,8 +932,11 @@ class MapFragment : Fragment() {
         return binding.root
     }
 
+    private fun rs(resId: Int, vararg args: Any): String =
+        org.tucsoncommunity.kokoho.posture.KokohoLocale.resString(act, resId, *args)
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        if (!embedded) act.title = "Scan map"
+        if (!embedded) act.title = rs(org.tucsoncommunity.kokoho.R.string.map_title)
 
         val backCb = object : androidx.activity.OnBackPressedCallback(
             currentSelection != null || selectionSubmenuOpen
@@ -997,7 +1026,11 @@ class MapFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 org.tucsoncommunity.kokoho.posture.KokohoLocale.localeFlow.collect {
                     if (!alive) return@collect
+                    if (!embedded) act.title = rs(org.tucsoncommunity.kokoho.R.string.map_title)
                     syncModeCapsuleUi?.invoke()
+                    styleThemeButton()
+                    styleOrientationButton()
+                    styleFollowButton()
                     org.tucsoncommunity.kokoho.posture.KokohoLocale.translateViewTree(act, binding.root)
                     renderSelectionFooter()
                 }
@@ -1126,7 +1159,7 @@ class MapFragment : Fragment() {
             safetyArmed = false
             MapSafety.disarm(act)
             if (embedded) Prefs.viewPanes(act).let { if ("map" in it) Prefs.setViewPanes(act, it - "map") }
-            binding.statusText.text = "The map can't start on this phone (${t.javaClass.simpleName}). Everything else works."
+            binding.statusText.text = rs(org.tucsoncommunity.kokoho.R.string.map_start_error, t.javaClass.simpleName)
             binding.statusText.visibility = View.VISIBLE
         }
     }
@@ -1308,7 +1341,7 @@ class MapFragment : Fragment() {
                 if (!alive) return@post
                 when {
                     focusPlane != null -> rf?.showAircraft(focusPlane, myPosition())
-                    planeHex != null -> Toast.makeText(act, "No longer in range - this is where it was last seen", Toast.LENGTH_LONG).show()
+                    planeHex != null -> Toast.makeText(act, rs(org.tucsoncommunity.kokoho.R.string.map_aircraft_out_of_range), Toast.LENGTH_LONG).show()
                 }
             }
             return
@@ -1339,7 +1372,11 @@ class MapFragment : Fragment() {
             val dark = !darkTiles()
             Prefs.setMapDark(act, dark)
             loadStyle()
-            Toast.makeText(act, if (dark) "Dark map" else "Light map", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                act,
+                rs(if (dark) org.tucsoncommunity.kokoho.R.string.map_dark_toast else org.tucsoncommunity.kokoho.R.string.map_light_toast),
+                Toast.LENGTH_SHORT
+            ).show()
         }
         styleThemeButton()
     }
@@ -1868,7 +1905,7 @@ class MapFragment : Fragment() {
                 selectionSubmenuOpen = false
                 if (mode == KokohoReportWizard.Mode.BUG_REPORT && existingUuid == null) {
                     selectOnMap(null)
-                    Toast.makeText(act, "Bug report submitted. Thank you!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(act, rs(org.tucsoncommunity.kokoho.R.string.map_bug_report_submitted), Toast.LENGTH_SHORT).show()
                     renderLive()
                     return@open
                 }
@@ -1882,7 +1919,7 @@ class MapFragment : Fragment() {
                     currentSelection = RfMap.MapSelection.Detection(
                         entityUuid = threat.uuid,
                         title = threat.title.ifBlank { threat.friendlyLabel },
-                        subtitle = "${threat.agency.friendlyLabel} · just reported",
+                        subtitle = rs(org.tucsoncommunity.kokoho.R.string.map_just_reported, threat.agency.friendlyLabel),
                         agencyCode = threat.agency.id,
                         lat = threat.lat ?: lat,
                         lon = threat.lon ?: lon,
@@ -1894,11 +1931,11 @@ class MapFragment : Fragment() {
                     val detailTail = wit?.agentName?.takeIf { it.isNotBlank() }
                         ?: wit?.vehicleNumber?.takeIf { it.isNotBlank() }
                         ?: wit?.accessoryKind?.takeIf { it.isNotBlank() }
-                        ?: "Field Sighting"
+                        ?: rs(org.tucsoncommunity.kokoho.R.string.map_field_sighting)
                     currentSelection = RfMap.MapSelection.Detection(
                         entityUuid = normUuid,
-                        title = "Confirmed ${ag.friendlyLabel}: $detailTail",
-                        subtitle = "${ag.friendlyLabel} · Reported sighting",
+                        title = rs(org.tucsoncommunity.kokoho.R.string.map_confirmed_prefix, ag.friendlyLabel, detailTail),
+                        subtitle = rs(org.tucsoncommunity.kokoho.R.string.map_reported_sighting, ag.friendlyLabel),
                         agencyCode = ag.id,
                         lat = lat,
                         lon = lon,
@@ -1949,8 +1986,8 @@ class MapFragment : Fragment() {
                 )
                 sel.title to combinedSub
             }
-            is RfMap.MapSelection.Facility -> sel.location.title to "Location · ${sel.location.address}"
-            is RfMap.MapSelection.DroppedPoint -> "Dropped Point" to String.format(Locale.US, "%.5f, %.5f", sel.lat, sel.lon)
+            is RfMap.MapSelection.Facility -> sel.location.title to rs(org.tucsoncommunity.kokoho.R.string.map_location_subtitle, sel.location.address)
+            is RfMap.MapSelection.DroppedPoint -> rs(org.tucsoncommunity.kokoho.R.string.map_dropped_point) to String.format(Locale.US, "%.5f, %.5f", sel.lat, sel.lon)
         }
 
         // Header row: optional ← (when in Submit Report submenu), Title + Subtitle, and ✕ dismiss
@@ -1967,7 +2004,7 @@ class MapFragment : Fragment() {
                 setTextColor(KokohoJourneyUi.inkPrimary(act))
                 val p = (8 * density).toInt()
                 setPadding(p, (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-                contentDescription = "Back to selection actions"
+                contentDescription = rs(org.tucsoncommunity.kokoho.R.string.map_selection_back_cd)
                 setOnClickListener {
                     selectionSubmenuOpen = false
                     renderSelectionFooter()
@@ -1981,7 +2018,7 @@ class MapFragment : Fragment() {
             layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(android.widget.TextView(act).apply {
-            text = if (selectionSubmenuOpen) "Submit Report" else rootTitle
+            text = if (selectionSubmenuOpen) rs(org.tucsoncommunity.kokoho.R.string.action_submit_report) else rootTitle
             textSize = 16f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(KokohoJourneyUi.inkPrimary(act))
@@ -2004,7 +2041,7 @@ class MapFragment : Fragment() {
             setTextColor(KokohoJourneyUi.inkSecondary(act))
             val p = (10 * density).toInt()
             setPadding(p, (6 * density).toInt(), (4 * density).toInt(), (6 * density).toInt())
-            contentDescription = "Dismiss selection"
+            contentDescription = rs(org.tucsoncommunity.kokoho.R.string.map_selection_dismiss_cd)
             setOnClickListener { selectOnMap(null) }
         }
         headerRow.addView(closeBtn)
@@ -2065,25 +2102,25 @@ class MapFragment : Fragment() {
         if (!selectionSubmenuOpen) {
             when (sel) {
                 is RfMap.MapSelection.Detection -> {
-                    addWeighted(makeFooterButton("View Details", primary = true) {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_view_details), primary = true) {
                         DeviceActions.openDetails(act, "kokoho:${sel.entityUuid}")
                     })
-                    addWeighted(makeFooterButton("Submit Report") {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_submit_report)) {
                         selectionSubmenuOpen = true
                         renderSelectionFooter()
                     })
                 }
                 is RfMap.MapSelection.Facility -> {
-                    addWeighted(makeFooterButton("View Details", primary = true) {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_view_details), primary = true) {
                         DeviceDetailActivity.openLocation(act, sel.location.id)
                     })
-                    addWeighted(makeFooterButton("Submit Report") {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_submit_report)) {
                         selectionSubmenuOpen = true
                         renderSelectionFooter()
                     })
                 }
                 is RfMap.MapSelection.DroppedPoint -> {
-                    addWeighted(makeFooterButton("Submit Report", primary = true) {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_submit_report), primary = true) {
                         selectionSubmenuOpen = true
                         renderSelectionFooter()
                     })
@@ -2092,7 +2129,7 @@ class MapFragment : Fragment() {
         } else {
             when (sel) {
                 is RfMap.MapSelection.Detection -> {
-                    addWeighted(makeFooterButton("Confirm/Adjust", primary = true) {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_confirm_adjust), primary = true) {
                         launchWizardFromFooter(
                             KokohoReportWizard.Mode.CONFIRM_ADJUST,
                             sel.entityUuid,
@@ -2101,7 +2138,7 @@ class MapFragment : Fragment() {
                             sel.lon
                         )
                     })
-                    addWeighted(makeFooterButton("Bug Report") {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_bug_report)) {
                         launchWizardFromFooter(
                             KokohoReportWizard.Mode.BUG_REPORT,
                             sel.entityUuid,
@@ -2112,7 +2149,7 @@ class MapFragment : Fragment() {
                     })
                 }
                 is RfMap.MapSelection.DroppedPoint -> {
-                    addWeighted(makeFooterButton("New Sighting", primary = true) {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_new_sighting), primary = true) {
                         launchWizardFromFooter(
                             KokohoReportWizard.Mode.NEW_SIGHTING,
                             null,
@@ -2121,7 +2158,7 @@ class MapFragment : Fragment() {
                             sel.lon
                         )
                     })
-                    addWeighted(makeFooterButton("Bug Report") {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_bug_report)) {
                         launchWizardFromFooter(
                             KokohoReportWizard.Mode.BUG_REPORT,
                             null,
@@ -2132,7 +2169,7 @@ class MapFragment : Fragment() {
                     })
                 }
                 is RfMap.MapSelection.Facility -> {
-                    addWeighted(makeFooterButton("New Sighting", primary = true) {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_new_sighting), primary = true) {
                         launchWizardFromFooter(
                             KokohoReportWizard.Mode.NEW_SIGHTING,
                             null,
@@ -2141,7 +2178,7 @@ class MapFragment : Fragment() {
                             sel.location.lon
                         )
                     })
-                    addWeighted(makeFooterButton("Bug Report") {
+                    addWeighted(makeFooterButton(rs(org.tucsoncommunity.kokoho.R.string.action_bug_report)) {
                         launchWizardFromFooter(
                             KokohoReportWizard.Mode.BUG_REPORT,
                             null,
@@ -2174,7 +2211,9 @@ class MapFragment : Fragment() {
         binding.themeButton.setImageResource(if (dark) org.tucsoncommunity.kokoho.R.drawable.ic_light_mode else org.tucsoncommunity.kokoho.R.drawable.ic_dark_mode)
         binding.themeButton.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
         binding.themeButton.imageTintList = android.content.res.ColorStateList.valueOf(0xFF0B5C63.toInt())
-        binding.themeButton.contentDescription = if (dark) "Dark map (tap for light)" else "Light map (tap for dark)"
+        binding.themeButton.contentDescription = rs(
+            if (dark) org.tucsoncommunity.kokoho.R.string.map_theme_dark_cd else org.tucsoncommunity.kokoho.R.string.map_theme_light_cd
+        )
         binding.themeButton.tooltipText = binding.themeButton.contentDescription
     }
 
@@ -2517,7 +2556,7 @@ class MapFragment : Fragment() {
             val on = !Prefs.mapImmersive(act)
             Prefs.setMapImmersive(act, on)
             applyImmersive()
-            if (on) Toast.makeText(act, "Bars hidden - swipe from the screen's edge for the system bars, tap again to bring the rest back", Toast.LENGTH_LONG).show()
+            if (on) Toast.makeText(act, rs(org.tucsoncommunity.kokoho.R.string.map_bars_hidden_toast), Toast.LENGTH_LONG).show()
         }
         applyImmersive()
     }
@@ -2531,7 +2570,9 @@ class MapFragment : Fragment() {
         if (embedded) return
         val on = Prefs.mapImmersive(act)
         b.fullscreenButton.setImageResource(if (on) org.tucsoncommunity.kokoho.R.drawable.ic_fullscreen_exit else org.tucsoncommunity.kokoho.R.drawable.ic_fullscreen)
-        b.fullscreenButton.contentDescription = if (on) "Show the toolbars again" else "Hide the toolbars (full screen)"
+        b.fullscreenButton.contentDescription = rs(
+            if (on) org.tucsoncommunity.kokoho.R.string.map_show_toolbars_cd else org.tucsoncommunity.kokoho.R.string.map_hide_toolbars_cd
+        )
         b.fullscreenButton.tooltipText = b.fullscreenButton.contentDescription
         act.supportActionBar?.let { if (on) it.hide() else it.show() }
         val bars = androidx.core.view.WindowCompat.getInsetsController(act.window, b.root)
@@ -2773,11 +2814,10 @@ class MapFragment : Fragment() {
         if (forceRestyle || lastCompassActiveState != offNorthOrTilted) {
             lastCompassActiveState = offNorthOrTilted
             b.orientationButton.background = circularControlBg(active = offNorthOrTilted, subtleActive = true)
-            b.orientationButton.contentDescription = if (offNorthOrTilted) {
-                "Compass: rotated or tilted (tap to reset flat north-up)"
-            } else {
-                "Compass: flat north-up"
-            }
+            b.orientationButton.contentDescription = rs(
+                if (offNorthOrTilted) org.tucsoncommunity.kokoho.R.string.map_compass_rotated_cd
+                else org.tucsoncommunity.kokoho.R.string.map_compass_north_cd
+            )
             b.orientationButton.tooltipText = b.orientationButton.contentDescription
         }
     }
@@ -2809,8 +2849,8 @@ class MapFragment : Fragment() {
                 gpsFix = freshest
                 map?.takeIf { it.puckOn }?.pushFix(steady(freshest))
             }
-            if (map?.puckOn != true && !quiet) Toast.makeText(act, "Waiting for a GPS fix...", Toast.LENGTH_SHORT).show()
-            else if (freshest == null && !quiet) Toast.makeText(act, "Waiting for a GPS fix...", Toast.LENGTH_SHORT).show()
+            if (map?.puckOn != true && !quiet) Toast.makeText(act, rs(org.tucsoncommunity.kokoho.R.string.map_waiting_gps), Toast.LENGTH_SHORT).show()
+            else if (freshest == null && !quiet) Toast.makeText(act, rs(org.tucsoncommunity.kokoho.R.string.map_waiting_gps), Toast.LENGTH_SHORT).show()
         }
         applyMode(animate = true)
         styleFollowButton()
@@ -2831,7 +2871,9 @@ class MapFragment : Fragment() {
                 else -> 0xFF0F172A.toInt()
             }
         )
-        b.centerButton.contentDescription = if (on) "Following your position" else "Center on my location"
+        b.centerButton.contentDescription = rs(
+            if (on) org.tucsoncommunity.kokoho.R.string.map_follow_active_cd else org.tucsoncommunity.kokoho.R.string.map_follow_inactive_cd
+        )
         b.centerButton.tooltipText = b.centerButton.contentDescription
     }
 
@@ -2989,7 +3031,7 @@ class MapFragment : Fragment() {
         val m = map ?: return
         val air = org.tucsoncommunity.kokoho.online.PoliceAircraft.all().map { it.plane.lat to it.plane.lon }
         if (air.isEmpty()) {
-            Toast.makeText(act, "No aircraft in range right now", Toast.LENGTH_SHORT).show()
+            Toast.makeText(act, rs(org.tucsoncommunity.kokoho.R.string.map_no_aircraft_in_range), Toast.LENGTH_SHORT).show()
             return
         }
         if (following) { following = false; applyMode(animate = false); styleFollowButton() }
@@ -3105,9 +3147,10 @@ class MapFragment : Fragment() {
         val positioned = devices.count { it.place != null }
         val status = when {
             !ScanForegroundService.isRunning -> null
-            positioned == 0 -> "Scanning · waiting for GPS to place devices"
+            positioned == 0 -> rs(org.tucsoncommunity.kokoho.R.string.map_scanning_waiting_gps)
             embedded -> null
-            else -> "Scanning · ${drawn.size} on map" + if (filter != DeviceFilter.ALL) " (${filter.label} only)" else ""
+            else -> rs(org.tucsoncommunity.kokoho.R.string.map_scanning_on_map, drawn.size) +
+                if (filter != DeviceFilter.ALL) " " + rs(org.tucsoncommunity.kokoho.R.string.map_scanning_filter_only, filter.label) else ""
         }
         val lines = listOfNotNull(status)
         val text = lines.joinToString("\n")
@@ -3144,7 +3187,7 @@ class MapFragment : Fragment() {
 
     private fun addMenuItems(menu: Menu) {
         // The map's options live in Settings > Map.
-        menu.add(0, 12, 0, "Map settings").apply {
+        menu.add(0, 12, 0, rs(org.tucsoncommunity.kokoho.R.string.map_settings_menu)).apply {
             setIcon(org.tucsoncommunity.kokoho.R.drawable.ic_settings)
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }

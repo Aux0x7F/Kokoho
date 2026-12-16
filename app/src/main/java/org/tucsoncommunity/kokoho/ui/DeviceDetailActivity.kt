@@ -45,6 +45,7 @@ import org.tucsoncommunity.kokoho.posture.KokohoAgency
 import org.tucsoncommunity.kokoho.posture.KokohoDirectory
 import org.tucsoncommunity.kokoho.posture.KokohoEntityLedger
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.KokohoSignatures
 import org.tucsoncommunity.kokoho.posture.KokohoViews
@@ -1596,7 +1597,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                 } else {
                     agency.fullName
                 }
-                if (witness.isApproved) baseName else "$baseName (Pending Review)"
+                val pendingLabel = KokohoLocale.t(this, "Pending Review", "Pendiente de revisión")
+                if (witness.isApproved) baseName else "$baseName ($pendingLabel)"
             }
             agency == KokohoAgency.SUSPICIOUS ||
                 agency == KokohoAgency.UNKNOWN ||
@@ -1810,7 +1812,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         addKeyValueRow(derivedCardView, "Accuracy", accText)
         addKeyValueRow(derivedCardView, "Last Detected", ageText)
         val confStatusLabel = when {
-            witness != null && witness.isSighting && !witness.isApproved -> "Pending Review"
+            witness != null && witness.isSighting && !witness.isApproved ->
+                KokohoLocale.t(this, "Pending Review", "Pendiente de revisión")
             else -> KokohoSignatures.epistemicPrefix(confPct, witness, evidenceConfirmedBefore = confirmedEvidence)
         }
         addKeyValueRow(derivedCardView, "Confidence", "$confPct% ($confStatusLabel)")

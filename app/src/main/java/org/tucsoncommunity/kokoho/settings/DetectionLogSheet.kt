@@ -457,7 +457,7 @@ object DetectionLogSheet {
                 views.badgeTv.text = status.health.displayLabel(context, status.active)
                 views.badgeBg.setColor(badgeColor)
                 views.detailTv.text = buildString {
-                    append(status.detail)
+                    append(SensorHealthSupervisor.localizeHealthText(context, status.detail))
                     if (status.recoveryCount > 0) {
                         append(" · ")
                         append(

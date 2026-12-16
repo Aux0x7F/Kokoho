@@ -1,0 +1,187 @@
+<resources>
+    <string name="tile_scanning">Vigilando</string>
+    <string name="tile_idle">En espera</string>
+    <string name="widget_description">Tarjeta en vivo del Monitor Kokoho (toca para abrir)</string>
+
+    <!-- Common Actions -->
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_close">Cerrar</string>
+    <string name="action_done">Listo</string>
+    <string name="action_ok">Aceptar</string>
+    <string name="action_view_details">Ver Detalles</string>
+    <string name="action_submit_report">Enviar Reporte</string>
+    <string name="action_confirm_adjust">Confirmar / Ajustar</string>
+    <string name="action_new_sighting">Nuevo Avistamiento</string>
+    <string name="action_bug_report">Reportar Falla</string>
+
+    <!-- Administrative Tiers & Parcel Summary -->
+    <string name="admin_tier_state">Estado</string>
+    <string name="admin_tier_county">CONDADO</string>
+    <string name="admin_tier_city">CIUDAD</string>
+    <string name="admin_tier_tribal">NACIÓN TRIBAL</string>
+    <string name="admin_tier_tribal_nation">NACIÓN TRIBAL</string>
+    <string name="admin_tier_supervisor_dist">DIST. SUPERVISOR</string>
+    <string name="admin_tier_council_ward">DISTRITO CONCEJAL</string>
+    <string name="admin_tier_police_division">DIVISIÓN POLICIAL</string>
+    <string name="admin_tier_patrol_beat">SECTOR PATRULLA</string>
+    <string name="admin_tier_tpd_patrol_beat">SECTOR PATRULLA TPD</string>
+    <string name="admin_tier_pcsd_patrol_beat">SECTOR PATRULLA PCSD</string>
+
+    <string name="parcel_label">Parcela</string>
+    <string name="parcel_loading">Cargando parcela...</string>
+    <string name="parcel_title_fallback">Parcela %1$s</string>
+    <string name="parcel_zone_prefix">Zona %1$s</string>
+    <string name="parcel_owner_line">Propietario: %1$s</string>
+    <string name="parcel_apn_prefix">APN %1$s</string>
+
+    <!-- Property Detail Fields -->
+    <string name="property_field_address">Dirección</string>
+    <string name="property_field_type">Tipo de propiedad</string>
+    <string name="property_field_owner">Propietario</string>
+    <string name="property_field_zoning">Zonificación</string>
+    <string name="property_field_size">Tamaño</string>
+    <string name="property_field_apn">APN</string>
+    <string name="property_field_jurisdiction">Jurisdicción</string>
+    <string name="property_field_coordinates">Coordenadas</string>
+    <string name="property_zoom_button">Acercar a la propiedad</string>
+
+    <!-- Canonical Hub Parcel Types (26) -->
+    <string name="parcel_type_vacant_land">Terreno vacante</string>
+    <string name="parcel_type_single_family_residential">Residencial unifamiliar</string>
+    <string name="parcel_type_agricultural">Agrícola</string>
+    <string name="parcel_type_multi_family_apartments">Multifamiliar / Departamentos</string>
+    <string name="parcel_type_condominium_townhome">Condominio / Casa adosada</string>
+    <string name="parcel_type_residential_rural">Residencial / Rural</string>
+    <string name="parcel_type_manufactured_mobile_home">Casa prefabricada / Móvil</string>
+    <string name="parcel_type_residential_misc">Residencial vario</string>
+    <string name="parcel_type_commercial_vacant">Comercial vacante</string>
+    <string name="parcel_type_retail_commercial">Minorista / Comercial</string>
+    <string name="parcel_type_restaurant_food_service">Restaurante / Comida</string>
+    <string name="parcel_type_hotel_motel">Hotel / Motel</string>
+    <string name="parcel_type_automotive_service">Automotriz / Servicio</string>
+    <string name="parcel_type_office_building">Edificio de oficinas</string>
+    <string name="parcel_type_shopping_center">Centro comercial</string>
+    <string name="parcel_type_parking_storage">Estacionamiento / Almacenamiento</string>
+    <string name="parcel_type_medical_healthcare">Médico / Salud</string>
+    <string name="parcel_type_commercial_mixed_use">Comercial / Uso mixto</string>
+    <string name="parcel_type_industrial_warehouse">Industrial / Bodega</string>
+    <string name="parcel_type_utilities_mining_telecom">Servicios públicos / Minería / Telecom</string>
+    <string name="parcel_type_institutional_school_religious">Institucional / Escolar / Religioso</string>
+    <string name="parcel_type_recreation_club">Recreación / Club</string>
+    <string name="parcel_type_agricultural_ranch">Agrícola / Rancho</string>
+    <string name="parcel_type_natural_resource_open_space">Recurso natural / Espacio abierto</string>
+    <string name="parcel_type_government_public">Gobierno / Público</string>
+    <string name="parcel_type_exempt_common_area_row">Exento / Área común / Derecho de vía</string>
+
+    <!-- Map Options Bar & Selection Footer -->
+    <string name="map_title">Mapa de escaneo</string>
+    <string name="map_settings_menu">Ajustes del mapa</string>
+    <string name="map_opt_heat">Calor</string>
+    <string name="map_opt_heat_cd">Alternar capa de calor</string>
+    <string name="map_opt_sat_cd">Alternar mapa vectorial o satelital</string>
+    <string name="map_opt_sat_active_cd">Imagen satelital activa (toca para mapa vectorial)</string>
+    <string name="map_opt_sat_inactive_cd">Cambiar a imagen satelital</string>
+    <string name="map_opt_aircraft_cd">Alternar aeronaves en el mapa</string>
+    <string name="map_opt_aircraft_off_cd">Aeronaves ocultas en el mapa (toca para ver coincidencias)</string>
+    <string name="map_opt_aircraft_matches_cd">Solo aeronaves coincidentes (toca para ver todas las cercanas)</string>
+    <string name="map_opt_aircraft_all_cd">Todas las aeronaves cercanas visibles (toca para ocultar)</string>
+    <string name="map_opt_detections_cd">Detecciones inalámbricas RF / Wi-Fi / BLE / ADS-B</string>
+    <string name="map_opt_3d_cd">Alternar edificios 3D</string>
+    <string name="map_opt_3d_disabled_heat_cd">Edificios 3D desactivados mientras la capa de calor está activa</string>
+    <string name="map_opt_3d_enabled_cd">Edificios 3D activados (toca para ocultar)</string>
+    <string name="map_opt_boundaries_cd">Alternar límites administrativos y parcelas</string>
+    <string name="map_opt_boundaries_active_cd">Límites administrativos y parcelas activos (toca para ocultar)</string>
+    <string name="map_opt_boundaries_inactive_cd">Mostrar límites administrativos y parcelas</string>
+    <string name="map_dropped_point">Punto marcado</string>
+    <string name="map_location_subtitle">Ubicación · %1$s</string>
+    <string name="map_selection_back_cd">Volver a las acciones de selección</string>
+    <string name="map_selection_dismiss_cd">Cerrar selección</string>
+    <string name="map_bug_report_submitted">Reporte de falla enviado. ¡Gracias!</string>
+    <string name="map_just_reported">%1$s · recién reportado</string>
+    <string name="map_reported_sighting">%1$s · Avistamiento reportado</string>
+    <string name="map_field_sighting">Avistamiento en campo</string>
+    <string name="map_confirmed_prefix">Confirmado %1$s: %2$s</string>
+    <string name="map_dark_toast">Mapa oscuro</string>
+    <string name="map_light_toast">Mapa claro</string>
+    <string name="map_theme_dark_cd">Mapa oscuro (toca para claro)</string>
+    <string name="map_theme_light_cd">Mapa claro (toca para oscuro)</string>
+    <string name="map_compass_rotated_cd">Brújula: rotada o inclinada (toca para volver al norte plano)</string>
+    <string name="map_compass_north_cd">Brújula: norte plano arriba</string>
+    <string name="map_follow_active_cd">Siguiendo tu ubicación</string>
+    <string name="map_follow_inactive_cd">Centrar en mi ubicación</string>
+    <string name="map_waiting_gps">Esperando señal GPS...</string>
+    <string name="map_no_aircraft_in_range">No hay aeronaves en alcance ahora</string>
+    <string name="map_aircraft_out_of_range">Ya fuera de alcance - aquí se vio por última vez</string>
+    <string name="map_scanning_waiting_gps">Escaneando · esperando GPS para ubicar dispositivos</string>
+    <string name="map_scanning_on_map">Escaneando · %1$d en el mapa</string>
+    <string name="map_scanning_filter_only">(solo %1$s)</string>
+    <string name="map_start_error">El mapa no pudo iniciar en este teléfono (%1$s). Todo lo demás funciona.</string>
+    <string name="map_bars_hidden_toast">Barras ocultas - desliza desde el borde para ver las barras del sistema o toca de nuevo para restaurar</string>
+    <string name="map_show_toolbars_cd">Mostrar las barras de herramientas</string>
+    <string name="map_hide_toolbars_cd">Ocultar barras de herramientas (pantalla completa)</string>
+
+    <!-- Search View -->
+    <string name="search_hint_with_personnel">Buscar detecciones, propiedades, propietarios, estaciones, personal...</string>
+    <string name="search_hint_standard">Buscar detecciones, propiedades, propietarios, estaciones, placas...</string>
+    <string name="search_clear_text_cd">Borrar búsqueda</string>
+    <string name="search_remove_filter_cd">Quitar filtro %1$s</string>
+    <string name="search_all_records">TODOS LOS REGISTROS</string>
+    <string name="search_matching_record_singular">%1$d REGISTRO COINCIDENTE</string>
+    <string name="search_matching_record_plural">%1$d REGISTROS COINCIDENTES</string>
+    <string name="search_browse_records">EXPLORAR REGISTROS (%1$d)</string>
+    <string name="search_empty_state">No se encontraron registros.</string>
+    <string name="search_schema_detection">Detección</string>
+    <string name="search_schema_location">Ubicación</string>
+    <string name="search_schema_property">Propiedad</string>
+    <string name="search_schema_person">Persona</string>
+    <string name="search_schema_plate">Placa</string>
+    <string name="search_schema_device">Dispositivo</string>
+    <string name="search_filter_likely">Probable</string>
+    <string name="search_filter_suspected">Sospechado</string>
+    <string name="search_plate_wireless_tag"> · ✓ Inalámbrico</string>
+    <string name="search_unknown_agency">Desconocido</string>
+    <string name="search_confidence_pct">%1$d%% de confianza</string>
+    <string name="search_stationed_count">%1$d asignados</string>
+    <string name="search_badge_prefix">Placa %1$s</string>
+    <string name="search_linked_to">Vinculado a %1$s</string>
+    <string name="search_plate_partial_suffix"> · Placa parcial</string>
+    <string name="search_plate_vehicle_label">Vehículo</string>
+    <string name="search_plate_wireless_assoc_label">Asociación inalámbrica</string>
+    <string name="search_plate_linked_entity">✓ Entidad inalámbrica vinculada (%1$s)</string>
+    <string name="search_plate_linked_active">activa</string>
+    <string name="search_plate_no_linked_entity">Aún sin entidad inalámbrica vinculada</string>
+    <string name="search_plate_observed_date_label">Fecha observada</string>
+    <string name="search_plate_details_label">Detalles</string>
+
+    <!-- Web Auth & QR Scanner Dialog -->
+    <string name="qr_switch_seat_title">¿Cambiar de asiento en %1$s?</string>
+    <string name="qr_switch_seat_subtitle">%1$s ya está inscrito en %2$s.</string>
+    <string name="qr_switch_seat_body">Al aceptar esta invitación, %1$s cambiará de su asiento actual (%2$s) al nuevo asiento de la invitación.</string>
+    <string name="qr_switch_claim_button">Cambiar y aceptar</string>
+    <string name="qr_result_enrolled_title">Dispositivo inscrito</string>
+    <string name="qr_result_enroll_failed_title">Inscripción no completada</string>
+    <string name="qr_result_auth_ok_title">Sesión web autorizada</string>
+    <string name="qr_result_auth_failed_title">Autorización no completada</string>
+    <string name="qr_result_confirmed_in">Confirmado en %1$s</string>
+    <string name="qr_result_handled_by">Gestionado por %1$s</string>
+    <string name="qr_result_switch_back_browser">Vuelve a tu navegador. Tu sesión del Tablero ya está desbloqueada.</string>
+    <string name="qr_result_handled_by_app">Gestionado por la app: %1$s</string>
+    <string name="qr_recheck_vpn_button">Verificar VPN</string>
+    <string name="qr_vpn_verified_toast">VPN verificado fuera de tu ciudad actual. Toca o escanea de nuevo para continuar.</string>
+    <string name="qr_vpn_still_local_toast">Aún se detecta una IP local. Conecta primero tu VPN a una salida fuera de tu ciudad actual.</string>
+    <string name="qr_confirm_web_title">¿Autorizar sesión web?</string>
+    <string name="qr_confirm_web_subtitle">%1$s · Otorga un token de sesión única del Tablero que vence al cerrar el navegador.</string>
+    <string name="qr_authorize_session_button">Autorizar sesión</string>
+    <string name="qr_scanner_title">Escanear código QR del Tablero</string>
+    <string name="qr_scanner_close_cd">Cerrar escáner</string>
+    <string name="qr_scanner_hint_enrolled">Apunta la cámara al código QR del navegador para autorizar una sesión única.</string>
+    <string name="qr_scanner_hint_unenrolled">Apunta la cámara al código QR de tu invitación para inscribir este teléfono.</string>
+    <string name="qr_invalid_code_error">Ese código QR no corresponde a una invitación ni a una sesión web de Kokoho.</string>
+
+    <!-- Settings Crash & Debug Logs -->
+    <string name="settings_crash_logs_title">Registros de Fallos y Diagnóstico</string>
+    <string name="settings_crash_logs_share">Compartir / Exportar Diagnóstico</string>
+    <string name="settings_crash_logs_export_chooser">Exportar Registros de Fallos y Diagnóstico</string>
+    <string name="settings_crash_logs_clear">Borrar Registro de Fallos</string>
+    <string name="settings_crash_logs_cleared_toast">Registro de fallos borrado</string>
+</resources>

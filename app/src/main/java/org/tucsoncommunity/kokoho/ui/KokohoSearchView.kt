@@ -32,10 +32,13 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import org.tucsoncommunity.kokoho.R
+import org.tucsoncommunity.kokoho.map.KokohoAdminBoundaries
 import org.tucsoncommunity.kokoho.posture.DeviceTrustManager
 import org.tucsoncommunity.kokoho.posture.EvaluatedThreat
 import org.tucsoncommunity.kokoho.posture.KokohoAgency
 import org.tucsoncommunity.kokoho.posture.KokohoDirectory
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
 import org.tucsoncommunity.kokoho.posture.KokohoPostureEngine
 import org.tucsoncommunity.kokoho.posture.PriorityVault
 import org.tucsoncommunity.kokoho.service.DeviceRegistry
@@ -70,27 +73,33 @@ class KokohoSearchView(
 
         /**
          * Formats ordered `(label, value)` detail rows for the Property detail modal card.
+         * When [context] is supplied, labels and canonical Hub `parcel_type` strings are localized
+         * to Kokoho's active locale (`en` or `es`).
          */
         internal fun formatPropertyDetailFields(
-            prop: org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty
+            prop: org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty,
+            context: Context? = null
         ): List<Pair<String, String>> {
+            fun lbl(resId: Int, fallbackEn: String): String =
+                if (context != null) KokohoLocale.resString(context, resId) else fallbackEn
             val out = ArrayList<Pair<String, String>>(7)
+            val localizedType = KokohoAdminBoundaries.localizeParcelType(context, prop.parcelType)
             val typeStr = when {
-                prop.parcelType.isNotBlank() && prop.useCode.isNotBlank() -> "${prop.parcelType} (DOR ${prop.useCode})"
-                prop.parcelType.isNotBlank() -> prop.parcelType
+                localizedType.isNotBlank() && prop.useCode.isNotBlank() -> "$localizedType (DOR ${prop.useCode})"
+                localizedType.isNotBlank() -> localizedType
                 prop.useCode.isNotBlank() -> "DOR ${prop.useCode}"
                 else -> ""
             }
-            if (typeStr.isNotBlank()) out += "Property Type" to typeStr
-            if (prop.owner.isNotBlank()) out += "Owner" to prop.owner
-            if (prop.zoning.isNotBlank()) out += "Zoning" to prop.zoning
+            if (typeStr.isNotBlank()) out += lbl(R.string.property_field_type, "Property Type") to typeStr
+            if (prop.owner.isNotBlank()) out += lbl(R.string.property_field_owner, "Owner") to prop.owner
+            if (prop.zoning.isNotBlank()) out += lbl(R.string.property_field_zoning, "Zoning") to prop.zoning
             prop.acres?.takeIf { it.isFinite() && it > 0.0 }?.let { ac ->
-                out += "Size" to String.format(Locale.US, "%.2f ac", ac)
+                out += lbl(R.string.property_field_size, "Size") to String.format(Locale.US, "%.2f ac", ac)
             }
-            if (prop.apn.isNotBlank()) out += "APN" to prop.apn
-            if (prop.jurisdiction.isNotBlank()) out += "Jurisdiction" to prop.jurisdiction
+            if (prop.apn.isNotBlank()) out += lbl(R.string.property_field_apn, "APN") to prop.apn
+            if (prop.jurisdiction.isNotBlank()) out += lbl(R.string.property_field_jurisdiction, "Jurisdiction") to prop.jurisdiction
             if (prop.hasValidCoordinates()) {
-                out += "Coordinates" to String.format(Locale.US, "%.5f, %.5f", prop.lat, prop.lon)
+                out += lbl(R.string.property_field_coordinates, "Coordinates") to String.format(Locale.US, "%.5f, %.5f", prop.lat, prop.lon)
             }
             return out
         }
@@ -121,6 +130,22 @@ class KokohoSearchView(
 
     private val density = activity.resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
+    private fun rs(resId: Int, vararg args: Any): String = KokohoLocale.resString(activity, resId, *args)
+
+    private fun displayFilterToken(token: String): String {
+        if (!KokohoLocale.isSpanish(activity)) return token
+        return when (token.trim().lowercase(Locale.US)) {
+            "detection" -> rs(R.string.search_schema_detection)
+            "location" -> rs(R.string.search_schema_location)
+            "property" -> rs(R.string.search_schema_property)
+            "person" -> rs(R.string.search_schema_person)
+            "plate" -> rs(R.string.search_schema_plate)
+            "device" -> rs(R.string.search_schema_device)
+            "likely" -> rs(R.string.search_filter_likely)
+            "suspected" -> rs(R.string.search_filter_suspected)
+            else -> KokohoLocale.translateString(activity, token)
+        }
+    }
 
     val root: LinearLayout
     private val topCard: LinearLayout
@@ -236,7 +261,7 @@ class KokohoSearchView(
         updateSearchHint()
 
         clearInputButton = ImageButton(activity).apply {
-            contentDescription = "Clear search text"
+            contentDescription = rs(R.string.search_clear_text_cd)
             background = KokohoJourneyUi.pillDrawable(activity, KokohoJourneyUi.surfaceElevated(activity), KokohoJourneyUi.borderSubtle(activity))
             setImageDrawable(KokohoJourneyUi.VectorIconDrawable(activity, KokohoJourneyUi.VectorIconKind.CLOSE_X, strokeColor = KokohoJourneyUi.inkPrimary(activity)))
             visibility = View.GONE
@@ -276,7 +301,7 @@ class KokohoSearchView(
             letterSpacing = 0.04f
             setTextColor(KokohoJourneyUi.inkSecondary(activity))
             setPadding(dp(2), dp(8), dp(2), 0)
-            text = "ALL RECORDS"
+            text = rs(R.string.search_all_records)
         }
         topCard.addView(summaryCountView)
         root.addView(topCard)
@@ -309,7 +334,7 @@ class KokohoSearchView(
         }
 
         emptyStateView = TextView(activity).apply {
-            text = "No matching records found."
+            text = rs(R.string.search_empty_state)
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(KokohoJourneyUi.inkSecondary(activity))
@@ -449,15 +474,27 @@ class KokohoSearchView(
 
     private fun updateSearchHint() {
         searchInput.hint = if (DeviceTrustManager.hasIntelligenceAccess(activity)) {
-            "Search detections, properties, owners, stations, personnel..."
+            rs(R.string.search_hint_with_personnel)
         } else {
-            "Search detections, properties, owners, stations, plates..."
+            rs(R.string.search_hint_standard)
+        }
+    }
+
+    fun refreshLocalization() {
+        if (isDestroyed || activity.isDestroyed || activity.isFinishing) return
+        updateSearchHint()
+        clearInputButton.contentDescription = rs(R.string.search_clear_text_cd)
+        emptyStateView.text = rs(R.string.search_empty_state)
+        renderPills()
+        renderSuggestions(currentSuggestions)
+        if (root.visibility == View.VISIBLE && !PriorityVault.isScreenOffOrLocked(activity)) {
+            scheduleSearch()
         }
     }
 
     private fun isPersonSchemaToken(token: String): Boolean =
         when (token.trim().lowercase(Locale.US)) {
-            "person", "persons", "personnel", "people" -> true
+            "person", "persons", "personnel", "people", "persona", "personas", "personal" -> true
             else -> false
         }
 
@@ -576,7 +613,7 @@ class KokohoSearchView(
                     marginEnd = dp(6)
                 }
                 val labelTv = TextView(activity).apply {
-                    text = pill
+                    text = displayFilterToken(pill)
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(pillInk)
@@ -586,7 +623,7 @@ class KokohoSearchView(
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(pillInk)
-                    contentDescription = "Remove filter $pill"
+                    contentDescription = rs(R.string.search_remove_filter_cd, displayFilterToken(pill))
                 }
                 addView(labelTv)
                 addView(dismissTv)
@@ -609,7 +646,7 @@ class KokohoSearchView(
         suggestionsScroll.visibility = View.VISIBLE
         for (sug in suggestions) {
             val sugChip = TextView(activity).apply {
-                text = "+ $sug"
+                text = "+ ${displayFilterToken(sug)}"
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(KokohoJourneyUi.inkPrimary(activity))
@@ -712,10 +749,15 @@ class KokohoSearchView(
         adapter.submitList(outcome.rows)
         val hasQuery = effectivePills.isNotEmpty() || rawQuery.isNotEmpty()
         summaryCountView.text = if (hasQuery) {
-            "${outcome.rows.size} MATCHING ${if (outcome.rows.size == 1) "RECORD" else "RECORDS"}"
+            if (outcome.rows.size == 1) {
+                rs(R.string.search_matching_record_singular, outcome.rows.size)
+            } else {
+                rs(R.string.search_matching_record_plural, outcome.rows.size)
+            }
         } else {
-            "BROWSE RECORDS (${outcome.rows.size})"
+            rs(R.string.search_browse_records, outcome.rows.size)
         }
+        emptyStateView.text = rs(R.string.search_empty_state)
         emptyStateView.visibility = if (outcome.rows.isEmpty()) View.VISIBLE else View.GONE
     }
 
@@ -802,12 +844,12 @@ class KokohoSearchView(
                     val vehDesc = listOf(p.color, p.make, p.model, p.bodyType)
                         .filter { it.isNotBlank() }
                         .joinToString(" ")
-                    val detStr = if (p.detected) " · ✓ Wireless" else ""
+                    val detStr = if (p.detected) rs(R.string.search_plate_wireless_tag) else ""
                     rows += SearchResultRow(
                         stableId = "plate:${p.plateId}",
                         schema = SchemaKind.PLATE,
                         title = "${p.plateNumber} (${p.stateCode})",
-                        metaLine = "Plate · ${p.suspectedAgency.ifBlank { ag?.friendlyLabel ?: "Unknown" }} · ${p.confidencePct}%$detStr",
+                        metaLine = "${rs(R.string.search_schema_plate)} · ${p.suspectedAgency.ifBlank { ag?.friendlyLabel ?: rs(R.string.search_unknown_agency) }} · ${p.confidencePct}%$detStr",
                         detailLine = listOf(vehDesc, p.details).filter { it.isNotBlank() }.joinToString(" · "),
                         targetDetailKey = "plate:${p.plateId}",
                         agency = ag,
@@ -864,29 +906,40 @@ class KokohoSearchView(
                     query = propQuery,
                     limit = if (requestedSchemas.size == 1) 40 else 15
                 )
+                val isEs = KokohoLocale.isSpanish(activity)
+                val propSchemaLbl = rs(R.string.search_schema_property)
                 for (item in propItems) {
                     val prop = item.resolvedProperty() ?: continue
-                    val title = item.title.ifBlank { prop.address.ifBlank { "Parcel ${prop.apn}" } }
-                    val meta = item.subtitle.ifBlank {
-                        listOfNotNull(
-                            "Property",
-                            prop.parcelType.takeIf { it.isNotBlank() },
-                            prop.owner.takeIf { it.isNotBlank() }?.let { "Owner: $it" }
-                        ).joinToString(" · ")
+                    val title = item.title.ifBlank { prop.address.ifBlank { rs(R.string.parcel_title_fallback, prop.apn) } }
+                    val localizedType = KokohoAdminBoundaries.localizeParcelType(activity, prop.parcelType)
+                    val structuredMeta = listOfNotNull(
+                        propSchemaLbl,
+                        localizedType.takeIf { it.isNotBlank() },
+                        prop.owner.takeIf { it.isNotBlank() }?.let { rs(R.string.parcel_owner_line, it) }
+                    ).joinToString(" · ")
+                    val structuredDetail = listOfNotNull(
+                        prop.zoning.takeIf { it.isNotBlank() }?.let { rs(R.string.parcel_zone_prefix, it) },
+                        prop.acres?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.2f ac", it) },
+                        prop.apn.takeIf { it.isNotBlank() }?.let { rs(R.string.parcel_apn_prefix, it) },
+                        prop.jurisdiction.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    val meta = if (isEs && (localizedType.isNotBlank() || prop.owner.isNotBlank())) {
+                        structuredMeta
+                    } else {
+                        item.subtitle.ifBlank { structuredMeta }
                     }
-                    val detail = item.meta.ifBlank {
-                        listOfNotNull(
-                            prop.zoning.takeIf { it.isNotBlank() }?.let { "Zone $it" },
-                            prop.acres?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.2f ac", it) },
-                            prop.apn.takeIf { it.isNotBlank() }?.let { "APN $it" },
-                            prop.jurisdiction.takeIf { it.isNotBlank() }
-                        ).joinToString(" · ")
+                    val detail = if (isEs && structuredDetail.isNotBlank()) {
+                        structuredDetail
+                    } else {
+                        item.meta.ifBlank { structuredDetail }
                     }
+                    val metaPrefixOk = meta.startsWith(propSchemaLbl, ignoreCase = true) ||
+                        meta.startsWith("Property", ignoreCase = true)
                     rows += SearchResultRow(
                         stableId = item.id.ifBlank { "parcel:${prop.apn}" },
                         schema = SchemaKind.PROPERTY,
                         title = title,
-                        metaLine = if (meta.startsWith("Property", ignoreCase = true)) meta else "Property · $meta",
+                        metaLine = if (metaPrefixOk) meta else "$propSchemaLbl · $meta",
                         detailLine = detail,
                         targetDetailKey = item.id.ifBlank { "parcel:${prop.apn}" },
                         agency = null,
@@ -948,7 +1001,7 @@ class KokohoSearchView(
                 }
                 val agePart = if (cat.lastSeenMs > 0L) KokohoPostureEngine.formatStaleness(nowMs, cat.lastSeenMs) else ""
                 val metaParts = listOfNotNull(
-                    "Device",
+                    rs(R.string.search_schema_device),
                     ag?.friendlyLabel ?: cat.modality,
                     "${cat.sightingCount}x",
                     agePart.takeIf { it.isNotBlank() }
@@ -1013,8 +1066,8 @@ class KokohoSearchView(
                                 stableId = "dev-facet:$dKey",
                                 schema = SchemaKind.DEVICE,
                                 title = onto.headline,
-                                metaLine = "Device · ${t.agency.friendlyLabel} · ${t.sightingCount}x · ${KokohoPostureEngine.formatStaleness(nowMs, b.lastSeenMs.takeIf { it > 0L } ?: t.updatedAtMs)}",
-                                detailLine = "${onto.subtext} · Linked to ${t.label.ifBlank { t.friendlyLabel }}",
+                                metaLine = "${rs(R.string.search_schema_device)} · ${t.agency.friendlyLabel} · ${t.sightingCount}x · ${KokohoPostureEngine.formatStaleness(nowMs, b.lastSeenMs.takeIf { it > 0L } ?: t.updatedAtMs)}",
+                                detailLine = "${onto.subtext} · ${rs(R.string.search_linked_to, t.label.ifBlank { t.friendlyLabel })}",
                                 targetDetailKey = "device:${b.facetKey}",
                                 agency = t.agency,
                                 detectionIconKind = if (b.facetKey.startsWith("rf:", true)) MapIcons.BadgeIconKind.RADIO else MapIcons.BadgeIconKind.CAR
@@ -1052,12 +1105,12 @@ class KokohoSearchView(
         token: String,
         allowPerson: Boolean = DeviceTrustManager.hasIntelligenceAccess(activity)
     ): SchemaKind? = when (token.trim().lowercase(Locale.US)) {
-        "detection", "detections", "entity", "entities" -> SchemaKind.DETECTION
-        "location", "locations", "station", "stations", "facility", "facilities" -> SchemaKind.LOCATION
-        "property", "properties", "parcel", "parcels", "owner", "owners", "address", "addresses" -> SchemaKind.PROPERTY
-        "person", "persons", "personnel", "people" -> if (allowPerson) SchemaKind.PERSON else null
-        "plate", "plates" -> SchemaKind.PLATE
-        "device", "devices", "hardware" -> SchemaKind.DEVICE
+        "detection", "detections", "entity", "entities", "deteccion", "detección", "detecciones" -> SchemaKind.DETECTION
+        "location", "locations", "station", "stations", "facility", "facilities", "ubicacion", "ubicación", "ubicaciones", "estacion", "estación" -> SchemaKind.LOCATION
+        "property", "properties", "parcel", "parcels", "owner", "owners", "address", "addresses", "propiedad", "propiedades", "parcela", "parcelas", "propietario", "propietarios", "direccion", "dirección" -> SchemaKind.PROPERTY
+        "person", "persons", "personnel", "people", "persona", "personas", "personal" -> if (allowPerson) SchemaKind.PERSON else null
+        "plate", "plates", "placa", "placas" -> SchemaKind.PLATE
+        "device", "devices", "hardware", "dispositivo", "dispositivos" -> SchemaKind.DEVICE
         else -> null
     }
 
@@ -1130,9 +1183,10 @@ class KokohoSearchView(
             if (clean.isEmpty() || clean.length > 48) return
             val low = clean.lowercase(Locale.US)
             if (low in existingLower) return
-            if (low.startsWith(q)) {
+            val dispLow = displayFilterToken(clean).lowercase(Locale.US)
+            if (low.startsWith(q) || dispLow.startsWith(q)) {
                 prefixMatches += clean
-            } else if (q.length >= 2 && low.contains(q)) {
+            } else if (q.length >= 2 && (low.contains(q) || dispLow.contains(q))) {
                 containsMatches += clean
             }
         }
@@ -1315,8 +1369,8 @@ class KokohoSearchView(
             stableId = "det:${t.uuid}",
             schema = SchemaKind.DETECTION,
             title = t.label.ifBlank { t.title.ifBlank { t.friendlyLabel } },
-            metaLine = "Detection · ${t.agency.friendlyLabel} · $radStr · ${hits}x · $ageStr",
-            detailLine = detailParts.joinToString(" · ").ifBlank { "${t.combinedConfidence}% confidence" },
+            metaLine = "${rs(R.string.search_schema_detection)} · ${t.agency.friendlyLabel} · $radStr · ${hits}x · $ageStr",
+            detailLine = detailParts.joinToString(" · ").ifBlank { rs(R.string.search_confidence_pct, t.combinedConfidence) },
             targetDetailKey = "kokoho:${t.uuid}",
             agency = t.agency,
             detectionIconKind = iconKind
@@ -1334,7 +1388,7 @@ class KokohoSearchView(
         } else {
             0
         }
-        val countSuffix = if (count > 0) " · $count stationed" else ""
+        val countSuffix = if (count > 0) " · ${rs(R.string.search_stationed_count, count)}" else ""
         val detail = listOf(loc.address, loc.description)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -1343,7 +1397,7 @@ class KokohoSearchView(
             stableId = "loc:${loc.id}",
             schema = SchemaKind.LOCATION,
             title = loc.title,
-            metaLine = "Location · ${loc.agency.friendlyLabel}$countSuffix",
+            metaLine = "${rs(R.string.search_schema_location)} · ${loc.agency.friendlyLabel}$countSuffix",
             detailLine = detail,
             targetDetailKey = KokohoDirectory.canonicalLocationId(loc.id),
             agency = loc.agency,
@@ -1352,7 +1406,7 @@ class KokohoSearchView(
     }
 
     private fun toPersonRow(p: KokohoDirectory.PersonRecord): SearchResultRow {
-        val badgePart = p.badgeNumber.takeIf { it.isNotBlank() }?.let { " · Badge $it" }.orEmpty()
+        val badgePart = p.badgeNumber.takeIf { it.isNotBlank() }?.let { " · ${rs(R.string.search_badge_prefix, it)}" }.orEmpty()
         val detail = listOf(
             p.title,
             p.suite,
@@ -1363,7 +1417,7 @@ class KokohoSearchView(
             stableId = "person:${p.personId}",
             schema = SchemaKind.PERSON,
             title = p.fullName,
-            metaLine = "Person · ${p.resolvedAgencyDisplay}$badgePart",
+            metaLine = "${rs(R.string.search_schema_person)} · ${p.resolvedAgencyDisplay}$badgePart",
             detailLine = detail.ifBlank { p.stateCode },
             targetDetailKey = "person:${p.personId}",
             agency = p.agency,
@@ -1391,7 +1445,7 @@ class KokohoSearchView(
             stableId = "dev:${s.mac}",
             schema = SchemaKind.DEVICE,
             title = title,
-            metaLine = "Device · $srcLabel · ${s.sightings}x · $ageStr",
+            metaLine = "${rs(R.string.search_schema_device)} · $srcLabel · ${s.sightings}x · $ageStr",
             detailLine = detail,
             targetDetailKey = "device:${s.mac}",
             agency = onto.agencyHint?.let { KokohoAgency.fromCode(it) },
@@ -1458,18 +1512,22 @@ class KokohoSearchView(
                     KokohoJourneyUi.showModal(
                         activity = activity,
                         title = "${plate.plateNumber} (${plate.stateCode})",
-                        subtitle = "${plate.suspectedAgency} · ${plate.confidencePct}% confidence" +
-                            if (plate.partialPlate) " · Partial plate" else ""
+                        subtitle = "${plate.suspectedAgency} · ${rs(R.string.search_confidence_pct, plate.confidencePct)}" +
+                            if (plate.partialPlate) rs(R.string.search_plate_partial_suffix) else ""
                     ) { body, dismiss ->
                         body.addView(KokohoJourneyUi.buildActionRow(
                             activity,
-                            "Vehicle",
+                            rs(R.string.search_plate_vehicle_label),
                             veh
                         ) {})
                         body.addView(KokohoJourneyUi.buildActionRow(
                             activity,
-                            "Wireless Association",
-                            if (plate.detected) "✓ Linked wireless entity (${plate.entityUuid ?: "active"})" else "No wireless entity linked yet"
+                            rs(R.string.search_plate_wireless_assoc_label),
+                            if (plate.detected) {
+                                rs(R.string.search_plate_linked_entity, plate.entityUuid ?: rs(R.string.search_plate_linked_active))
+                            } else {
+                                rs(R.string.search_plate_no_linked_entity)
+                            }
                         ) {
                             val eu = plate.entityUuid
                             if (!eu.isNullOrBlank()) {
@@ -1481,10 +1539,10 @@ class KokohoSearchView(
                             }
                         })
                         if (plate.observedDate.isNotBlank()) {
-                            body.addView(KokohoJourneyUi.buildActionRow(activity, "Observed Date", plate.observedDate) {})
+                            body.addView(KokohoJourneyUi.buildActionRow(activity, rs(R.string.search_plate_observed_date_label), plate.observedDate) {})
                         }
                         if (plate.details.isNotBlank()) {
-                            body.addView(KokohoJourneyUi.buildActionRow(activity, "Details", plate.details) {})
+                            body.addView(KokohoJourneyUi.buildActionRow(activity, rs(R.string.search_plate_details_label), plate.details) {})
                         }
                     }
                 }
@@ -1508,9 +1566,10 @@ class KokohoSearchView(
         prop: org.tucsoncommunity.kokoho.posture.KokohoHubClient.HubSearchProperty,
         fallbackTitle: String
     ) {
-        val displayTitle = prop.address.ifBlank { fallbackTitle.ifBlank { "Parcel ${prop.apn}" } }
+        val displayTitle = prop.address.ifBlank { fallbackTitle.ifBlank { rs(R.string.parcel_title_fallback, prop.apn) } }
+        val localizedType = KokohoAdminBoundaries.localizeParcelType(activity, prop.parcelType)
         val subtitle = listOfNotNull(
-            prop.parcelType.takeIf { it.isNotBlank() },
+            localizedType.takeIf { it.isNotBlank() },
             prop.jurisdiction.takeIf { it.isNotBlank() }
         ).joinToString(" · ").ifBlank { null }
 
@@ -1519,12 +1578,12 @@ class KokohoSearchView(
             title = displayTitle,
             subtitle = subtitle
         ) { body, dismiss ->
-            val fields = formatPropertyDetailFields(prop)
+            val fields = formatPropertyDetailFields(prop, activity)
             for ((label, value) in fields) {
                 body.addView(KokohoJourneyUi.buildActionRow(activity, label, value) {})
             }
             if (prop.hasValidCoordinates()) {
-                val zoomBtn = KokohoJourneyUi.primaryActionButton(activity, "Zoom to Property") {
+                val zoomBtn = KokohoJourneyUi.primaryActionButton(activity, rs(R.string.property_zoom_button)) {
                     dismiss()
                     onTabUnselected()
                     val handler = onZoomToProperty

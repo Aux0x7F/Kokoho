@@ -49,9 +49,18 @@ object SensorHealthSupervisor {
             } else {
                 KokohoLocale.t(context, "Standby", "En espera")
             }
-            is Degraded -> KokohoLocale.t(context, "Degraded: $reason", "Degradado: $reason")
-            is Throttled -> KokohoLocale.t(context, "Throttled: $reason", "Limitado: $reason")
-            is Dropped -> KokohoLocale.t(context, "Dropped: $reason", "Desconectado: $reason")
+            is Degraded -> {
+                val locReason = localizeHealthText(context, reason)
+                KokohoLocale.t(context, "Degraded: $reason", "Degradado: $locReason")
+            }
+            is Throttled -> {
+                val locReason = localizeHealthText(context, reason)
+                KokohoLocale.t(context, "Throttled: $reason", "Limitado: $locReason")
+            }
+            is Dropped -> {
+                val locReason = localizeHealthText(context, reason)
+                KokohoLocale.t(context, "Dropped: $reason", "Desconectado: $locReason")
+            }
         }
     }
 
@@ -120,6 +129,42 @@ object SensorHealthSupervisor {
         "Wi-Fi scan throttling is off, but Android's internal Wi-Fi scan still caps around ~7 s per sweep. Plugging in an external USB Wi-Fi adapter unlocks ~2 s monitor-mode sweeps and real external-antenna range."
     const val WIFI_UNTHROTTLED_USB_GUIDANCE_ES =
         "La limitacion de escaneo Wi-Fi esta desactivada, pero el escaneo Wi-Fi interno de Android aun tiene un limite de unos ~7 s por barrido. Conectar un adaptador Wi-Fi USB externo desbloquea barridos en modo monitor cada ~2 s y alcance real con antena externa."
+
+    /**
+     * Localizes canonical English sensor status/reason strings for Spanish UI presentation while
+     * keeping internal diagnostic logs and unit-test snapshots strictly canonical in English.
+     */
+    fun localizeHealthText(context: Context, raw: String): String {
+        if (!KokohoLocale.isSpanish(context) || raw.isBlank()) return raw
+        val trimmed = raw.trim()
+        return when {
+            trimmed == "Standby" -> "En espera"
+            trimmed == "Scanning" -> "Escaneando"
+            trimmed == "Stopped" -> "Detenido"
+            trimmed == "Not attached" -> "No conectado"
+            trimmed == "Receiving BLE adverts" -> "Recibiendo señales BLE"
+            trimmed == "Locked" -> "Fijado"
+            trimmed == WIFI_THROTTLE_REASON -> "Limitación de escaneo Wi-Fi de Android"
+            trimmed == WIFI_DEFERRED_DETAIL -> "Escaneo Wi-Fi integrado diferido por Android (radio ocupado o en reposo); escaneos pasivos activos"
+            trimmed == USB_PERMISSION_NEEDED_REASON -> "Permiso USB requerido"
+            trimmed == USB_PERMISSION_NEEDED_DETAIL -> "Conectado por USB - toca para dar permiso"
+            trimmed == USB_NOT_MOUNTED_REASON -> "Sin montar"
+            trimmed == USB_NOT_MOUNTED_DETAIL -> "Conectado por USB - toca para montar"
+            trimmed == "Waiting for initial GPS fix" -> "Esperando señal GPS inicial"
+            trimmed == "BLE scan rate limited" -> "Tasa de escaneo BLE limitada"
+            trimmed.startsWith("Locked (") -> "Fijado " + trimmed.removePrefix("Locked ")
+            trimmed.startsWith("Receiving Wi-Fi results (") -> "Recibiendo resultados Wi-Fi " + trimmed.removePrefix("Receiving Wi-Fi results ")
+            trimmed.startsWith("Throttled (ingested ") ->
+                "Limitado (" + trimmed.removePrefix("Throttled (ingested ").replace("cached/passive APs)", "APs pasivos/en caché)")
+            trimmed.startsWith("Android refused ") && trimmed.endsWith(" scan requests") ->
+                "Android rechazó " + trimmed.removePrefix("Android refused ").removeSuffix(" scan requests") + " solicitudes de escaneo"
+            trimmed.startsWith("GPS fix stale (") -> "Señal GPS desactualizada " + trimmed.removePrefix("GPS fix stale ")
+            trimmed.startsWith("Coarse GPS accuracy (") -> "Precisión GPS aproximada " + trimmed.removePrefix("Coarse GPS accuracy ")
+            trimmed.startsWith("Reconnecting (") -> "Reconectando " + trimmed.removePrefix("Reconnecting ")
+            trimmed.startsWith("Dropped: ") -> "Desconectado: " + trimmed.removePrefix("Dropped: ")
+            else -> raw
+        }
+    }
 
     enum class WifiGuidanceKind {
         THROTTLE_WARNING,

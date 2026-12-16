@@ -874,19 +874,32 @@ class SettingsActivity : AppCompatActivity() {
         val fullReport = buildDiagnosticExportText()
         KokohoJourneyUi.showActionSheetModal(
             this,
-            "Crash & Debug Logs",
+            KokohoLocale.resString(this, org.tucsoncommunity.kokoho.R.string.settings_crash_logs_title),
             listOf(
-                KokohoJourneyUi.SubjourneyMenuItem("Share / Export Diagnostic Bundle") {
+                KokohoJourneyUi.SubjourneyMenuItem(
+                    KokohoLocale.resString(this, org.tucsoncommunity.kokoho.R.string.settings_crash_logs_share)
+                ) {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_SUBJECT, "Kokoho Crash & Debug Logs")
                         putExtra(Intent.EXTRA_TEXT, fullReport)
                     }
-                    startActivity(Intent.createChooser(share, "Export Crash & Debug Logs"))
+                    startActivity(
+                        Intent.createChooser(
+                            share,
+                            KokohoLocale.resString(this, org.tucsoncommunity.kokoho.R.string.settings_crash_logs_export_chooser)
+                        )
+                    )
                 },
-                KokohoJourneyUi.SubjourneyMenuItem("Clear Crash Log") {
+                KokohoJourneyUi.SubjourneyMenuItem(
+                    KokohoLocale.resString(this, org.tucsoncommunity.kokoho.R.string.settings_crash_logs_clear)
+                ) {
                     runCatching { if (crashFile.exists()) crashFile.delete() }
-                    Toast.makeText(this, "Crash log cleared", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this,
+                        KokohoLocale.resString(this, org.tucsoncommunity.kokoho.R.string.settings_crash_logs_cleared_toast),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             )
         )

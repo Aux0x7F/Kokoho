@@ -8,7 +8,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.tucsoncommunity.kokoho.R
 import org.tucsoncommunity.kokoho.posture.KokohoHubClient
+import org.tucsoncommunity.kokoho.posture.KokohoLocale
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.cos
@@ -43,6 +46,92 @@ object KokohoAdminBoundaries {
     const val MIN_ZOOM_BEAT = 12.0
     const val MIN_ZOOM_PARCEL = 14.5
     private const val MAX_LAT_MERCATOR = 85.05112878
+
+    /**
+     * Canonical map of all 26 Hub `parcel_type` strings (`parcel_cache.rs`) to Android string
+     * resources (`values/strings.xml` + `values-es/strings.xml`).
+     */
+    internal val CANONICAL_PARCEL_TYPE_RES: Map<String, Int> = mapOf(
+        "vacant land" to R.string.parcel_type_vacant_land,
+        "single family residential" to R.string.parcel_type_single_family_residential,
+        "agricultural" to R.string.parcel_type_agricultural,
+        "multi-family / apartments" to R.string.parcel_type_multi_family_apartments,
+        "condominium / townhome" to R.string.parcel_type_condominium_townhome,
+        "residential / rural" to R.string.parcel_type_residential_rural,
+        "manufactured / mobile home" to R.string.parcel_type_manufactured_mobile_home,
+        "residential misc." to R.string.parcel_type_residential_misc,
+        "commercial vacant" to R.string.parcel_type_commercial_vacant,
+        "retail / commercial" to R.string.parcel_type_retail_commercial,
+        "restaurant / food service" to R.string.parcel_type_restaurant_food_service,
+        "hotel / motel" to R.string.parcel_type_hotel_motel,
+        "automotive / service" to R.string.parcel_type_automotive_service,
+        "office building" to R.string.parcel_type_office_building,
+        "shopping center" to R.string.parcel_type_shopping_center,
+        "parking / storage" to R.string.parcel_type_parking_storage,
+        "medical / healthcare" to R.string.parcel_type_medical_healthcare,
+        "commercial / mixed use" to R.string.parcel_type_commercial_mixed_use,
+        "industrial / warehouse" to R.string.parcel_type_industrial_warehouse,
+        "utilities / mining / telecom" to R.string.parcel_type_utilities_mining_telecom,
+        "institutional / school / religious" to R.string.parcel_type_institutional_school_religious,
+        "recreation / club" to R.string.parcel_type_recreation_club,
+        "agricultural / ranch" to R.string.parcel_type_agricultural_ranch,
+        "natural resource / open space" to R.string.parcel_type_natural_resource_open_space,
+        "government / public" to R.string.parcel_type_government_public,
+        "exempt / common area / row" to R.string.parcel_type_exempt_common_area_row
+    )
+
+    /**
+     * Localizes a canonical Hub `parcel_type` string into Kokoho's active locale (`en` or `es`)
+     * backed by `values/strings.xml` and `values-es/strings.xml`. Unknown strings pass through trimmed.
+     */
+    fun localizeParcelType(context: Context?, raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty() || context == null) return clean
+        val resId = CANONICAL_PARCEL_TYPE_RES[clean.lowercase(Locale.US)] ?: return clean
+        return KokohoLocale.resString(context, resId)
+    }
+
+    /**
+     * Localizes an administrative boundary tier label into Kokoho's active locale (`en` or `es`).
+     */
+    fun localizeAdminTierLabel(context: Context?, tier: String, agency: String? = null): String {
+        val normTier = tier.trim().lowercase(Locale.US)
+        val resId = when (normTier) {
+            "state" -> R.string.admin_tier_state
+            "county" -> R.string.admin_tier_county
+            "city" -> R.string.admin_tier_city
+            "tribal" -> R.string.admin_tier_tribal
+            "tribal_nation" -> R.string.admin_tier_tribal_nation
+            "supervisor" -> R.string.admin_tier_supervisor_dist
+            "ward" -> R.string.admin_tier_council_ward
+            "division" -> R.string.admin_tier_police_division
+            "tpd_beat" -> R.string.admin_tier_tpd_patrol_beat
+            "pcsd_beat" -> R.string.admin_tier_pcsd_patrol_beat
+            "beat" -> when (agency?.trim()?.uppercase(Locale.US)) {
+                "TPD" -> R.string.admin_tier_tpd_patrol_beat
+                "PCSD" -> R.string.admin_tier_pcsd_patrol_beat
+                else -> R.string.admin_tier_patrol_beat
+            }
+            else -> null
+        }
+        if (context != null && resId != null) {
+            return KokohoLocale.resString(context, resId)
+        }
+        return when (normTier) {
+            "state" -> "State"
+            "county" -> "COUNTY"
+            "city" -> "CITY"
+            "tribal" -> "TRIBAL"
+            "tribal_nation" -> "TRIBAL NATION"
+            "supervisor" -> "SUPERVISOR DIST."
+            "ward" -> "COUNCIL WARD"
+            "division" -> "POLICE DIVISION"
+            "tpd_beat" -> "TPD PATROL BEAT"
+            "pcsd_beat" -> "PCSD PATROL BEAT"
+            "beat" -> "PATROL BEAT"
+            else -> tier
+        }
+    }
 
     data class TileCoord(val z: Int, val x: Int, val y: Int)
 
@@ -88,27 +177,51 @@ object KokohoAdminBoundaries {
             return if (base.isNotBlank()) "$base$zoneTag" else zoning
         }
 
-        fun formatCardPrimaryLine(): String =
+        fun formatCardPrimaryLine(context: Context? = null): String =
             address.ifBlank {
-                if (apn.isNotBlank()) "APN $apn" else parcelType.ifBlank { zoning }
+                if (apn.isNotBlank()) {
+                    if (context != null) KokohoLocale.resString(context, R.string.parcel_apn_prefix, apn) else "APN $apn"
+                } else {
+                    val localizedType = localizeParcelType(context, parcelType)
+                    localizedType.ifBlank { zoning }
+                }
             }
 
-        fun formatCardMetaLine(): String? {
+        fun formatCardMetaLine(context: Context? = null): String? {
             val parts = ArrayList<String>(4)
-            val typeLabel = parcelType.ifBlank { useCode.takeIf { it.isNotBlank() }?.let { "DOR $it" }.orEmpty() }
+            val localizedType = localizeParcelType(context, parcelType)
+            val typeLabel = localizedType.ifBlank { useCode.takeIf { it.isNotBlank() }?.let { "DOR $it" }.orEmpty() }
             if (typeLabel.isNotBlank()) parts += typeLabel
-            if (zoning.isNotBlank()) parts += "Zone $zoning"
-            if (acres != null && acres.isFinite() && acres > 0.0) {
-                parts += String.format(java.util.Locale.US, "%.2f ac", acres)
+            if (zoning.isNotBlank()) {
+                parts += if (context != null) {
+                    KokohoLocale.resString(context, R.string.parcel_zone_prefix, zoning)
+                } else {
+                    "Zone $zoning"
+                }
             }
-            if (apn.isNotBlank()) parts += "APN $apn"
+            if (acres != null && acres.isFinite() && acres > 0.0) {
+                parts += String.format(Locale.US, "%.2f ac", acres)
+            }
+            if (apn.isNotBlank()) {
+                parts += if (context != null) {
+                    KokohoLocale.resString(context, R.string.parcel_apn_prefix, apn)
+                } else {
+                    "APN $apn"
+                }
+            }
             return parts.joinToString(" · ").ifBlank { null }
         }
 
-        fun formatCardOwnerLine(): String? =
-            owner.takeIf { it.isNotBlank() }?.let { "Owner: $it" }
+        fun formatCardOwnerLine(context: Context? = null): String? =
+            owner.takeIf { it.isNotBlank() }?.let {
+                if (context != null) {
+                    KokohoLocale.resString(context, R.string.parcel_owner_line, it)
+                } else {
+                    "Owner: $it"
+                }
+            }
 
-        fun formatDetailSubtext(): String? = formatCardMetaLine()
+        fun formatDetailSubtext(context: Context? = null): String? = formatCardMetaLine(context)
     }
 
     data class AdminResolution(

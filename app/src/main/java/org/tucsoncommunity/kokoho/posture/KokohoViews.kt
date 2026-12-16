@@ -1095,6 +1095,7 @@ class KokohoViews(
         KokohoLocale.translateViewTree(activity, topHeaderBar)
         KokohoLocale.translateViewTree(activity, tabRow)
         landscapeRail.refreshLocalization()
+        searchView?.refreshLocalization()
         latestSnapshot?.let { updatePosture(System.currentTimeMillis(), it) }
     }
 
