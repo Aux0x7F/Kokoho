@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -418,6 +420,30 @@ object WebAuthQrDialog {
         val qrHints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
             put(DecodeHintType.TRY_HARDER, true)
         }
+        var activeSensorOrientation = 90
+        val previewBufW = 640
+        val previewBufH = 480
+
+        fun applyPreviewCenterCrop(viewW: Int, viewH: Int) {
+            if (viewW <= 0 || viewH <= 0) return
+            val displayRotation = runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    activity.display?.rotation ?: Surface.ROTATION_0
+                } else {
+                    @Suppress("DEPRECATION")
+                    activity.windowManager.defaultDisplay.rotation
+                }
+            }.getOrDefault(Surface.ROTATION_0)
+            val matrix = computeCenterCropTransform(
+                viewWidth = viewW,
+                viewHeight = viewH,
+                bufferWidth = previewBufW,
+                bufferHeight = previewBufH,
+                sensorOrientationDeg = activeSensorOrientation,
+                displayRotation = displayRotation
+            )
+            textureView.setTransform(matrix)
+        }
 
         fun releaseCamera() {
             runCatching { captureSession?.close() }
@@ -441,15 +467,19 @@ object WebAuthQrDialog {
                         CameraCharacteristics.LENS_FACING_BACK
                 } ?: mgr.cameraIdList.firstOrNull()
             }.getOrNull() ?: return
+            activeSensorOrientation = runCatching {
+                mgr.getCameraCharacteristics(camId).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            }.getOrDefault(90)
+            activity.runOnUiThread { applyPreviewCenterCrop(textureView.width, textureView.height) }
 
             val thread = HandlerThread("kokoho-qr-cam").apply { start() }
             cameraThread = thread
             val handler = Handler(thread.looper)
             cameraHandler = handler
 
-            st.setDefaultBufferSize(640, 480)
+            st.setDefaultBufferSize(previewBufW, previewBufH)
             val previewSurface = Surface(st)
-            val reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+            val reader = ImageReader.newInstance(previewBufW, previewBufH, ImageFormat.YUV_420_888, 2)
             imageReader = reader
 
             reader.setOnImageAvailableListener({ ir ->
@@ -535,9 +565,12 @@ object WebAuthQrDialog {
 
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                applyPreviewCenterCrop(width, height)
                 startCameraPreview(surface)
             }
-            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                applyPreviewCenterCrop(width, height)
+            }
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
         }
@@ -545,5 +578,55 @@ object WebAuthQrDialog {
         dialog.setContentView(outer, ViewGroup.LayoutParams(modalW, ViewGroup.LayoutParams.WRAP_CONTENT))
         dialog.show()
         dialog.window?.setLayout(modalW, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    /**
+     * Computes a center-crop (FILL_CENTER) [Matrix] for a Camera2 [TextureView] so the preview
+     * always preserves true 1:1 pixel aspect ratio and fills the viewport cleanly without stretching.
+     */
+    internal fun computeCenterCropTransform(
+        viewWidth: Int,
+        viewHeight: Int,
+        bufferWidth: Int,
+        bufferHeight: Int,
+        sensorOrientationDeg: Int,
+        displayRotation: Int
+    ): Matrix {
+        val matrix = Matrix()
+        if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
+            return matrix
+        }
+        val vw = viewWidth.toFloat()
+        val vh = viewHeight.toFloat()
+        val cx = vw / 2f
+        val cy = vh / 2f
+        val viewRect = RectF(0f, 0f, vw, vh)
+
+        // Camera2 back sensors are typically 90 or 270 deg; when upright in portrait (ROTATION_0/180),
+        // TextureView presents the sensor-rotated buffer with width=min(bufW,bufH), height=max(bufW,bufH).
+        val sensorSwaps = (sensorOrientationDeg % 180) != 0
+        val isLandscapeDisplay =
+            displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270
+
+        if (isLandscapeDisplay) {
+            val bufRect = RectF(0f, 0f, bufferHeight.toFloat(), bufferWidth.toFloat())
+            bufRect.offset(cx - bufRect.centerX(), cy - bufRect.centerY())
+            matrix.setRectToRect(viewRect, bufRect, Matrix.ScaleToFit.FILL)
+            val fillScale = maxOf(vh / bufferHeight.toFloat(), vw / bufferWidth.toFloat())
+            matrix.postScale(fillScale, fillScale, cx, cy)
+            matrix.postRotate(90f * (displayRotation - 2), cx, cy)
+            return matrix
+        }
+
+        val naturalW = if (sensorSwaps) bufferHeight.toFloat() else bufferWidth.toFloat()
+        val naturalH = if (sensorSwaps) bufferWidth.toFloat() else bufferHeight.toFloat()
+        val scaleToFill = maxOf(vw / naturalW, vh / naturalH)
+        val sx = (naturalW * scaleToFill) / vw
+        val sy = (naturalH * scaleToFill) / vh
+        matrix.setScale(sx, sy, cx, cy)
+        if (displayRotation == Surface.ROTATION_180) {
+            matrix.postRotate(180f, cx, cy)
+        }
+        return matrix
     }
 }

@@ -5,9 +5,9 @@ plugins {
 }
 
 // Bump both for every release or staged next build. versionName ends up in the APK file name.
-val baseVersionCode = 1501
+val baseVersionCode = 1502
 val baseVersionName = "1.6.1"
-val nextIteration = 8
+val nextIteration = 9
 val releaseChannel = "public"
 val appVersionCode = baseVersionCode
 val appVersionName = baseVersionName
@@ -133,7 +133,7 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            it.maxHeapSize = "768m"
+            it.maxHeapSize = "1536m"
             it.maxParallelForks = 1
         }
     }
